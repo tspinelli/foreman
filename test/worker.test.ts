@@ -1,0 +1,217 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, readFile, readdir, rm } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { ForemanStore } from '../src/core/index.ts';
+import { Worker } from '../src/worker/index.ts';
+
+async function until(check: () => Promise<any>, timeout = 12000): Promise<any> {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) { const value = await check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
+  throw new Error('Timed out waiting for worker outcome');
+}
+async function fixture(t: any, request = 'Fix answer.js', queued = false, setup = '') {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-worker-'));
+  const repo = join(root, 'repo');
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('config', 'user.name', 'Foreman Test'); git('config', 'user.email', 'test@example.invalid');
+  await writeFile(join(repo, 'package.json'), '{"type":"module"}\n');
+  await writeFile(join(repo, '.gitignore'), '.fake-*\n');
+  await writeFile(join(repo, 'answer.js'), 'export const answer = 0;\n');
+  await writeFile(join(repo, 'answer.test.js'), "import { answer } from './answer.js'; import assert from 'node:assert/strict'; import test from 'node:test'; test('answer', () => assert.equal(answer, 42));\n");
+  git('add', '.'); git('commit', '-qm', 'Base fixture');
+  const store = await ForemanStore.open(join(root, 'data'), { watch: false });
+  await store.writeProject({ id: 'trial', name: 'Trial', repo, subdir: '', setup, checks: [`${process.execPath} --test`], agent: 'codex', rules: 'Keep the change small.' });
+  const settings = await store.readSettings();
+  await store.writeSettings({ ...settings, concurrency: 2, model_rules: { plan: { agent: 'claude', model: '' }, execute: { agent: 'codex', model: '' }, review: { agent: 'claude', model: '' } }, worker: { worktree_root: join(root, 'worktrees'), stagger_ms: 0, poll_ms: 25, executables: { claude: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] }, codex: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] } } } });
+  let task = await store.createTask('trial', { title: 'Fix the answer', request });
+  if (queued) task = await store.updateTask(task.id, task => ({ ...task, state: 'queued', size: 'small', plan: 'Fix the answer.\n\n## Done when\nThe test passes.' }));
+  const workers: Worker[] = [];
+  const start = async () => { const worker = new Worker(store); workers.push(worker); await worker.start(); return worker; };
+  t.after(async () => { for (const worker of workers) await worker.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const state = (wanted: string) => until(async () => { const current = await store.getTask(task.id); return current.state === wanted && current; }).catch(async error => { throw new Error(`${error.message}; wanted ${wanted}: ${JSON.stringify(await store.getTask(task.id))}; events: ${JSON.stringify(await store.readEvents(task.id))}`); });
+  return { root, repo, store, task, start, state, git };
+}
+
+test('inbox reaches ready with independent checks, receipts, usage, learnings, diff and accept cleanup', async t => {
+  const f = await fixture(t);
+  const worker = await f.start(); const ready = await f.state('ready');
+  assert.equal(ready.needs_you, true); assert.match(ready.plan, /Done when/);
+  assert.match(ready.result, /Corrected the answer/); assert.match(ready.result, /passed/);
+  assert.equal((await readFile(join(ready.worktree, 'answer.js'), 'utf8')).trim(), 'export const answer = 42;');
+  assert.equal(f.git('show', 'main:answer.js').trim(), 'export const answer = 0;');
+  const runs = await f.store.readRuns(f.task.id); assert.equal(runs.length, 2);
+  assert.ok(runs.every(r => r.ended && r.exit === 0 && r.tokens.input === 100 && r.session_id));
+  assert.equal((await f.store.readUsage()).length, 2);
+  const files = await f.store.readRunFiles(f.task.id, 2); assert.match(files.prompt, /no push/i); assert.match(files.transcript, /file_change/);
+  assert.equal((await f.store.readNote('trial', 'learnings.md')).content.match(/ES modules/g)?.length, 1);
+  await f.store.transition(f.task.id, 'accept');
+  await until(async () => (await f.store.readEvents(f.task.id)).some(e => e.type === 'worktree-removed'));
+  assert.ok(f.git('branch', '--list', ready.branch));
+  await assert.rejects(readdir(ready.worktree), /ENOENT/);
+  await worker.stop();
+});
+
+test('setup failure stops before any agent run folder', async t => {
+  const f = await fixture(t, 'Fix answer.js', true, 'exit 19'); await f.start();
+  const task = await f.state('stuck'); assert.match(task.needs_you_reason, /Couldn't get the project ready/);
+  await assert.rejects(readdir(join(dirname(await f.store.taskFile(task.id)), 'runs')), /ENOENT/);
+});
+
+test('stuck retry always executes in the same worktree with a fresh session', async t => {
+  const f = await fixture(t, 'no-change', true); await f.start(); const stuck = await f.state('stuck');
+  assert.match(stuck.needs_you_reason, /without changing anything/);
+  await f.store.transition(f.task.id, 'retry', 'try now'); const ready = await f.state('ready');
+  assert.equal(ready.worktree, stuck.worktree); assert.equal((await f.store.readRuns(f.task.id)).length, 2);
+  assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /try now/);
+});
+
+test('failed checks get one fix run and then pass', async t => {
+  const f = await fixture(t, 'fix-round', true); await f.start(); const ready = await f.state('ready');
+  assert.match(ready.result, /passed/); assert.equal((await f.store.readRuns(f.task.id)).length, 2);
+  assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /Failing checks/);
+});
+
+for (const kind of ['time', 'token']) test(`${kind} budget stops the process and retry gets a new allowance`, async t => {
+  const f = await fixture(t, kind === 'token' ? 'hang token-budget' : 'hang', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, budget: { minutes: kind === 'time' ? 0.015 : 5, tokens: kind === 'token' ? 50 : 100000 } }));
+  await f.start(); const task = await f.state('stuck'); assert.match(task.needs_you_reason, new RegExp(`Ran out of its ${kind} budget`));
+  const runs = await f.store.readRuns(task.id); assert.equal(runs.length, 1); assert.ok(runs[0].ended);
+  await f.store.transition(task.id, 'more-budget', 'try now');
+  await f.state('ready'); assert.equal((await f.store.readRuns(task.id)).length, 2);
+});
+
+test('restart recovers running tasks with persisted worktree and records recovery', async t => {
+  const f = await fixture(t, 'Fix answer.js', true); const worker = await f.start();
+  const ready = await f.state('ready'); await worker.stop();
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'running', needs_you: false, needs_you_reason: '' }));
+  await f.start(); const recovered = await f.state('ready'); assert.equal(recovered.worktree, ready.worktree);
+  assert.ok((await f.store.readEvents(f.task.id)).some(e => e.text === 'Foreman restarted and picked this back up.'));
+});
+
+test('medium plans await approval; requested review runs on the review model', async t => {
+  const f = await fixture(t, 'approval-needed review-needed'); await f.start(); await f.state('plan-ready');
+  assert.equal((await f.store.readRuns(f.task.id)).length, 1);
+  await f.store.transition(f.task.id, 'change-plan', 'Retain the test'); await f.state('plan-ready');
+  await f.store.transition(f.task.id, 'approve'); await f.state('ready');
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'plan', 'code', 'review']);
+});
+
+test('subscription limit preserves state and resumes without owner action', async t => {
+  const f = await fixture(t, 'pause-once', true); await f.start(); await f.state('ready');
+  const events = await f.store.readEvents(f.task.id); assert.ok(events.some(e => e.type === 'limit-paused')); assert.ok(events.some(e => e.type === 'limit-resumed'));
+});
+
+test('cancel terminates a live process and preserves branch and worktree', async t => {
+  const f = await fixture(t, 'hang', true); await f.start();
+  await until(async () => (await f.store.readRuns(f.task.id)).length);
+  await f.store.transition(f.task.id, 'cancel');
+  await until(async () => (await f.store.readRuns(f.task.id))[0]?.ended);
+  const task = await f.store.getTask(f.task.id); assert.equal(task.state, 'cancelled'); assert.ok(await readdir(task.worktree!));
+  assert.ok((await f.store.readEvents(task.id)).some(e => /kept/i.test(e.text)));
+});
+
+test('checks that fail on the immutable base are reported as existing failures', async t => {
+  const f = await fixture(t, 'always-wrong', true); await f.start(); const ready = await f.state('ready');
+  assert.match(ready.result, /was already failing before this change/);
+  assert.equal((await f.store.readRuns(f.task.id)).length, 2);
+  assert.equal(f.git('worktree', 'list', '--porcelain').match(/worktree /g)?.length, 2);
+});
+
+test('a new check regression still failing after one fix gets stuck', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const project = await f.store.getProject('trial');
+  await f.store.writeProject({ ...project, checks: [`${process.execPath} -e "import('./answer.js').then(m => process.exit(m.answer === 0 ? 0 : 1))"`] });
+  await f.start(); const stuck = await f.state('stuck');
+  assert.match(stuck.needs_you_reason, /checks still fail after a fix attempt/);
+  assert.equal((await f.store.readRuns(f.task.id)).length, 2);
+});
+
+test('blocking review gets a fix, worker checks, and a second review', async t => {
+  const f = await fixture(t, 'review-needed blocking-review'); await f.start(); await f.state('ready');
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code', 'review']);
+  assert.equal((await f.store.readEvents(f.task.id)).filter(e => e.type === 'check-passed').length, 2);
+});
+
+test('live stop records the interrupted run; restarting a planning task uses a fresh session', async t => {
+  const f = await fixture(t, 'hang', true); const worker = await f.start();
+  await until(async () => (await f.store.readRunFiles(f.task.id, 1)).transcript.includes('hanging-session'));
+  await worker.stop();
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'planning', request: 'Fix answer.js' }));
+  await f.start(); await f.state('ready');
+  const runs = await f.store.readRuns(f.task.id);
+  assert.equal(runs.length, 3); assert.ok(runs[0].ended); assert.notEqual(runs[0].exit, 0);
+  assert.equal((await f.store.readUsage()).length, 3);
+});
+
+test('a no-op request-changes cannot reuse the previous diff as evidence of new work', async t => {
+  const f = await fixture(t, 'Fix answer.js', true); await f.start(); const ready = await f.state('ready');
+  const previousHead = f.git('rev-parse', ready.branch);
+  await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 43;\n');
+  await f.store.transition(f.task.id, 'request-changes', 'no-op'); const stuck = await f.state('stuck');
+  assert.equal(stuck.worktree, ready.worktree); assert.match(stuck.needs_you_reason, /without changing anything/);
+  assert.equal(f.git('rev-parse', ready.branch), previousHead);
+});
+
+test('a subscription pause in the check fix resumes the unfinished fix', async t => {
+  const f = await fixture(t, 'fix-round pause-fix', true); await f.start(); const ready = await f.state('ready');
+  assert.match(ready.result, /passed/); assert.equal((await f.store.readRuns(f.task.id)).length, 3);
+  assert.equal(ready.worker?.check_fix, true);
+});
+
+test('a subscription pause in the review fix resumes that fix before re-review', async t => {
+  const f = await fixture(t, 'review-needed blocking-review pause-fix'); await f.start(); const ready = await f.state('ready');
+  assert.equal(ready.worker?.review_fix, true);
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code', 'code', 'review']);
+});
+
+test('crash recovery reconstructs receipt usage/session from transcript exactly once', async t => {
+  const f = await fixture(t, 'Fix answer.js', true); const worker = await f.start(); const ready = await f.state('ready'); await worker.stop();
+  await f.store.writeRun(f.task.id, { run: 2, agent: 'codex', model: '', step: 'code', started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, session_id: '', commits: [], budget_epoch: ready.worker!.epoch }, { prompt: 'Interrupted run', transcript: '{"type":"thread.started","thread_id":"recovered-session"}\n{"type":"turn.completed","usage":{"input_tokens":222,"cached_input_tokens":50,"output_tokens":3}}\n' });
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'checking', needs_you: false }));
+  const second = await f.start(); await f.state('ready'); await second.stop();
+  const receipt = await f.store.readRunReceipt(f.task.id, 2);
+  assert.equal(receipt.session_id, 'recovered-session'); assert.deepEqual(receipt.tokens, { input: 222, cached: 50, output: 3 });
+  assert.equal((await f.store.readUsage()).length, 2);
+  await f.start(); assert.equal((await f.store.readUsage()).length, 2);
+});
+
+test('restart waits for an unverifiable surviving process group instead of launching a second writer', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const old = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  t.after(() => { try { process.kill(-old.pid!, 'SIGKILL'); } catch {} });
+  await f.store.writeRun(f.task.id, { run: 1, agent: 'codex', model: '', step: 'code', started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, session_id: '', commits: [], process_pid: old.pid }, { prompt: 'Old interrupted run', transcript: '' });
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'running' }));
+  await f.start();
+  await until(async () => (await f.store.readEvents(f.task.id)).some(e => e.type === 'recovery-waiting'));
+  assert.equal((await f.store.readRuns(f.task.id)).length, 1);
+  process.kill(-old.pid!, 'SIGTERM');
+  await f.state('ready'); assert.equal((await f.store.readRuns(f.task.id)).length, 2);
+});
+
+test('configured concurrency holds the second task until a running slot is released', async t => {
+  const f = await fixture(t, 'hang', true); const settings = await f.store.readSettings();
+  await f.store.writeSettings({ ...settings, concurrency: 1 });
+  const second = await f.store.createTask('trial', { title: 'Second answer', request: 'Fix answer.js' });
+  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan: 'Fix the answer.' }));
+  await f.start(); await until(async () => (await f.store.readRunFiles(f.task.id, 1)).transcript.includes('hanging-session'));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal((await f.store.readRuns(second.id)).length, 0);
+  await f.store.transition(f.task.id, 'cancel');
+  await until(async () => (await f.store.getTask(second.id)).state === 'ready');
+});
+
+test('Claude sign-in pause keeps planning state while queued Codex work finishes', async t => {
+  const f = await fixture(t, 'auth-plan');
+  const second = await f.store.createTask('trial', { title: 'Independent answer', request: 'Fix answer.js' });
+  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan: 'Fix the answer.' }));
+  await f.start();
+  await until(async () => (await f.store.getTask(second.id)).state === 'ready');
+  const paused = await f.store.getTask(f.task.id);
+  assert.equal(paused.state, 'planning'); assert.equal(paused.worker?.pause?.kind, 'auth');
+  assert.equal((await f.store.readRuns(f.task.id)).length, 1);
+});

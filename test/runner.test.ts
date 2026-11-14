@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventParser, subscriptionEnvironment } from '../src/worker/runner.ts';
+import { EventParser, subscriptionEnvironment, classifyFailure } from '../src/worker/runner.ts';
 
 test('Claude observed auth failure pauses even with a success subtype; cumulative usage is not doubled', () => {
   const parser = new EventParser('claude');
@@ -32,4 +32,13 @@ test('child environment strips credential and alternate billing selectors withou
   const env = { PATH: '/bin', HOME: '/tmp/test-home', ANTHROPIC_API_KEY: 'test', ANTHROPIC_AUTH_TOKEN: 'test', OPENAI_API_KEY: 'test', CODEX_API_KEY: 'test', CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'test', OPENAI_BASE_URL: 'test', CLAUDECODE: '1' };
   assert.deepEqual(subscriptionEnvironment(env), { PATH: '/bin', HOME: '/tmp/test-home' });
   assert.equal(env.OPENAI_API_KEY, 'test');
+});
+
+test('reported Claude reset clocks and rejected quota events supply a future resume time', () => {
+  const pause = classifyFailure("You've hit your limit · resets 11:59pm (UTC)");
+  assert.equal(pause?.kind, 'limit'); assert.ok(pause!.until! > Date.now());
+  assert.equal(new Date(pause!.until!).getUTCHours(), 23); assert.equal(new Date(pause!.until!).getUTCMinutes(), 59);
+  const parser = new EventParser('claude');
+  parser.push({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 2000000000 } });
+  assert.equal(parser.pause?.until, 2000000000000);
 });

@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createWriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
 import type { Agent, RunReceipt } from '../core/index.ts';
@@ -7,6 +8,12 @@ type Tokens = RunReceipt['tokens'];
 export interface Pause { kind: 'auth' | 'limit'; until?: number }
 export interface Activity { text: string; meaningful: boolean }
 export interface Executable { command: string; args?: string[] }
+export async function processIdentity(pid: number): Promise<string | undefined> {
+  try { const result = await promisify(execFile)('/bin/ps', ['-p', String(pid), '-o', 'lstart=', '-o', 'comm='], { timeout: 1000, env: subscriptionEnvironment() }); return result.stdout.trim() || undefined; } catch { return undefined; }
+}
+export function processGroupAlive(pid: number): boolean {
+  try { process.kill(-pid, 0); return true; } catch (error) { return (error as any).code === 'EPERM'; }
+}
 const number = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0;
 const oneLine = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
 
@@ -14,16 +21,35 @@ const oneLine = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim().slic
 export function subscriptionEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(source).filter(([key]) => !/API_?KEY|AUTH_TOKEN|ACCESS_TOKEN|BEARER|SECRET|PASSWORD|CREDENTIAL|^AWS_|^AZURE_|^GOOGLE_|^CLOUD_ML_|^VERTEX_|^ANTHROPIC_|^OPENAI_|^CODEX_API_|^CLAUDE_CODE_USE_|^CLAUDECODE$|^CLAUDE_CODE_OAUTH_TOKEN$|^NODE_TEST_|^NODE_OPTIONS$|^GIT_(DIR|WORK_TREE|INDEX_FILE|CONFIG_COUNT|CONFIG_KEY_|CONFIG_VALUE_)/i.test(key)));
 }
+function resetClock(text: string): number {
+  const match = text.match(/resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([^)]+)\))?/i);
+  if (!match || +match[1] < 1 || +match[1] > 12 || +(match[2] ?? 0) > 59) return NaN;
+  try {
+    const zone = match[4] ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const formatter = new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23' });
+    const parts = (time: number) => Object.fromEntries(formatter.formatToParts(time).map(part => [part.type, Number(part.value)]));
+    const now = Date.now(); const today = parts(now);
+    const hour = +match[1] % 12 + (match[3].toLowerCase() === 'pm' ? 12 : 0);
+    for (let day = 0; day < 2; day++) {
+      const target = Date.UTC(today.year, today.month - 1, today.day + day, hour, +(match[2] ?? 0));
+      let guess = target;
+      for (let i = 0; i < 3; i++) { const p = parts(guess); guess += target - Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second); }
+      if (guess > now) return guess;
+    }
+  } catch { /* Unknown time zone: use the normal retry interval. */ }
+  return NaN;
+}
 export function classifyFailure(value: unknown): Pause | undefined {
   const text = typeof value === 'string' ? value : JSON.stringify(value);
   if (!text) return;
-  const kind = /authentication_failed|not (?:logged|signed) in|please (?:run \/login|log in|sign in)|unauthorized|invalid.*(?:auth|token)|requires? authentication|401\b/i.test(text) ? 'auth' :
+  const kind = /authentication_failed|not (?:logged|signed) in|please (?:run \/login|log in|sign in)|sign in again|unauthorized|invalid.*(?:auth|token)|requires? authentication|401\b/i.test(text) ? 'auth' :
     /(?:usage|rate|subscription)[_ -]?limit|limit (?:has been |was )?reached|too many requests|429\b|out of (?:usage|credits)|hit your limit/i.test(text) ? 'limit' : undefined;
   if (!kind) return;
   const obj = typeof value === 'object' && value ? value as any : {};
-  const reset = obj.resets_at ?? obj.reset_at ?? obj.retry_at ?? obj.reset_time ?? text.match(/\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)/)?.[0];
+  const reset = obj.resets_at ?? obj.resetsAt ?? obj.reset_at ?? obj.retry_at ?? obj.reset_time ?? text.match(/\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)/)?.[0];
   let until = typeof reset === 'number' ? (reset < 1e12 ? reset * 1000 : reset) : Date.parse(String(reset));
   if (!Number.isFinite(until) && number(obj.retry_after)) until = Date.now() + number(obj.retry_after) * 1000;
+  if (!Number.isFinite(until)) until = resetClock(text);
   return { kind, ...(Number.isFinite(until) ? { until } : {}) };
 }
 function commandActivity(command: string): Activity {
@@ -46,6 +72,7 @@ export class EventParser {
     if (!event || typeof event !== 'object') return;
     this.sessionId = event.session_id ?? event.thread_id ?? this.sessionId;
     if (event.type === 'thread.started') this.sessionId = event.thread_id ?? this.sessionId;
+    if (event.type === 'rate_limit_event' && event.rate_limit_info?.status === 'rejected') this.pause = classifyFailure({ message: 'Usage limit reached', ...event.rate_limit_info });
     if (event.type === 'error' || event.type === 'turn.failed' || event.error || event.is_error) {
       const failure = event.error ?? event.result ?? event;
       this.pause = classifyFailure(failure) ?? this.pause;
@@ -89,23 +116,29 @@ export class EventParser {
 export async function runProcess(command: string, args: string[], options: {
   cwd: string; signal: AbortSignal; input?: string; env?: NodeJS.ProcessEnv;
   stdout?: (chunk: string) => void; stderr?: (chunk: string) => void;
+  onSpawn?: (pid: number) => Promise<void>;
 }): Promise<{ exit: number; output: string }> {
   if (options.signal.aborted) throw options.signal.reason;
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: options.cwd, env: options.env ?? subscriptionEnvironment(), detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = ''; let spawnError: Error | undefined;
+    let metadata = Promise.resolve();
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       if (!child.pid) return;
       const kill = (signal: NodeJS.Signals) => { try { process.kill(-child.pid!, signal); } catch { /* Already exited. */ } };
-      kill('SIGTERM'); const timer = setTimeout(() => kill('SIGKILL'), 1000); timer.unref();
+      kill('SIGTERM');
+      killTimer ??= setTimeout(() => kill('SIGKILL'), 1000);
     };
     options.signal.addEventListener('abort', stop, { once: true });
+    if (options.signal.aborted) stop();
+    child.once('spawn', () => { metadata = options.onSpawn?.(child.pid!) ?? Promise.resolve(); metadata.catch(error => { spawnError = error; stop(); }); });
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', chunk => { output = (output + chunk).slice(-65536); options.stdout?.(chunk); });
     child.stderr.on('data', chunk => { output = (output + chunk).slice(-65536); options.stderr?.(chunk); });
     child.on('error', error => { spawnError = error; });
     child.stdin.on('error', () => {}); child.stdin.end(options.input);
-    child.on('close', code => { options.signal.removeEventListener('abort', stop); if (spawnError) reject(spawnError); else resolve({ exit: code ?? 1, output }); });
+    child.on('close', code => { void metadata.catch(() => {}).then(() => { options.signal.removeEventListener('abort', stop); if (child.pid && !processGroupAlive(child.pid)) clearTimeout(killTimer); if (spawnError) reject(spawnError); else resolve({ exit: code ?? 1, output }); }); });
   });
 }
 
@@ -113,11 +146,14 @@ export async function runAgent(options: {
   agent: Agent; model: string; readonly: boolean; executable?: Executable; cwd: string;
   prompt: string; transcript: string; signal: AbortSignal;
   onEvent: (parser: EventParser, activity?: Activity) => void;
+  onSpawn?: (pid: number) => Promise<void>;
+  gitDir?: string;
 }): Promise<{ parser: EventParser; exit: number }> {
   const parser = new EventParser(options.agent);
-  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash'] :
+  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: [] }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash'] :
     ['-a', 'never', 'exec', '--json', '--ephemeral', '--ignore-user-config', '-s', options.readonly ? 'read-only' : 'workspace-write', '-c', 'forced_login_method="chatgpt"'];
   if (options.model) args.push('--model', options.model);
+  if (options.agent === 'codex' && !options.readonly && options.gitDir) args.push('--add-dir', options.gitDir);
   args.push(options.agent === 'claude' ? options.prompt : '-');
   const writer = createWriteStream(options.transcript, { flags: 'a' });
   const writerDone = finished(writer); writerDone.catch(() => {});
@@ -126,11 +162,11 @@ export async function runAgent(options: {
   let result;
   try {
     result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
-      cwd: options.cwd, signal: options.signal, input: options.agent === 'codex' ? options.prompt : undefined,
-      stdout: chunk => { writer.write(chunk); pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { line(pending.slice(0, end)); pending = pending.slice(end + 1); } },
+      cwd: options.cwd, signal: options.signal, input: options.agent === 'codex' ? options.prompt : undefined, onSpawn: options.onSpawn,
+      stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });
-    if (pending.trim()) line(pending);
+    if (pending.trim()) { writer.write(pending + '\n'); line(pending); }
   } finally { writer.end(); await writerDone; }
   if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }
   return { parser, exit: result.exit };

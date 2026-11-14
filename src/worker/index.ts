@@ -1,0 +1,407 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { ForemanStore, withLock } from '../core/index.ts';
+import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change } from '../core/index.ts';
+import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
+import type { Pause } from './runner.ts';
+import { modelRule } from './config.ts';
+import { baseHead, ensureWorktree, git, hasChanges, diff, workdir, snapshot } from './git.ts';
+import { promptFor } from './prompts.ts';
+
+class Interrupted extends Error {}
+class BudgetStop extends Error {}
+class Paused extends Error {}
+class NoChanges extends Error { constructor() { super('The agent finished without changing anything.'); } }
+interface Context {
+  id: string; epoch: string; controller: AbortController; started: number;
+  spent: number; tokens: number; lastActivity: number; lastSave: number;
+  promise: Promise<void>;
+}
+interface Check { command: string; exit: number; output: string; baseline?: boolean }
+const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking'];
+const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
+const codeResult = (value: any): CodeResult => {
+  if (!value || typeof value.summary !== 'string' || !value.summary.trim() || typeof value.how_to_test !== 'string' || !Array.isArray(value.learned) || !value.learned.every((s: unknown) => typeof s === 'string')) throw new Error('The agent did not return the required result JSON.');
+  return { summary: value.summary, how_to_test: value.how_to_test, learned: value.learned };
+};
+
+/** The server owns this worker and store. No HTTP request waits on its work. */
+export class Worker {
+  store: ForemanStore;
+  #active = new Map<string, Context>();
+  #timer?: ReturnType<typeof setInterval>;
+  #closed = true;
+  #pumping = false;
+  #nextStart = 0;
+  #cleaned = new Set<string>();
+  #recovering = new Set<string>();
+  #orphanStops = new Map<number, number>();
+  #waiting = new Set<string>();
+  constructor(store: ForemanStore) { this.store = store; }
+  async start(): Promise<void> {
+    if (!this.#closed) return;
+    this.#closed = false;
+    for (const task of await this.store.listTasks()) this.#recovering.add(task.id);
+    this.store.changes.on('change', this.#changed);
+    const settings = await this.store.readSettings();
+    this.#timer = setInterval(() => { void this.#pump(); }, Math.max(20, settings.worker?.poll_ms ?? 250));
+    this.#timer.unref();
+    await this.#pump();
+  }
+  async stop(): Promise<void> {
+    this.#closed = true; clearInterval(this.#timer); this.store.changes.off('change', this.#changed);
+    for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
+    while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
+    for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
+    await Promise.allSettled([...this.#active.values()].map(ctx => ctx.promise));
+  }
+  #changed = (change: Change) => { if (!change.activity) void this.#pump(); };
+  async #event(id: string, type: string, text: string, data: Record<string, unknown> = {}) {
+    await this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data });
+  }
+  async #pump(): Promise<void> {
+    if (this.#closed || this.#pumping) return;
+    this.#pumping = true;
+    try {
+      const [tasks, settings] = await Promise.all([this.store.listTasks(), this.store.readSettings()]);
+      const waiting = new Set<string>();
+      for (const task of tasks) if (this.#recovering.has(task.id)) {
+        if (await this.#recover(task)) this.#recovering.delete(task.id); else waiting.add(task.id);
+      }
+      for (const ctx of this.#active.values()) {
+        const task = tasks.find(task => task.id === ctx.id);
+        if (!task || !activeStates.includes(task.state) || task.worker?.epoch !== ctx.epoch) ctx.controller.abort(new Interrupted('The owner changed the task.'));
+        else {
+          const reason = this.#budgetReason(ctx, task);
+          if (reason) ctx.controller.abort(new BudgetStop(reason));
+          if (!ctx.controller.signal.aborted && Date.now() - ctx.lastSave > 1000) { ctx.lastSave = Date.now(); await this.#save(ctx, task => task); }
+        }
+      }
+      for (const task of tasks) {
+        if (this.#closed) break;
+        if (task.state === 'done' && task.worktree && !waiting.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
+          this.#cleaned.add(task.id);
+          try {
+            const project = await this.store.getProject(task.project);
+            // No force: unexpected untracked work is kept and reported.
+            await git(project.repo, ['worktree', 'remove', task.worktree], AbortSignal.timeout(20000));
+            await this.#event(task.id, 'worktree-removed', 'Removed the accepted worktree and kept the branch.');
+          } catch (error) { await this.#event(task.id, 'cleanup-failed', `Kept the worktree: ${firstLine(error)}.`); }
+        }
+      }
+      const blocked = new Map<Agent, number>();
+      for (const task of tasks) if (task.worker?.pause && task.worker.pause.until > Date.now()) blocked.set(task.worker.pause.agent, task.worker.pause.until);
+      const capacity = settings.concurrency ?? settings.limits.max_parallel ?? 3;
+      // Oldest first; a paused CLI never occupies a slot needed by the other CLI.
+      for (const task of [...tasks].reverse()) {
+        if (this.#closed || this.#active.size >= capacity || Date.now() < this.#nextStart) break;
+        if (!activeStates.includes(task.state) || this.#active.has(task.id) || waiting.has(task.id)) continue;
+        if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
+        const project = await this.store.getProject(task.project);
+        const agent = modelRule(settings, project, task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code').agent;
+        if (task.state !== 'checking' && blocked.has(agent)) continue;
+        if (this.#closed) break;
+        await this.#launch(task);
+        this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
+      }
+    } catch (error) {
+      // Keep the scheduler alive if an owner is halfway through a hand edit.
+      this.store.changes.emit('warning', `The worker will retry: ${firstLine(error)}.`);
+    } finally { this.#pumping = false; }
+  }
+  async #recover(task: Task): Promise<boolean> {
+    const runs = await this.store.readRuns(task.id);
+    const processes = runs.filter(run => !run.ended && run.process_pid).map(run => ({ pid: run.process_pid!, identity: run.process_identity }));
+    if (task.worker?.process) processes.push(task.worker.process);
+    for (const previous of processes) {
+      const pid = previous.pid;
+      if (!processGroupAlive(pid)) continue;
+      const identity = await processIdentity(pid);
+      // Never signal a recycled or unverifiable PID. Waiting is safer than two writers.
+      const requested = this.#orphanStops.get(pid);
+      if (requested || identity && previous.identity === identity) {
+        try { process.kill(-pid, requested && Date.now() - requested > 1000 ? 'SIGKILL' : 'SIGTERM'); } catch {}
+        if (!requested) this.#orphanStops.set(pid, Date.now());
+      }
+      if (!this.#waiting.has(task.id)) { this.#waiting.add(task.id); await this.#event(task.id, 'recovery-waiting', 'Waiting for the previous agent process to stop before picking this back up.'); }
+      return false;
+    }
+    const usage = await this.store.readUsage();
+    for (const receipt of runs) if (!usage.some(line => line.task === task.id && line.run === receipt.run)) {
+      if (!receipt.ended) {
+        const files = await this.store.readRunFiles(task.id, receipt.run);
+        const parser = new EventParser(receipt.agent);
+        for (const line of files.transcript.split('\n')) { try { parser.push(JSON.parse(line)); } catch {} }
+        receipt.tokens = parser.tokens; receipt.session_id = parser.sessionId || receipt.session_id;
+        receipt.ended = new Date().toISOString(); receipt.exit = -1;
+      }
+      await this.store.recordRun(task.id, receipt);
+    }
+    if (task.worker) {
+      const tokens = runs.filter(run => run.budget_epoch === task.worker!.epoch).reduce((total, run) => total + run.tokens.input + run.tokens.output, 0);
+      await this.store.updateTask(task.id, latest => { if (latest.worker?.epoch === task.worker!.epoch) { latest.worker.tokens = Math.max(latest.worker.tokens, tokens); delete latest.worker.process; } return latest; });
+    }
+    if (['planning', 'running', 'checking'].includes(task.state)) await this.#event(task.id, 'recovered', 'Foreman restarted and picked this back up.');
+    return true;
+  }
+  #budgetReason(ctx: Context, task: Task): string | undefined {
+    if (ctx.spent + Date.now() - ctx.started >= task.budget.minutes * 60000) return 'Ran out of its time budget.';
+    if (ctx.tokens >= task.budget.tokens) return 'Ran out of its token budget.';
+  }
+  async #save(ctx: Context, update: (task: Task) => Task): Promise<Task> {
+    return this.store.updateTask(ctx.id, task => {
+      if (task.worker?.epoch !== ctx.epoch) throw new Interrupted('The owner changed the task.');
+      const next = update(task);
+      next.worker = { ...next.worker!, spent_ms: ctx.spent + Date.now() - ctx.started, tokens: ctx.tokens };
+      return next;
+    });
+  }
+  async #task(ctx: Context): Promise<Task> {
+    if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
+    const task = await this.store.getTask(ctx.id);
+    if (task.worker?.epoch !== ctx.epoch || !activeStates.includes(task.state)) throw new Interrupted('The owner changed the task.');
+    return task;
+  }
+  async #move(ctx: Context, action: Action, note?: string): Promise<Task> {
+    const result = await this.store.transition(ctx.id, action, note, { epoch: ctx.epoch });
+    if (!result.ok) throw new Interrupted(result.error.message);
+    return result.task;
+  }
+  async #launch(task: Task): Promise<void> {
+    const current = await this.store.updateTask(task.id, latest => {
+      if (latest.state !== task.state || !activeStates.includes(latest.state)) throw new Interrupted('Task changed before starting.');
+      latest.worker ??= { epoch: randomUUID(), spent_ms: 0, tokens: 0 };
+      return latest;
+    });
+    const checkpoint = current.worker!;
+    if (this.#closed) return;
+    const ctx: Context = { id: task.id, epoch: checkpoint.epoch, controller: new AbortController(), started: Date.now(), spent: checkpoint.spent_ms, tokens: checkpoint.tokens, lastActivity: 0, lastSave: Date.now(), promise: Promise.resolve() };
+    this.#active.set(task.id, ctx);
+    ctx.promise = this.#flow(ctx).catch(async error => {
+      if (error instanceof Paused || error instanceof Interrupted) return;
+      try {
+        const latest = await this.store.getTask(ctx.id);
+        if (latest.worker?.epoch !== ctx.epoch || !activeStates.includes(latest.state)) return;
+        const reason = ctx.controller.signal.reason;
+        if (reason instanceof Interrupted) return;
+        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges ? error.message : `Couldn't finish the task: ${firstLine(error)}.`);
+      } catch (failure) { this.store.changes.emit('warning', `Could not save the task outcome: ${firstLine(failure)}.`); }
+    }).finally(async () => {
+      try { await this.#save(ctx, task => task); } catch {}
+      this.#active.delete(ctx.id);
+    });
+  }
+  async #flow(ctx: Context): Promise<void> {
+    let task = await this.#task(ctx);
+    const project = await this.store.getProject(task.project);
+    if (task.worker?.pause) {
+      await this.#save(ctx, task => { delete task.worker!.pause; return task; });
+      await this.#event(ctx.id, 'limit-resumed', 'Resuming the task with a fresh agent session.');
+    }
+    if (task.state === 'inbox') task = await this.#move(ctx, 'start-planning');
+    if (task.state === 'planning') {
+      const cwd = await workdir(project.repo, project.subdir);
+      const value = await this.#agent(ctx, project, 'plan', cwd);
+      if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
+      task = await this.#save(ctx, task => ({ ...task, size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#move(ctx, 'plan-ready');
+      if (task.state === 'plan-ready') return;
+    }
+    if (task.state === 'queued') task = await this.#move(ctx, 'start');
+    if (task.state === 'running') {
+      if (!task.worktree || !task.base || !task.branch) {
+        const settings = await this.store.readSettings();
+        const base = task.base ?? await baseHead(project.repo, ctx.controller.signal);
+        task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
+      }
+      try {
+        await ensureWorktree(project, task, ctx.controller.signal);
+        const cwd = await workdir(task.worktree!, project.subdir);
+        await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
+        if (project.setup) {
+          const setup = await this.#shell(ctx, project.setup, cwd);
+          if (setup.exit) throw new Error(setup.output.trim() || `Setup exited with status ${setup.exit}`);
+        }
+      } catch (error) {
+        if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
+        await this.#event(ctx.id, 'setup-failed', `Couldn't get the project ready: ${firstLine(error)}.`);
+        await this.#move(ctx, 'stuck', `Couldn't get the project ready: ${firstLine(error)}.`); return;
+      }
+      const cwd = await workdir(task.worktree!, project.subdir);
+      if (!task.worker!.result) {
+        const result = codeResult(await this.#agent(ctx, project, 'code', cwd));
+        task = await this.#save(ctx, task => { task.worker!.result = result; return task; });
+      }
+      task = await this.#move(ctx, 'check');
+    }
+    if (task.state !== 'checking') return;
+    const cwd = await workdir(task.worktree!, project.subdir);
+    if (task.worker!.pending_fix) {
+      const pending = task.worker!.pending_fix;
+      const result = codeResult(await this.#agent(ctx, project, 'fix', cwd, pending.extra));
+      await this.#save(ctx, task => { task.worker!.result = result; task.worker![pending.kind === 'check' ? 'check_fix' : 'review_fix'] = true; delete task.worker!.pending_fix; return task; });
+    }
+    let checks = await this.#verify(ctx, project, cwd);
+    task = await this.#task(ctx);
+    if (task.steps.includes('review') && !task.worker!.reviewed) {
+      const review = await this.#agent(ctx, project, 'review', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}`);
+      if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string')) throw new Error('The reviewer did not return the required review JSON.');
+      if (review.blocking.length) {
+        if (task.worker!.review_fix) { await this.#move(ctx, 'stuck', `The review still found a problem after a fix attempt: ${firstLine(review.blocking[0])}.`); return; }
+        const extra = `Blocking review findings:\n${review.blocking.join('\n')}`;
+        await this.#save(ctx, task => { task.worker!.pending_fix = { kind: 'review', extra }; return task; });
+        const result = codeResult(await this.#agent(ctx, project, 'fix', cwd, extra));
+        await this.#save(ctx, task => { task.worker!.result = result; task.worker!.review_fix = true; delete task.worker!.pending_fix; return task; });
+        checks = await this.#verify(ctx, project, cwd);
+        const second = await this.#agent(ctx, project, 'review', cwd, `Re-review after the fix. Diff:\n${await diff(await this.#task(ctx), ctx.controller.signal)}`);
+        if (!Array.isArray(second?.blocking) || second.blocking.length) { await this.#move(ctx, 'stuck', `The review still found a problem after a fix attempt: ${firstLine(second?.blocking?.[0] ?? 'The reviewer could not approve the fix')}.`); return; }
+      }
+      await this.#save(ctx, task => { task.worker!.reviewed = true; return task; });
+    }
+    task = await this.#task(ctx);
+    if (!await hasChanges(task, ctx.controller.signal)) { await this.#move(ctx, 'stuck', 'The agent finished without changing anything.'); return; }
+    const result = task.worker!.result;
+    if (!result) throw new Error('No saved result was found; retry to run the code step again.');
+    const outcomes = checks.map(check => check.baseline ? `${check.command} was already failing before this change.` : `${check.command}: passed.`).join('\n');
+    await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\nHow to test:\n${result.how_to_test}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nChecks run:\n${outcomes || 'No project check commands configured.'}` }));
+    await this.#learnings(project.id, result.learned);
+    await this.#task(ctx);
+    await this.#move(ctx, 'ready');
+  }
+  async #shell(ctx: Context, command: string, cwd: string): Promise<{ exit: number; output: string }> {
+    await this.#task(ctx);
+    let result;
+    try {
+      result = await runProcess('/bin/sh', ['-c', command], { cwd, signal: ctx.controller.signal, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' }, onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); } });
+    } finally { await this.#save(ctx, task => { delete task.worker!.process; return task; }).catch(() => {}); }
+    await this.#task(ctx);
+    return result;
+  }
+  async #agent(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review', cwd: string, extra = ''): Promise<any> {
+    const task = await this.#task(ctx);
+    const settings = await this.store.readSettings();
+    const rule = modelRule(settings, project, step === 'fix' ? 'code' : step);
+    const paused = (await this.store.listTasks()).map(t => t.worker?.pause).find(pause => pause?.agent === rule.agent && pause.until > Date.now());
+    if (paused) await this.#pause(ctx, rule.agent, paused);
+    if (step === 'code') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
+    const prompt = await promptFor(this.store, project, task, step, extra);
+    const receipts = await this.store.readRuns(ctx.id);
+    const receipt: RunReceipt = { run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: step === 'fix' ? 'code' : step, started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
+    await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
+    const transcript = join(dirname(await this.store.taskFile(ctx.id)), 'runs', String(receipt.run), 'transcript.jsonl');
+    const startingTokens = ctx.tokens;
+    let activityWrites = Promise.resolve();
+    let outcome: Awaited<ReturnType<typeof runAgent>> | undefined;
+    let before = '';
+    let initialSnapshot = '';
+    try {
+      if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
+      if (step === 'code') initialSnapshot = await snapshot(task, ctx.controller.signal);
+      const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
+      outcome = await runAgent({ ...rule, gitDir, readonly: step === 'plan' || step === 'review', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+        onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
+        onEvent: (parser, activity) => {
+          receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
+          ctx.tokens = startingTokens + parser.tokens.input + parser.tokens.output;
+          if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
+          if (activity && Date.now() - ctx.lastActivity >= 1000) {
+            ctx.lastActivity = Date.now();
+            activityWrites = activityWrites.then(() => this.store.activity(ctx.id, activity.text, activity.meaningful));
+          }
+        },
+      });
+      receipt.exit = outcome.exit;
+      if ((step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
+        codeResult(JSON.parse(outcome.parser.final));
+        await this.#task(ctx);
+        if (step === 'code' && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges();
+        if (await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
+          await git(task.worktree!, ['add', '--all'], ctx.controller.signal);
+          await git(task.worktree!, ['commit', '-m', `Finish ${task.id}`], ctx.controller.signal);
+          await this.#event(ctx.id, 'committed', 'Saved the remaining changes in a local commit.');
+        }
+      }
+    } finally {
+      await activityWrites.catch(() => {});
+      receipt.ended = new Date().toISOString(); receipt.exit ??= -1;
+      if (task.worktree && before) {
+        try { receipt.commits = (await git(task.worktree, ['rev-list', '--reverse', `${before}..HEAD`], AbortSignal.timeout(10000))).split('\n').filter(Boolean); } catch {}
+      }
+      await this.store.recordRun(ctx.id, receipt);
+      await this.#save(ctx, task => task).catch(() => {});
+    }
+    await this.#task(ctx);
+    if (outcome.parser.pause) await this.#pause(ctx, rule.agent, outcome.parser.pause);
+    if (outcome.exit !== 0 || outcome.parser.error) throw new Error(outcome.parser.error || 'The agent exited before finishing.');
+    try { return JSON.parse(outcome.parser.final); } catch { throw new Error('The agent did not return strict JSON.'); }
+  }
+  async #pause(ctx: Context, agent: Agent, pause: Pause): Promise<never> {
+    const until = Math.max(Date.now() + 50, pause.until ?? Date.now() + 15 * 60000);
+    await this.#save(ctx, task => { task.worker!.pause = { agent, kind: pause.kind, until }; return task; });
+    const name = agent === 'claude' ? 'Claude' : 'Codex';
+    await this.#event(ctx.id, 'limit-paused', pause.kind === 'auth' ? `Paused: ${name} isn't signed in. Sign in on this Mac and it will resume.` : `Paused: the ${name} limit was reached. Resuming at ${new Date(until).toISOString()}.`, { agent, until: new Date(until).toISOString(), kind: pause.kind });
+    throw new Paused();
+  }
+  async #checks(ctx: Context, project: Project, cwd: string): Promise<Check[]> {
+    const results: Check[] = [];
+    for (const command of project.checks) {
+      await this.#event(ctx.id, 'check-started', `Running ${command}.`);
+      const result = await this.#shell(ctx, command, cwd);
+      results.push({ command, ...result });
+      await this.#event(ctx.id, result.exit ? 'check-failed' : 'check-passed', result.exit ? `${command} failed: ${firstLine(result.output)}.` : `${command} passed.`, { command, exit: result.exit, output: result.output });
+    }
+    return results;
+  }
+  async #verify(ctx: Context, project: Project, cwd: string): Promise<Check[]> {
+    let checks = await this.#checks(ctx, project, cwd);
+    if (checks.every(check => !check.exit)) return checks;
+    const task = await this.#task(ctx);
+    if (!task.worker!.check_fix) {
+      const extra = `Failing checks (worker verified):\n${checks.filter(c => c.exit).map(c => `${c.command}\n${c.output}`).join('\n\n')}`;
+      await this.#save(ctx, task => { task.worker!.pending_fix = { kind: 'check', extra }; return task; });
+      const result = codeResult(await this.#agent(ctx, project, 'fix', cwd, extra));
+      await this.#save(ctx, task => { task.worker!.result = result; task.worker!.check_fix = true; delete task.worker!.pending_fix; return task; });
+      checks = await this.#checks(ctx, project, cwd);
+    }
+    const failures = checks.filter(check => check.exit);
+    if (!failures.length) return checks;
+    const baseline = await mkdtemp(join(tmpdir(), 'foreman-baseline-'));
+    const path = join(baseline, 'tree');
+    try {
+      await git(project.repo, ['worktree', 'add', '--detach', path, task.base!], ctx.controller.signal);
+      const baseCwd = await workdir(path, project.subdir);
+      if (project.setup) {
+        const setup = await this.#shell(ctx, project.setup, baseCwd);
+        if (setup.exit) throw new Error(`Could not prepare baseline checks: ${firstLine(setup.output)}`);
+      }
+      for (const failure of failures) {
+        const result = await this.#shell(ctx, failure.command, baseCwd);
+        if (!result.exit) {
+          await this.#move(ctx, 'stuck', `The checks still fail after a fix attempt: ${firstLine(failure.output)}.`);
+          throw new Interrupted('Checks still fail.');
+        }
+        failure.baseline = true;
+        await this.#event(ctx.id, 'check-baseline', `${failure.command} was already failing before this change.`, { command: failure.command, output: result.output });
+      }
+    } finally {
+      try { await git(project.repo, ['worktree', 'remove', '--force', path], AbortSignal.timeout(10000)); } finally { await rm(baseline, { recursive: true, force: true }); }
+    }
+    return checks;
+  }
+  async #learnings(project: string, learned: string[]): Promise<void> {
+    await withLock(join(this.store.root, 'learnings', project), async () => {
+      const notes = await this.store.listNotes(project);
+      const previous = notes.find(note => note.file === 'learnings.md')?.content ?? '# Learnings\n';
+      const normalized = (s: string) => s.trim().replace(/^[-*]\s*/, '').replace(/\s+/g, ' ').toLowerCase();
+      const existing = new Set(previous.split('\n').map(normalized)); const additions: string[] = [];
+      for (const item of learned) {
+        const text = item.trim().replace(/\s+/g, ' ');
+        if (text && !existing.has(normalized(text))) { existing.add(normalized(text)); additions.push(text); }
+        if (additions.length === 5) break;
+      }
+      if (additions.length) await this.store.writeNote(project, 'learnings.md', previous.trimEnd() + '\n\n' + additions.map(item => `- ${item}`).join('\n') + '\n');
+    });
+  }
+}

@@ -1,0 +1,64 @@
+import { mkdir, realpath, stat, lstat, readlink } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import type { Project, Task } from '../core/index.ts';
+import { runProcess, subscriptionEnvironment } from './runner.ts';
+
+export async function git(repo: string, args: string[], signal: AbortSignal): Promise<string> {
+  let stdout = '';
+  const result = await runProcess('git', ['-C', repo, ...args], { cwd: repo, signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]), env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false' }, stdout: chunk => { stdout = (stdout + chunk).slice(-262144); } });
+  if (result.exit) throw new Error(result.output.trim() || `git ${args[0]} failed`);
+  return stdout.trim();
+}
+export async function baseHead(repo: string, signal: AbortSignal): Promise<string> {
+  let branch = '';
+  try { branch = (await git(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD'], signal)).replace('refs/remotes/origin/', ''); } catch {}
+  for (const ref of [...(branch ? [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`] : []), 'refs/heads/main', 'refs/heads/master']) {
+    try { return await git(repo, ['rev-parse', '--verify', `${ref}^{commit}`], signal); } catch {}
+  }
+  throw new Error('The repository needs a local default branch (main, master, or origin/HEAD).');
+}
+export async function workdir(worktree: string, subdir: string): Promise<string> {
+  const root = await realpath(worktree); const cwd = await realpath(resolve(root, subdir)); const rel = relative(root, cwd);
+  if (rel === '..' || rel.startsWith('..' + sep)) throw new Error('The project subdirectory must stay inside its worktree.');
+  return cwd;
+}
+export async function ensureWorktree(project: Project, task: Task, signal: AbortSignal): Promise<void> {
+  const path = task.worktree!;
+  let exists = false; try { await stat(path); exists = true; } catch (error) { if ((error as any).code !== 'ENOENT') throw error; }
+  if (exists) {
+    const entries = await git(project.repo, ['worktree', 'list', '--porcelain'], signal);
+    const actual = await realpath(path);
+    const match = entries.split('\n\n').find(entry => entry.split('\n').includes(`worktree ${actual}`));
+    if (!match || !match.split('\n').includes(`branch refs/heads/${task.branch}`)) throw new Error('The task worktree does not match its branch.');
+    return;
+  }
+  await mkdir(dirname(path), { recursive: true });
+  let branchExists = false;
+  try { await git(project.repo, ['show-ref', '--verify', `refs/heads/${task.branch}`], signal); branchExists = true; } catch {}
+  await git(project.repo, ['worktree', 'add', ...(branchExists ? [path, task.branch!] : ['-b', task.branch!, path, task.base!])], signal);
+}
+export async function hasChanges(task: Task, signal: AbortSignal): Promise<boolean> {
+  const head = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
+  const status = await git(task.worktree!, ['status', '--porcelain'], signal);
+  return head !== task.base || Boolean(status);
+}
+/** Snapshot current work, so an old diff cannot make a no-op retry look successful. */
+export async function snapshot(task: Task, signal: AbortSignal): Promise<string> {
+  const hash = createHash('sha256');
+  hash.update(await git(task.worktree!, ['rev-parse', 'HEAD'], signal));
+  const result = await runProcess('git', ['diff', 'HEAD', '--binary', '--'], { cwd: task.worktree!, signal, stdout: chunk => { hash.update(chunk); } });
+  if (result.exit) throw new Error(result.output);
+  const files = await git(task.worktree!, ['ls-files', '--others', '--exclude-standard', '-z'], signal);
+  for (const file of files.split('\0').filter(Boolean)) {
+    hash.update(file);
+    const path = join(task.worktree!, file);
+    if ((await lstat(path)).isSymbolicLink()) hash.update(await readlink(path));
+    else for await (const chunk of createReadStream(path)) { if (signal.aborted) throw signal.reason; hash.update(chunk); }
+  }
+  return hash.digest('hex');
+}
+export async function diff(task: Task, signal: AbortSignal): Promise<string> {
+  return await git(task.worktree!, ['diff', task.base!, '--'], signal) + '\n' + await git(task.worktree!, ['status', '--short'], signal);
+}
