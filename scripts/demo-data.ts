@@ -1,0 +1,66 @@
+import { resolve } from 'node:path';
+import { ForemanStore, states } from '../src/core/index.ts';
+import type { Action, State } from '../src/core/index.ts';
+
+const destination = process.argv[2];
+if (!destination) { console.error('Usage: node scripts/demo-data.ts <data-dir>'); process.exitCode = 1; }
+else {
+  const store = await ForemanStore.open(resolve(destination), { watch: false });
+  try {
+    if ((await store.listTasks()).length) throw new Error('Use a data folder without tasks so existing work stays safe.');
+    await store.writeProject({ id: 'field-guide', name: 'Field Guide', repo: '/private/tmp/foreman-demo-field-guide',
+      subdir: '', setup: 'npm ci --ignore-scripts', checks: ['npm test'], agent: 'claude',
+      rules: 'Keep the guide useful on slow connections. Use descriptive headings and accessible links.' });
+    await store.writeNote('ibird-react', 'scrolling.md', '# Species navigation\n\nThe section list shares its scroll container with the details pane. Measure headings after images finish loading.\n');
+    await store.writeNote('field-guide', 'offline.md', '# Offline reading\n\nSave guide pages as a set, and retain the previous copy until a download completes.\n');
+    const examples = [
+      ['Keep tapped species headings visible', 'When I tap Description, scroll that heading to the top without moving the tab bar.'],
+      ['Remember the last bird comparison', 'Restore the two selected species when I return from a detail page.'],
+      ['Make range maps easier to read', 'Increase contrast between breeding and winter ranges, including in dark mode.'],
+      ['Improve search on older phones', 'Typing a species name should remain responsive with the full guide downloaded.'],
+      ['Keep downloaded guides available offline', 'Show the last complete guide when a replacement download fails.'],
+      ['Fix clipped bird names in landscape', 'Long common names should wrap without hiding the favorite button.'],
+      ['Describe photos for screen readers', 'Read the bird name and view angle when a species photo receives focus.'],
+      ['Repair the interrupted download screen', 'Offer a clear retry action after a guide download loses its connection.'],
+      ['Keep filter choices when returning to results', 'Retain the region and season filters after opening a bird.'],
+      ['Remove the duplicate save button', 'The new toolbar already includes Save, so remove the extra action below the photo.'],
+    ];
+    const paths: Record<State, Action[]> = {
+      inbox: [], planning: ['start-planning'], 'plan-ready': ['start-planning', 'plan-ready'],
+      queued: ['start-planning', 'plan-ready', 'approve'],
+      running: ['start-planning', 'plan-ready', 'approve', 'start'],
+      checking: ['start-planning', 'plan-ready', 'approve', 'start', 'check'],
+      ready: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready'],
+      stuck: ['start-planning', 'plan-ready', 'approve', 'start', 'stuck'],
+      done: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready', 'accept'],
+      cancelled: ['cancel'],
+    };
+    for (const [index, state] of states.entries()) {
+      const project = index % 3 === 1 ? 'field-guide' : 'ibird-react';
+      const [title, request] = examples[index];
+      const task = await store.createTask(project, { title, request, attachments: [{ name: 'reproduction.txt', base64: Buffer.from('Open a species page, rotate the phone, then tap the section heading.\n').toString('base64') }] });
+      await store.updateTask(task.id, current => ({ ...current,
+        plan: '1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.',
+        result: state === 'ready' || state === 'done'
+          ? 'Updated the existing screen and checked the requested behavior.\n\nHow to test: open the guide on phone and tablet and repeat the steps in Request.\n\nProject checks passed.\n\nBranch: `foreman/' + task.id + '`\nBase: `main`\nWorktree: `/private/tmp/foreman-demo-worktrees/' + task.id + '`'
+          : state === 'stuck' ? 'The first check found a failing layout assertion. Retry will continue with a fresh agent session.' : '',
+        owner_notes: state === 'stuck' ? 'Please keep the existing download when retrying.' : '',
+      }));
+      for (const action of paths[state]) {
+        const result = await store.transition(task.id, action, action === 'stuck' ? "The layout check failed; retry to work on the failing case." : undefined);
+        if (!result.ok) throw new Error(result.error.message);
+      }
+      if (['running', 'checking', 'ready', 'stuck', 'done'].includes(state)) {
+        const started = new Date(Date.now() - (index + 1) * 180000).toISOString();
+        const ended = state === 'running' ? null : new Date(Date.parse(started) + 120000).toISOString();
+        await store.appendEvent(task.id, { t: started, type: 'setup-started', text: 'Getting the project ready with its setup command.', data: {} });
+        await store.appendEvent(task.id, { t: started, type: 'activity', text: state === 'running' ? 'Reading the existing screen and its scroll helpers.' : 'Updated the existing component and ran the project checks.', data: {} });
+        await store.recordRun(task.id, { run: 1, agent: task.agent, model: 'subscription-default', step: 'code', started, ended,
+          exit: ended ? (state === 'stuck' ? 1 : 0) : null, tokens: { input: 18000 + index * 1200, cached: 8000, output: 2400 + index * 200 }, commits: [], session_id: 'demo-' + task.id },
+        { prompt: request + '\n\n' + (await store.getTask(task.id)).plan, transcript: JSON.stringify({ type: 'activity', text: 'Reading the existing screen.' }) + '\n' });
+      }
+    }
+    console.log(`Created ${states.length} demo tasks across two projects in ${store.root}.`);
+  } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }
+  finally { store.close(); }
+}
