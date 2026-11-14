@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, readdir, rm, chmod } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
@@ -52,6 +52,7 @@ test('inbox reaches ready with independent checks, receipts, usage, learnings, d
   await f.store.transition(f.task.id, 'accept');
   await until(async () => (await f.store.readEvents(f.task.id)).some(e => e.type === 'worktree-removed'));
   assert.ok(f.git('branch', '--list', ready.branch));
+  assert.ok((await f.store.readEvents(f.task.id)).some(e => e.text === 'This project has no remote, so nothing was pushed.'));
   await assert.rejects(readdir(ready.worktree), /ENOENT/);
   await worker.stop();
 });
@@ -249,6 +250,16 @@ test('landing conflict gets stuck and retry lands the resolved work without codi
   const runs = (await f.store.readRuns(f.task.id)).length;
   await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 42;\n');
   execFileSync('git', ['-C', ready.worktree, 'add', 'answer.js']);
+  const project = await f.store.getProject('trial');
+  await f.store.writeProject({ ...project, checks: ["echo 'The merged check failed'; exit 1"] });
+  await f.store.transition(f.task.id, 'retry');
+  assert.equal((await f.state('stuck')).needs_you_reason, 'The checks failed after merging newer work: The merged check failed.');
+  await f.store.writeProject(project);
+  const hook = join(remote, 'hooks', 'pre-receive');
+  await writeFile(hook, '#!/bin/sh\necho "Remote refused this push" >&2\nexit 1\n'); await chmod(hook, 0o755);
+  await f.store.transition(f.task.id, 'retry');
+  assert.match((await f.state('stuck')).needs_you_reason, /^The push was rejected: [^\n]+\.$/);
+  await rm(hook);
   await f.store.transition(f.task.id, 'retry'); await f.state('done');
   assert.equal((await f.store.readRuns(f.task.id)).length, runs);
   assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:answer.js'], { encoding: 'utf8' }).trim(), 'export const answer = 42;');

@@ -100,7 +100,9 @@ test('Jira HTTP endpoints and unset write settings preserve core task behavior',
   const task = await store.createTask('ibird-react', { title: 'No sync', request: '', jira_key: 'HELP-57' });
   await store.updateTask(task.id, task => ({ ...task, state: 'queued' }));
   await store.transition(task.id, 'start'); await store.transition(task.id, 'check'); await store.transition(task.id, 'ready');
-  await store.transition(task.id, 'accept'); await jira.idle();
+  await store.transition(task.id, 'accept'); await store.transition(task.id, 'landed'); await jira.idle();
+  const cancelled = await store.createTask('ibird-react', { title: 'Cancel without comment', request: '', jira_key: 'HELP-58' });
+  await store.transition(cancelled.id, 'cancel'); await jira.idle();
   assert.ok(calls.every(call => call.startsWith('GET ')));
   assert.equal((await json('/api/settings/jira', 'DELETE')).data.configured, false);
 });
