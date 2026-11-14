@@ -244,3 +244,6 @@ section > .attachments { margin-top: var(--s3); }
 
 #pf-rest { display: grid; gap: var(--s4); }
 #pf-rest:empty { display: none; }
+
+/* A passed/failed gate chip is a result, not something live */
+.rows .state.live[style]::before { display: none; }

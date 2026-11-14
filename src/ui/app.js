@@ -9,6 +9,7 @@ const store = {
   overview: { needs_you: [], running: [], recent: [], projects: [] },
   activity: new Map(), // task id -> latest plain sentence
   drafts: new Map(),   // task id -> { key, text } an open note box
+  answers: new Map(),  // task id -> answers to the planner's questions
   pending: new Map(),  // task id -> "Approving…"
   errors: new Map(),   // task id -> plain sentence
 };
@@ -48,9 +49,9 @@ const projectName = (id) => store.overview.projects.find((p) => p.id === id)?.na
 
 const STATE_WORDS = {
   inbox: "Waiting to start", planning: "Planning", "plan-ready": "Plan ready for you", queued: "In line",
-  running: "Working", checking: "Checking the work", ready: "Ready for you", stuck: "Stuck", done: "Done", cancelled: "Cancelled",
+  running: "Working", checking: "Checking the work", ready: "Ready for you", landing: "Merging and pushing", questions: "Has questions for you", stuck: "Stuck", done: "Done", cancelled: "Cancelled",
 };
-const LIVE = new Set(["planning", "running", "checking"]);
+const LIVE = new Set(["planning", "running", "checking", "landing"]);
 const stateWord = (t) => STATE_WORDS[t.state] || t.state;
 const stateClass = (t) => (LIVE.has(t.state) ? "live" : t.state === "stuck" ? "bad" : t.needs_you ? "wait" : "");
 function statusSentence(t) {
@@ -58,7 +59,7 @@ function statusSentence(t) {
   return {
     inbox: "Waiting to start.", planning: "Working out a plan.", "plan-ready": "The plan is ready for you to approve.",
     queued: "In line. It starts as soon as a slot is free.", running: "Working on it now.", checking: "Checking that the work does what was asked.",
-    ready: "Finished and ready for you to look at.", stuck: "Stopped and needs you.", done: "Done.", cancelled: "Cancelled. Nothing more will run.",
+    ready: "Finished and ready for you to look at.", landing: "Merging with the latest code and pushing.", questions: "Foreman has questions before it can plan this.", stuck: "Stopped and needs you.", done: "Done.", cancelled: "Cancelled. Nothing more will run.",
   }[t.state] || "";
 }
 
@@ -119,7 +120,7 @@ function actionsFor(t) {
     { key: "change-plan", action: "change-plan", label: "Change the plan", busy: "Sending…", note: "What should change in the plan?", send: "Send changes" },
   ];
   if (t.state === "ready") return [
-    { key: "accept", action: "accept", label: "Accept", busy: "Accepting…", primary: true },
+    { key: "accept", action: "accept", label: "Accept", busy: "Accepting…", primary: true, ...buildBox(t) },
     { key: "request-changes", action: "request-changes", label: "Request changes", busy: "Sending…", note: "What should be different?", send: "Send it back" },
   ];
   if (t.state === "stuck") {
@@ -128,6 +129,7 @@ function actionsFor(t) {
       { key: "retry-note", action: "retry", label: "Try again with a note", busy: "Starting again…", note: "What should it know this time?", send: "Try again with this note" },
     ];
     if (/budget|time|token/i.test(t.needs_you_reason || "")) list.unshift({ key: "more-budget", action: "more-budget", label: "Give it more time", busy: "Continuing…", primary: true }), (list[1].primary = false);
+    if ((t.gates || []).some((g) => g.status === "failed")) list.push({ key: "accept-anyway", action: "accept-anyway", label: "Accept anyway", busy: "Accepting…", ...buildBox(t) });
     list.push({ key: "cancel", action: "cancel", label: "Cancel task", busy: "Cancelling…", quiet: true });
     return list;
   }
@@ -135,7 +137,29 @@ function actionsFor(t) {
   return [{ key: "cancel", action: "cancel", label: "Cancel task", busy: "Cancelling…", quiet: true }];
 }
 
+// Jira tasks ask for the build number at Accept; it is the only thing written to the ticket.
+const buildBox = (t) => (t.jira_key ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept, merge and push", optional: true, field: "build", oneLine: true } : {});
+
+function questionsHtml(t) {
+  const busy = store.pending.get(t.id), answers = store.answers.get(t.id) || [];
+  return `<div class="note-box">${(t.questions || []).map((q, i) => `<div><label for="q-${esc(t.id)}-${i}">${esc(q)}</label>
+      <textarea id="q-${esc(t.id)}-${i}" rows="2" data-keep="q-${esc(t.id)}-${i}" data-answer="${esc(t.id)}" data-index="${i}" ${busy ? "disabled" : ""}>${esc(answers[i] || "")}</textarea></div>`).join("")}</div>
+    <div class="actions"><button class="primary" data-answer-send="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || "Send answers")}</button>
+      <button class="quiet" data-act="cancel" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>Cancel task</button></div>
+    ${store.errors.get(t.id) ? `<p class="inline-error" role="alert">${esc(store.errors.get(t.id))}</p>` : ""}`;
+}
+async function sendAnswers(taskId) {
+  const t = knownTasks.get(taskId); if (!t) return;
+  const answers = (t.questions || []).map((_, i) => ((store.answers.get(taskId) || [])[i] || "").trim());
+  if (answers.some((a) => !a)) { store.errors.set(taskId, "Answer each question first."); current.paint(); return; }
+  store.pending.set(taskId, "Sending…"); store.errors.delete(taskId); current.paint();
+  try { await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/answer`, { method: "POST", body: { answers } }); store.answers.delete(taskId); }
+  catch (e) { store.errors.set(taskId, e.message); }
+  store.pending.delete(taskId); await refreshAll();
+}
+
 function actionsHtml(t, { showCancelOnly = true } = {}) {
+  if (t.state === "questions") return questionsHtml(t);
   const list = actionsFor(t).filter((a) => showCancelOnly || t.needs_you);
   if (!list.length) return "";
   const busy = store.pending.get(t.id);
@@ -144,7 +168,8 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
   let html = "";
   if (open) {
     html += `<div class="note-box"><label for="note-${esc(t.id)}">${esc(open.note)}</label>
-      <textarea id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" rows="3" ${busy ? "disabled" : ""}>${esc(draft.text)}</textarea></div>
+      ${open.oneLine ? `<input type="text" class="path" style="max-width:12rem" id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" value="${esc(draft.text)}" ${busy ? "disabled" : ""}>`
+        : `<textarea id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" rows="3" ${busy ? "disabled" : ""}>${esc(draft.text)}</textarea>`}</div>
       <div class="actions">
         <button class="primary" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
@@ -168,11 +193,15 @@ async function act(taskId, key) {
   const a = actionsFor(t).find((x) => x.key === key);
   if (!a) return;
   const draft = store.drafts.get(taskId);
-  if (a.note && (!draft || draft.key !== key)) { store.drafts.set(taskId, { key, text: "" }); store.errors.delete(taskId); current.paint(); document.getElementById("note-" + taskId)?.focus(); return; }
-  if (a.note && !draft.text.trim()) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
+  if (a.note && (!draft || draft.key !== key)) {
+    store.drafts.set(taskId, { key, text: "" }); store.errors.delete(taskId); current.paint(); document.getElementById("note-" + taskId)?.focus();
+    if (a.field === "build") api(`/api/projects/${encodeURIComponent(t.project)}`).then((d) => { const dr = store.drafts.get(taskId); if (dr && dr.key === key && !dr.text && d.project.last_build) { dr.text = String(d.project.last_build); current.paint(); } }).catch(() => {});
+    return;
+  }
+  if (a.note && !a.optional && !draft.text.trim()) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
   store.pending.set(taskId, a.busy); store.errors.delete(taskId); current.paint();
   try {
-    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: a.note ? { note: draft.text.trim() } : {} });
+    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: a.note ? (draft.text.trim() ? { [a.field || "note"]: draft.text.trim() } : {}) : {} });
     store.drafts.delete(taskId); knownTasks.set(task.id, task);
   } catch (e) { store.errors.set(taskId, e.message); }
   store.pending.delete(taskId);
@@ -182,6 +211,8 @@ async function act(taskId, key) {
 document.addEventListener("click", (e) => {
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
+  const send = e.target.closest("[data-answer-send]");
+  if (send) { sendAnswers(send.dataset.answerSend); return; }
   const close = e.target.closest("[data-close-note]");
   if (close) { store.drafts.delete(close.dataset.closeNote); store.errors.delete(close.dataset.closeNote); current.paint(); return; }
   const link = e.target.closest("a[href]");
@@ -190,6 +221,8 @@ document.addEventListener("click", (e) => {
 document.addEventListener("input", (e) => {
   const id = e.target.dataset?.draft;
   if (id && store.drafts.has(id)) store.drafts.get(id).text = e.target.value;
+  const qa = e.target.dataset?.answer;
+  if (qa) { const list = store.answers.get(qa) || []; list[Number(e.target.dataset.index)] = e.target.value; store.answers.set(qa, list); }
 });
 
 // ---------- shared pieces ----------
@@ -231,7 +264,7 @@ const views = {
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${o.running.map((t) => row(t)).join("")}</ul>` : `<p class="empty">Nothing is running.</p>`)}
-        ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
+        ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
           return `<a class="proj" href="/p/${esc(p.id)}"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`)}
         ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Finished tasks show up here.</p>`)}`);
     },
@@ -322,7 +355,7 @@ const views = {
       const { project, tasks } = this.data; remember(tasks);
       document.getElementById("p-name").textContent = project.name; document.title = project.name + " — Foreman";
       const by = (f) => tasks.filter(f).sort((a, b) => b.updated.localeCompare(a.updated));
-      const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking"].includes(t.state));
+      const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking", "landing"].includes(t.state));
       const waiting = by((t) => t.state === "inbox"), finished = by((t) => ["done", "cancelled"].includes(t.state));
       patch(body, `
         ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false })).join("")) : ""}
@@ -360,6 +393,9 @@ const views = {
           <p class="status-line"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span></p>
         </div>
         ${t.needs_you ? `<div class="panel needs ${t.state === "stuck" ? "stuck" : ""}"><p>${esc(statusSentence(t))}</p>${acts}</div>` : `<div><p class="soft">${esc(statusSentence(t))}</p>${acts}</div>`}
+        ${t.gates?.length ? section("Checks", null, `<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
+          <span class="state ${g.status === "passed" ? "live" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : ""}" style="animation:none">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
+          <span class="sub">${esc([g.why, g.detail].filter(Boolean).join(" "))}</span></li>`).join("")}</ul>`) : ""}
         ${t.result?.trim() ? section("Result", null, `<div class="prose">${md(t.result)}</div>`) : ""}
         ${t.plan?.trim() ? section("Plan", null, `<div class="prose">${md(t.plan)}</div>`) : ""}
         ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
