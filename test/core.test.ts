@@ -15,7 +15,7 @@ test('state table permits exactly the contracted actions and always permits retr
     request: 'Fix scrolling.', plan: '', result: '', owner_notes: '', attachments: [] };
   const edges: Record<string, Record<string, string>> = {
     inbox: { 'start-planning': 'planning' }, planning: { 'plan-ready': 'plan-ready' },
-    'plan-ready': { approve: 'queued', 'change-plan': 'planning' }, queued: { start: 'running' },
+    'plan-ready': { approve: 'queued', 'change-plan': 'planning' }, queued: { start: 'running', 'start-planning': 'planning' },
     running: { check: 'checking' }, checking: { ready: 'ready' },
     ready: { accept: 'done', 'request-changes': 'queued' },
     stuck: { retry: 'queued', 'more-budget': 'queued' }, done: {}, cancelled: {},
