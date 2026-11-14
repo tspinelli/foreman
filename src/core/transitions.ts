@@ -1,7 +1,7 @@
 import type { Task, Action, TransitionResult, State } from './types.ts';
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
-  'start-planning': { inbox: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
+  'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
   approve: { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning' },
   start: { queued: 'running' }, check: { running: 'checking' }, ready: { checking: 'ready' },
   accept: { ready: 'done' }, 'request-changes': { ready: 'queued' }, retry: { stuck: 'queued' },

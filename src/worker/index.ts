@@ -201,8 +201,18 @@ export class Worker {
       await this.#event(ctx.id, 'limit-resumed', 'Resuming the task with a fresh agent session.');
     }
     if (task.state === 'inbox') task = await this.#move(ctx, 'start-planning');
+    // A task that got stuck before it had a plan plans again when retried.
+    if (task.state === 'queued' && !task.plan.trim()) task = await this.#move(ctx, 'start-planning');
     if (task.state === 'planning') {
-      const cwd = await workdir(project.repo, project.subdir);
+      // Plan against the same clean worktree the coder will use, never the owner's own checkout
+      // (which can hold uncommitted work the task branch won't have).
+      if (!task.worktree || !task.base || !task.branch) {
+        const settings = await this.store.readSettings();
+        const base = task.base ?? await baseHead(project.repo, ctx.controller.signal, project.base);
+        task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
+      }
+      await ensureWorktree(project, task, ctx.controller.signal);
+      const cwd = await workdir(task.worktree!, project.subdir);
       const value = await this.#agent(ctx, project, 'plan', cwd);
       if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
       task = await this.#save(ctx, task => ({ ...task, size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}\n\n## Done when\n\n${value.done_when}` }));
@@ -335,7 +345,9 @@ export class Worker {
     await this.#task(ctx);
     if (outcome.parser.pause) await this.#pause(ctx, rule.agent, outcome.parser.pause);
     if (outcome.exit !== 0 || outcome.parser.error) throw new Error(outcome.parser.error || 'The agent exited before finishing.');
-    try { return JSON.parse(outcome.parser.final); } catch { throw new Error('The agent did not return strict JSON.'); }
+    const value = lastJson(outcome.parser.final);
+    if (value === undefined) throw new Error('The agent finished without the structured answer Foreman asked for.');
+    return value;
   }
   async #pause(ctx: Context, agent: Agent, pause: Pause): Promise<never> {
     const until = Math.max(Date.now() + 50, pause.until ?? Date.now() + 15 * 60000);
@@ -404,4 +416,14 @@ export class Worker {
       if (additions.length) await this.store.writeNote(project, 'learnings.md', previous.trimEnd() + '\n\n' + additions.map(item => `- ${item}`).join('\n') + '\n');
     });
   }
+}
+
+// Agents sometimes wrap the JSON answer in a sentence or a code fence. Take the last complete object.
+export function lastJson(text: string): any {
+  const end = text.lastIndexOf('}');
+  if (end < 0) return undefined;
+  for (let i = text.indexOf('{'); i >= 0 && i < end; i = text.indexOf('{', i + 1)) {
+    try { const value = JSON.parse(text.slice(i, end + 1)); if (value && typeof value === 'object') return value; } catch {}
+  }
+  return undefined;
 }
