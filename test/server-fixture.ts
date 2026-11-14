@@ -1,0 +1,29 @@
+import test from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import type { Agent } from 'node:http';
+import { ForemanStore } from '../src/core/index.ts';
+import { createServer } from '../src/server/app.ts';
+import { memoryAgent, httpFetch } from './http-fixture.ts';
+
+export async function fixture(t: test.TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-http-'));
+  const store = await ForemanStore.open(dir);
+  const server = createServer(store);
+  t.after(() => store.close());
+  let agent: Agent | undefined;
+  try { server.listen(0, '127.0.0.1'); await once(server, 'listening'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error; agent = memoryAgent(server); }
+  const port = (server.address() as { port: number } | null)?.port ?? 14317;
+  const fetch = httpFetch(agent);
+  t.after(async () => { agent?.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dir, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${port}`;
+  const json = async (path: string, method = 'GET', body?: unknown) => {
+    const response = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, data: await response.json() as any };
+  };
+  return { dir, store, server, base, port, json, fetch };
+}
+

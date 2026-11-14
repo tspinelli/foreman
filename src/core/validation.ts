@@ -23,7 +23,7 @@ export function settingsFile(value: any): asserts value is Settings {
   if (value.worker !== undefined) validFile(object(value.worker) && (value.worker.worktree_root === undefined || typeof value.worker.worktree_root === 'string') && ['stagger_ms', 'poll_ms'].every(key => value.worker[key] === undefined || count(value.worker[key])) && (value.worker.executables === undefined || object(value.worker.executables) && Object.entries(value.worker.executables).every(([key, command]: [string, any]) => agent(key) && object(command) && typeof command.command === 'string' && Boolean(command.command.trim()) && (command.args === undefined || strings(command.args)))), 'settings');
 }
 export function projectFile(value: any): asserts value is Project {
-  validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && typeof value.jira.site === 'string' && typeof value.jira.project === 'string'), 'project');
+  validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && (value.jira.sync === undefined || typeof value.jira.sync === 'boolean')), 'project');
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules), 'project');
 }
 export function taskFile(value: any): asserts value is Task {

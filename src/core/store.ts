@@ -1,3 +1,5 @@
+import { validateRepo } from './repositories.ts';
+import { object } from './validation.ts';
 import { EventEmitter } from 'node:events';
 import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
@@ -122,6 +124,26 @@ export class ForemanStore {
       return project;
     });
   }
+  async saveProject(input: any, id?: string): Promise<Project> {
+    if (!object(input)) throw new ForemanError('Send project details as an object.');
+    return withLock(join(this.root, 'project-input'), async () => {
+      const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
+      const candidate: any = { ...previous };
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira']) if (input[key] !== undefined) candidate[key] = input[key];
+      required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
+      for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
+      if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');
+      if (!['codex', 'claude'].includes(candidate.agent)) throw new ForemanError('Choose Claude or Codex.');
+      if (candidate.jira !== undefined && (!object(candidate.jira) || typeof candidate.jira.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(candidate.jira.project) || candidate.jira.sync !== undefined && typeof candidate.jira.sync !== 'boolean')) throw new ForemanError('Enter a Jira project key.');
+      Object.assign(candidate, await validateRepo(candidate.repo, candidate.subdir, candidate.base));
+      if (!id) {
+        const ids = new Set((await this.listProjects()).map(p => p.id));
+        const initial = slug(candidate.name); id = initial; let suffix = 2;
+        while (ids.has(id)) id = `${initial}-${suffix++}`;
+      }
+      candidate.id = id; return this.writeProject(candidate);
+    });
+  }
   async #taskDir(id: string): Promise<string> {
     if (!/^[a-z0-9]+-\d{4}$/.test(id)) throw new ForemanError('That task could not be found.', 404, 'NOT_FOUND');
     for (const project of await this.listProjects()) {
@@ -156,8 +178,9 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; attachments?: AttachmentInput[] }): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira' }): Promise<Task> {
     required(input.title, 'a title'); string(input.request, 'request');
+    if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
     const attachments = this.#attachments(input.attachments ?? []);
     return withLock(join(this.root, 'task-ids'), async () => {
       const p = await this.getProject(project); const settings = await this.readSettings();
@@ -167,7 +190,7 @@ export class ForemanStore {
       if (counter > 9999) throw new ForemanError('This project has used all four-digit task numbers.', 409, 'COUNTER_FULL');
       const id = `${short}-${String(counter).padStart(4, '0')}`; const now = new Date().toISOString();
       const task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
-        source: 'direct', size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
+        source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
       return withLock(join(this.root, id), async () => {

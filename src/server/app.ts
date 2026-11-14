@@ -1,3 +1,5 @@
+import { repoCheck } from '../core/repositories.ts';
+import { publicSettings, updatePublicSettings } from '../core/settings.ts';
 import { createServer as httpServer } from 'node:http';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -24,13 +26,18 @@ export function createServer(store: ForemanStore, options: { uiDir?: string } = 
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
     if (method === 'GET' && path === '/api/overview') return send(res, await store.overview());
     if (method === 'GET' && path === '/api/projects') return send(res, { projects: await store.listProjects() });
+    if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
+    if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
+    if (path === '/api/settings' && method === 'GET') return send(res, await publicSettings(store));
+    if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));
     let match: RegExpMatchArray | null;
+    if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
       const project = await store.getProject(match[1]); return send(res, { project, tasks: await store.listTasks(project.id) });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
-      return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments }) }, 201);
+      return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key }) }, 201);
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'GET') {
       const task = await store.getTask(match[1]); const [events, runs] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id)]);

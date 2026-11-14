@@ -1,0 +1,763 @@
+# Brief 1 — exact API response examples
+
+All API routes return JSON except attachment downloads and the SSE stream. Dates below are illustrative ISO timestamps. Arrays may be empty. Optional task fields `jira_key`, `branch`, `base`, `worktree` and optional project `jira: {site, project}` are omitted when unset. All other fields in the task examples are present. Static files use their own content types.
+
+POST and PUT requests use `Content-Type: application/json`. Task creation returns 201; all other successful JSON routes return 200.
+
+## GET /api/overview
+
+A complete example for a data folder with one ready task. Working-now includes planning, queued, running and checking. Recent contains the last 20 done/cancelled tasks, newest first. Counts include every state.
+
+```json
+{
+  "needs_you": [
+    {
+      "id": "ibird-0005",
+      "project": "ibird-react",
+      "title": "Describe photos for screen readers",
+      "state": "ready",
+      "needs_you": true,
+      "needs_you_reason": "Accept the work or ask for changes.",
+      "source": "direct",
+      "size": "medium",
+      "steps": [
+        "plan",
+        "code",
+        "check"
+      ],
+      "agent": "codex",
+      "model": "",
+      "budget": {
+        "minutes": 45,
+        "tokens": 2000000
+      },
+      "created": "2026-11-14T19:18:53.510Z",
+      "updated": "2026-11-14T19:18:53.540Z",
+      "request": "Read the bird name and view angle when a species photo receives focus.",
+      "plan": "1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.",
+      "result": "Updated the existing screen and checked the requested behavior.\n\nHow to test: open the guide on phone and tablet and repeat the steps in Request.\n\nProject checks passed.\n\nBranch: `foreman/ibird-0005`\nBase: `main`\nWorktree: `/private/tmp/foreman-demo-worktrees/ibird-0005`",
+      "owner_notes": "",
+      "attachments": [
+        {
+          "name": "reproduction.txt",
+          "url": "/api/tasks/ibird-0005/attachments/reproduction.txt"
+        }
+      ]
+    }
+  ],
+  "running": [],
+  "recent": [],
+  "projects": [
+    {
+      "id": "ibird-react",
+      "name": "iBird React",
+      "counts": {
+        "inbox": 0,
+        "planning": 0,
+        "plan-ready": 0,
+        "queued": 0,
+        "running": 0,
+        "checking": 0,
+        "ready": 1,
+        "stuck": 0,
+        "done": 0,
+        "cancelled": 0
+      },
+      "total": 1
+    }
+  ]
+}
+```
+
+## GET /api/projects
+
+```json
+{
+  "projects": [
+    {
+      "name": "iBird React",
+      "repo": "/Users/anthonyspinelli/Development/MWG",
+      "subdir": "ibird-react",
+      "setup": "npm ci --ignore-scripts",
+      "checks": [
+        "npx tsc --noEmit"
+      ],
+      "agent": "codex",
+      "id": "ibird-react",
+      "rules": ""
+    }
+  ]
+}
+```
+
+## GET /api/projects/:p
+
+```json
+{
+  "project": {
+    "name": "iBird React",
+    "repo": "/Users/anthonyspinelli/Development/MWG",
+    "subdir": "ibird-react",
+    "setup": "npm ci --ignore-scripts",
+    "checks": [
+      "npx tsc --noEmit"
+    ],
+    "agent": "codex",
+    "id": "ibird-react",
+    "rules": ""
+  },
+  "tasks": [
+    {
+      "id": "ibird-0001",
+      "project": "ibird-react",
+      "title": "Keep tapped species headings visible",
+      "state": "inbox",
+      "needs_you": false,
+      "needs_you_reason": "",
+      "source": "direct",
+      "size": "medium",
+      "steps": [
+        "plan",
+        "code",
+        "check"
+      ],
+      "agent": "codex",
+      "model": "",
+      "budget": {
+        "minutes": 45,
+        "tokens": 2000000
+      },
+      "created": "2026-11-14T19:18:53.337Z",
+      "updated": "2026-11-14T19:18:53.346Z",
+      "request": "When I tap Description, scroll that heading to the top without moving the tab bar.",
+      "plan": "1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.",
+      "result": "",
+      "owner_notes": "",
+      "attachments": [
+        {
+          "name": "reproduction.txt",
+          "url": "/api/tasks/ibird-0001/attachments/reproduction.txt"
+        }
+      ]
+    }
+  ]
+}
+```
+
+## GET /api/tasks/:id
+
+```json
+{
+  "task": {
+    "id": "ibird-0001",
+    "project": "ibird-react",
+    "title": "Keep tapped species headings visible",
+    "state": "inbox",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "direct",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 45,
+      "tokens": 2000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.346Z",
+    "request": "When I tap Description, scroll that heading to the top without moving the tab bar.",
+    "plan": "1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.",
+    "result": "",
+    "owner_notes": "",
+    "attachments": [
+      {
+        "name": "reproduction.txt",
+        "url": "/api/tasks/ibird-0001/attachments/reproduction.txt"
+      }
+    ]
+  },
+  "events": [
+    {
+      "t": "2026-11-14T19:18:53.337Z",
+      "type": "created",
+      "text": "Created the task.",
+      "data": {}
+    }
+  ],
+  "runs": []
+}
+```
+
+## POST /api/projects/:p/tasks
+
+Body: `{"title":"Keep tapped species headings visible","request":"Scroll the tapped heading into view.","attachments":[{"name":"reproduction.txt","base64":"T3BlbiB0aGUgZ3VpZGUuCg=="}]}`. Attachments optional; stored under the task folder. A new task always starts in inbox.
+
+```json
+{
+  "task": {
+    "id": "ibird-0001",
+    "project": "ibird-react",
+    "title": "Keep tapped species headings visible",
+    "state": "inbox",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "direct",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 45,
+      "tokens": 2000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.346Z",
+    "request": "Scroll the tapped heading into view.",
+    "plan": "",
+    "result": "",
+    "owner_notes": "",
+    "attachments": [
+      {
+        "name": "reproduction.txt",
+        "url": "/api/tasks/ibird-0001/attachments/reproduction.txt"
+      }
+    ]
+  }
+}
+```
+
+## POST /api/tasks/:id/actions/approve
+
+Body: `{"note":"Please also cover landscape."}` (note optional). The example shows the updated task; supplied owner notes are retained.
+
+```json
+{
+  "task": {
+    "id": "ibird-0001",
+    "project": "ibird-react",
+    "title": "Keep tapped species headings visible",
+    "state": "queued",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "direct",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 45,
+      "tokens": 2000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.346Z",
+    "request": "When I tap Description, scroll that heading to the top without moving the tab bar.",
+    "plan": "1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.",
+    "result": "",
+    "owner_notes": "Please also cover landscape.",
+    "attachments": [
+      {
+        "name": "reproduction.txt",
+        "url": "/api/tasks/ibird-0001/attachments/reproduction.txt"
+      }
+    ]
+  }
+}
+```
+
+## POST /api/tasks/:id/actions/change-plan
+
+Body: `{"note":"Please also cover landscape."}` (note optional). The example shows the updated task; supplied owner notes are retained.
+
+```json
+{
+  "task": {
+    "id": "ibird-0001",
+    "project": "ibird-react",
+    "title": "Keep tapped species headings visible",
+    "state": "planning",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "direct",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 45,
+      "tokens": 2000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.346Z",
+    "request": "When I tap Description, scroll that heading to the top without moving the tab bar.",
+    "plan": "1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.",
+    "result": "",
+    "owner_notes": "Please also cover landscape.",
+    "attachments": [
+      {
+        "name": "reproduction.txt",
+        "url": "/api/tasks/ibird-0001/attachments/reproduction.txt"
+      }
+    ]
+  }
+}
+```
+
+## POST /api/tasks/:id/actions/retry
+
+Body: `{"note":"Please also cover landscape."}` (note optional). The example shows the updated task; supplied owner notes are retained.
+
+```json
+{
+  "task": {
+    "id": "ibird-0001",
+    "project": "ibird-react",
+    "title": "Keep tapped species headings visible",
+    "state": "queued",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "direct",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 45,
+      "tokens": 2000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.346Z",
+    "request": "When I tap Description, scroll that heading to the top without moving the tab bar.",
+    "plan": "1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.",
+    "result": "",
+    "owner_notes": "Please also cover landscape.",
+    "attachments": [
+      {
+        "name": "reproduction.txt",
+        "url": "/api/tasks/ibird-0001/attachments/reproduction.txt"
+      }
+    ]
+  }
+}
+```
+
+## POST /api/tasks/:id/actions/accept
+
+Body: `{"note":"Please also cover landscape."}` (note optional). The example shows the updated task; supplied owner notes are retained.
+
+```json
+{
+  "task": {
+    "id": "ibird-0001",
+    "project": "ibird-react",
+    "title": "Keep tapped species headings visible",
+    "state": "done",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "direct",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 45,
+      "tokens": 2000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.346Z",
+    "request": "When I tap Description, scroll that heading to the top without moving the tab bar.",
+    "plan": "1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.",
+    "result": "",
+    "owner_notes": "Please also cover landscape.",
+    "attachments": [
+      {
+        "name": "reproduction.txt",
+        "url": "/api/tasks/ibird-0001/attachments/reproduction.txt"
+      }
+    ]
+  }
+}
+```
+
+## POST /api/tasks/:id/actions/request-changes
+
+Body: `{"note":"Please also cover landscape."}` (note optional). The example shows the updated task; supplied owner notes are retained.
+
+```json
+{
+  "task": {
+    "id": "ibird-0001",
+    "project": "ibird-react",
+    "title": "Keep tapped species headings visible",
+    "state": "queued",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "direct",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 45,
+      "tokens": 2000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.346Z",
+    "request": "When I tap Description, scroll that heading to the top without moving the tab bar.",
+    "plan": "1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.",
+    "result": "",
+    "owner_notes": "Please also cover landscape.",
+    "attachments": [
+      {
+        "name": "reproduction.txt",
+        "url": "/api/tasks/ibird-0001/attachments/reproduction.txt"
+      }
+    ]
+  }
+}
+```
+
+## POST /api/tasks/:id/actions/cancel
+
+Body: `{"note":"Please also cover landscape."}` (note optional). The example shows the updated task; supplied owner notes are retained.
+
+```json
+{
+  "task": {
+    "id": "ibird-0001",
+    "project": "ibird-react",
+    "title": "Keep tapped species headings visible",
+    "state": "cancelled",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "direct",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 45,
+      "tokens": 2000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.346Z",
+    "request": "When I tap Description, scroll that heading to the top without moving the tab bar.",
+    "plan": "1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.",
+    "result": "",
+    "owner_notes": "Please also cover landscape.",
+    "attachments": [
+      {
+        "name": "reproduction.txt",
+        "url": "/api/tasks/ibird-0001/attachments/reproduction.txt"
+      }
+    ]
+  }
+}
+```
+
+## POST /api/tasks/:id/actions/more-budget
+
+Body: `{"note":"Please also cover landscape."}` (note optional). The example shows the updated task; supplied owner notes are retained.
+
+```json
+{
+  "task": {
+    "id": "ibird-0001",
+    "project": "ibird-react",
+    "title": "Keep tapped species headings visible",
+    "state": "queued",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "direct",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 90,
+      "tokens": 4000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.346Z",
+    "request": "When I tap Description, scroll that heading to the top without moving the tab bar.",
+    "plan": "1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.",
+    "result": "",
+    "owner_notes": "Please also cover landscape.",
+    "attachments": [
+      {
+        "name": "reproduction.txt",
+        "url": "/api/tasks/ibird-0001/attachments/reproduction.txt"
+      }
+    ]
+  }
+}
+```
+
+## GET /api/tasks/:id/diff
+
+Empty when there is no recorded branch/worktree or the branch does not exist. Otherwise `diff` is the unified diff text, such as `diff --git a/file.ts b/file.ts\n...\n`. Worker may record optional front-matter fields `branch`, `base`, `worktree` or matching Result lines; missing base defaults to main.
+
+```json
+{
+  "diff": ""
+}
+```
+
+## GET /api/tasks/:id/attachments/:name
+
+Raw bytes, not JSON. Example `GET /api/tasks/ibird-0001/attachments/reproduction.txt` returns `Content-Type: text/plain; charset=utf-8` and:
+
+```text
+Open a species page, rotate the phone, then tap the section heading.
+```
+
+## GET /api/notes/:p
+
+```json
+{
+  "notes": [
+    {
+      "file": "scrolling.md",
+      "content": "# Species navigation\n\nThe section list shares its scroll container with the details pane. Measure headings after images finish loading.\n",
+      "updated": "2026-11-14T19:18:53.331Z"
+    }
+  ]
+}
+```
+
+## GET /api/notes/:p/:file
+
+```json
+{
+  "file": "scrolling.md",
+  "content": "# Species navigation\n\nThe section list shares its scroll container with the details pane. Measure headings after images finish loading.\n",
+  "updated": "2026-11-14T19:18:53.331Z"
+}
+```
+
+## PUT /api/notes/:p/:file
+
+Creates/replaces a markdown note. Body: `{"content":"# Species navigation\n"}`.
+
+```json
+{
+  "file": "scrolling.md",
+  "content": "# Species navigation\n",
+  "updated": "2026-11-14T19:22:54.883Z"
+}
+```
+
+## GET /api/usage?project=&from=&to=
+
+Usage is the run receipt plus `project` and `task` tags. Filters are optional and inclusive, based on `started`. A date-only `to` includes that whole UTC day. Active receipts may have null ended/exit.
+
+```json
+{
+  "usage": [
+    {
+      "run": 1,
+      "agent": "claude",
+      "model": "subscription-default",
+      "step": "code",
+      "started": "2026-11-14T19:03:53.452Z",
+      "ended": null,
+      "exit": null,
+      "tokens": {
+        "input": 22800,
+        "cached": 8000,
+        "output": 3200
+      },
+      "commits": [],
+      "session_id": "demo-field-0002",
+      "project": "field-guide",
+      "task": "field-0002"
+    },
+    {
+      "run": 1,
+      "agent": "codex",
+      "model": "subscription-default",
+      "step": "code",
+      "started": "2026-11-14T19:00:53.497Z",
+      "ended": "2026-11-14T19:02:53.497Z",
+      "exit": 0,
+      "tokens": {
+        "input": 24000,
+        "cached": 8000,
+        "output": 3400
+      },
+      "commits": [],
+      "session_id": "demo-ibird-0004",
+      "project": "ibird-react",
+      "task": "ibird-0004"
+    },
+    {
+      "run": 1,
+      "agent": "codex",
+      "model": "subscription-default",
+      "step": "code",
+      "started": "2026-11-14T18:57:53.544Z",
+      "ended": "2026-11-14T18:59:53.544Z",
+      "exit": 0,
+      "tokens": {
+        "input": 25200,
+        "cached": 8000,
+        "output": 3600
+      },
+      "commits": [],
+      "session_id": "demo-ibird-0005",
+      "project": "ibird-react",
+      "task": "ibird-0005"
+    },
+    {
+      "run": 1,
+      "agent": "claude",
+      "model": "subscription-default",
+      "step": "code",
+      "started": "2026-11-14T18:54:53.587Z",
+      "ended": "2026-11-14T18:56:53.587Z",
+      "exit": 1,
+      "tokens": {
+        "input": 26400,
+        "cached": 8000,
+        "output": 3800
+      },
+      "commits": [],
+      "session_id": "demo-field-0003",
+      "project": "field-guide",
+      "task": "field-0003"
+    },
+    {
+      "run": 1,
+      "agent": "codex",
+      "model": "subscription-default",
+      "step": "code",
+      "started": "2026-11-14T18:51:53.635Z",
+      "ended": "2026-11-14T18:53:53.635Z",
+      "exit": 0,
+      "tokens": {
+        "input": 27600,
+        "cached": 8000,
+        "output": 4000
+      },
+      "commits": [],
+      "session_id": "demo-ibird-0006",
+      "project": "ibird-react",
+      "task": "ibird-0006"
+    }
+  ],
+  "totals": {
+    "runs": 5,
+    "input": 126000,
+    "cached": 40000,
+    "output": 18000
+  }
+}
+```
+
+## GET /api/stream
+
+Content-Type: `text/event-stream`. No initial snapshot; fetch overview/task first. A task event contains the full task summary, activity contains `id` and `text`, and overview contains the complete overview object whenever per-project counts change. Native fs.watch detects external edits; a short file-scan fallback is used if the OS refuses watching. Slow clients are disconnected and can reconnect. Heartbeat every 20 seconds. Concrete frames:
+
+```text
+event: task
+data: {"id":"ibird-0001","project":"ibird-react","title":"Keep tapped species headings visible","state":"inbox","needs_you":false,"needs_you_reason":"","source":"direct","size":"medium","steps":["plan","code","check"],"agent":"codex","model":"","budget":{"minutes":45,"tokens":2000000},"created":"2026-11-14T19:18:53.337Z","updated":"2026-11-14T19:18:53.346Z","request":"When I tap Description, scroll that heading to the top without moving the tab bar.","plan":"1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.","result":"","owner_notes":"","attachments":[{"name":"reproduction.txt","url":"/api/tasks/ibird-0001/attachments/reproduction.txt"}]}
+
+event: activity
+data: {"id":"ibird-0001","text":"Reading the species screen."}
+
+event: overview
+data: {"needs_you":[],"running":[],"recent":[],"projects":[]}
+
+: heartbeat
+
+```
+
+## Actions and errors
+
+approve: plan-ready → queued; change-plan: plan-ready → planning; retry: stuck → queued (always); accept: ready → done; request-changes: ready → queued; cancel: any → cancelled; more-budget: stuck → queued, adds 45 minutes and 2,000,000 tokens. A small task skips approval. Worker actions are available only through core: start-planning, plan-ready, queue (small planning only), start, check, ready, stuck.
+
+Errors use the same shape for every route. 400 invalid input/unknown action, 403 Host/Origin rejected, 404 missing, 405 wrong method, 409 invalid transition, 413 request too large, 415 wrong media type, 500 file/internal failure.
+
+```json
+{"error":"That action is not available while the task is inbox."}
+```
+
+Attachment names must be unique, plain filenames (no hidden names, slashes or symlinks). At most 20 attachments, each ≤10 MB; total JSON request ≤16 MB. Note filenames must end in .md. Task ids are project-short plus a four-digit counter; source and size default to direct and medium until the worker plans it. Model rules initially empty; worker resolves the model later.
+
+# Brief 3 — Part A (projects and settings)
+
+## POST /api/repo-check
+Body `{"path":"~/Development/example/app"}`. Invalid folders/repos return HTTP 200 with
+`{"ok":false,"error":"That folder is not a git repository."}`.
+Example success:
+```json
+{"ok":true,"repo":"/Users/owner/Development/example","subdir":"app","name":"app","branches":["develop","main"],"current":"develop","suggestion":{"setup":"npm ci --ignore-scripts","checks":["npx tsc --noEmit"]}}
+```
+Suggestions inspect the selected folder. Lockfile precedence: npm, pnpm, yarn. Watch/interactive test
+scripts are excluded; safe test scripts suggest `npm test`.
+
+## POST /api/projects
+Body `{"name":"Example","repo":"/tmp/example","base":"main","subdir":"","setup":"","checks":[],"agent":"codex","rules":"","jira":{"project":"HELP"}}`.
+Returns 201 (ids are unique slugs; repeated names get numeric suffixes):
+```json
+{"project":{"id":"example","name":"Example","repo":"/tmp/example","base":"main","subdir":"","setup":"","checks":[],"agent":"codex","rules":"","jira":{"project":"HELP"}}}
+```
+Repo and base are validated; omitted base uses the current branch. No DELETE endpoint.
+
+## PUT /api/projects/:p
+Partial body `{"checks":["npm test"],"jira":{"project":"HELP","sync":false}}` returns:
+```json
+{"project":{"id":"example","name":"Example","repo":"/tmp/example","base":"main","subdir":"","setup":"","checks":["npm test"],"agent":"codex","rules":"","jira":{"project":"HELP","sync":false}}}
+```
+
+## GET /api/settings
+Only public connection metadata is returned, never tokens/owner ids/pairing codes:
+```json
+{"concurrency":3,"model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":"gpt-6.1-sol"},"review":{"agent":"claude","model":"opus"}},"connections":{"jira":{"configured":false},"telegram":{"configured":false}}}
+```
+
+## PUT /api/settings
+Partial body `{"concurrency":2,"model_rules":{"execute":{"agent":"codex","model":""}}}` returns:
+```json
+{"concurrency":2,"model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":""},"review":{"agent":"claude","model":"opus"}},"connections":{"jira":{"configured":false},"telegram":{"configured":false}}}
+```
+
+## POST /api/projects/:p/tasks (extended)
+Optional `jira_key`: body `{"title":"Check scrolling","request":"Reproduce it.","jira_key":"HELP-57"}`.
+Returns 201 `{ "task": { ...the existing full task shape, "jira_key": "HELP-57" } }`.
