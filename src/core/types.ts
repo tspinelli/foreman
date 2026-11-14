@@ -23,6 +23,7 @@ export interface Settings {
 export interface Project {
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site: string; project: string }; agent: Agent; rules: string;
+  base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
 }
 export interface CodeResult { summary: string; how_to_test: string; learned: string[] }

@@ -11,7 +11,11 @@ export async function git(repo: string, args: string[], signal: AbortSignal): Pr
   if (result.exit) throw new Error(result.output.trim() || `git ${args[0]} failed`);
   return stdout.trim();
 }
-export async function baseHead(repo: string, signal: AbortSignal): Promise<string> {
+export async function baseHead(repo: string, signal: AbortSignal, preferred = ''): Promise<string> {
+  if (preferred) {
+    try { return await git(repo, ['rev-parse', '--verify', `refs/heads/${preferred}^{commit}`], signal); }
+    catch { throw new Error(`The project's base branch "${preferred}" doesn't exist in the repository.`); }
+  }
   let branch = '';
   try { branch = (await git(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD'], signal)).replace('refs/remotes/origin/', ''); } catch {}
   for (const ref of [...(branch ? [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`] : []), 'refs/heads/main', 'refs/heads/master']) {

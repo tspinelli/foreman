@@ -213,7 +213,7 @@ export class Worker {
     if (task.state === 'running') {
       if (!task.worktree || !task.base || !task.branch) {
         const settings = await this.store.readSettings();
-        const base = task.base ?? await baseHead(project.repo, ctx.controller.signal);
+        const base = task.base ?? await baseHead(project.repo, ctx.controller.signal, project.base);
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
       try {

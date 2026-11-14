@@ -13,7 +13,7 @@ import { settingsFile, projectFile, taskFile as validateTask, receiptFile, event
 
 const run = promisify(execFile);
 const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, limits: { max_parallel: 3 }, budget: { minutes: 45, tokens: 2000000 } };
-const seedProject: Project = { id: 'ibird-react', name: 'iBird React', repo: '/Users/anthonyspinelli/Development/MWG', subdir: 'ibird-react', setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], agent: 'codex', rules: '' };
+const seedProject: Project = { id: 'ibird-react', name: 'iBird React', repo: '/Users/anthonyspinelli/Development/MWG/ibird-react', subdir: '', base: 'develop', setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], agent: 'codex', rules: '' };
 const slug = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'task';
 const projectId = (value: string) => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new ForemanError('Choose a project name using lowercase letters, numbers and hyphens.'); return value; };
 async function entries(path: string) { try { return await readdir(path, { withFileTypes: true }); } catch (error) { if (missing(error)) return []; throw error; } }
