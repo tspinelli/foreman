@@ -19,7 +19,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 async function api(path, options) {
   let res;
   try {
-    res = await fetch(path, options && { method: options.method, headers: { "content-type": "application/json" }, body: JSON.stringify(options.body ?? {}) });
+    res = await fetch(path, options && { method: options.method, headers: { "content-type": "application/json" }, body: options.method === "DELETE" ? undefined : JSON.stringify(options.body ?? {}) });
   } catch {
     throw new Error("Foreman isn't answering. Check that it is running on this Mac.");
   }
@@ -52,6 +52,7 @@ const STATE_WORDS = {
 };
 const LIVE = new Set(["planning", "running", "checking"]);
 const stateWord = (t) => STATE_WORDS[t.state] || t.state;
+const stateClass = (t) => (LIVE.has(t.state) ? "live" : t.state === "stuck" ? "bad" : t.needs_you ? "wait" : "");
 function statusSentence(t) {
   if (t.needs_you && t.needs_you_reason) return t.needs_you_reason;
   return {
@@ -65,7 +66,7 @@ function statusSentence(t) {
 function md(src) {
   if (!src || !src.trim()) return "";
   const inline = (s) => esc(s)
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/`([^`]+)`/g, (_, c) => (/^[\w@.()\[\]\/-]+\.[a-z]{1,5}(:\d+(-\d+)?)?$/i.test(c) || /^[\w@.()\[\]-]+(\/[\w@.()\[\]-]+)+\/?(:\d+(-\d+)?)?$/.test(c) ? `<code class="file">${c}</code>` : `<code>${c}</code>`))
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   const out = [];
@@ -205,7 +206,7 @@ function row(t, { where = true, sub } = {}) {
   const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : "");
   return `<li>
     <a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>
-    <span class="state ${live ? "live" : t.state === "stuck" ? "bad" : ""}">${esc(stateWord(t))}</span>
+    <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>
     <span class="sub">${where ? esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span>
   </li>`;
 }
@@ -224,12 +225,14 @@ const views = {
       const n = o.needs_you.length;
       const head = n === 0 ? "Nothing needs you" : n === 1 ? "1 thing needs you" : `${n} things need you`;
       const lede = n === 0
-        ? (o.running.length ? "Work is moving. You'll see it here the moment something is ready or stuck." : store.overview.projects.length ? "Nothing is running. Open a project to start a task." : "")
+        ? (o.running.length ? "Work is moving. You'll see it here the moment something is ready or stuck." : "Nothing is running. Open a project to start a task.")
         : "Each of these is waiting on a decision only you can make.";
       patch(document.getElementById("home"), `
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${o.running.map((t) => row(t)).join("")}</ul>` : `<p class="empty">Nothing is running.</p>`)}
+        ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
+          return `<a class="proj" href="/p/${esc(p.id)}"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`)}
         ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Finished tasks show up here.</p>`)}`);
     },
   },
@@ -239,7 +242,7 @@ const views = {
     async load({ p }) {
       this.p = p; this.data = null; this.files = [];
       view.innerHTML = `
-        <div class="page-head"><h1 id="p-name">${esc(projectName(p))}</h1><p class="crumb"><a href="/p/${esc(p)}/notes">Notes</a> &nbsp; <a href="/usage?project=${esc(p)}">Usage</a></p></div>
+        <div class="page-head"><h1 id="p-name">${esc(projectName(p))}</h1><p class="crumb"><a href="/p/${esc(p)}/notes">Notes</a> &nbsp;·&nbsp; <a href="/usage?project=${esc(p)}">Usage</a> &nbsp;·&nbsp; <a href="/p/${esc(p)}/settings">Project settings</a></p></div>
         <form class="composer" id="composer" autocomplete="off">
           <div><label for="c-title" class="soft">New task</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
@@ -250,7 +253,9 @@ const views = {
           </div>
           <p class="inline-error" id="c-err" role="alert" hidden></p>
         </form>
-        <div id="p-body" class="stack"><p class="empty">Loading…</p></div>`;
+        <div id="p-body" class="stack"><p class="empty">Loading…</p></div>
+        <div id="p-jira"></div>`;
+      this.tickets = null; this.ticketError = null;
       this.wireComposer();
       await this.refresh();
     },
@@ -285,6 +290,30 @@ const views = {
     async refresh() {
       try { this.data = await api(`/api/projects/${encodeURIComponent(this.p)}`); this.error = null; } catch (e) { this.error = e.message; }
       this.paint();
+      if (this.data?.project?.jira?.project && this.tickets == null && !this.ticketError) this.loadTickets();
+    },
+    async loadTickets(refresh) {
+      try { this.tickets = (await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets${refresh ? "?refresh=1" : ""}`)).tickets; this.ticketError = null; }
+      catch (e) { this.ticketError = e.message; }
+      this.paintTickets();
+    },
+    paintTickets() {
+      const el = document.getElementById("p-jira"); if (!el || !this.data?.project?.jira?.project) return;
+      const key = this.data.project.jira.project;
+      let body;
+      if (this.ticketError) body = `<p class="empty">${esc(this.ticketError)} <a href="/settings">Open Settings</a></p>`;
+      else if (!this.tickets) body = `<p class="empty">Loading tickets…</p>`;
+      else if (!this.tickets.length) body = `<p class="empty">No open tickets in ${esc(key)}.</p>`;
+      else body = `<ul class="rows">${this.tickets.map((k) => `<li><span><a class="t" href="${esc(k.url)}" target="_blank" rel="noopener">${esc(k.key)}</a> &nbsp;${esc(k.title)}</span>
+        ${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
+        <span class="sub">${esc([k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))}</span></li>`).join("")}</ul>`;
+      el.innerHTML = `<section><div class="sec-head"><h2>Jira tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${body}</section>`;
+      document.getElementById("jira-refresh").addEventListener("click", () => { this.tickets = null; this.paintTickets(); this.loadTickets(true); });
+      el.querySelectorAll("[data-import]").forEach((b) => b.addEventListener("click", async () => {
+        this.importing = b.dataset.import; this.paintTickets();
+        try { const { task } = await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets/${encodeURIComponent(b.dataset.import)}/import`, { method: "POST" }); this.importing = null; go(`/t/${task.id}`); }
+        catch (e) { this.importing = null; this.ticketError = e.message; this.paintTickets(); }
+      }));
     },
     paint() {
       const body = document.getElementById("p-body"); if (!body) return;
@@ -328,7 +357,7 @@ const views = {
         <div class="page-head">
           <p class="crumb"><a href="/p/${esc(t.project)}">${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>
           <h1>${esc(t.title)}</h1>
-          <p class="status-line"><span class="state ${LIVE.has(t.state) ? "live" : t.state === "stuck" ? "bad" : ""}">${esc(stateWord(t))}</span></p>
+          <p class="status-line"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span></p>
         </div>
         ${t.needs_you ? `<div class="panel needs ${t.state === "stuck" ? "stuck" : ""}"><p>${esc(statusSentence(t))}</p>${acts}</div>` : `<div><p class="soft">${esc(statusSentence(t))}</p>${acts}</div>`}
         ${t.result?.trim() ? section("Result", null, `<div class="prose">${md(t.result)}</div>`) : ""}
@@ -428,8 +457,134 @@ const views = {
     },
   },
 
+  projectNew: {
+    async load() {
+      document.title = "Add a project — Foreman"; this.check = null;
+      view.innerHTML = `<div class="page-head"><p class="crumb"><a href="/">Board</a></p><h1>Add a project</h1>
+        <p class="lede">Point Foreman at a folder on this Mac that is a git repository. It works in its own copies and never touches your checkout.</p></div>
+        <form class="card form" id="pf" autocomplete="off">
+          <div><label for="pf-path">Folder</label><div class="field-row"><input class="path" id="pf-path" type="text" placeholder="~/Development/my-app" required><button type="button" id="pf-check">Check folder</button></div>
+            <p class="hint" id="pf-check-msg">Foreman reads the folder to suggest the settings below.</p></div>
+          <div id="pf-rest"></div>
+        </form>`;
+      const run = async () => {
+        const msg = document.getElementById("pf-check-msg"), btn = document.getElementById("pf-check");
+        btn.disabled = true; btn.textContent = "Checking…";
+        try {
+          const r = await api("/api/repo-check", { method: "POST", body: { path: document.getElementById("pf-path").value.trim() } });
+          if (!r.ok) { msg.className = "inline-error"; msg.textContent = r.error; this.check = null; }
+          else { this.check = r; msg.className = "ok-line"; msg.textContent = "Found a git repository" + (r.subdir ? `, project folder ${r.subdir}` : "") + "."; }
+        } catch (e) { msg.className = "inline-error"; msg.textContent = e.message; this.check = null; }
+        btn.disabled = false; btn.textContent = "Check folder";
+        document.getElementById("pf-rest").innerHTML = this.check ? projectFields({ name: this.check.name, base: this.check.current, setup: this.check.suggestion?.setup || "", checks: this.check.suggestion?.checks || [], agent: "codex", rules: "" }, this.check.branches) + `<div class="actions"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p>` : "";
+      };
+      document.getElementById("pf-check").addEventListener("click", run);
+      document.getElementById("pf").addEventListener("submit", async (e) => {
+        e.preventDefault(); if (!this.check) return run();
+        const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"); btn.disabled = true; btn.textContent = "Adding…"; err.hidden = true;
+        try { const { project } = await api("/api/projects", { method: "POST", body: { ...readProjectFields(), repo: this.check.repo, subdir: this.check.subdir || "" } }); await loadOverview(); go(`/p/${project.id}`); }
+        catch (ex) { err.textContent = ex.message; err.hidden = false; btn.disabled = false; btn.textContent = "Add project"; }
+      });
+    },
+    async refresh() {}, paint() {},
+  },
+
+  projectEdit: {
+    async load({ p }) {
+      this.p = p; document.title = "Project settings — Foreman";
+      view.innerHTML = `<div class="page-head"><p class="crumb"><a href="/p/${esc(p)}">${esc(projectName(p))}</a></p><h1>Project settings</h1></div><div id="pe"><p class="empty">Loading…</p></div>`;
+      let project; try { project = (await api(`/api/projects/${encodeURIComponent(p)}`)).project; } catch (e) { document.getElementById("pe").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
+      document.getElementById("pe").innerHTML = `<form class="card form" id="pf" autocomplete="off">
+        <div><label>Folder</label><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
+        ${projectFields(project)}
+        <div class="actions"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></form>`;
+      document.getElementById("pf").addEventListener("submit", async (e) => {
+        e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
+        try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: readProjectFields() }); await loadOverview(); ok.textContent = "Saved"; }
+        catch (ex) { err.textContent = ex.message; err.hidden = false; }
+        btn.disabled = false; btn.textContent = "Save project settings";
+      });
+    },
+    async refresh() {}, paint() {},
+  },
+
+  settings: {
+    async load() {
+      document.title = "Settings — Foreman";
+      view.innerHTML = `<div class="page-head"><h1>Settings</h1></div>
+        <section><div class="sec-head"><h2>Appearance</h2></div><div class="card">${themeControl()}<p class="hint">System follows your Mac's light or dark mode.</p></div></section>
+        <div id="set" class="stack"><p class="empty">Loading…</p></div>`;
+      await this.fetch();
+    },
+    async fetch() { try { this.data = await api("/api/settings"); this.error = null; } catch (e) { this.error = e.message; } this.paint(); },
+    async refresh() {},
+    paint() {
+      const el = document.getElementById("set"); if (!el) return;
+      if (this.error) { el.innerHTML = `<p class="inline-error" role="alert">${esc(this.error)}</p>`; return; }
+      const d = this.data, j = d.connections?.jira || {}, tg = d.connections?.telegram || {}, mr = d.model_rules || {};
+      const rule = (k, label, hint) => `<div class="two"><div><label for="mr-${k}-a">${label}</label><select id="mr-${k}-a"><option value="claude" ${mr[k]?.agent === "claude" ? "selected" : ""}>Claude</option><option value="codex" ${mr[k]?.agent === "codex" ? "selected" : ""}>Codex</option></select><p class="hint">${hint}</p></div>
+        <div><label for="mr-${k}-m">Model</label><input id="mr-${k}-m" class="path" type="text" value="${esc(mr[k]?.model || "")}" placeholder="Leave empty for the default"></div></div>`;
+      el.innerHTML = `
+        <section><div class="sec-head"><h2>How work runs</h2></div><form class="card form" id="work">
+          <div style="max-width:14rem"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
+          ${rule("plan", "Planning", "Reads the request and the code, writes the plan.")}${rule("execute", "Coding", "Makes the change.")}${rule("review", "Review", "Checks the change against the request.")}
+          <div class="actions"><button class="primary" id="work-save">Save</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
+        <section><div class="sec-head"><h2>Jira</h2></div><div class="card form">${j.configured
+          ? `<p>Connected to <strong>${esc(j.site)}</strong> as ${esc(j.email)}.</p><div class="actions" style="margin:0"><button id="jira-off">Disconnect Jira</button></div>`
+          : `<form class="form" id="jira"><div class="two"><div><label for="j-site">Site</label><input id="j-site" type="text" placeholder="yourname.atlassian.net" required></div><div><label for="j-email">Email</label><input id="j-email" type="text" required></div></div>
+             <div><label for="j-token">API token</label><input id="j-token" type="password" required autocomplete="off"><p class="hint">Create one at id.atlassian.com under Security, API tokens. It is stored only in a private file on this Mac.</p></div>
+             <div class="actions" style="margin:0"><button class="primary" id="jira-save">Connect Jira</button></div></form>`}<p class="inline-error" id="jira-err" role="alert" hidden></p>
+          <p class="hint">Then set a project's Jira key in its Project settings to see its tickets.</p></div></section>
+        <section><div class="sec-head"><h2>Telegram</h2></div><div class="card form">${tg.configured
+          ? `<p>Connected as <strong>@${esc(tg.bot_username)}</strong>${tg.chat_title ? " in " + esc(tg.chat_title) : ""}.</p><div class="actions" style="margin:0"><button id="tg-off">Disconnect Telegram</button></div>`
+          : this.pairing ? `<p>Now open Telegram and send this to <strong>@${esc(this.pairing.bot_username)}</strong>, in a private chat or in your group:</p><div class="prose"><pre><code>/pair ${esc(this.pairing.pairing_code)}</code></pre></div><div class="actions" style="margin:0"><button id="tg-done">I sent it</button><button class="quiet" id="tg-off">Start over</button></div>`
+          : `<form class="form" id="tg"><div><label for="tg-token">Bot token</label><input id="tg-token" type="password" required autocomplete="off"><p class="hint">In Telegram, message @BotFather, send /newbot, and paste the token it gives you. For a topic per project, add the bot to a group with Topics turned on and make it an admin.</p></div>
+             <div class="actions" style="margin:0"><button class="primary" id="tg-save">Connect Telegram</button></div></form>`}<p class="inline-error" id="tg-err" role="alert" hidden></p></div></section>
+        <section><div class="sec-head"><h2>Start when you log in</h2></div><div class="card prose"><p>Run this once in Terminal from the Foreman folder, then follow the one line it prints:</p><pre><code>npm run install-login-item</code></pre></div></section>`;
+      const fail = (id, e) => { const er = document.getElementById(id); er.textContent = e.message; er.hidden = false; };
+      const busy = (b, t) => { b.disabled = true; b.textContent = t; };
+      document.getElementById("work").addEventListener("submit", async (e) => {
+        e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
+        const pick = (k) => ({ agent: document.getElementById(`mr-${k}-a`).value, model: document.getElementById(`mr-${k}-m`).value.trim() });
+        try { this.data = await api("/api/settings", { method: "PUT", body: { concurrency: Number(document.getElementById("conc").value) || 3, model_rules: { plan: pick("plan"), execute: pick("execute"), review: pick("review") } } }); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
+        catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save"; }
+      });
+      document.getElementById("jira")?.addEventListener("submit", async (e) => {
+        e.preventDefault(); const b = document.getElementById("jira-save"); busy(b, "Checking with Jira…");
+        try { await api("/api/settings/jira", { method: "PUT", body: { site: document.getElementById("j-site").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, ""), email: document.getElementById("j-email").value.trim(), token: document.getElementById("j-token").value } }); await this.fetch(); }
+        catch (ex) { fail("jira-err", ex); b.disabled = false; b.textContent = "Connect Jira"; }
+      });
+      document.getElementById("jira-off")?.addEventListener("click", async () => { try { await api("/api/settings/jira", { method: "DELETE" }); await this.fetch(); } catch (ex) { fail("jira-err", ex); } });
+      document.getElementById("tg")?.addEventListener("submit", async (e) => {
+        e.preventDefault(); const b = document.getElementById("tg-save"); busy(b, "Checking with Telegram…");
+        try { this.pairing = await api("/api/settings/telegram", { method: "PUT", body: { token: document.getElementById("tg-token").value } }); this.paint(); }
+        catch (ex) { fail("tg-err", ex); b.disabled = false; b.textContent = "Connect Telegram"; }
+      });
+      document.getElementById("tg-done")?.addEventListener("click", async () => { await this.fetch(); if (this.data?.connections?.telegram?.configured) this.pairing = null, this.paint(); else fail("tg-err", new Error("Foreman hasn't seen the pairing message yet. Send it, then try again.")); });
+      document.getElementById("tg-off")?.addEventListener("click", async () => { try { await api("/api/settings/telegram", { method: "DELETE" }); this.pairing = null; await this.fetch(); } catch (ex) { fail("tg-err", ex); } });
+      paintTheme();
+    },
+  },
+
   missing: { async load() { view.innerHTML = `<div class="page-head"><h1>That page doesn't exist</h1><p class="lede"><a href="/">Go to the board</a></p></div>`; }, async refresh() {}, paint() {} },
 };
+
+function projectFields(pr, branches) {
+  const base = branches?.length
+    ? `<select id="pf-base">${branches.map((b) => `<option ${b === pr.base ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>`
+    : `<input id="pf-base" class="path" type="text" value="${esc(pr.base || "")}" placeholder="The repository's main branch">`;
+  return `<div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required></div>
+      <div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
+    <div><label for="pf-setup">Get it ready</label><input id="pf-setup" class="path" type="text" value="${esc(pr.setup || "")}" placeholder="npm ci"><p class="hint">Runs once in each fresh copy, before any work. Usually the install command.</p></div>
+    <div><label for="pf-checks">Checks</label><textarea id="pf-checks" class="code" rows="3" placeholder="One command per line">${esc((pr.checks || []).join("\n"))}</textarea><p class="hint">Foreman runs these itself after every change. Work only counts as finished when they pass.</p></div>
+    <div class="two"><div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select></div>
+      <div><label for="pf-jira">Jira project key</label><input id="pf-jira" class="path" type="text" value="${esc(pr.jira?.project || "")}" placeholder="Optional, for example HELP"></div></div>
+    <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea></div>`;
+}
+function readProjectFields() {
+  const v = (id) => document.getElementById(id).value.trim(), jira = v("pf-jira").toUpperCase();
+  return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(jira ? { jira: { project: jira } } : {}) };
+}
 
 function diffHtml(diff) {
   if (!diff || !diff.trim()) return `<div class="h">No code changes yet.</div>`;
@@ -445,6 +600,7 @@ function diffHtml(diff) {
 const routes = [
   [/^\/$/, "home", []], [/^\/p\/([^/]+)$/, "project", ["p"]], [/^\/p\/([^/]+)\/notes(?:\/([^/]+))?$/, "notes", ["p", "file"]],
   [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []],
+  [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []],
 ];
 let current = views.home;
 async function render() {
@@ -452,21 +608,30 @@ async function render() {
   let name = "missing", params = {};
   for (const [re, v, keys] of routes) { const m = re.exec(path); if (m) { name = v; keys.forEach((k, i) => (params[k] = m[i + 1] && decodeURIComponent(m[i + 1]))); break; } }
   current = views[name]; paintNav();
-  await current.load(params);
+  await current.load(params); paintTheme();
 }
 function go(url) { if (url !== location.pathname + location.search) history.pushState(null, "", url); render().then(() => { view.focus({ preventScroll: true }); scrollTo(0, 0); }); }
 addEventListener("popstate", render);
 
 function paintNav() {
   const path = location.pathname;
-  const cur = (href, exact) => (exact ? path === href : path.startsWith(href)) ? 'aria-current="page"' : "";
-  const needs = (id) => store.overview.needs_you.filter((t) => t.project === id).length;
-  nav.innerHTML = `<a href="/" ${cur("/", true)}>Board${store.overview.needs_you.length ? `<span class="count" aria-label="${store.overview.needs_you.length} need you">${store.overview.needs_you.length}</span>` : ""}</a>
-    <span class="nav-group">Projects</span>
-    ${store.overview.projects.map((p) => `<a href="/p/${esc(p.id)}" ${cur("/p/" + p.id)}>${esc(p.name)}${needs(p.id) ? `<span class="count" aria-label="${needs(p.id)} need you">${needs(p.id)}</span>` : ""}</a>`).join("")}
-    <span class="nav-group">Record</span>
-    <a href="/usage" ${cur("/usage")}>Usage</a>`;
+  const cur = (on) => (on ? 'aria-current="page"' : "");
+  const n = store.overview.needs_you.length;
+  nav.innerHTML = `<a href="/" ${cur(path === "/" || path.startsWith("/p/") || path.startsWith("/t/") || path.startsWith("/projects"))}>Board${n ? `<span class="count" aria-label="${n} need you">${n}</span>` : ""}</a>
+    <a href="/usage" ${cur(path.startsWith("/usage"))}>Usage</a>
+    <a href="/settings" ${cur(path.startsWith("/settings"))}>Settings</a>`;
 }
+
+// ---------- theme ----------
+function theme() { try { return localStorage.getItem("foreman-theme") || "system"; } catch { return "system"; } }
+function setTheme(t) {
+  try { t === "system" ? localStorage.removeItem("foreman-theme") : localStorage.setItem("foreman-theme", t); } catch {}
+  if (t === "system") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  paintTheme();
+}
+function paintTheme() { const t = theme(); document.querySelectorAll("[data-theme-set]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeSet === t))); }
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-theme-set]"); if (b) setTheme(b.dataset.themeSet); });
+const themeControl = () => `<div class="theme" role="group" aria-label="Theme"><button type="button" data-theme-set="system">System</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button></div>`;
 
 // ---------- live updates ----------
 async function loadOverview() { try { store.overview = await api("/api/overview"); remember([...store.overview.needs_you, ...store.overview.running, ...store.overview.recent]); } catch {} paintNav(); }
