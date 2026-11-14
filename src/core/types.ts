@@ -1,10 +1,10 @@
-export const states = ['inbox', 'planning', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'landing', 'stuck', 'done', 'cancelled'] as const;
+export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'landing', 'stuck', 'done', 'cancelled'] as const;
 export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review';
-export type Action = 'start-planning' | 'plan-ready' | 'queue' | 'approve' | 'change-plan' | 'start' |
+export type Action = 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'change-plan' | 'start' |
   'check' | 'ready' | 'landed' | 'accept' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
-export const ownerActions = ['approve', 'change-plan', 'retry', 'accept', 'request-changes', 'cancel', 'more-budget'] as const;
+export const ownerActions = ['answer', 'approve', 'change-plan', 'retry', 'accept', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
 export interface ModelRule { agent: Agent; model: string }
 export type ModelRules = Partial<Record<'plan' | 'execute' | 'review', ModelRule>>;
@@ -44,6 +44,7 @@ export interface Task {
   request: string; plan: string; result: string; owner_notes: string; attachments: Attachment[];
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; worktree?: string;
+  questions?: string[];
   build?: string; landing?: { checks_pending: boolean };
   worker?: WorkerCheckpoint;
 }

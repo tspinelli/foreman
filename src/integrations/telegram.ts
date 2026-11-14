@@ -15,9 +15,10 @@ interface MessageRoute {
   task?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
 }
 interface Routing { messages: MessageRoute[]; notified: Record<string, string> }
-const labels: Record<string, string> = { approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel task', import: 'Import' };
-const noteAction = (state: State): Action | undefined => state === 'plan-ready' ? 'change-plan' : state === 'ready' ? 'request-changes' : state === 'stuck' ? 'retry' : undefined;
+const labels: Record<string, string> = { answer: 'Answered the questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel task', import: 'Import' };
+const noteAction = (state: State): Action | undefined => state === 'questions' ? 'answer' : state === 'plan-ready' ? 'change-plan' : state === 'ready' ? 'request-changes' : state === 'stuck' ? 'retry' : undefined;
 export function telegramActions(task: Task): string[] {
+  if (task.state === 'questions') return ['cancel'];
   if (task.state === 'plan-ready') return ['approve', 'change-plan'];
   if (task.state === 'ready') return ['accept', 'request-changes'];
   if (task.state === 'stuck') return [...(/budget|time|token/i.test(task.needs_you_reason) ? ['more-budget'] : []), 'retry', 'retry-note', 'cancel'];
@@ -94,7 +95,7 @@ export class Telegram {
       const index = events.findLastIndex(saved => saved.t === event.t && saved.type === event.type && saved.data.to === event.data.to);
       const previousVersion = transitionStamp(events.slice(0, index));
       const previous = (await this.#routing()).messages.filter(ref => ref.task === task.id && ref.active && !ref.incoming && ref.state === event.data.from && ref.version === previousVersion);
-      const action = event.data.to === 'cancelled' ? 'cancel' : event.data.from === 'plan-ready' ? event.data.to === 'queued' ? 'approve' : 'change-plan' : event.data.from === 'ready' ? event.data.to === 'done' ? 'accept' : 'request-changes' : event.text.startsWith('Added more') ? 'more-budget' : 'retry';
+      const action = event.data.to === 'cancelled' ? 'cancel' : event.data.from === 'questions' ? 'answer' : event.data.from === 'plan-ready' ? event.data.to === 'queued' ? 'approve' : 'change-plan' : event.data.from === 'ready' ? event.data.to === 'landing' ? 'accept' : 'request-changes' : event.text.startsWith('Added more') ? 'more-budget' : 'retry';
       for (const ref of previous) if (!ref.note && telegramActions({ ...task, state: ref.state! }).length) {
         try { await this.#editChoice(connection, ref, task.title, labels[action] ?? event.text); }
         catch { /* Deleted/old messages must not suppress the next needs-you notification. */ }
@@ -131,7 +132,7 @@ export class Telegram {
     const project = await this.store.getProject(task.project), thread = await this.#topic(connection, project.id);
     const id = randomBytes(5).toString('hex');
     const prefix = connection.is_forum ? '' : project.name + '\n';
-    const text = task.state === 'done' ? `${prefix}Done: ${task.title}` : `${prefix}${task.title}\n${task.needs_you_reason}\n\n${task.state === 'plan-ready' ? 'Plan:\n' + (task.plan || 'Open Foreman to review the plan.').slice(0, 3000) : task.state === 'ready' ? task.result.slice(0, 3000) : ''}`.trimEnd();
+    const text = task.state === 'done' ? `${prefix}Done: ${task.title}` : `${prefix}${task.title}\n${task.needs_you_reason}\n\n${task.state === 'questions' ? (task.questions ?? []).map((question, i) => `${i + 1}. ${question}`).join('\n') + '\n\nReply to this message with your answers.' : task.state === 'plan-ready' ? 'Plan:\n' + (task.plan || 'Open Foreman to review the plan.').slice(0, 3000) : task.state === 'ready' ? task.result.slice(0, 3000) : ''}`.trimEnd();
     const keys = telegramActions(task);
     const result = await this.#send(connection, text, thread, keys.length ? { reply_markup: { inline_keyboard: keys.map(key => [{ text: labels[key], callback_data: `f:${id}:${key}` }]) } } : {});
     await this.#updateRouting(state => { state.notified[task.id] = version; state.messages.push({ id, chat: connection.chat_id!, message: result.message_id, thread, project: task.project, task: task.id, state: task.state, version, active: keys.length > 0 }); });
@@ -203,6 +204,7 @@ export class Telegram {
     }
     if (text && reply?.task && (!reply.note || reply.active)) {
       const task = await this.store.getTask(reply.task), action = reply.note ?? noteAction(task.state);
+      if (task.state === 'questions' && (reply.state !== 'questions' || !reply.active || reply.version !== transitionStamp(await this.store.readEvents(task.id)))) return;
       if (action) await this.#apply(connection, reply.note ? reply : { ...reply, state: task.state, version: transitionStamp(await this.store.readEvents(task.id)) }, action, text);
     }
   }
@@ -238,7 +240,7 @@ export class Telegram {
     if (command === 'status') {
       const tasks = await this.store.listTasks(project?.id);
       const list = (states: string[]) => tasks.filter(task => states.includes(task.state)).slice(0, 25).map(task => `• ${task.title} — ${task.needs_you_reason || task.state}`).join('\n') || 'None.';
-      await this.#send(connection, `Needs you\n${list(['plan-ready', 'ready', 'stuck'])}\n\nWorking now\n${list(['planning', 'queued', 'running', 'checking', 'landing'])}`, message.message_thread_id); return;
+      await this.#send(connection, `Needs you\n${list(['questions', 'plan-ready', 'ready', 'stuck'])}\n\nWorking now\n${list(['planning', 'queued', 'running', 'checking', 'landing'])}`, message.message_thread_id); return;
     }
     if (!connection.is_forum) {
       const selector = command === 'new' ? args.includes(':') ? args.slice(0, args.indexOf(':')).trim() : '' : args.trim();

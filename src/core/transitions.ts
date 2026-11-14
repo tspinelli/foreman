@@ -2,17 +2,19 @@ import type { Task, Action, TransitionResult, State, TaskEvent } from './types.t
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
+  ask: { planning: 'questions' }, answer: { questions: 'planning' },
   approve: { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning' },
   start: { queued: 'running' }, check: { running: 'checking' }, ready: { checking: 'ready' },
   accept: { ready: 'landing' }, landed: { landing: 'done' }, 'request-changes': { ready: 'queued' }, retry: { stuck: 'queued' },
   'more-budget': { stuck: 'queued' },
 };
 const eventTypes: Record<Action, string> = {
-  'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved',
+  ask: 'questions', answer: 'plan-started', 'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved',
   'change-plan': 'plan-started', start: 'run-started', check: 'check-started', ready: 'ready',
   landed: 'done', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
 };
 const copy: Record<Action, string> = {
+  ask: 'Foreman has questions before it can plan this.', answer: 'Saved your answers and resumed planning.',
   'start-planning': 'Started planning the task.', 'plan-ready': 'The plan is ready for you to approve.',
   queue: 'Queued the task for work.', approve: 'Approved the plan and queued the task.',
   'change-plan': 'Sent your feedback back for a new plan.', start: 'Started working on the task.',
@@ -31,14 +33,15 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing) state = 'landing';
   const now = new Date().toISOString();
-  const needs_you = ['plan-ready', 'ready', 'stuck'].includes(state);
-  const reason = state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? copy.ready : state === 'stuck' ? (note?.trim() || copy.stuck) : '';
-  const ownerNote = note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed'].includes(action) ? note.trim() : '';
+  const needs_you = ['questions', 'plan-ready', 'ready', 'stuck'].includes(state);
+  const reason = state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? copy.ready : state === 'stuck' ? (note?.trim() || copy.stuck) : '';
+  const ownerNote = note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
     owner_notes: ownerNote ? [task.owner_notes, ownerNote].filter(Boolean).join('\n\n') : task.owner_notes,
     budget: action === 'more-budget' ? { minutes: task.budget.minutes + 45, tokens: task.budget.tokens + 2000000 } : { ...task.budget },
+    ...(action === 'answer' ? { questions: undefined } : {}),
     ...(action === 'accept' ? { landing: { checks_pending: false } } : {}),
-    ...(['accept', 'approve', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
+    ...(['answer', 'accept', 'approve', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
   };
   const eventType = action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? 'The small task is planned and queued for work.' : copy[action];

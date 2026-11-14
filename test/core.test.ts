@@ -14,13 +14,13 @@ test('state table permits exactly the contracted actions and always permits retr
     updated: '2026-11-14T19:00:00.000Z', needs_you: false, needs_you_reason: '',
     request: 'Fix scrolling.', plan: '', result: '', owner_notes: '', attachments: [] };
   const edges: Record<string, Record<string, string>> = {
-    inbox: { 'start-planning': 'planning' }, planning: { 'plan-ready': 'plan-ready' },
+    inbox: { 'start-planning': 'planning' }, planning: { 'plan-ready': 'plan-ready', ask: 'questions' }, questions: { answer: 'planning' },
     'plan-ready': { approve: 'queued', 'change-plan': 'planning' }, queued: { start: 'running', 'start-planning': 'planning' },
     running: { check: 'checking' }, checking: { ready: 'ready' },
     ready: { accept: 'landing', 'request-changes': 'queued' },
     landing: { landed: 'done' }, stuck: { retry: 'queued', 'more-budget': 'queued' }, done: {}, cancelled: {},
   };
-  const actions: Action[] = ['start-planning', 'plan-ready', 'queue', 'approve', 'change-plan', 'start',
+  const actions: Action[] = ['start-planning', 'ask', 'answer', 'plan-ready', 'queue', 'approve', 'change-plan', 'start',
     'check', 'ready', 'landed', 'accept', 'request-changes', 'retry', 'more-budget', 'stuck', 'cancel'];
   for (const state of states) for (const action of actions) {
     const task = { ...fixture, state } as Task;
@@ -29,7 +29,7 @@ test('state table permits exactly the contracted actions and always permits retr
     assert.equal(result.ok, Boolean(expected), `${state}: ${action}`);
     if (result.ok) {
       assert.equal(result.task.state, expected);
-      assert.equal(result.task.needs_you, ['plan-ready', 'ready', 'stuck'].includes(expected!));
+      assert.equal(result.task.needs_you, ['questions', 'plan-ready', 'ready', 'stuck'].includes(expected!));
       assert.equal(Boolean(result.task.needs_you_reason), result.task.needs_you);
       assert.ok(result.event.text.length > 5);
       assert.equal(task.state, state);

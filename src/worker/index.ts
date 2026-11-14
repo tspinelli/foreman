@@ -216,6 +216,11 @@ export class Worker {
       await ensureWorktree(project, task, ctx.controller.signal);
       const cwd = await workdir(task.worktree!, project.subdir);
       const value = await this.#agent(ctx, project, 'plan', cwd);
+      if (value?.questions !== undefined) {
+        if (!Array.isArray(value.questions) || !value.questions.length || value.questions.length > 4 || !value.questions.every((question: unknown) => typeof question === 'string' && question.trim())) throw new Error('The agent did not return one to four questions.');
+        await this.#save(ctx, task => ({ ...task, questions: value.questions.map((question: string) => question.trim()) }));
+        await this.#move(ctx, 'ask'); return;
+      }
       if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
       task = await this.#save(ctx, task => ({ ...task, size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}\n\n## Done when\n\n${value.done_when}` }));
       task = await this.#move(ctx, 'plan-ready');

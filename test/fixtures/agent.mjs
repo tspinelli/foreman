@@ -13,6 +13,7 @@ const done = value => {
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(value) } }); emit({ type: 'turn.completed', usage }); }
 };
 if (step === 'plan') {
+  if (request.includes('questions-needed') && !prompt.includes('Answer: 42')) { done({ questions: ['Which answer should it return?', 'Should the existing check pass?'] }); process.exit(0); }
   if (request.includes('auth-plan')) { emit({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {}, session_id: 'signed-out' }); process.exit(1); }
   done({ size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review') {

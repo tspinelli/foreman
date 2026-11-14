@@ -19,6 +19,10 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
   const action = (name: string, note?: string) => json(`/api/tasks/${id}/actions/${name}`, 'POST', { note });
   assert.equal((await action('approve')).status, 409);
   assert.ok((await store.transition(id, 'start-planning')).ok);
+  await store.updateTask(id, task => ({ ...task, questions: ['Which screen?'] }));
+  await store.transition(id, 'ask');
+  assert.equal((await json(`/api/tasks/${id}/actions/answer`, 'POST', { answers: [] })).status, 400);
+  assert.equal((await json(`/api/tasks/${id}/actions/answer`, 'POST', { answers: ['Guide'] })).data.task.state, 'planning');
   await store.updateTask(id, task => ({ ...task, plan: 'Fix scroll.\n\n**Done when**: checks pass.' }));
   assert.ok((await store.transition(id, 'plan-ready')).ok);
   assert.equal((await action('change-plan', 'Cover landscape too.')).data.task.state, 'planning');

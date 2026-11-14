@@ -253,3 +253,19 @@ test('landing conflict gets stuck and retry lands the resolved work without codi
   assert.equal((await f.store.readRuns(f.task.id)).length, runs);
   assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:answer.js'], { encoding: 'utf8' }).trim(), 'export const answer = 42;');
 });
+
+
+test('planner questions wait for owner answers and the next plan sees the earlier Q&A', async t => {
+  const f = await fixture(t, 'questions-needed'); await f.start(); const questions = await f.state('questions');
+  assert.equal(questions.needs_you, true); assert.equal(questions.needs_you_reason, 'Foreman has questions before it can plan this.');
+  assert.deepEqual(questions.questions, ['Which answer should it return?', 'Should the existing check pass?']);
+  await assert.rejects(f.store.transition(f.task.id, 'answer', undefined, undefined, { answers: ['42'] }), /Answer each question/);
+  const answered = await f.store.transition(f.task.id, 'answer', undefined, undefined, { answers: ['42', 'Yes'] });
+  assert.ok(answered.ok); if (answered.ok) { assert.equal(answered.task.state, 'planning'); assert.equal(answered.task.questions, undefined); }
+  const ready = await f.state('ready');
+  assert.match(ready.owner_notes, /Question: Which answer should it return\?\nAnswer: 42/);
+  assert.match(ready.owner_notes, /Question: Should the existing check pass\?\nAnswer: Yes/);
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), ['plan', 'plan', 'code']);
+  assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /Answer: 42/);
+  assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /must not ask the same thing twice/);
+});

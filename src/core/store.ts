@@ -232,12 +232,23 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string }, input: { build?: string } = {}): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string }, input: { build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
     return withLock(join(this.root, id), async () => {
       const task = await this.getTask(id);
       if (guard && (guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
+      if (action === 'answer' && task.state === 'questions') {
+        const questions = task.questions ?? [];
+        if (input.answers !== undefined) {
+          if (!Array.isArray(input.answers) || input.answers.length !== questions.length || !input.answers.every(answer => typeof answer === 'string' && answer.trim())) throw new ForemanError('Answer each question in the same order.');
+          note = questions.map((question, i) => `Question: ${question}\nAnswer: ${input.answers![i].trim()}`).join('\n\n');
+        } else {
+          // Telegram replies answer the question set in one free-text message.
+          if (!note?.trim()) throw new ForemanError('Answer each question in the same order.');
+          note = questions.map(question => `Question: ${question}`).join('\n') + `\nAnswer: ${note.trim()}`;
+        }
+      }
       const result = transition(task, action, note);
       if (!result.ok) return result;
       if (action === 'accept') {
@@ -247,7 +258,7 @@ export class ForemanStore {
         });
       }
       await this.#appendEvent(id, result.event);
-      if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
+      if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
       await this.#saveTask(await this.taskFile(id), result.task);
       const saved = await this.getTask(id);
       this.changes.emit('transition', saved, result.event);

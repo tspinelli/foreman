@@ -939,3 +939,27 @@ Landing is included in working-now and counts. Example changed fields: `{"needs_
 ## POST /api/tasks/:id/actions/retry (and more-budget)
 After a landing failure, retry resumes landing. Example body `{}`; changed response fields:
 `{"task":{"id":"trial-0001","state":"landing","needs_you":false,"needs_you_reason":"","build":"104","landing":{"checks_pending":true}}}`.
+
+# Brief 4 — Part 3 (questions before planning)
+
+## GET /api/tasks/:id and GET /api/projects/:p
+Tasks may have state `questions` and optional `questions: string[]` (one to four). Example detail:
+`{"task":{"id":"trial-0001","state":"questions","needs_you":true,"needs_you_reason":"Foreman has questions before it can plan this.","questions":["Which answer should it return?"]},"events":[],"runs":[]}` (existing fields retained).
+The same task fields appear in project tasks and all other task responses.
+
+## GET /api/overview
+Questions appear in needs-you and state counts. Example changed fields:
+`{"needs_you":[{"id":"trial-0001","state":"questions","needs_you":true,"needs_you_reason":"Foreman has questions before it can plan this.","questions":["Which answer should it return?"]}],"running":[],"recent":[],"projects":[{"id":"trial","name":"Trial","counts":{"inbox":0,"planning":0,"questions":1,"plan-ready":0,"queued":0,"running":0,"checking":0,"ready":0,"landing":0,"stuck":0,"done":0,"cancelled":0},"total":1}]}`.
+
+## POST /api/tasks/:id/actions/answer
+Body `{"answers":["42"]}` has one nonempty answer per question in the same order. Example changed
+response fields: `{"task":{"id":"trial-0001","state":"planning","needs_you":false,"needs_you_reason":"","owner_notes":"Question: Which answer should it return?\nAnswer: 42"}}`.
+Questions are cleared; Q&A stays in Owner notes for the next planner run. Invalid answers return 400
+`{"error":"Answer each question in the same order."}`. Unavailable actions return 409 as before.
+
+## POST /api/tasks/:id/actions/cancel
+Cancel is available from questions too. Example body `{}`; changed response fields:
+`{"task":{"id":"trial-0001","state":"cancelled","needs_you":false,"needs_you_reason":""}}`.
+
+Telegram sends the numbered questions and a Cancel task button. Replying to that message submits free
+text as a combined answer to the question set, retained with every question in Owner notes.
