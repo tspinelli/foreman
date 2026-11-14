@@ -761,3 +761,9 @@ Partial body `{"concurrency":2,"model_rules":{"execute":{"agent":"codex","model"
 ## POST /api/projects/:p/tasks (extended)
 Optional `jira_key`: body `{"title":"Check scrolling","request":"Reproduce it.","jira_key":"HELP-57"}`.
 Returns 201 `{ "task": { ...the existing full task shape, "jira_key": "HELP-57" } }`.
+
+# Brief 3 — Part B (start at login)
+
+No HTTP endpoints change. `npm run install-login-item` generates the owner's LaunchAgent and prints
+`launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/dev.foreman.plist"` for manual execution.
+The uninstall script removes that plist and prints the bootout command; neither script runs launchctl.

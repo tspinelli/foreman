@@ -5,6 +5,8 @@
   "engines": { "node": ">=26" },
   "scripts": {
     "start": "node src/server/index.ts",
+    "install-login-item": "node scripts/install-login-item.ts",
+    "uninstall-login-item": "node scripts/uninstall-login-item.ts",
     "test": "node --test test/*.test.ts"
   },
   "dependencies": { "yaml": "2.6.0" }

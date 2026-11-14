@@ -157,3 +157,17 @@ It creates only temporary repositories/data/worktrees, creates its task over HTT
 diff/result/receipts/usage, and records `.build/brief-2-real-trial.json`. It keeps artifacts for inspection.
 `node scripts/worker-trial.ts --fake` checks the same harness with the configured fake executable and
 writes a separately labeled report. Automated tests never invoke the real CLIs or the seeded project repo.
+
+## Start at login (macOS)
+
+With Node 26 selected, run `npm run install-login-item`. It writes
+`~/Library/LaunchAgents/dev.foreman.plist` for this checkout and the current Node executable,
+creates `data/logs/`, and prints one `launchctl bootstrap` command. Stop any manually started
+Foreman before running that printed command yourself. The agent starts at login, restarts after
+an exit, and writes stdout/stderr to `data/logs/foreman.out.log` and `foreman.err.log`.
+Its PATH includes `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and your current PATH so
+signed-in Claude/Codex executables remain discoverable. Re-run the installer if Node or the checkout moves.
+
+To remove it, run `npm run uninstall-login-item`, then run its printed `launchctl bootout` command
+to stop the loaded service. Both scripts only manage the plist and print commands; neither runs
+launchctl. Installing an already loaded agent requires booting it out before bootstrapping again.
