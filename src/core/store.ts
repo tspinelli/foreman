@@ -1,0 +1,258 @@
+import { EventEmitter } from 'node:events';
+import { watch } from 'node:fs';
+import type { FSWatcher } from 'node:fs';
+import { mkdir, readdir, readFile, stat, realpath } from 'node:fs/promises';
+import { resolve, join, relative } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { atomicWrite, withLock, safePath, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
+import { transition } from './transitions.ts';
+import { ForemanError, states } from './types.ts';
+import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview } from './types.ts';
+import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, required, string } from './validation.ts';
+
+const run = promisify(execFile);
+const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: [], limits: { max_parallel: 3 }, budget: { minutes: 45, tokens: 2000000 } };
+const seedProject: Project = { id: 'ibird-react', name: 'iBird React', repo: '/Users/anthonyspinelli/Development/MWG', subdir: 'ibird-react', setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], agent: 'codex', rules: '' };
+const slug = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'task';
+const projectId = (value: string) => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new ForemanError('Choose a project name using lowercase letters, numbers and hyphens.'); return value; };
+async function entries(path: string) { try { return await readdir(path, { withFileTypes: true }); } catch (error) { if (missing(error)) return []; throw error; } }
+
+export class ForemanStore {
+  root: string;
+  changes = new EventEmitter();
+  #watcher?: FSWatcher;
+  #watchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  constructor(root: string) { this.root = resolve(root); }
+
+  static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean } = {}): Promise<ForemanStore> {
+    const store = new ForemanStore(root);
+    await store.init();
+    if (options.watch !== false) store.startWatching();
+    return store;
+  }
+  async init(): Promise<void> {
+    await mkdir(this.root, { recursive: true }); this.root = await realpath(this.root);
+    await withLock(join(this.root, '.init'), async () => {
+      const existing = await entries(this.root);
+      if (existing.length === 0) {
+        await run('git', ['init', '--quiet', this.root], { timeout: 10000, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } });
+        await this.#write(await this.path('.gitignore'), 'secrets.json\n.*.tmp\n');
+        await this.#write(await this.path('foreman.json'), JSON.stringify(defaultSettings, null, 2) + '\n');
+        await this.writeProject(seedProject);
+      } else { await this.readSettings(); }
+    });
+  }
+  async path(...parts: string[]): Promise<string> { return safePath(this.root, ...parts); }
+  #notify(path: string, extra: Partial<Change> = {}) {
+    const rel = relative(this.root, path);
+    const match = rel.match(/^projects\/([^/]+)\/tasks\/([a-z0-9]+-\d{4})(?:-[^/]+)?(?:\/|$)/);
+    const project = rel.match(/^projects\/([^/]+)/)?.[1];
+    this.changes.emit('change', { path, ...(project ? { project } : {}), ...(match ? { taskId: match[2] } : {}), ...extra } satisfies Change);
+  }
+  async #write(path: string, content: string | Uint8Array, extra: Partial<Change> = {}) { await atomicWrite(path, content); this.#notify(path, extra); }
+  startWatching(): void {
+    if (this.#watcher) return;
+    this.#watcher = watch(this.root, { recursive: true }, (_event, name) => {
+      const file = name?.toString() ?? '';
+      if (file.startsWith('.git/') || file === '.git' || file.endsWith('.tmp')) return;
+      clearTimeout(this.#watchTimers.get(file));
+      this.#watchTimers.set(file, setTimeout(() => { this.#watchTimers.delete(file); this.#notify(join(this.root, file), { external: true }); }, 35));
+    });
+    this.#watcher.on('error', () => this.changes.emit('warning', 'The data folder could not be watched for changes.'));
+  }
+  close(): void { this.#watcher?.close(); this.#watcher = undefined; for (const timer of this.#watchTimers.values()) clearTimeout(timer); this.#watchTimers.clear(); }
+
+  async readSettings(): Promise<Settings> { const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings'); settingsFile(value); return value; }
+  async writeSettings(settings: Settings): Promise<Settings> {
+    settingsFile(settings); for (const p of settings.projects) projectId(p);
+    return withLock(join(this.root, 'settings'), async () => { await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n'); return settings; });
+  }
+  async listProjects(): Promise<Project[]> {
+    const dir = await this.path('projects');
+    const ids = (await entries(dir)).filter(entry => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)).map(entry => entry.name).sort();
+    return Promise.all(ids.map(id => this.getProject(id)));
+  }
+  async getProject(id: string): Promise<Project> {
+    const { header, body } = frontMatter(await textFile(await this.path('projects', projectId(id), 'project.md')));
+    const project = { ...header, id, rules: body.replace(/^\n/, '').replace(/\n$/, '') } as Project;
+    projectFile(project); return project;
+  }
+  async writeProject(project: Project): Promise<Project> {
+    projectFile(project); projectId(project.id);
+    return withLock(join(this.root, 'settings'), async () => {
+      const { id, rules, ...header } = project;
+      await this.#write(await this.path('projects', id, 'project.md'), markdown(header, '\n' + rules + '\n'));
+      const settings = await this.readSettings();
+      if (!settings.projects.includes(id)) { settings.projects.push(id); await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n'); }
+      return project;
+    });
+  }
+  async #taskDir(id: string): Promise<string> {
+    if (!/^[a-z0-9]+-\d{4}$/.test(id)) throw new ForemanError('That task could not be found.', 404, 'NOT_FOUND');
+    for (const project of await this.listProjects()) {
+      const parent = await this.path('projects', project.id, 'tasks');
+      const entry = (await entries(parent)).find(entry => entry.isDirectory() && (entry.name === id || entry.name.startsWith(id + '-')));
+      if (entry) return this.path('projects', project.id, 'tasks', entry.name);
+    }
+    throw new ForemanError('That task could not be found.', 404, 'NOT_FOUND');
+  }
+  async taskFile(id: string): Promise<string> { return safePath(this.root, relative(this.root, await this.#taskDir(id)), 'task.md'); }
+  async #insideTask(id: string, ...parts: string[]): Promise<string> { return this.path(relative(this.root, await this.#taskDir(id)), ...parts); }
+  async #readTask(dir: string): Promise<Task> {
+    const { header, body } = frontMatter(await textFile(await this.path(relative(this.root, dir), 'task.md')));
+    const task = { ...header, ...parseTaskBody(body), attachments: [] } as Task;
+    validateTask(task);
+    const attachmentDir = await this.path(relative(this.root, dir), 'attachments');
+    task.attachments = (await entries(attachmentDir)).filter(entry => entry.isFile() && !entry.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name)).map(entry => ({ name: entry.name, url: `/api/tasks/${task.id}/attachments/${encodeURIComponent(entry.name)}` }));
+    return task;
+  }
+  async getTask(id: string): Promise<Task> { return this.#readTask(await this.#taskDir(id)); }
+  async listTasks(project?: string): Promise<Task[]> {
+    const projects = project ? [await this.getProject(project)] : await this.listProjects();
+    const tasks: Task[] = [];
+    for (const p of projects) {
+      const parent = await this.path('projects', p.id, 'tasks');
+      for (const entry of await entries(parent)) if (entry.isDirectory() && /^[a-z0-9]+-\d{4}(?:-|$)/.test(entry.name)) tasks.push(await this.#readTask(await this.path('projects', p.id, 'tasks', entry.name)));
+    }
+    return tasks.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
+  }
+  async #saveTask(path: string, task: Task): Promise<void> {
+    validateTask(task);
+    const { request, plan, result, owner_notes, attachments, ...header } = task;
+    await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
+  }
+  async createTask(project: string, input: { title: string; request: string; attachments?: AttachmentInput[] }): Promise<Task> {
+    required(input.title, 'a title'); string(input.request, 'request');
+    const attachments = this.#attachments(input.attachments ?? []);
+    return withLock(join(this.root, 'task-ids'), async () => {
+      const p = await this.getProject(project); const settings = await this.readSettings();
+      const short = project.split('-')[0];
+      const all = await this.listTasks();
+      const counter = Math.max(0, ...all.filter(task => task.id.startsWith(short + '-')).map(task => Number(task.id.split('-').at(-1)))) + 1;
+      if (counter > 9999) throw new ForemanError('This project has used all four-digit task numbers.', 409, 'COUNTER_FULL');
+      const id = `${short}-${String(counter).padStart(4, '0')}`; const now = new Date().toISOString();
+      const task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
+        source: 'direct', size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
+        created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
+      const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
+      return withLock(join(this.root, id), async () => {
+        for (const attachment of attachments) await this.#write(await this.path(relative(this.root, dir), 'attachments', attachment.name), attachment.bytes);
+        const event: TaskEvent = { t: now, type: 'created', text: 'Created the task.', data: {} };
+        await this.#write(await this.path(relative(this.root, dir), 'events.jsonl'), JSON.stringify(event) + '\n', { event });
+        await this.#saveTask(await this.path(relative(this.root, dir), 'task.md'), task);
+        return this.#readTask(dir);
+      });
+    });
+  }
+  #attachments(input: AttachmentInput[]): { name: string; bytes: Buffer }[] {
+    if (!Array.isArray(input) || input.length > 20) throw new ForemanError('Attach at most 20 files.');
+    const names = new Set<string>();
+    return input.map(item => {
+      if (!item || typeof item !== 'object') throw new ForemanError('Each attachment needs a name and base64 content.');
+      const name = component(item.name, 'attachment name');
+      if (name.length > 180 || names.has(name)) throw new ForemanError('Use a unique attachment name of at most 180 characters.');
+      names.add(name);
+      if (typeof item.base64 !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.base64)) throw new ForemanError('The attachment content must be valid base64.');
+      const bytes = Buffer.from(item.base64, 'base64');
+      if (bytes.length > 10 * 1024 * 1024) throw new ForemanError('Each attachment must be 10 MB or smaller.', 413);
+      return { name, bytes };
+    });
+  }
+  async readAttachment(id: string, name: string): Promise<Buffer> {
+    const path = await this.#insideTask(id, 'attachments', component(name, 'attachment name'));
+    try { return await readFile(path); } catch (error) { if (missing(error)) throw new ForemanError('That attachment could not be found.', 404, 'NOT_FOUND'); throw error; }
+  }
+  async writeAttachment(id: string, attachment: AttachmentInput): Promise<Task> {
+    const [file] = this.#attachments([attachment]);
+    return withLock(join(this.root, id), async () => { await this.#write(await this.#insideTask(id, 'attachments', file.name), file.bytes); return this.getTask(id); });
+  }
+  async updateTask(id: string, update: (task: Task) => Task | Promise<Task>): Promise<Task> {
+    return withLock(join(this.root, id), async () => {
+      const task = await this.getTask(id); const next = await update(structuredClone(task));
+      if (next.id !== task.id || next.project !== task.project) throw new ForemanError('A task cannot change its id or project.');
+      next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
+    });
+  }
+  async transition(id: string, action: Action, note?: string): Promise<TransitionResult> {
+    if (note !== undefined) string(note, 'note');
+    return withLock(join(this.root, id), async () => {
+      const result = transition(await this.getTask(id), action, note);
+      if (!result.ok) return result;
+      await this.#appendEvent(id, result.event);
+      if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
+      await this.#saveTask(await this.taskFile(id), result.task);
+      return { ...result, task: await this.getTask(id) };
+    });
+  }
+  async readEvents(id: string): Promise<TaskEvent[]> {
+    const events = jsonLines<TaskEvent>(await textFile(await this.#insideTask(id, 'events.jsonl'), ''));
+    events.forEach(eventFile); return events;
+  }
+  async #appendEvent(id: string, event: TaskEvent) {
+    eventFile(event); const path = await this.#insideTask(id, 'events.jsonl');
+    const previous = await textFile(path, '');
+    await this.#write(path, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + JSON.stringify(event) + '\n', { event });
+  }
+  async appendEvent(id: string, event: TaskEvent): Promise<void> { await withLock(join(this.root, id), () => this.#appendEvent(id, event)); }
+  #runNumber(n: number) { if (!Number.isInteger(n) || n < 1) throw new ForemanError('Choose a positive run number.'); return String(n); }
+  async readRunReceipt(id: string, n: number): Promise<RunReceipt> {
+    const receipt = json<RunReceipt>(await textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'receipt.json')), 'run receipt'); receiptFile(receipt); return receipt;
+  }
+  async readRuns(id: string): Promise<RunReceipt[]> {
+    const dir = await this.#insideTask(id, 'runs'); const receipts: RunReceipt[] = [];
+    for (const entry of (await entries(dir)).filter(entry => entry.isDirectory() && /^[1-9]\d*$/.test(entry.name)).sort((a, b) => Number(a.name) - Number(b.name))) {
+      try { receipts.push(await this.readRunReceipt(id, Number(entry.name))); } catch (error) { if (!(error instanceof ForemanError && error.status === 404)) throw error; }
+    }
+    return receipts;
+  }
+  async readRunFiles(id: string, n: number): Promise<RunFiles> {
+    return { prompt: await textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'prompt.md'), ''), transcript: await textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'transcript.jsonl'), '') };
+  }
+  async #writeRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>) {
+    receiptFile(receipt); const n = this.#runNumber(receipt.run);
+    if (files?.prompt !== undefined) await this.#write(await this.#insideTask(id, 'runs', n, 'prompt.md'), files.prompt);
+    if (files?.transcript !== undefined) await this.#write(await this.#insideTask(id, 'runs', n, 'transcript.jsonl'), files.transcript);
+    await this.#write(await this.#insideTask(id, 'runs', n, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
+  }
+  async writeRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>): Promise<void> { await withLock(join(this.root, id), () => this.#writeRun(id, receipt, files)); }
+  async recordRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>): Promise<void> {
+    await withLock(join(this.root, id), async () => { const task = await this.getTask(id); await this.#writeRun(id, receipt, files); await this.appendUsage({ ...receipt, project: task.project, task: id }); });
+  }
+  async appendUsage(usage: Usage): Promise<void> {
+    receiptFile(usage); required(usage.project, 'a usage project'); required(usage.task, 'a usage task');
+    await withLock(join(this.root, 'usage'), async () => {
+      const path = await this.path('usage.jsonl'); const previous = await textFile(path, '');
+      await this.#write(path, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + JSON.stringify(usage) + '\n');
+    });
+  }
+  async readUsage(filters: { project?: string; from?: string; to?: string } = {}): Promise<Usage[]> {
+    const parseDate = (value: string | undefined, end: boolean) => {
+      if (!value) return end ? Infinity : -Infinity;
+      const normalized = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value + (end ? 'T23:59:59.999Z' : 'T00:00:00.000Z') : value;
+      const timestamp = Date.parse(normalized); if (!Number.isFinite(timestamp)) throw new ForemanError('Use an ISO date for the usage filter.'); return timestamp;
+    };
+    const from = parseDate(filters.from, false), to = parseDate(filters.to, true);
+    if (from > to) throw new ForemanError('The usage start date must come before the end date.');
+    const usage = jsonLines<Usage>(await textFile(await this.path('usage.jsonl'), '')); usage.forEach(receiptFile);
+    return usage.filter(line => (!filters.project || line.project === filters.project) && Date.parse(line.started) >= from && Date.parse(line.started) <= to);
+  }
+  #noteName(file: string) { component(file, 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }
+  async readNote(project: string, file: string): Promise<Note> {
+    await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
+    const content = await textFile(path); return { file, content, updated: (await stat(path)).mtime.toISOString() };
+  }
+  async listNotes(project: string): Promise<Note[]> {
+    await this.getProject(project); const dir = await this.path('projects', project, 'notes');
+    return Promise.all((await entries(dir)).filter(entry => entry.isFile() && !entry.name.startsWith('.') && entry.name.endsWith('.md')).sort((a, b) => a.name.localeCompare(b.name)).map(entry => this.readNote(project, entry.name)));
+  }
+  async writeNote(project: string, file: string, content: string): Promise<Note> {
+    string(content, 'note'); await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
+    return withLock(path, async () => { await this.#write(path, content); return this.readNote(project, file); });
+  }
+  async overview(): Promise<Overview> {
+    const projects = await this.listProjects(); const tasks = await this.listTasks();
+    return { needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state)).slice(0, 20),
+      projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
+  }
+}

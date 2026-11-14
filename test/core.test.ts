@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ForemanStore, transition, states, atomicWrite, withLock } from '../src/core/index.ts';
+import type { Task, Action } from '../src/core/index.ts';
+
+// Catches missing/extra edges, retry gating, and incorrect owner attention flags.
+test('state table permits exactly the contracted actions and always permits retry from stuck', async () => {
+  const fixture = { id: 'ibird-0001', project: 'ibird-react', title: 'Fix scroll', source: 'direct',
+    size: 'medium', steps: ['plan', 'code', 'check'], agent: 'codex', model: '',
+    budget: { minutes: 45, tokens: 2000000 }, created: '2026-11-14T19:00:00.000Z',
+    updated: '2026-11-14T19:00:00.000Z', needs_you: false, needs_you_reason: '',
+    request: 'Fix scrolling.', plan: '', result: '', owner_notes: '', attachments: [] };
+  const edges: Record<string, Record<string, string>> = {
+    inbox: { 'start-planning': 'planning' }, planning: { 'plan-ready': 'plan-ready' },
+    'plan-ready': { approve: 'queued', 'change-plan': 'planning' }, queued: { start: 'running' },
+    running: { check: 'checking' }, checking: { ready: 'ready' },
+    ready: { accept: 'done', 'request-changes': 'queued' },
+    stuck: { retry: 'queued', 'more-budget': 'queued' }, done: {}, cancelled: {},
+  };
+  const actions: Action[] = ['start-planning', 'plan-ready', 'queue', 'approve', 'change-plan', 'start',
+    'check', 'ready', 'accept', 'request-changes', 'retry', 'more-budget', 'stuck', 'cancel'];
+  for (const state of states) for (const action of actions) {
+    const task = { ...fixture, state } as Task;
+    const result = transition(task, action, 'Please try again.');
+    const expected = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : edges[state][action];
+    assert.equal(result.ok, Boolean(expected), `${state}: ${action}`);
+    if (result.ok) {
+      assert.equal(result.task.state, expected);
+      assert.equal(result.task.needs_you, ['plan-ready', 'ready', 'stuck'].includes(expected!));
+      assert.equal(Boolean(result.task.needs_you_reason), result.task.needs_you);
+      assert.ok(result.event.text.length > 5);
+      assert.equal(task.state, state);
+    } else {
+      assert.equal(result.error.code, 'INVALID_ACTION');
+      assert.match(result.error.message, /\.$/);
+    }
+  }
+  const small = transition({ ...fixture, state: 'planning', size: 'small' } as Task, 'plan-ready');
+  assert.ok(small.ok); if (small.ok) assert.equal(small.task.state, 'queued');
+  const queue = transition({ ...fixture, state: 'planning', size: 'small' } as Task, 'queue');
+  assert.ok(queue.ok);
+  for (let i = 0; i < 10; i++) {
+    const result = transition({ ...fixture, state: 'stuck', budget: { minutes: 0, tokens: 0 } } as Task, 'retry');
+    assert.ok(result.ok); if (result.ok) assert.equal(result.task.state, 'queued');
+  }
+});
+
+// Catches partial reads, lost updates/events, duplicate counters, and markdown section corruption.
+test('atomic writes and task locks preserve concurrent file updates', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-core-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = await ForemanStore.open(dir);
+  t.after(() => store.close());
+  assert.equal((await store.listTasks()).length, 0);
+  assert.equal((await store.getProject('ibird-react')).subdir, 'ibird-react');
+  const tasks = await Promise.all(Array.from({ length: 8 }, (_, i) => store.createTask('ibird-react', {
+    title: `Fix scrolling ${i}`, request: '## Request\nA quoted heading.\n\n## Plan\nStill request text.',
+  })));
+  assert.equal(new Set(tasks.map(task => task.id)).size, 8);
+  assert.equal(tasks[0].id, 'ibird-0001');
+  const task = tasks[0];
+  await Promise.all(Array.from({ length: 20 }, (_, i) => store.updateTask(task.id, current => ({
+    ...current, owner_notes: current.owner_notes + `Note ${i}\n`,
+  }))));
+  await Promise.all(Array.from({ length: 20 }, (_, i) => store.appendEvent(task.id, {
+    t: new Date().toISOString(), type: 'activity', text: `Reading file ${i}.`, data: {},
+  })));
+  const saved = await store.getTask(task.id);
+  assert.equal(saved.owner_notes.trim().split('\n').length, 20);
+  assert.equal(saved.request, tasks[0].request);
+  assert.equal((await store.readEvents(task.id)).length, 21);
+  const target = join(dir, 'atomic.json');
+  await atomicWrite(target, JSON.stringify({ value: -1 }));
+  let writing = true;
+  const reads = (async () => { while (writing) JSON.parse(await readFile(target, 'utf8')); })();
+  await Promise.all(Array.from({ length: 20 }, (_, value) => withLock(target, () => atomicWrite(target, JSON.stringify({ value })))));
+  writing = false; await reads;
+  assert.equal(JSON.parse(await readFile(target, 'utf8')).value, 19);
+  assert.ok(!(await readdir(dir)).some(name => name.endsWith('.tmp')));
+});
