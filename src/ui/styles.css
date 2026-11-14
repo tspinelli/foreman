@@ -241,3 +241,6 @@ td.num, th.num { text-align: right; padding-right: 0; padding-left: 0.9rem; }
 /* Long text on a task sits on its own sheet */
 section > .prose { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: var(--s5); }
 section > .attachments { margin-top: var(--s3); }
+
+#pf-rest { display: grid; gap: var(--s4); }
+#pf-rest:empty { display: none; }
