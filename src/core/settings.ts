@@ -2,7 +2,7 @@ import { readFile, mkdir, writeFile, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ForemanStore } from './store.ts';
-import { withLock, missing } from './files.ts';
+import { withLock, missing, textFile, atomicWrite } from './files.ts';
 import { ForemanError } from './types.ts';
 import { modelRule } from '../worker/config.ts';
 import { object } from './validation.ts';
@@ -18,6 +18,9 @@ export async function updateSecrets(store: ForemanStore, update: (secrets: Secre
   const path = await store.path('secrets.json');
   return withLock(path, async () => {
     const secrets = await readSecrets(store); update(secrets);
+    const ignorePath = await store.path('.gitignore');
+    const ignored = await textFile(ignorePath, '');
+    if (!ignored.split('\n').includes('secrets.json')) await atomicWrite(ignorePath, ignored + (ignored.endsWith('\n') || !ignored ? '' : '\n') + 'secrets.json\n');
     await mkdir(dirname(path), { recursive: true }); const temp = path + '.' + randomUUID() + '.tmp';
     try { await writeFile(temp, JSON.stringify(secrets, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); await rename(temp, path); }
     finally { await rm(temp, { force: true }); }

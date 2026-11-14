@@ -1,0 +1,158 @@
+import { basename } from 'node:path';
+import { ForemanError, withLock } from '../core/index.ts';
+import type { ForemanStore, Task, TaskEvent } from '../core/index.ts';
+import { readSecrets, updateSecrets } from '../core/settings.ts';
+import type { Secrets } from '../core/settings.ts';
+import { limitedBytes, httpReason } from './http.ts';
+import type { Transport } from './http.ts';
+
+type Credentials = NonNullable<Secrets['jira']>;
+export function adfMarkdown(node: any): string {
+  if (!node) return ''; if (typeof node === 'string') return node;
+  const children = () => (node.content ?? []).map(adfMarkdown).join('');
+  switch (node.type) {
+    case 'text': {
+      let text = node.text ?? '';
+      for (const mark of node.marks ?? []) {
+        if (mark.type === 'link') text = `[${text}](${mark.attrs?.href ?? ''})`;
+        if (mark.type === 'code') text = '`' + text + '`';
+        if (mark.type === 'strong') text = `**${text}**`;
+        if (mark.type === 'em') text = `_${text}_`;
+      }
+      return text;
+    }
+    case 'doc': return children().trim();
+    case 'paragraph': return children() + '\n\n';
+    case 'heading': return '#'.repeat(Math.min(6, Math.max(1, node.attrs?.level ?? 1))) + ' ' + children() + '\n\n';
+    case 'hardBreak': return '\n';
+    case 'bulletList': case 'orderedList': return (node.content ?? []).map((item: any, index: number) => {
+      const lines = adfMarkdown(item).trim().split('\n');
+      const prefix = node.type === 'orderedList' ? `${(node.attrs?.order ?? 1) + index}. ` : '- ';
+      return prefix + lines.join('\n' + ' '.repeat(prefix.length));
+    }).join('\n') + '\n\n';
+    case 'listItem': return children();
+    case 'codeBlock': {
+      const text = (node.content ?? []).map((item: any) => item.text ?? '').join('');
+      const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map(m => m[0].length + 1)));
+      return `${fence}${node.attrs?.language ?? ''}\n${text}\n${fence}\n\n`;
+    }
+    case 'blockquote': return children().trim().split('\n').map((line: string) => '> ' + line).join('\n') + '\n\n';
+    case 'rule': return '---\n\n';
+    case 'mention': return node.attrs?.text ?? '';
+    case 'inlineCard': return node.attrs?.url ?? '';
+    default: return children();
+  }
+}
+const adfText = (text: string) => ({ version: 1, type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: text || 'Foreman finished work.' }] }] });
+export class Jira {
+  store: ForemanStore;
+  #fetch: Transport;
+  #cache = new Map<string, { expires: number; issues: any[] }>();
+  #pending: Promise<void> = Promise.resolve();
+  #started = false;
+  constructor(store: ForemanStore, options: { fetch?: Transport } = {}) { this.store = store; this.#fetch = options.fetch ?? globalThis.fetch; }
+  async #request(credentials: Credentials, path: string, method = 'GET', body?: unknown): Promise<any> {
+    let response: Response;
+    try {
+      response = await this.#fetch(credentials.site + path, { method, headers: { Authorization: 'Basic ' + Buffer.from(`${credentials.email}:${credentials.token}`).toString('base64'), Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(12000), redirect: 'error' });
+    } catch { throw new ForemanError('could not reach the Jira site.'); }
+    if (!response.ok) { await response.body?.cancel(); throw new ForemanError(httpReason(response.status)); }
+    if (response.status === 204) return {};
+    try { return await response.json(); } catch { throw new ForemanError('Jira returned an unreadable response.'); }
+  }
+  async connect(input: any) {
+    let site: URL;
+    try { site = new URL(input?.site); if (site.protocol !== 'https:' || site.username || site.password || site.pathname !== '/' || site.search || site.hash) throw new Error(); }
+    catch { throw new ForemanError("Jira didn't accept that: enter the HTTPS address of your Jira site."); }
+    if (typeof input?.email !== 'string' || !input.email.trim() || typeof input?.token !== 'string' || !input.token.trim()) throw new ForemanError("Jira didn't accept that: enter an email and API token.");
+    const credentials = { site: site.origin, email: input.email.trim(), token: input.token };
+    try { await this.#request(credentials, '/rest/api/3/myself'); }
+    catch (error) { throw new ForemanError("Jira didn't accept that: " + (error as Error).message); }
+    await updateSecrets(this.store, secrets => { secrets.jira = credentials; }); this.#cache.clear();
+    return { configured: true, site: credentials.site, email: credentials.email };
+  }
+  async disconnect() { await updateSecrets(this.store, secrets => { delete secrets.jira; }); this.#cache.clear(); return { configured: false }; }
+  async #context(projectId: string) {
+    const credentials = (await readSecrets(this.store)).jira;
+    if (!credentials) throw new ForemanError('Connect Jira in Settings first.', 409);
+    const project = await this.store.getProject(projectId);
+    if (!project.jira?.project) throw new ForemanError('Link this project to a Jira project first.', 409);
+    return { credentials, project };
+  }
+  async tickets(projectId: string, query = '', refresh = false) {
+    const { credentials, project } = await this.#context(projectId);
+    const cacheKey = JSON.stringify([credentials.site, credentials.email, project.jira!.project, query]);
+    let cached = this.#cache.get(cacheKey);
+    if (!cached || cached.expires <= Date.now() || refresh) {
+      const quote = (value: string) => '"' + value.replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"';
+      const jql = `project = ${quote(project.jira!.project)} AND statusCategory != Done${query ? ` AND text ~ ${quote(query)}` : ''} ORDER BY updated DESC`;
+      const params = new URLSearchParams({ jql, maxResults: '50', fields: 'summary,status,issuetype,priority,reporter,updated' });
+      const response = await this.#request(credentials, '/rest/api/3/search/jql?' + params);
+      cached = { expires: Date.now() + 60000, issues: (response.issues ?? []).slice(0, 50) }; this.#cache.set(cacheKey, cached);
+      if (this.#cache.size > 100) this.#cache.delete(this.#cache.keys().next().value!);
+    }
+    const tasks = await this.store.listTasks(projectId);
+    return cached.issues.map(issue => ({ key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '', priority: issue.fields.priority?.name ?? '', reporter: issue.fields.reporter?.displayName ?? '', updated: issue.fields.updated ?? '', url: credentials.site + '/browse/' + encodeURIComponent(issue.key),
+      ...(tasks.find(task => task.jira_key === issue.key) ? { task_id: tasks.find(task => task.jira_key === issue.key)!.id } : {}) }));
+  }
+  async importTicket(projectId: string, key: string): Promise<Task> {
+    if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
+    key = key.toUpperCase();
+    return withLock(`${this.store.root}/jira-import/${projectId}/${key}`, async () => {
+      const { credentials, project } = await this.#context(projectId);
+      if (!key.startsWith(project.jira!.project.toUpperCase() + '-')) throw new ForemanError('Choose a ticket from this project.');
+      const existing = (await this.store.listTasks(projectId)).find(task => task.jira_key === key); if (existing) return existing;
+      const path = '/rest/api/3/issue/' + encodeURIComponent(key);
+      const issue = await this.#request(credentials, path);
+      const comments: any[] = []; let start = 0;
+      while (true) {
+        const page = await this.#request(credentials, path + `/comment?expand=properties&maxResults=100&startAt=${start}`);
+        const items = page.comments ?? []; comments.push(...items); start += items.length;
+        if (!items.length || start >= (page.total ?? start)) break;
+      }
+      const visible = comments.filter(c => c.jsdPublic === true || c.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === false));
+      const request = [adfMarkdown(issue.fields.description), visible.length ? '## Comments\n\n' + visible.map(c => `${c.author?.displayName ?? 'Customer'}: ${adfMarkdown(c.body)}`).join('\n\n') : ''].filter(Boolean).join('\n\n');
+      const task = await this.store.createTask(projectId, { title: issue.fields.summary, request, source: 'jira', jira_key: key });
+      for (const image of (issue.fields.attachment ?? []).filter((a: any) => a.mimeType?.startsWith('image/')).slice(0, 10)) {
+        try {
+          if (image.size > 15 * 1024 * 1024) throw new Error();
+          const url = new URL(image.content);
+          if (url.origin !== credentials.site) throw new Error();
+          const response = await this.#fetch(url.href, { headers: { Authorization: 'Basic ' + Buffer.from(`${credentials.email}:${credentials.token}`).toString('base64') }, signal: AbortSignal.timeout(30000) });
+          const bytes = await limitedBytes(response, 15 * 1024 * 1024);
+          const name = `${image.id}-${basename(image.filename).replace(/[^a-zA-Z0-9._-]/g, '_')}`.slice(0, 180);
+          await this.store.writeAttachment(task.id, { name, base64: bytes.toString('base64') }, 15 * 1024 * 1024);
+        } catch { await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-attachment', text: 'Could not import a Jira image; it was unavailable or larger than 15 MB.', data: {} }); }
+      }
+      return this.store.getTask(task.id);
+    });
+  }
+  start() { if (this.#started) return; this.#started = true; this.store.changes.on('transition', this.#changed); }
+  stop() { this.#started = false; this.store.changes.off('transition', this.#changed); }
+  idle() { return this.#pending; }
+  #changed = (task: Task, event: TaskEvent) => {
+    this.#pending = this.#pending.then(() => this.#sync(task, event)).catch(async () => {
+      await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-error', text: "Couldn't update Jira: the connection was unavailable.", data: {} }).catch(() => {});
+    });
+  };
+  async #sync(task: Task, event: TaskEvent) {
+    if (!task.jira_key || !['running', 'ready', 'done', 'cancelled'].includes(task.state) || event.data.from === task.state) return;
+    const project = await this.store.getProject(task.project), credentials = (await readSecrets(this.store)).jira;
+    if (!credentials || project.jira?.sync === false || !project.jira?.project) return;
+    let text = task.state === 'ready' ? task.result || 'Foreman finished work; review the result in Foreman.' : task.state === 'done' ? 'Accepted.' : 'Foreman cancelled this task.';
+    const path = '/rest/api/3/issue/' + encodeURIComponent(task.jira_key);
+    if (task.state === 'running') {
+      if ((await this.store.readEvents(task.id)).some(e => e.type === 'jira-started')) return;
+      await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-started', text: 'Notifying Jira that work started.', data: {} });
+      text = 'Foreman started work.';
+      // A failed transition must not prevent the internal start comment.
+      try {
+        const response = await this.#request(credentials, path + '/transitions?expand=transitions.to.statusCategory');
+        const next = response.transitions?.find((item: any) => item.to?.statusCategory?.key === 'indeterminate' || item.to?.statusCategory?.name === 'In Progress');
+        if (next) await this.#request(credentials, path + '/transitions', 'POST', { transition: { id: next.id } });
+      } catch { await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-error', text: "Couldn't update Jira: the status transition was unavailable.", data: {} }); }
+    }
+    await this.#request(credentials, path + '/comment', 'POST', { body: adfText(text), properties: [{ key: 'sd.public.comment', value: { internal: true } }] });
+  }
+}

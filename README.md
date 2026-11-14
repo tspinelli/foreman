@@ -171,3 +171,21 @@ signed-in Claude/Codex executables remain discoverable. Re-run the installer if 
 To remove it, run `npm run uninstall-login-item`, then run its printed `launchctl bootout` command
 to stop the loaded service. Both scripts only manage the plist and print commands; neither runs
 launchctl. Installing an already loaded agent requires booting it out before bootstrapping again.
+
+## Jira connection
+
+In Settings, connect your Jira Cloud site (`https://your-site.atlassian.net`), email and Atlassian
+API token. Foreman verifies the account before saving. Secrets live only in the selected data
+folder's git-ignored `secrets.json` (mode 600); GET settings returns public metadata only.
+Link a project's `jira.project` to `HELP` through the project API or `project.md`. Browse open tickets
+with `GET /api/projects/:p/jira/tickets`, then import one with
+`POST /api/projects/:p/jira/tickets/HELP-57/import`. `?refresh=1` refreshes the 60-second cache.
+Repeated imports reuse the same task. Only explicitly public customer comments are imported;
+image downloads are capped at ten files and 15 MB each.
+
+Foreman writes internal comments only: first start, result/how to test, acceptance and cancellation.
+It attempts an available In Progress transition on first start and never resolves or closes tickets.
+Set `jira.sync: false` in a project to disable writes. Connection or permission failures appear in
+that task's history and do not fail the work. The API token needs issue read/comment/transition and
+attachment read permissions for HELP, with permission to create internal Service Management comments.
+Disconnect with `DELETE /api/settings/jira`. Exact payloads are in `.build/api-shapes.md`.

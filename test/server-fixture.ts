@@ -8,10 +8,10 @@ import { ForemanStore } from '../src/core/index.ts';
 import { createServer } from '../src/server/app.ts';
 import { memoryAgent, httpFetch } from './http-fixture.ts';
 
-export async function fixture(t: test.TestContext) {
+export async function fixture(t: test.TestContext, options: (store: ForemanStore) => Parameters<typeof createServer>[1] = () => ({})) {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-http-'));
   const store = await ForemanStore.open(dir);
-  const server = createServer(store);
+  const server = createServer(store, options(store));
   t.after(() => store.close());
   let agent: Agent | undefined;
   try { server.listen(0, '127.0.0.1'); await once(server, 'listening'); }

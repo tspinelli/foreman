@@ -202,7 +202,7 @@ export class ForemanStore {
       });
     });
   }
-  #attachments(input: AttachmentInput[]): { name: string; bytes: Buffer }[] {
+  #attachments(input: AttachmentInput[], maxBytes = 10 * 1024 * 1024): { name: string; bytes: Buffer }[] {
     if (!Array.isArray(input) || input.length > 20) throw new ForemanError('Attach at most 20 files.');
     const names = new Set<string>();
     return input.map(item => {
@@ -212,7 +212,7 @@ export class ForemanStore {
       names.add(name);
       if (typeof item.base64 !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.base64)) throw new ForemanError('The attachment content must be valid base64.');
       const bytes = Buffer.from(item.base64, 'base64');
-      if (bytes.length > 10 * 1024 * 1024) throw new ForemanError('Each attachment must be 10 MB or smaller.', 413);
+      if (bytes.length > maxBytes) throw new ForemanError(`Each attachment must be ${maxBytes / 1024 / 1024} MB or smaller.`, 413);
       return { name, bytes };
     });
   }
@@ -220,8 +220,8 @@ export class ForemanStore {
     const path = await this.#insideTask(id, 'attachments', component(name, 'attachment name'));
     try { return await readFile(path); } catch (error) { if (missing(error)) throw new ForemanError('That attachment could not be found.', 404, 'NOT_FOUND'); throw error; }
   }
-  async writeAttachment(id: string, attachment: AttachmentInput): Promise<Task> {
-    const [file] = this.#attachments([attachment]);
+  async writeAttachment(id: string, attachment: AttachmentInput, maxBytes = 10 * 1024 * 1024): Promise<Task> {
+    const [file] = this.#attachments([attachment], maxBytes);
     return withLock(join(this.root, id), async () => { await this.#write(await this.#insideTask(id, 'attachments', file.name), file.bytes); return this.getTask(id); });
   }
   async updateTask(id: string, update: (task: Task) => Task | Promise<Task>): Promise<Task> {
@@ -241,7 +241,9 @@ export class ForemanStore {
       await this.#appendEvent(id, result.event);
       if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
       await this.#saveTask(await this.taskFile(id), result.task);
-      return { ...result, task: await this.getTask(id) };
+      const saved = await this.getTask(id);
+      this.changes.emit('transition', saved, result.event);
+      return { ...result, task: saved };
     });
   }
   async readEvents(id: string): Promise<TaskEvent[]> {

@@ -767,3 +767,39 @@ Returns 201 `{ "task": { ...the existing full task shape, "jira_key": "HELP-57" 
 No HTTP endpoints change. `npm run install-login-item` generates the owner's LaunchAgent and prints
 `launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/dev.foreman.plist"` for manual execution.
 The uninstall script removes that plist and prints the bootout command; neither script runs launchctl.
+
+# Brief 3 — Part C (Jira)
+
+## PUT /api/settings/jira
+Body `{"site":"https://example.atlassian.net","email":"owner@example.com","token":"<API token>"}`.
+Verifies `/rest/api/3/myself` before replacing credentials; returns:
+```json
+{"configured":true,"site":"https://example.atlassian.net","email":"owner@example.com"}
+```
+Failure (400, nothing saved): `{"error":"Jira didn't accept that: check the site, email and API token."}`.
+Tokens are never returned. Stored secrets have mode 600 and are ignored by the data repository.
+
+## DELETE /api/settings/jira
+Example response: `{"configured":false}`. Removes only Jira secrets.
+
+## GET /api/projects/:p/jira/tickets?q=&refresh=1
+Open issues for the linked project, updated descending, at most 50. Optional text search `q`.
+Cached for 60 seconds; `refresh=1` bypasses. `task_id` is included when imported.
+```json
+{"tickets":[{"key":"HELP-57","title":"Fix scrolling","status":"Waiting for support","type":"Bug","priority":"Medium","reporter":"Customer","updated":"2026-11-14T19:00:00Z","url":"https://example.atlassian.net/browse/HELP-57","task_id":"example-0001"}]}
+```
+Without credentials: 409 `{"error":"Connect Jira in Settings first."}`.
+Without a project link: 409 `{"error":"Link this project to a Jira project first."}`.
+
+## POST /api/projects/:p/jira/tickets/:key/import
+Example `POST /api/projects/example/jira/tickets/HELP-57/import`, body `{}`.
+201 `{ "task": { ...the existing full task shape, "title":"Fix scrolling", "source":"jira", "jira_key":"HELP-57", "request":"Description\n\n## Comments\n\nCustomer: Please fix it." } }`.
+Repeated imports return 201 with the existing task. Imports convert ADF to markdown, include explicitly
+public customer comments (not internal comments), and download at most ten image attachments, ≤15 MB
+per file. Failed/oversized image downloads are noted in task history. Direct HTTP uploads retain their
+existing 10 MB limit. Credentials are sent only to the configured Jira site.
+
+Project `jira` accepts `{"project":"HELP","sync":false}` to disable all Jira writes (default on).
+Running first time adds an internal start comment and attempts an available In Progress transition;
+ready posts Result, done posts “Accepted.”, cancelled posts a cancellation comment. None closes issues.
+Sync failures append “Couldn't update Jira: …” and do not affect the saved task state.
