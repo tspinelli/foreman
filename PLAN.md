@@ -22,6 +22,9 @@ sessions, Jira bookkeeping, repeating project context, and having no record of w
 8. Subscriptions only (claude and codex CLIs as signed in). Never API keys.
 9. Nothing merges, deploys or changes dependencies without the owner.
 10. Light testing: tests for the worker's state changes and file contracts only. The real test is tickets.
+11. Smallest change that works, for Foreman's own code and for every task it runs: surgical edits, no file
+    rewrites or refactors unless the request needs one, the minimum work and the minimum tests for the feature.
+    Every agent prompt carries this rule, and the review step treats unrequested rewrites as blocking.
 
 ## Layout
 
