@@ -1,0 +1,157 @@
+import { readdir, stat, rm } from 'node:fs/promises';
+import { join, resolve, isAbsolute } from 'node:path';
+import { ForemanError } from './types.ts';
+import type { Project, TaskEvent } from './types.ts';
+import type { ForemanStore } from './store.ts';
+import { atomicWrite, component, frontMatter, jsonLines, safePath, textFile, withLock, missing } from './files.ts';
+import { git } from './repositories.ts';
+import { listProposals } from './proposals.ts';
+
+export const start = '<!-- foreman:start -->', end = '<!-- foreman:end -->';
+const lines = (s: string) => s ? s.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').length : 0;
+export function managedEdit(source: string, managed: string): string {
+  if (typeof managed !== 'string' || managed.includes(start) || managed.includes(end)) throw new ForemanError('Send managed rules without markers.');
+  if (lines(managed) + 2 > 60) throw new ForemanError('Keep the managed block within 60 lines including markers.');
+  const a = source.indexOf(start), b = source.indexOf(end);
+  if ((a < 0) !== (b < 0) || b < a || a >= 0 && (source.indexOf(start, a + start.length) >= 0 || source.indexOf(end, b + end.length) >= 0)) throw new ForemanError('Fix the Foreman markers before editing managed rules.');
+  const eol = source.includes('\r\n') ? '\r\n' : '\n';
+  const block = `${start}${eol}${managed.replace(/\r\n/g, '\n').replace(/\n$/, '').replaceAll('\n', eol)}${eol}${end}`;
+  return a < 0 ? source + (source && !source.endsWith('\n') ? eol : '') + block + eol : source.slice(0, a) + block + source.slice(b + end.length);
+}
+export const managedRules = (source: string) => source.match(/<!-- foreman:start -->\r?\n([\s\S]*?)\r?\n<!-- foreman:end -->/)?.[1].replaceAll('\r\n', '\n') ?? '';
+export async function repoPath(project: Project, path: string, root = project.repo) {
+  if (isAbsolute(path) || path.split(/[\\/]/).includes('..')) throw new ForemanError('Choose a path inside the project.');
+  return safePath(root, project.subdir, path);
+}
+export function skillName(name: string) { component(name, 'skill name'); if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64) throw new ForemanError('Use a lowercase skill name with hyphens, at most 64 characters.'); return name; }
+export function inspectSkill(name: string, content: string) {
+  const problems: string[] = []; let description = '', body = content;
+  try {
+    const parsed = frontMatter(content); body = parsed.body;
+    description = typeof parsed.header.description === 'string' ? parsed.header.description : '';
+    if (parsed.header.name !== name) problems.push('Front matter name must match the folder name.');
+  } catch { problems.push('Missing valid name and description front matter.'); }
+  if (!description || description.length > 1024) problems.push('Description must contain 1–1024 characters.');
+  if (!/\b(when|use[sd]? (?:for|to)|whenever)\b/i.test(description)) problems.push('Description needs when to use it.');
+  if (/\b(I|we|you|your)\b/.test(description)) problems.push('Write the description in third person.');
+  if (!/^#{1,3} .*goal/im.test(body)) problems.push('State the goal.');
+  if (!/^#{1,3} .*steps/im.test(body)) problems.push('Describe steps as objectives and name a default.');
+  if (!/^#{1,3} .*verif/im.test(body)) problems.push('Add a verification step.');
+  if (!/^#{1,3} .*gotcha/im.test(body)) problems.push('Mark gotchas clearly.');
+  if (lines(body) > 200) problems.push('Body is too long (over 200 lines).');
+  return { description: description.replace(/\s+/g, ' '), problems };
+}
+export async function listSkills(store: ForemanStore, project: Project, root = project.repo) {
+  const result: any[] = [], seen = new Set<string>();
+  const promoted = new Set((await listProposals(store, project.id)).filter(p => p.kind === 'skill-promote' && p.status === 'approved').map(p => p.path));
+  for (const scope of ['project', 'shared'] as const) {
+    const dir = scope === 'project' ? await repoPath(project, '.claude/skills', root) : await store.path('skills');
+    let names: string[]; try { names = await readdir(dir); } catch (e) { if (!missing(e)) throw e; names = []; }
+    for (const name of names.sort()) {
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || seen.has(name)) continue;
+      if (scope === 'project' && promoted.has(join(project.subdir, '.claude/skills', name, 'SKILL.md'))) continue;
+      const path = await safePath(dir, name, 'SKILL.md');
+      let content: string; try { content = await textFile(path); } catch (e) { if ((e as any).status === 404 || (e as any).code === 'ENOTDIR') continue; throw e; }
+      seen.add(name);
+      result.push({ name, ...inspectSkill(name, content), scope, path, enabled: !project.disabled_skills?.includes(name), used: 0, last_used: null, content });
+    }
+  }
+  return result;
+}
+export async function readSkill(store: ForemanStore, project: Project, name: string) {
+  skillName(name); const skill = (await listSkills(store, project)).find(s => s.name === name);
+  if (!skill) throw new ForemanError('That skill could not be found.', 404);
+  return { name, scope: skill.scope, content: skill.content };
+}
+export async function rulesInfo(project: Project, root = project.repo) {
+  const path = await repoPath(project, 'AGENTS.md', root), source = await textFile(path, '');
+  const claude = await textFile(await repoPath(project, 'CLAUDE.md', root), '');
+  return { path, managed: source.includes(start) ? managedRules(source) : project.rules, whole_lines: lines(source), over_budget: lines(source) > 150,
+    ...(claude && !/@(?:\.\/)?AGENTS\.md\b/.test(claude) ? { claude_warning: 'Existing CLAUDE.md does not reference AGENTS.md; it was left unchanged.' } : {}) };
+}
+export async function contextIndex(store: ForemanStore, project: Project, root = project.repo) {
+  const rules = await rulesInfo(project, root), notes = await store.listNotes(project.id), skills = await listSkills(store, project, root);
+  const description = (content: string, file: string) => {
+    try { const { header } = frontMatter(content); if (typeof header.description === 'string') return header.description.replace(/\s+/g, ' ').slice(0, 220); } catch {}
+    return content.match(/^# ([^\r\n]+)/m)?.[1] ?? file.replace(/\.md$/, '').replaceAll('-', ' ');
+  };
+  return `Project rules (${rules.path}):\n${rules.managed}\n\nNotes index (read files when relevant):\n${notes.map(n => `${n.file}: ${description(n.content, n.file)} — ${join(store.root, 'projects', project.id, 'notes', n.file)}`).join('\n')}\n\nSkills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}`;
+}
+/** Runtime copies are disposable; never overwrite tracked project skills or owner aliases. */
+export async function prepareSkills(store: ForemanStore, project: Project, tree: string) {
+  const gitDir = resolve(tree, await git(tree, 'rev-parse', '--git-dir'));
+  const manifestPath = join(gitDir, 'foreman-skills.json');
+  const manifest: Record<string, string> = JSON.parse(await textFile(manifestPath, '{}'));
+  for (const path of Object.keys(manifest)) {
+    const full = await safePath(tree, path);
+    if (!await git(tree, 'ls-files', '--', path)) await rm(full, { force: true });
+  }
+  const next: Record<string, string> = {};
+  const skills = await listSkills(store, project, tree);
+  // Linked worktrees resolve info/exclude through their common Git directory.
+  const excludePath = resolve(tree, await git(tree, 'rev-parse', '--git-path', 'info/exclude'));
+  let exclude = await textFile(excludePath, '');
+  for (const skill of skills.filter(s => s.enabled)) {
+    for (const folder of skill.scope === 'shared' ? ['.claude/skills', '.agents/skills'] : ['.agents/skills']) {
+      const path = join(project.subdir, folder, skill.name, 'SKILL.md');
+      const full = await safePath(tree, path);
+      if (await textFile(full, '') || await git(tree, 'ls-files', '--', path)) continue;
+      await atomicWrite(full, skill.content); next[path] = skill.content;
+      const pattern = '/' + path;
+      if (!exclude.split('\n').includes(pattern)) exclude += (exclude && !exclude.endsWith('\n') ? '\n' : '') + pattern + '\n';
+    }
+  }
+  await atomicWrite(excludePath, exclude);
+  await atomicWrite(manifestPath, JSON.stringify(next));
+}
+export async function appendLesson(store: ForemanStore, project: string, lesson: Record<string, any>) {
+  const path = await store.path('projects', project, 'lessons.jsonl');
+  await withLock(path, async () => {
+    const before = await textFile(path, '');
+    // Run receipts can be replayed during crash recovery.
+    if (lesson.key && jsonLines<any>(before).some(l => l.key === lesson.key)) return;
+    await atomicWrite(path, before + JSON.stringify({ t: new Date().toISOString(), ...lesson }) + '\n');
+  });
+}
+export async function eventLesson(store: ForemanStore, project: string, task: string, event: TaskEvent) {
+  const kind = event.data.from === 'ready' && event.data.to === 'queued' ? 'request-changes' : event.data.from === 'plan-ready' && event.data.to === 'planning' ? 'change-plan' : event.type === 'retried' ? 'retry' : event.type;
+  if (!['stuck', 'check-failed', 'request-changes', 'change-plan', 'retry', 'done'].includes(kind)) return;
+  const totals = kind === 'done' ? { tokens: (await store.readRuns(task)).reduce((n, r) => n + r.tokens.input + r.tokens.output, 0), retries: (await store.readEvents(task)).filter(e => e.type === 'retried').length } : {};
+  await appendLesson(store, project, { task, kind, text: event.data.note ?? event.text, ...event.data, ...totals });
+}
+export async function passState(store: ForemanStore, project: string) {
+  return JSON.parse(await textFile(await store.path('projects', project, 'improvement.json'), '{}'));
+}
+export async function projectContext(store: ForemanStore, id: string) {
+  const project = await store.getProject(id), tasks = (await store.listTasks(id)).filter(t => !t.proposal_id);
+  const state = await passState(store, id);
+  const lessons = jsonLines<any>(await textFile(await store.path('projects', id, 'lessons.jsonl'), ''));
+  const since = lessons.slice(state.lesson_count ?? 0);
+  const finished = tasks.filter(t => t.state === 'done' && (!state.last_pass || t.updated > state.last_pass));
+  const created = tasks.map(t => t.created).sort()[0] ?? (await stat(await store.path('projects', id, 'project.md'))).birthtime.toISOString();
+  const reason = finished.length >= 10 ? '10-tasks' : Date.now() - Date.parse(state.last_pass ?? created) >= 7 * 86400000 ? 'weekly' : null;
+  const skills = await listSkills(store, project);
+  const usage = await store.readUsage({ project: id });
+  for (const task of tasks) for (const receipt of await store.readRuns(task.id)) {
+    const transcript = jsonLines<any>((await store.readRunFiles(task.id, receipt.run)).transcript);
+    const reads = transcript.flatMap(event => {
+      const blocks = (event.message?.content ?? []).filter((b: any) => b.type === 'tool_use');
+      const tools = blocks.flatMap((b: any) => b.name === 'Read' ? [String(b.input?.file_path ?? '')] : b.name === 'Bash' ? [String(b.input?.command ?? '')] : []);
+      if (['command_execution', 'commandExecution'].includes(event.item?.type)) tools.push(event.item.command ?? '');
+      return tools;
+    }).join('\n').replaceAll('\\', '/');
+    for (const s of skills) if (reads.includes(`/skills/${s.name}/SKILL.md`)) { s.used++; if (!s.last_used || receipt.started > s.last_used) s.last_used = receipt.started; }
+  }
+  const week = (date: string) => { const d = new Date(date); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); return d.toISOString().slice(0, 10); };
+  const median = (numbers: number[]) => { numbers.sort((a, b) => a - b); const n = numbers.length; return n ? (numbers[Math.floor(n / 2)] + numbers[Math.floor((n - 1) / 2)]) / 2 : 0; };
+  const scorecard = [];
+  for (const w of [...new Set(tasks.map(t => week(t.created)))].sort().reverse()) {
+    const own = tasks.filter(t => week(t.created) === w), done = own.filter(t => t.state === 'done');
+    const events = new Map(await Promise.all(own.map(async t => [t.id, await store.readEvents(t.id)] as const)));
+    scorecard.push({ week: w, tasks: done.length, tokens_per_task: median(done.map(t => usage.filter(u => u.task === t.id).reduce((sum, u) => sum + u.tokens.input + u.tokens.output, 0))),
+      retries_per_task: done.length ? done.reduce((sum, t) => sum + events.get(t.id)!.filter(e => e.type === 'retried').length, 0) / done.length : 0,
+      sent_back: own.filter(t => events.get(t.id)!.some(e => e.data.from === 'ready' && e.data.to === 'queued')).length / own.length,
+      stuck: own.filter(t => events.get(t.id)!.some(e => e.type === 'stuck')).length / own.length });
+  }
+  return { rules: await rulesInfo(project), skills: skills.map(({ content, ...s }) => s), lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
+}

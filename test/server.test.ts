@@ -110,3 +110,35 @@ test('SSE delivers full task changes, external file changes and owner-readable a
   assert.ok(!(await store.readEvents(task.id)).some(event => event.text === 'Reading answer.js'));
   abort.abort();
 });
+
+test('context API returns indices, proposals, decisions and skill settings with input validation', async t => {
+  const { store, dir, json } = await fixture(t), repo = join(dir, 'context-repo'); await mkdir(repo);
+  await store.writeProject({ ...await store.getProject('ibird-react'), repo });
+  const rules = await json('/api/projects/ibird-react/rules', 'PUT', { managed: 'Keep edits small.' });
+  assert.equal(rules.status, 200); assert.equal(rules.data.proposal.status, 'open');
+  assert.equal((await json('/api/overview')).data.proposals[0].id, rules.data.proposal.id);
+  const rejected = await json(`/api/proposals/${rules.data.proposal.id}/reject`, 'POST', {});
+  assert.equal(rejected.data.proposal.status, 'rejected');
+  assert.equal((await json(`/api/proposals/${rules.data.proposal.id}/approve`, 'POST', {})).status, 409);
+  assert.equal((await json('/api/projects/ibird-react/proposals')).data.proposals.length, 1);
+  const content = '---\nname: check-build\ndescription: Checks builds when editing code. Keywords build, verify.\n---\n## Goal\nCheck builds.\n## Steps\nUse the default check.\n## Gotchas\nChoose the target.\n## Verify\nThe check passes.\n';
+  const created = await json('/api/projects/ibird-react/skills/check-build', 'PUT', { content });
+  assert.equal(created.data.proposal.kind, 'skill-new');
+  const approved = await json(`/api/proposals/${created.data.proposal.id}/approve`, 'POST', {});
+  assert.equal(approved.data.proposal.status, 'applying');
+  assert.equal((await store.getTask(approved.data.proposal.task)).proposal_id, created.data.proposal.id);
+  await mkdir(join(store.root, 'skills/check-build'), { recursive: true });
+  await writeFile(join(store.root, 'skills/check-build/SKILL.md'), content);
+  assert.equal((await json('/api/projects/ibird-react/skills/check-build')).data.scope, 'shared');
+  const saved = await json('/api/projects/ibird-react/skills/check-build', 'PUT', { content: content + 'More details.\n' });
+  assert.equal(saved.data.skill.scope, 'shared');
+  assert.equal((await json('/api/projects/ibird-react/skills/check-build/enabled', 'POST', { enabled: false })).data.enabled, false);
+  assert.deepEqual((await store.getProject('ibird-react')).disabled_skills, ['check-build']);
+  const context = (await json('/api/projects/ibird-react/context')).data;
+  assert.equal(context.skills[0].enabled, false); assert.equal(context.rules.managed, ''); assert.equal(context.last_pass, null);
+  assert.equal((await json('/api/projects/ibird-react/improve', 'POST', {})).data.started, true);
+  assert.equal((await json('/api/projects/ibird-react/improve', 'POST', {})).status, 409);
+  assert.equal((await json('/api/projects/ibird-react/skills/check-build/enabled', 'POST', { enabled: 'false' })).status, 400);
+  assert.equal((await json('/api/projects/ibird-react/skills/check-build', 'PUT', { content: 'invalid' })).status, 400);
+  assert.equal((await json('/api/projects/ibird-react/rules', 'PUT', { managed: Array(59).fill('x').join('\n') })).status, 400);
+});

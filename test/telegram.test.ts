@@ -168,3 +168,19 @@ test('Telegram reconnects after polling failure and ignores another pairing atte
   await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Needs you')));
   assert.equal((await readSecrets(f.store)).telegram?.owner_id, 1);
 });
+
+test('Telegram sends proposal buttons in the project topic and remembers owner rejection', async t => {
+  const f = await telegramFixture(t, true);
+  const { propose, getProposal } = await import('../src/core/proposals.ts');
+  await f.store.writeProject({ ...await f.store.getProject('ibird-react'), repo: f.store.root });
+  const p = await propose(f.store, 'ibird-react', { kind: 'rule-add', title: 'Use project checks', why: 'Two corrections.', after: 'Use project checks.' });
+  await f.telegram.idle();
+  const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Use project checks'));
+  assert.ok(sent); assert.equal(sent.body.message_thread_id, 77);
+  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Approve', 'Reject']);
+  const ref = (await routing(f.store)).messages.find((r: any) => r.proposal === p.id);
+  f.callback(sent.body.reply_markup.inline_keyboard[0][1].callback_data, ref.message);
+  await until(async () => (await getProposal(f.store, p.id)).status === 'rejected');
+  const repeated = await propose(f.store, 'ibird-react', { kind: 'rule-add', title: 'Same suggestion', why: 'Again.', after: 'Use project checks.' });
+  assert.equal(repeated.id, p.id); assert.equal(repeated.status, 'rejected');
+});

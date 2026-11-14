@@ -1,0 +1,135 @@
+import { randomUUID } from 'node:crypto';
+import { readdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { ForemanError } from './types.ts';
+import type { ForemanStore } from './store.ts';
+import { atomicWrite, textFile, withLock, missing } from './files.ts';
+import { inspectSkill, listSkills, managedEdit, managedRules, repoPath, skillName, passState } from './context.ts';
+
+export interface Proposal {
+  id: string; project: string; kind: 'rule-add' | 'rule-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
+  title: string; why: string; path: string; before: string | null; after: string | null; created: string;
+  status: 'open' | 'applying' | 'approved' | 'rejected'; task?: string; scope?: 'shared';
+}
+const proposalPath = (store: ForemanStore, p: Proposal) => store.path('projects', p.project, 'proposals', p.id + '.json');
+export async function listProposals(store: ForemanStore, project: string): Promise<Proposal[]> {
+  await store.getProject(project); const dir = await store.path('projects', project, 'proposals');
+  let names: string[]; try { names = await readdir(dir); } catch (e) { if (missing(e)) return []; throw e; }
+  const proposals = await Promise.all(names.filter(n => /^[a-f0-9-]+\.json$/.test(n)).map(async n => JSON.parse(await textFile(await store.path('projects', project, 'proposals', n))) as Proposal));
+  return proposals.sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.created.localeCompare(a.created));
+}
+export async function getProposal(store: ForemanStore, id: string): Promise<Proposal> {
+  if (!/^[a-f0-9-]+$/.test(id)) throw new ForemanError('That proposal could not be found.', 404);
+  for (const project of await store.listProjects()) { const p = (await listProposals(store, project.id)).find(p => p.id === id); if (p) return p; }
+  throw new ForemanError('That proposal could not be found.', 404);
+}
+export async function saveProposal(store: ForemanStore, proposal: Proposal) {
+  const path = await proposalPath(store, proposal); await atomicWrite(path, JSON.stringify(proposal, null, 2) + '\n');
+  store.changes.emit('change', { path, project: proposal.project });
+  store.changes.emit('proposal', proposal); return proposal;
+}
+export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null }): Promise<Proposal> {
+  const project = await store.getProject(projectId);
+  let path: string, before: string | null, scope: 'shared' | undefined;
+  if (typeof input.title !== 'string' || typeof input.why !== 'string' || input.after !== null && typeof input.after !== 'string') throw new ForemanError('Send a title, reason and proposed content.');
+  if (['rule-add', 'rule-remove'].includes(input.kind)) {
+    path = join(project.subdir, 'AGENTS.md');
+    const source = await textFile(await repoPath(project, 'AGENTS.md'), ''); before = managedRules(source);
+    if (typeof input.after !== 'string') throw new ForemanError('Send managed rules as text.');
+    managedEdit(source, input.after);
+  } else {
+    skillName(input.name!); path = join(project.subdir, '.claude/skills', input.name!, 'SKILL.md');
+    const shared = (await listSkills(store, project)).find(s => s.name === input.name && s.scope === 'shared');
+    if (shared) { scope = 'shared'; path = shared.path; }
+    before = shared ? shared.content : await textFile(await repoPath(project, join('.claude/skills', input.name!, 'SKILL.md')), '\x00');
+    if (before === '\x00') before = null;
+    if (!['skill-new', 'skill-update', 'skill-remove', 'skill-promote'].includes(input.kind)) throw new ForemanError('Choose a valid proposal kind.');
+    if (input.kind === 'skill-new' && before !== null || input.kind !== 'skill-new' && before === null) throw new ForemanError('The skill changed; read it again.', 409);
+    if (input.after !== null) {
+      const problems = inspectSkill(input.name!, input.after).problems;
+      if (problems.length) throw new ForemanError(problems.join(' '));
+    } else if (['skill-new', 'skill-update'].includes(input.kind)) throw new ForemanError('Send skill content.');
+  }
+  const after = ['skill-remove', 'skill-promote'].includes(input.kind) ? null : input.after;
+  if (before === after) throw new ForemanError('There is no change to propose.', 409);
+  return withLock(store.root + '/propose/' + projectId, async () => {
+    // Including approved items avoids duplicates when the owner's local base has not fetched yet.
+    const previous = (await listProposals(store, projectId)).find(p => p.kind === input.kind && p.path === path && p.after === after);
+    if (previous) return previous;
+    return saveProposal(store, { id: randomUUID(), project: projectId, kind: input.kind, title: input.title, why: input.why, path, before, after, created: new Date().toISOString(), status: 'open', ...(scope ? { scope } : {}) });
+  });
+}
+export async function editSkill(store: ForemanStore, projectId: string, name: string, content: string) {
+  skillName(name); if (typeof content !== 'string') throw new ForemanError('Send skill content.');
+  const problems = inspectSkill(name, content).problems; if (problems.length) throw new ForemanError(problems.join(' '));
+  const project = await store.getProject(projectId), skill = (await listSkills(store, project)).find(s => s.name === name);
+  if (skill?.scope === 'shared') {
+    await atomicWrite(await store.path('skills', name, 'SKILL.md'), content);
+    store.changes.emit('change', { path: store.root + '/skills/' + name });
+    return { skill: { name, scope: 'shared', content } };
+  }
+  return { proposal: await propose(store, projectId, { kind: skill ? 'skill-update' : 'skill-new', name, title: `${skill ? 'Update' : 'Add'} ${name}`, why: 'Owner edit.', after: content }) };
+}
+export async function enableSkill(store: ForemanStore, id: string, name: string, enabled: boolean) {
+  if (typeof enabled !== 'boolean') throw new ForemanError('Send enabled as true or false.');
+  skillName(name);
+  return withLock(store.root + '/project-input', async () => {
+    const project = await store.getProject(id); if (!(await listSkills(store, project)).some(s => s.name === name)) throw new ForemanError('That skill could not be found.', 404);
+    const disabled = new Set(project.disabled_skills ?? []); if (enabled) disabled.delete(name); else disabled.add(name);
+    await store.writeProject({ ...project, disabled_skills: [...disabled] }); return { enabled };
+  });
+}
+export async function requestImprovement(store: ForemanStore, id: string) {
+  await store.getProject(id); const path = await store.path('projects', id, 'improvement.json');
+  return withLock(path, async () => {
+    const state = await passState(store, id); if (state.pending && !state.error) throw new ForemanError('An improvement pass is already queued or running.', 409);
+    await atomicWrite(path, JSON.stringify({ ...state, pending: true, error: undefined, retry_after: undefined }, null, 2));
+    store.changes.emit('change', { path, project: id }); return { started: true };
+  });
+}
+export async function decideProposal(store: ForemanStore, id: string, approve: boolean) {
+  return withLock(store.root + '/proposal/' + id, async () => {
+    const proposal = await getProposal(store, id);
+    if (proposal.status !== 'open') throw new ForemanError('That proposal has already been decided.', 409);
+    if (!approve) return saveProposal(store, { ...proposal, status: 'rejected' });
+    if (proposal.scope === 'shared') {
+      const name = proposal.path.split('/').at(-2)!; skillName(name);
+      const path = await store.path('skills', name, 'SKILL.md');
+      if (await textFile(path) !== proposal.before) throw new ForemanError('The shared skill changed since this proposal.', 409);
+      if (proposal.after === null) await rm(path); else await atomicWrite(path, proposal.after);
+      return saveProposal(store, { ...proposal, status: 'approved' });
+    }
+    if (proposal.kind === 'skill-promote') {
+      const project = await store.getProject(proposal.project), local = proposal.path.slice(project.subdir ? project.subdir.length + 1 : 0);
+      const content = await textFile(await repoPath(project, local));
+      if (content !== proposal.before) throw new ForemanError('The skill changed since this proposal.', 409);
+      const name = proposal.path.split('/').at(-2)!;
+      const shared = await store.path('skills', name, 'SKILL.md'), existing = await textFile(shared, '\x00');
+      if (existing !== '\x00' && existing !== content) throw new ForemanError('A different shared skill already uses that name.', 409);
+      await atomicWrite(shared, content);
+      return saveProposal(store, { ...proposal, status: 'approved' });
+    }
+    const task = await store.createTask(proposal.project, { title: proposal.title, request: proposal.why, proposal_id: id });
+    // Born in landing with its proposal metadata, so no coding run can race approval.
+    return saveProposal(store, { ...proposal, status: 'applying', task: task.id });
+  });
+}
+/** Called by the landing worker after making its isolated branch. No agent edits are involved. */
+export async function applyProposalFile(store: ForemanStore, proposal: Proposal, tree: string) {
+  const project = await store.getProject(proposal.project);
+  const local = proposal.path.slice(project.subdir ? project.subdir.length + 1 : 0);
+  const path = await repoPath(project, local, tree);
+  const source = await textFile(path, '\x00');
+  const current = source === '\x00' ? null : source;
+  if (proposal.kind.startsWith('rule-')) {
+    const claude = await repoPath(project, 'CLAUDE.md', tree);
+    const claudeSource = await textFile(claude, '\x00');
+    if (claudeSource !== '\x00' && !/@(?:\.\/)?AGENTS\.md\b/.test(claudeSource)) throw new ForemanError('Existing CLAUDE.md does not reference AGENTS.md. Both files were left alone; add the reference and retry.', 409);
+    if (managedRules(current ?? '') !== proposal.before && managedRules(current ?? '') !== proposal.after) throw new ForemanError('The managed rules changed since this proposal; review a new proposal.', 409);
+    await atomicWrite(path, managedEdit(current ?? '', proposal.after!));
+    if (claudeSource === '\x00') await atomicWrite(claude, '@AGENTS.md\n');
+  } else {
+    if (current !== proposal.before && current !== proposal.after) throw new ForemanError('The skill changed since this proposal; review a new proposal.', 409);
+    if (proposal.after === null) await rm(path, { force: true }); else await atomicWrite(path, proposal.after);
+  }
+}

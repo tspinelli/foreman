@@ -963,3 +963,47 @@ Cancel is available from questions too. Example body `{}`; changed response fiel
 
 Telegram sends the numbered questions and a Cancel task button. Replying to that message submits free
 text as a combined answer to the question set, retained with every question in Owner notes.
+
+# Brief 5 — context, skills and improvement
+
+## GET /api/projects/:p/context
+Example: `{"rules":{"path":"/tmp/repo/AGENTS.md","managed":"Keep changes small.","whole_lines":8,"over_budget":false},"skills":[{"name":"check-build","description":"Checks builds when changing native code. Keywords: build, verify.","scope":"project","path":"/tmp/repo/.claude/skills/check-build/SKILL.md","enabled":true,"used":0,"last_used":null,"problems":[]}],"lessons_since_pass":2,"last_pass":null,"next_pass_reason":"weekly","scorecard":[{"week":"2026-11-09","tasks":2,"tokens_per_task":110,"retries_per_task":0.5,"sent_back":0.5,"stuck":0}]}`.
+Weeks start Monday UTC. Scorecard uses tasks created that week; tasks counts finished tasks, token medians and retry means use finished tasks, shares use all tasks in that cohort. Weekly starts at the first task (or project file creation); ten finished tasks since the last pass triggers sooner. Rules fallback to project.md when no managed block exists. `rules.claude_warning` optionally reports an existing CLAUDE.md without an AGENTS.md reference; rule application leaves both files alone until the owner adds the reference. Skill `used` counts receipts whose transcript reads its SKILL.md (not mere indexing).
+
+## GET /api/projects/:p/skills/:name
+Example: `{"name":"check-build","scope":"project","content":"---\nname: check-build\ndescription: Checks builds when changing native code.\n---\n## Goal\nCheck the build.\n## Steps\nUse the project default check.\n## Gotchas\nCheck the selected target.\n## Verify\nThe build passes.\n"}`.
+
+## PUT /api/projects/:p/skills/:name
+Body: `{"content":"---\nname: check-build\ndescription: Checks builds when changing native code.\n---\n## Goal\nCheck the build.\n## Steps\nUse the default check.\n## Gotchas\nCheck the target.\n## Verify\nThe build passes.\n"}`.
+Example: `{"proposal":{"id":"example-id","project":"trial","kind":"skill-new","title":"Add check-build","why":"Owner edit.","path":".claude/skills/check-build/SKILL.md","before":null,"after":"---\nname: check-build\ndescription: Checks builds when changing native code.\n---\n## Goal\nCheck the build.\n## Steps\nUse the default check.\n## Gotchas\nCheck the target.\n## Verify\nThe build passes.\n","created":"2026-11-14T20:00:00.000Z","status":"open"}}`.
+Shared edits save directly: `{"skill":{"name":"check-build","scope":"shared","content":"..."}}`.
+
+## POST /api/projects/:p/skills/:name/enabled
+Body: `{"enabled":false}`. Example: `{"enabled":false}`. Stored as project.md `disabled_skills`.
+
+## GET /api/projects/:p/proposals
+Example: `{"proposals":[{"id":"example-id","project":"trial","kind":"rule-add","title":"Keep checks local","why":"Two tasks ran unrelated checks.","path":"AGENTS.md","before":"","after":"Run relevant checks.","created":"2026-11-14T20:00:00.000Z","status":"open"}]}`. Open proposals sort first.
+
+## POST /api/proposals/:id/approve
+Body: `{}`. Example: `{"proposal":{"id":"example-id","project":"trial","kind":"rule-add","title":"Keep checks local","why":"Two tasks ran unrelated checks.","path":"AGENTS.md","before":"","after":"Run relevant checks.","created":"2026-11-14T20:00:00.000Z","status":"applying","task":"trial-0002"}}`.
+Approval queues a file-only task on a branch; the worker reuses Brief 4 landing. Failed landing remains retryable through task actions. Success marks the proposal approved. Promotion copies to shared storage without a repo change; the committed original stays available in its project. Rejection is remembered.
+
+## POST /api/proposals/:id/reject
+Body: `{}`. Example: `{"proposal":{"id":"example-id","project":"trial","kind":"rule-add","title":"Keep checks local","why":"Two tasks ran unrelated checks.","path":"AGENTS.md","before":"","after":"Run relevant checks.","created":"2026-11-14T20:00:00.000Z","status":"rejected"}}`.
+
+## POST /api/projects/:p/improve
+Body: `{}`. Example: `{"started":true}`. Queues a plan-model read-only pass; concurrent duplicate requests return 409. Notes update automatically; at most five rule/skill proposals await approval.
+
+## PUT /api/projects/:p/rules
+Body: `{"managed":"Run relevant checks."}`. Example: `{"proposal":{"id":"example-id","project":"trial","kind":"rule-add","title":"Update project rules","why":"Owner edit.","path":"AGENTS.md","before":"","after":"Run relevant checks.","created":"2026-11-14T20:00:00.000Z","status":"open"}}`. Managed block including markers is limited to 60 lines. Existing owner content stays byte-identical.
+
+## GET /api/overview
+Existing fields retained; example additional field: `{"proposals":[{"id":"example-id","project":"trial","title":"Keep checks local","kind":"rule-add"}]}`.
+Telegram posts proposals in the project topic with Approve / Reject buttons, using these same decisions.
+
+## PUT /api/projects/:p (rules compatibility)
+A changed `rules` field now queues the same managed-rules proposal instead of changing the fallback.
+Example body: `{"rules":"Run relevant checks."}`; response:
+`{"project":{"id":"trial","name":"Trial","repo":"/tmp/trial","subdir":"","setup":"","checks":[],"agent":"codex","rules":""},"proposal":{"id":"example-id","project":"trial","kind":"rule-add","title":"Update project rules","why":"Owner edit.","path":"AGENTS.md","before":"","after":"Run relevant checks.","created":"2026-11-14T20:00:00.000Z","status":"open"}}`.
+Initial project creation may still seed fallback rules. Shared-skill improvement proposals include
+`scope:"shared"` and apply to shared storage directly after approval, with no repository task.

@@ -280,3 +280,41 @@ test('planner questions wait for owner answers and the next plan sees the earlie
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /Answer: 42/);
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /must not ask the same thing twice/);
 });
+
+test('fake improvement creates proposals, edits notes and approved rules land through the existing remote path', async t => {
+  const f = await fixture(t), remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  await writeFile(join(f.repo, 'AGENTS.md'), 'Owner preface\r\n<!-- foreman:start -->\r\nOld rule.\r\n<!-- foreman:end -->\r\nOwner suffix\r\n');
+  await writeFile(join(f.repo, 'CLAUDE.md'), 'Existing instructions.\n@AGENTS.md\n');
+  f.git('add', '.'); f.git('commit', '-qm', 'Instructions');
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'cancelled' }));
+  for (let n = 0; n < 2; n++) {
+    const task = await f.store.createTask('trial', { title: 'Earlier task', request: '' });
+    await f.store.updateTask(task.id, task => ({ ...task, state: 'ready' }));
+    await f.store.transition(task.id, 'request-changes', 'Use the project check.');
+    await f.store.updateTask(task.id, task => ({ ...task, state: 'done' }));
+  }
+  await f.store.writeNote('trial', 'stale.md', '# Stale note\nOld information.\n');
+  const { requestImprovement, listProposals, decideProposal } = await import('../src/core/proposals.ts');
+  await requestImprovement(f.store, 'trial');
+  await f.start();
+  const proposals = await until(async () => { const p = await listProposals(f.store, 'trial'); return p.length && p; });
+  assert.equal(proposals[0].kind, 'rule-add'); assert.match(proposals[0].why, /project check/);
+  await until(async () => (await f.store.readNote('trial', 'stale.md')).content === '# Current note\nUse project checks.\n');
+  assert.equal(f.git('show', 'main:AGENTS.md'), 'Owner preface\r\n<!-- foreman:start -->\r\nOld rule.\r\n<!-- foreman:end -->\r\nOwner suffix');
+  const approved = await decideProposal(f.store, proposals[0].id, true);
+  assert.equal(approved.status, 'applying');
+  await until(async () => (await f.store.getTask(approved.task!)).state === 'done');
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:AGENTS.md'], { encoding: 'utf8' }), 'Owner preface\r\n<!-- foreman:start -->\r\nUse the project check.\r\n<!-- foreman:end -->\r\nOwner suffix\r\n');
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:CLAUDE.md'], { encoding: 'utf8' }), 'Existing instructions.\n@AGENTS.md\n');
+  await until(async () => (await listProposals(f.store, 'trial'))[0].status === 'approved');
+  assert.equal((await f.store.readRuns(approved.task!)).length, 0);
+  const statePath = join(f.store.root, 'projects/trial/improvement.json');
+  const pass = JSON.parse(await readFile(statePath, 'utf8'));
+  const older = new Date(Date.now() - 8 * 86400000).toISOString();
+  await writeFile(statePath, JSON.stringify({ ...pass, last_pass: older }));
+  f.store.changes.emit('change', { path: statePath, project: 'trial' });
+  await until(async () => { const state = JSON.parse(await readFile(statePath, 'utf8')); return !state.pending && state.last_pass !== older; });
+  assert.equal((await listProposals(f.store, 'trial')).length, 1);
+});

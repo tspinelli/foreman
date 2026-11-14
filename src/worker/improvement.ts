@@ -1,0 +1,112 @@
+import { mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { ForemanStore } from '../core/store.ts';
+import type { Project, RunReceipt } from '../core/types.ts';
+import { atomicWrite, textFile, jsonLines, withLock } from '../core/files.ts';
+import { contextIndex, listSkills, passState, projectContext, prepareSkills } from '../core/context.ts';
+import { propose, listProposals } from '../core/proposals.ts';
+import { modelRule } from './config.ts';
+import { runAgent } from './runner.ts';
+import { baseHead, git, workdir } from './git.ts';
+
+/** One ordinary plan-model run per project; the repository is read-only to the agent. */
+export class ImprovementRunner {
+  store: ForemanStore;
+  active = new Map<string, { controller: AbortController; promise: Promise<void> }>();
+  #next = 0;
+  constructor(store: ForemanStore) { this.store = store; }
+  wake() { this.#next = 0; }
+  async stop() { for (const job of this.active.values()) job.controller.abort(); await Promise.allSettled([...this.active.values()].map(j => j.promise)); }
+  async pump(capacity: number) {
+    if (Date.now() < this.#next || capacity <= this.active.size) return;
+    this.#next = Date.now() + 60000;
+    for (const project of await this.store.listProjects()) {
+      if (capacity <= this.active.size) break;
+      if (this.active.has(project.id)) continue;
+      const state = await passState(this.store, project.id);
+      if (state.retry_after > Date.now()) continue;
+      const context = await projectContext(this.store, project.id);
+      if (!state.pending && !context.next_pass_reason) continue;
+      const controller = new AbortController();
+      const job = { controller, promise: Promise.resolve() };
+      this.active.set(project.id, job);
+      job.promise = this.#run(project, controller.signal).catch(async error => {
+        const path = await this.store.path('projects', project.id, 'improvement.json');
+        await withLock(path, async () => {
+          const latest = await passState(this.store, project.id);
+          await atomicWrite(path, JSON.stringify({ ...latest, pending: true, retry_after: Date.now() + 3600000, error: String(error.message).slice(0, 300) }, null, 2));
+        });
+        this.store.changes.emit('warning', `Improvement for ${project.name} will retry: ${String(error.message).slice(0, 200)}`);
+      }).finally(() => { this.active.delete(project.id); });
+    }
+  }
+  async #run(project: Project, parentSignal: AbortSignal) {
+    const store = this.store, settings = await store.readSettings(), rule = modelRule(settings, project, 'plan');
+    const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(Math.min(settings.budget.minutes, 10) * 60000)]);
+    const path = await store.path('projects', project.id, 'improvement.json'), state = await passState(store, project.id);
+    await withLock(path, async () => { await atomicWrite(path, JSON.stringify({ ...state, pending: true }, null, 2)); });
+    const lessons = jsonLines<any>(await textFile(await store.path('projects', project.id, 'lessons.jsonl'), ''));
+    const since = lessons.slice(state.lesson_count ?? 0);
+    const notes = await store.listNotes(project.id), skills = await listSkills(store, project);
+    const prior = await listProposals(store, project.id);
+    const runDir = await store.path('projects', project.id, 'improvements', randomUUID()); await mkdir(runDir, { recursive: true });
+    const tree = join(runDir, 'tree');
+    // A clean, detached tree also protects against agents accidentally changing the owner's checkout.
+    await git(project.repo, ['worktree', 'add', '--detach', tree, await baseHead(project.repo, signal, project.base)], signal);
+    const started = new Date().toISOString();
+    try {
+      await prepareSkills(store, project, tree);
+      const prompt = `FOREMAN_STEP: improve
+Use the plan model to review project context READ ONLY. Smallest change that works: surgical edits, no rewrites or unrelated work. Never push, merge, deploy, install dependencies, read credentials or edit files. Read relevant notes and skills yourself using the paths in the index. Return STRICT JSON only:
+{"notes":[{"file":"existing-or-new.md","content":"full revised note or null to delete"}],"proposals":[{"kind":"rule-add|rule-remove|skill-new|skill-update|skill-remove|skill-promote","name":"skill-name when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id","other-task-id"],"after":"complete managed rules or SKILL.md; null for skill-remove/promote"}]}
+Notes may be deduplicated, corrected, merged or removed. Do not copy note bodies into rules. Propose at most FIVE items. A new skill requires the same MULTI-STEP procedure in at least TWO distinct tasks, not a one-off fact. Rules require a repeated REPO-WIDE owner correction in at least two tasks. Prefer no proposal when evidence is weak. Skill descriptions: third person, what it does + when to use + keywords, at most 1024 chars; body: goal, objective steps, default choice, clearly marked gotchas, verification; at most 200 lines. Managed block including markers at most 60 lines. Skill quality problems may be fixed without recurrence. Propose promotion only when a second project needs the same skill. Rejected proposals must never recur. For rules after is the entire revised managed block content, without markers.
+
+${await contextIndex(store, project, tree)}
+
+Skill checks: ${JSON.stringify(skills.map(s => ({ name: s.name, scope: s.scope, problems: s.problems })))}
+Lessons since last pass:
+${since.map(l => JSON.stringify(l)).join('\n')}
+Previous proposals (including rejections): ${JSON.stringify(prior.map(({ id, kind, title, why, path, status }) => ({ id, kind, title, why, path, status, file: join(store.root, 'projects', project.id, 'proposals', id + '.json') })))}
+Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.listProjects()).filter(p => p.id !== project.id).map(async p => ({ project: p.id, skills: (await listSkills(store, p)).map(s => ({ name: s.name, description: s.description })) }))))}
+`;
+      await atomicWrite(join(runDir, 'prompt.md'), prompt);
+      const budgetController = new AbortController();
+      const result = await runAgent({ ...rule, readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: await workdir(tree, project.subdir), prompt, transcript: join(runDir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budgetController.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budgetController.abort(new Error('Improvement reached its token budget.')); } });
+      const receipt: RunReceipt = { run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId };
+      await atomicWrite(join(runDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
+      await store.appendUsage({ ...receipt, project: project.id, task: 'improvement-' + runDir.split('/').at(-1) });
+      if (signal.aborted || budgetController.signal.aborted) throw new Error('Improvement pass reached its budget or was stopped.');
+      if (result.exit || result.parser.error || result.parser.pause) throw new Error(result.parser.error || 'The plan model could not finish the improvement pass.');
+      let value: any;
+      try { value = JSON.parse(result.parser.final.replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch { throw new Error('The improvement agent did not return JSON.'); }
+      if (!Array.isArray(value.notes) || !Array.isArray(value.proposals)) throw new Error('The improvement agent did not return notes and proposals.');
+      let count = 0;
+      for (const item of value.proposals) {
+        if (count >= 5) break;
+        if (!item || typeof item.kind !== 'string' || !Array.isArray(item.tasks) || typeof item.title !== 'string' || typeof item.why !== 'string' || !item.why.trim()) continue;
+        const evidence = since.filter(l => item.tasks?.includes(l.task));
+        const tasks = new Set(evidence.map(l => l.task));
+        const existing = skills.find(s => s.name === item.name);
+        const qualityFix = item.kind === 'skill-update' && existing?.problems.length;
+        if (item.kind.startsWith('rule-')) {
+          if (new Set(evidence.filter(l => ['request-changes', 'change-plan', 'retry'].includes(l.kind)).map(l => l.task)).size < 2) continue;
+        } else if (!qualityFix && tasks.size < 2) continue;
+        if (item.kind === 'skill-promote') {
+          let second = false;
+          for (const other of await store.listProjects()) if (other.id !== project.id && (await listSkills(store, other)).some(s => s.name === item.name)) second = true;
+          if (!second) continue;
+        }
+        try { await propose(store, project.id, item); count++; } catch (e) { if ((e as any).status !== 400 && (e as any).status !== 409) throw e; }
+      }
+      for (const note of value.notes) {
+        if (!note || typeof note.file !== 'string' || note.content !== null && typeof note.content !== 'string') continue;
+        const original = notes.find(n => n.file === note.file)?.content ?? '';
+        if (note.content === null) await store.deleteNote(project.id, note.file, original);
+        else await store.writeNote(project.id, note.file, note.content, original);
+      }
+      await withLock(path, async () => { await atomicWrite(path, JSON.stringify({ last_pass: new Date().toISOString(), lesson_count: lessons.length, pending: false }, null, 2)); });
+      store.changes.emit('change', { path, project: project.id });
+    } finally { await git(project.repo, ['worktree', 'remove', '--force', tree], AbortSignal.timeout(20000)).catch(() => {}); }
+  }
+}

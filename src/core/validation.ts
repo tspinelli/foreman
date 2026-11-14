@@ -25,6 +25,7 @@ export function settingsFile(value: any): asserts value is Settings {
 export function projectFile(value: any): asserts value is Project {
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => value.jira[key] === undefined || typeof value.jira[key] === 'string')), 'project');
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules), 'project');
+  validFile(value.disabled_skills === undefined || strings(value.disabled_skills), 'project');
   validFile(value.last_build === undefined || typeof value.last_build === 'string', 'project');
 }
 export function taskFile(value: any): asserts value is Task {

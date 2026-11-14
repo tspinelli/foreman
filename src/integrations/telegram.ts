@@ -1,3 +1,5 @@
+import { decideProposal, getProposal, listProposals } from '../core/proposals.ts';
+import type { Proposal } from '../core/proposals.ts';
 import { randomInt, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ForemanError, atomicWrite, withLock, transitionStamp } from '../core/index.ts';
@@ -12,7 +14,7 @@ import type { Transport } from './http.ts';
 type Connection = NonNullable<Secrets['telegram']>;
 interface MessageRoute {
   id: string; chat: number; message: number; incoming?: boolean; thread?: number; project: string;
-  task?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
+  proposal?: string; task?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
 }
 interface Routing { messages: MessageRoute[]; notified: Record<string, string> }
 const labels: Record<string, string> = { answer: 'Answered the questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel task', import: 'Import' };
@@ -75,11 +77,11 @@ export class Telegram {
   }
   start() {
     if (this.#running) return;
-    this.#running = true; this.store.changes.on('transition', this.#changed);
+    this.#running = true; this.store.changes.on('transition', this.#changed); this.store.changes.on('proposal', this.#proposalChanged);
     this.#controller = new AbortController(); this.#loop = this.#poll(this.#controller.signal);
-    this.#enqueue(async () => { for (const task of await this.store.listTasks()) if (task.needs_you) await this.#notify(task); });
+    this.#enqueue(async () => { for (const task of await this.store.listTasks()) if (task.needs_you) await this.#notify(task); for (const project of await this.store.listProjects()) for (const proposal of await listProposals(this.store, project.id)) if (proposal.status === 'open') await this.#notifyProposal(proposal); });
   }
-  async stop() { this.#running = false; this.store.changes.off('transition', this.#changed); this.#controller.abort(); await this.#loop; await this.#pending; }
+  async stop() { this.#running = false; this.store.changes.off('transition', this.#changed); this.store.changes.off('proposal', this.#proposalChanged); this.#controller.abort(); await this.#loop; await this.#pending; }
   idle() { return this.#pending; }
   #enqueue(work: () => Promise<void>, task?: Task) {
     this.#pending = this.#pending.then(work).catch(async () => {
@@ -104,6 +106,25 @@ export class Telegram {
       if (task.needs_you || task.state === 'done') await this.#notify(task, `${event.t}:${index}`);
     }, task);
   };
+  #proposalChanged = (proposal: Proposal) => this.#enqueue(async () => {
+    if (proposal.status === 'open') return this.#notifyProposal(proposal);
+    const connection = (await readSecrets(this.store)).telegram;
+    if (!connection?.owner_id || !connection.chat_id) return;
+    const refs = (await this.#routing()).messages.filter(r => r.proposal === proposal.id && r.active);
+    for (const ref of refs) {
+      await this.#editChoice(connection, ref, proposal.title, proposal.status === 'rejected' ? 'Rejected' : 'Approved');
+      await this.#updateRouting(state => { const current = state.messages.find(r => r.id === ref.id); if (current) current.active = false; });
+    }
+  });
+  async #notifyProposal(proposal: Proposal) {
+    const connection = (await readSecrets(this.store)).telegram;
+    if (!connection?.owner_id || !connection.chat_id || (await getProposal(this.store, proposal.id)).status !== 'open') return;
+    if ((await this.#routing()).notified['proposal:' + proposal.id]) return;
+    const project = await this.store.getProject(proposal.project), thread = await this.#topic(connection, project.id), id = randomBytes(5).toString('hex');
+    const text = `${connection.is_forum ? '' : project.name + '\n'}Proposal: ${proposal.title}\n${proposal.why}\n\n${proposal.path}\nBefore:\n${(proposal.before ?? '(new file)').slice(0, 900)}\nAfter:\n${(proposal.after ?? '(remove or promote)').slice(0, 1400)}`;
+    const result = await this.#send(connection, text, thread, { reply_markup: { inline_keyboard: [[{ text: 'Approve', callback_data: `f:${id}:approve` }, { text: 'Reject', callback_data: `f:${id}:reject` }]] } });
+    await this.#updateRouting(state => { state.notified['proposal:' + proposal.id] = 'open'; state.messages.push({ id, chat: connection.chat_id!, message: result.message_id, thread, project: proposal.project, proposal: proposal.id, active: true }); });
+  }
   async #editChoice(connection: Connection, ref: MessageRoute, title: string, choice: string) {
     await this.#call(connection.token, 'editMessageText', { chat_id: ref.chat, message_id: ref.message, text: `${title}\nChosen: ${choice}`, reply_markup: { inline_keyboard: [] } });
   }
@@ -181,7 +202,7 @@ export class Telegram {
         });
         return claimed ? secrets.telegram : undefined;
       });
-      if (paired) { await this.#send(paired, 'Paired.'); this.#enqueue(async () => { for (const task of await this.store.listTasks()) if (task.needs_you) await this.#notify(task); }); }
+      if (paired) { await this.#send(paired, 'Paired.'); this.#enqueue(async () => { for (const task of await this.store.listTasks()) if (task.needs_you) await this.#notify(task); for (const project of await this.store.listProjects()) for (const proposal of await listProposals(this.store, project.id)) if (proposal.status === 'open') await this.#notifyProposal(proposal); }); }
       return;
     }
     const sender = callback?.from ?? message?.from;
@@ -213,7 +234,10 @@ export class Telegram {
     const ref = (await this.#routing()).messages.find(ref => ref.id === match[1] && ref.chat === callback.message.chat.id && ref.message === callback.message.message_id);
     if (!ref?.active) { await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return; }
     const action = match[2];
-    if (action === 'import' && ref.ticket) {
+    if (ref.proposal) {
+      if (!['approve', 'reject'].includes(action)) return;
+      await decideProposal(this.store, ref.proposal, action === 'approve');
+    } else if (action === 'import' && ref.ticket) {
       const task = await this.#jira.importTicket(ref.project, ref.ticket);
       await this.#call(connection.token, 'editMessageText', { chat_id: ref.chat, message_id: ref.message, text: `Imported: ${task.title}`, reply_markup: { inline_keyboard: [] } });
       await this.#updateRouting(state => { const route = state.messages.find(r => r.id === ref.id)!; route.task = task.id; route.state = task.state; route.active = false; });

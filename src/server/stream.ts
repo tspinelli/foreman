@@ -55,7 +55,7 @@ export class LiveStream {
         this.#snapshots.set(task.id, { fingerprint: snapshot.fingerprint, events: snapshot.events.length });
       }
       for (const id of this.#snapshots.keys()) if (!tasks.some(task => task.id === id)) this.#snapshots.delete(id);
-      const overview = await this.#store.overview(); const counts = JSON.stringify(overview.projects);
+      const overview = await this.#store.overview(); const counts = JSON.stringify({ projects: overview.projects, proposals: overview.proposals });
       if (counts !== this.#counts) { this.#counts = counts; this.#broadcast('overview', overview); }
     } catch {
       // Hand edits and multi-file writes can be observed midway through a save. Retry after the writer settles.

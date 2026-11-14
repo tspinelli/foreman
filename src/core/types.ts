@@ -24,6 +24,7 @@ export interface Project {
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }; agent: Agent; rules: string;
   last_build?: string;
+  disabled_skills?: string[];
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
 }
@@ -45,6 +46,7 @@ export interface Task {
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; worktree?: string;
   questions?: string[];
+  proposal_id?: string; proposal_applied?: boolean;
   build?: string; landing?: { checks_pending: boolean };
   worker?: WorkerCheckpoint;
 }
@@ -62,6 +64,7 @@ export interface Note { file: string; content: string; updated: string }
 export interface Change { path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
 export interface Overview {
   needs_you: Task[]; running: Task[]; recent: Task[];
+  proposals?: { id: string; project: string; title: string; kind: string }[];
   projects: { id: string; name: string; counts: Record<State, number>; total: number }[];
 }
 export class ForemanError extends Error {

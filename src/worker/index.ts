@@ -1,3 +1,6 @@
+import { ImprovementRunner } from './improvement.ts';
+import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
+import { prepareSkills, appendLesson } from '../core/context.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -30,6 +33,7 @@ const codeResult = (value: any): CodeResult => {
 /** The server owns this worker and store. No HTTP request waits on its work. */
 export class Worker {
   store: ForemanStore;
+  #improvements: ImprovementRunner;
   #active = new Map<string, Context>();
   #timer?: ReturnType<typeof setInterval>;
   #closed = true;
@@ -39,7 +43,7 @@ export class Worker {
   #recovering = new Set<string>();
   #orphanStops = new Map<number, number>();
   #waiting = new Set<string>();
-  constructor(store: ForemanStore) { this.store = store; }
+  constructor(store: ForemanStore) { this.store = store; this.#improvements = new ImprovementRunner(store); }
   async start(): Promise<void> {
     if (!this.#closed) return;
     this.#closed = false;
@@ -51,13 +55,13 @@ export class Worker {
     await this.#pump();
   }
   async stop(): Promise<void> {
-    this.#closed = true; clearInterval(this.#timer); this.store.changes.off('change', this.#changed);
+    this.#closed = true; await this.#improvements.stop(); clearInterval(this.#timer); this.store.changes.off('change', this.#changed);
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
     while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
     await Promise.allSettled([...this.#active.values()].map(ctx => ctx.promise));
   }
-  #changed = (change: Change) => { if (!change.activity) void this.#pump(); };
+  #changed = (change: Change) => { if (change.path.endsWith('/improvement.json')) this.#improvements.wake(); if (!change.activity) void this.#pump(); };
   async #event(id: string, type: string, text: string, data: Record<string, unknown> = {}) {
     await this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data });
   }
@@ -81,6 +85,10 @@ export class Worker {
       }
       for (const task of tasks) {
         if (this.#closed) break;
+        if (task.state === 'done' && task.proposal_id && !this.#active.has(task.id)) {
+          const proposal = await getProposal(this.store, task.proposal_id);
+          if (proposal.status === 'applying') await saveProposal(this.store, { ...proposal, status: 'approved' });
+        }
         if (task.state === 'done' && task.worktree && !waiting.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           this.#cleaned.add(task.id);
           try {
@@ -96,7 +104,7 @@ export class Worker {
       const capacity = settings.concurrency ?? settings.limits.max_parallel ?? 3;
       // Oldest first; a paused CLI never occupies a slot needed by the other CLI.
       for (const task of [...tasks].reverse()) {
-        if (this.#closed || this.#active.size >= capacity || Date.now() < this.#nextStart) break;
+        if (this.#closed || this.#active.size + this.#improvements.active.size >= capacity || Date.now() < this.#nextStart) break;
         if (!activeStates.includes(task.state) || this.#active.has(task.id) || waiting.has(task.id)) continue;
         if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
         const project = await this.store.getProject(task.project);
@@ -106,6 +114,7 @@ export class Worker {
         await this.#launch(task);
         this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
       }
+      if (!this.#closed) await this.#improvements.pump(capacity - this.#active.size);
     } catch (error) {
       // Keep the scheduler alive if an owner is halfway through a hand edit.
       this.store.changes.emit('warning', `The worker will retry: ${firstLine(error)}.`);
@@ -197,7 +206,13 @@ export class Worker {
   async #flow(ctx: Context): Promise<void> {
     let task = await this.#task(ctx);
     const project = await this.store.getProject(task.project);
-    if (task.state === 'landing') { await this.#land(ctx, project, task); return; }
+    if (task.state === 'landing') {
+      if (task.proposal_id && !task.proposal_applied) task = await this.#prepareProposal(ctx, project, task);
+      await this.#land(ctx, project, task);
+      const latest = await this.store.getTask(task.id);
+      if (latest.proposal_id && latest.state === 'done') await saveProposal(this.store, { ...await getProposal(this.store, latest.proposal_id), status: 'approved' });
+      return;
+    }
     if (task.worker?.pause) {
       await this.#save(ctx, task => { delete task.worker!.pause; return task; });
       await this.#event(ctx.id, 'limit-resumed', 'Resuming the task with a fresh agent session.');
@@ -287,6 +302,21 @@ export class Worker {
     await this.#task(ctx);
     await this.#move(ctx, 'ready');
   }
+  async #prepareProposal(ctx: Context, project: Project, task: Task): Promise<Task> {
+    const settings = await this.store.readSettings();
+    const base = task.base ?? await baseHead(project.repo, ctx.controller.signal, project.base);
+    const candidate = { ...task, base, branch: `foreman/${task.id}`, worktree: join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) };
+    await this.#save(ctx, task => ({ ...task, base, branch: candidate.branch, worktree: candidate.worktree }));
+    await ensureWorktree(project, candidate, ctx.controller.signal);
+    const proposal = await getProposal(this.store, task.proposal_id!);
+    await applyProposalFile(this.store, proposal, candidate.worktree);
+    const paths = [proposal.path, ...(proposal.kind.startsWith('rule-') ? [join(project.subdir, 'CLAUDE.md')] : [])];
+    await git(candidate.worktree, ['add', '--all', '--', ...paths], ctx.controller.signal);
+    const staged = (await git(candidate.worktree, ['diff', '--cached', '--name-only'], ctx.controller.signal)).split('\n').filter(Boolean);
+    if (staged.some(path => !paths.includes(path))) throw new Error('Only the approved proposal files may be staged.');
+    if (staged.length) await git(candidate.worktree, ['commit', '-m', task.title], ctx.controller.signal);
+    return this.#save(ctx, task => ({ ...task, base, branch: candidate.branch, worktree: candidate.worktree, proposal_applied: true }));
+  }
   async #land(ctx: Context, project: Project, task: Task): Promise<void> {
     const signal = ctx.controller.signal;
     let base = project.base ?? '';
@@ -354,6 +384,7 @@ export class Worker {
     const paused = (await this.store.listTasks()).map(t => t.worker?.pause).find(pause => pause?.agent === rule.agent && pause.until > Date.now());
     if (paused) await this.#pause(ctx, rule.agent, paused);
     if (step === 'code') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
+    if (task.worktree) await prepareSkills(this.store, project, task.worktree);
     const prompt = await promptFor(this.store, project, task, step, extra);
     const receipts = await this.store.readRuns(ctx.id);
     const receipt: RunReceipt = { run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: step === 'fix' ? 'code' : step, started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
@@ -405,6 +436,7 @@ export class Worker {
     if (outcome.exit !== 0 || outcome.parser.error) throw new Error(outcome.parser.error || 'The agent exited before finishing.');
     const value = lastJson(outcome.parser.final);
     if (value === undefined) throw new Error('The agent finished without the structured answer Foreman asked for.');
+    if ((step === 'code' || step === 'fix') && Array.isArray(value.learned)) for (const text of new Set(value.learned as string[])) await appendLesson(this.store, project.id, { task: task.id, kind: 'learned', text, key: `learned:${task.id}:${receipt.run}:${text}` });
     return value;
   }
   async #pause(ctx: Context, agent: Agent, pause: Pause): Promise<never> {

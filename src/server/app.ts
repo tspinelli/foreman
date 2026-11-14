@@ -1,3 +1,5 @@
+import { projectContext, readSkill } from '../core/context.ts';
+import { listProposals, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck } from '../core/repositories.ts';
@@ -39,10 +41,25 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (path === '/api/settings/jira' && method === 'PUT') return send(res, await jira.connect(await body(req)));
     if (path === '/api/settings/jira' && method === 'DELETE') return send(res, await jira.disconnect());
     let match: RegExpMatchArray | null;
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context$/)) && method === 'GET') return send(res, await projectContext(store, match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/skills\/([^/]+)$/))) {
+      if (method === 'GET') return send(res, await readSkill(store, await store.getProject(match[1]), match[2]));
+      if (method === 'PUT') return send(res, await editSkill(store, match[1], match[2], (await body(req)).content));
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/skills\/([^/]+)\/enabled$/)) && method === 'POST') return send(res, await enableSkill(store, match[1], match[2], (await body(req)).enabled));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'rule-add', title: 'Update project rules', why: 'Owner edit.', after: (await body(req)).managed }) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/proposals$/)) && method === 'GET') return send(res, { proposals: await listProposals(store, match[1]) });
+    if ((match = path.match(/^\/api\/proposals\/([^/]+)\/(approve|reject)$/)) && method === 'POST') { await body(req); return send(res, { proposal: await decideProposal(store, match[1], match[2] === 'approve') }); }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'POST') { await body(req); return send(res, await requestImprovement(store, match[1])); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/options$/)) && method === 'GET') return send(res, await jira.options(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets$/)) && method === 'GET') return send(res, { tickets: await jira.tickets(match[1], url.searchParams.get('q') ?? '', url.searchParams.get('refresh') === '1') });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2]) }, 201);
-    if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') {
+      const input = await body(req), previous = await store.getProject(match[1]);
+      const proposal = input.rules !== undefined && input.rules !== previous.rules ? await propose(store, match[1], { kind: 'rule-add', title: 'Update project rules', why: 'Owner edit.', after: input.rules }) : undefined;
+      delete input.rules;
+      return send(res, { project: await store.saveProject(input, match[1]), ...(proposal ? { proposal } : {}) });
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
       const project = await store.getProject(match[1]); return send(res, { project, tasks: await store.listTasks(project.id) });
     }

@@ -1,9 +1,11 @@
+import { listProposals } from './proposals.ts';
+import { appendLesson, eventLesson } from './context.ts';
 import { validateRepo } from './repositories.ts';
 import { object } from './validation.ts';
 import { EventEmitter } from 'node:events';
 import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
-import { mkdir, readdir, readFile, stat, realpath } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, realpath, rm } from 'node:fs/promises';
 import { resolve, join, relative } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -179,7 +181,7 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira' }): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string }): Promise<Task> {
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
     const attachments = this.#attachments(input.attachments ?? []);
@@ -193,6 +195,7 @@ export class ForemanStore {
       const task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
+      if (input.proposal_id) { task.state = 'landing'; task.proposal_id = input.proposal_id; task.landing = { checks_pending: false }; task.plan = 'Apply the owner-approved file change and land it.'; }
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
       return withLock(join(this.root, id), async () => {
         for (const attachment of attachments) await this.#write(await this.path(relative(this.root, dir), 'attachments', attachment.name), attachment.bytes);
@@ -273,6 +276,7 @@ export class ForemanStore {
     eventFile(event); const path = await this.#insideTask(id, 'events.jsonl');
     const previous = await textFile(path, '');
     await this.#write(path, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + JSON.stringify(event) + '\n', { event });
+    await eventLesson(this, (await this.getTask(id)).project, id, event);
   }
   async appendEvent(id: string, event: TaskEvent): Promise<void> { await withLock(join(this.root, id), () => this.#appendEvent(id, event)); }
   /** Read activity is live only; edits and commands also belong in task history. */
@@ -302,7 +306,7 @@ export class ForemanStore {
   }
   async writeRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>): Promise<void> { await withLock(join(this.root, id), () => this.#writeRun(id, receipt, files)); }
   async recordRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>): Promise<void> {
-    await withLock(join(this.root, id), async () => { const task = await this.getTask(id); await this.#writeRun(id, receipt, files); await this.appendUsage({ ...receipt, project: task.project, task: id }); });
+    await withLock(join(this.root, id), async () => { const task = await this.getTask(id); await this.#writeRun(id, receipt, files); await this.appendUsage({ ...receipt, project: task.project, task: id }); await appendLesson(this, task.project, { key: `run:${id}:${receipt.run}`, task: id, kind: 'run', tokens: receipt.tokens.input + receipt.tokens.output, run: receipt.run, exit: receipt.exit }); });
   }
   async appendUsage(usage: Usage): Promise<void> {
     receiptFile(usage); required(usage.project, 'a usage project'); required(usage.task, 'a usage task');
@@ -331,13 +335,17 @@ export class ForemanStore {
     await this.getProject(project); const dir = await this.path('projects', project, 'notes');
     return Promise.all((await entries(dir)).filter(entry => entry.isFile() && !entry.name.startsWith('.') && entry.name.endsWith('.md')).sort((a, b) => a.name.localeCompare(b.name)).map(entry => this.readNote(project, entry.name)));
   }
-  async writeNote(project: string, file: string, content: string): Promise<Note> {
+  async writeNote(project: string, file: string, content: string, expected?: string): Promise<Note> {
     string(content, 'note'); await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
-    return withLock(path, async () => { await this.#write(path, content); return this.readNote(project, file); });
+    return withLock(path, async () => { if (expected !== undefined && await textFile(path, '') !== expected) throw new ForemanError('The note changed during the improvement pass.', 409); await this.#write(path, content); return this.readNote(project, file); });
+  }
+  async deleteNote(project: string, file: string, expected: string): Promise<void> {
+    await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
+    await withLock(path, async () => { if (await textFile(path, '') !== expected) throw new ForemanError('The note changed during the improvement pass.', 409); await rm(path, { force: true }); this.#notify(path); });
   }
   async overview(): Promise<Overview> {
     const projects = await this.listProjects(); const tasks = await this.listTasks();
-    return { needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state)).slice(0, 20),
+    return { proposals: (await Promise.all(projects.map(p => listProposals(this, p.id)))).flat().filter(p => p.status === 'open').map(({ id, project, title, kind }) => ({ id, project, title, kind })), needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state)).slice(0, 20),
       projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
   }
 }
