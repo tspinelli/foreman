@@ -15,7 +15,8 @@ Host headers for `localhost` and `127.0.0.1`. If a version manager selects an ol
 
 On an empty data folder, Foreman initializes a separate git repository, ignores `secrets.json`, writes
 settings, and seeds the iBird React project without tasks. Initialization never opens the project repo
-or runs setup. This brief supplies the server and file contracts; the worker comes next.
+or runs setup. `npm start` runs the server and worker in the same process.
+Set `FOREMAN_WORKER=off` to serve the board without executing tasks (demos and server tests).
 
 See [PLAN.md](PLAN.md) for the data layout, task markdown, states, and HTTP endpoints. The UI integration
 contract with response examples is in `.build/api-shapes.md`. Static UI files are served from `src/ui`
@@ -38,7 +39,7 @@ Generate a separate demo folder containing two projects and all ten task states:
 
 ```sh
 node scripts/demo-data.ts /tmp/foreman-demo
-FOREMAN_DATA=/tmp/foreman-demo npm start
+FOREMAN_WORKER=off FOREMAN_DATA=/tmp/foreman-demo npm start
 ```
 
 The generator refuses folders that already contain tasks. Demo project/worktree paths are illustrative;
@@ -67,3 +68,92 @@ summaries, activity lines, count changes, and a 20-second heartbeat; it disconne
 
 Tests normally use real loopback HTTP. Restricted sandboxes that deny socket binding use paired streams
 through Node's actual HTTP server/client parsers; no endpoints or store methods are mocked.
+
+
+## Running work
+
+Sign in to `claude` and `codex` on this Mac first. Foreman uses those subscriptions: child environments
+remove API keys, auth/access tokens, cloud provider selectors and alternate API endpoints. It does not
+open credential files. Claude is forced to Claude subscription login and Codex to ChatGPT login.
+
+New tasks are planned read-only. Small plans queue automatically; other plans wait for approval.
+Code runs in `~/Development/foreman-worktrees/<project>/<task-id>` on `foreman/<task-id>`, based on the
+default branch's current local commit (origin/HEAD selects its name; its local remote-tracking ref is
+used if the local branch is absent, with main/master fallbacks).
+The source checkout is never switched. Set a local main/master branch or origin/HEAD before queueing.
+The project subdirectory must resolve inside the worktree. Setup runs before the code agent, so a setup
+failure creates no code-run folder. An earlier planning run, if any, remains recorded.
+
+The worker runs every project check itself, gives failing checks one fix attempt, and compares remaining
+failures with the immutable base in a separate temporary worktree. A failing baseline setup is an error,
+not evidence of an existing check failure. Review, when requested by the plan, gets one separate fix
+attempt followed by checks and another review. Remaining uncommitted agent changes are saved by the
+worker in a local commit before checks; configure git name/email in the repository. The worker never
+pushes, merges or deploys. Dependency changes must be disclosed in the agent's result.
+
+Retry, request changes and more budget use the same worktree with fresh sessions. Previous failures
+never veto a retry. Accept removes the worktree and keeps its branch; unexpected dirty files prevent
+removal and are reported in history. Cancel terminates the process group and keeps both worktree and
+branch. Shutdown stops running children and leaves resumable task state. After a crash, recorded live
+process groups are reconciled before recovery. Verified surviving groups are stopped; if process
+identity cannot be checked, Foreman waits for the old group to exit rather than risk a second writer.
+
+Budgets count execution time (including setup/checks) and input plus output tokens across runs since
+the last owner action. Cached tokens are an input subset, not added twice. Time/token checkpoints,
+uncompleted fixes and CLI pauses are saved in task front matter. CLI pauses release concurrency slots;
+limits and sign-in failures retry after 15 minutes or a reported reset timestamp. Other CLI work can
+continue. Token enforcement happens when the CLI reports usage, often at the end of a turn; a CLI
+cannot be stopped at a token count it has not yet reported. Each agent step saves prompt, complete
+JSONL transcript and receipt; usage has one line per completed/interrupted run. Restart reconstructs
+incomplete receipts from their saved transcript.
+
+## Worker settings
+
+Edit `foreman.json` (existing array `model_rules` and `limits.max_parallel` remain supported):
+
+```json
+{
+  "projects": ["my-project"],
+  "model_rules": {
+    "plan": {"agent": "claude", "model": "opus"},
+    "execute": {"agent": "codex", "model": "gpt-6.1-sol"},
+    "review": {"agent": "claude", "model": "opus"}
+  },
+  "concurrency": 3,
+  "limits": {"max_parallel": 3},
+  "budget": {"minutes": 45, "tokens": 2000000},
+  "worker": {"stagger_ms": 2500, "poll_ms": 250}
+}
+```
+
+An empty model uses the CLI default. A project's YAML front matter can override any step with the same
+`model_rules` object. Global defaults apply to omitted steps. Settings are read between steps.
+`worker.worktree_root` can select an absolute alternative worktree directory. For tests or a vetted
+wrapper, `worker.executables` selects commands, e.g.
+`{"codex":{"command":"/absolute/path/to/node","args":["/absolute/path/to/fake-agent.mjs"]}}`.
+The wrapper receives the normal CLI flags and stdin and must emit that agent's event format.
+
+Claude always uses print/stream-json/verbose, `dontAsk`, and `--permission-prompts none`.
+Safe/restricted mode disables customizations and confines file tools to working directories; user,
+project and local settings and external MCP servers are excluded. Planning/review allow only
+`Read,Glob,Grep` (no shell or edit tools). Execution also pre-approves `Edit,Write,Bash`, with Claude's
+shell sandbox enabled and unsandboxed fallback disabled. Its write allowance includes the worktree,
+CLI temporary locations and the repository's shared git metadata for local commits. Codex uses
+`-a never exec --json --ephemeral --ignore-user-config`, with `-s read-only` for planning/review and
+`-s workspace-write` for execution; shared git metadata is added as a writable directory. Neither CLI
+can ask the owner an interactive question. The agent prompt prohibits pushes, merges, deployments,
+credential access and work outside the worktree (except local git metadata). Those behavioral rules
+are instructions to the agent; a pre-approved Bash tool is not a command-by-command security filter.
+Project setup/check commands are trusted owner-configured shell commands, run with closed stdin,
+CI mode and credential-stripped environments; Foreman does not add a separate OS sandbox to them.
+
+Run the isolated end-to-end trial outside a restricted sandbox after signing in:
+
+```sh
+node scripts/worker-trial.ts
+```
+
+It creates only temporary repositories/data/worktrees, creates its task over HTTP, checks the final
+diff/result/receipts/usage, and records `.build/brief-2-real-trial.json`. It keeps artifacts for inspection.
+`node scripts/worker-trial.ts --fake` checks the same harness with the configured fake executable and
+writes a separately labeled report. Automated tests never invoke the real CLIs or the seeded project repo.
