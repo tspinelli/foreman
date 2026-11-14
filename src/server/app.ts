@@ -57,7 +57,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/actions\/([^/]+)$/)) && method === 'POST') {
       if (!(ownerActions as readonly string[]).includes(match[2])) throw new ForemanError('Choose one of the actions offered for this task.');
       const input = await body(req);
-      const result = await store.transition(match[1], match[2] as Action, input.note);
+      const result = await store.transition(match[1], match[2] as Action, input.note, undefined, { build: input.build });
       if (!result.ok) throw new ForemanError(result.error.message, 409, result.error.code);
       return send(res, { task: result.task });
     }

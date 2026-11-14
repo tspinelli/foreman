@@ -20,7 +20,7 @@ interface Context {
   promise: Promise<void>;
 }
 interface Check { command: string; exit: number; output: string; baseline?: boolean }
-const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking'];
+const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
 const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
 const codeResult = (value: any): CodeResult => {
   if (!value || typeof value.summary !== 'string' || !value.summary.trim() || typeof value.how_to_test !== 'string' || !Array.isArray(value.learned) || !value.learned.every((s: unknown) => typeof s === 'string')) throw new Error('The agent did not return the required result JSON.');
@@ -101,7 +101,7 @@ export class Worker {
         if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
         const project = await this.store.getProject(task.project);
         const agent = modelRule(settings, project, task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code').agent;
-        if (task.state !== 'checking' && blocked.has(agent)) continue;
+        if (!['checking', 'landing'].includes(task.state) && blocked.has(agent)) continue;
         if (this.#closed) break;
         await this.#launch(task);
         this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
@@ -143,10 +143,11 @@ export class Worker {
       const tokens = runs.filter(run => run.budget_epoch === task.worker!.epoch).reduce((total, run) => total + run.tokens.input + run.tokens.output, 0);
       await this.store.updateTask(task.id, latest => { if (latest.worker?.epoch === task.worker!.epoch) { latest.worker.tokens = Math.max(latest.worker.tokens, tokens); delete latest.worker.process; } return latest; });
     }
-    if (['planning', 'running', 'checking'].includes(task.state)) await this.#event(task.id, 'recovered', 'Foreman restarted and picked this back up.');
+    if (['planning', 'running', 'checking', 'landing'].includes(task.state)) await this.#event(task.id, 'recovered', 'Foreman restarted and picked this back up.');
     return true;
   }
   #budgetReason(ctx: Context, task: Task): string | undefined {
+    if (task.state === 'landing') return;
     if (ctx.spent + Date.now() - ctx.started >= task.budget.minutes * 60000) return 'Ran out of its time budget.';
     if (ctx.tokens >= task.budget.tokens) return 'Ran out of its token budget.';
   }
@@ -196,6 +197,7 @@ export class Worker {
   async #flow(ctx: Context): Promise<void> {
     let task = await this.#task(ctx);
     const project = await this.store.getProject(task.project);
+    if (task.state === 'landing') { await this.#land(ctx, project, task); return; }
     if (task.worker?.pause) {
       await this.#save(ctx, task => { delete task.worker!.pause; return task; });
       await this.#event(ctx.id, 'limit-resumed', 'Resuming the task with a fresh agent session.');
@@ -279,6 +281,57 @@ export class Worker {
     await this.#learnings(project.id, result.learned);
     await this.#task(ctx);
     await this.#move(ctx, 'ready');
+  }
+  async #land(ctx: Context, project: Project, task: Task): Promise<void> {
+    const signal = ctx.controller.signal;
+    let base = project.base ?? '';
+    const stop = async (reason: string) => { await this.#move(ctx, 'stuck', reason); };
+    try {
+      await ensureWorktree(project, task, signal);
+      if (!base) {
+        try { base = (await git(task.worktree!, ['symbolic-ref', 'refs/remotes/origin/HEAD'], signal)).replace('refs/remotes/origin/', ''); } catch {}
+        if (!base) for (const name of ['main', 'master']) {
+          try { await git(task.worktree!, ['show-ref', '--verify', `refs/heads/${name}`], signal); base = name; break; } catch {}
+        }
+      }
+      if (!base) throw new Error('No base branch was found');
+      const remotes = (await git(task.worktree!, ['remote'], signal)).split('\n').filter(Boolean);
+      let remote = '';
+      try { remote = await git(task.worktree!, ['config', '--get', `branch.${base}.remote`], signal); } catch {}
+      if (!remotes.includes(remote)) remote = remotes.includes('origin') ? 'origin' : remotes[0] ?? '';
+      if (remote) {
+        await this.#event(ctx.id, 'landing-merge', `Merging with the latest ${base}.`);
+        const conflicts = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
+        if (conflicts) { await stop(`Couldn't merge: it conflicts with newer work in ${conflicts.split('\n').join(', ')}.`); return; }
+        let merging = false;
+        try { await git(task.worktree!, ['rev-parse', '--verify', 'MERGE_HEAD'], signal); merging = true; } catch {}
+        if (merging) await git(task.worktree!, ['commit', '--no-edit'], signal);
+        await git(task.worktree!, ['fetch', '--no-tags', remote, `refs/heads/${base}`], signal);
+        let changes = false;
+        try { await git(task.worktree!, ['merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD'], signal); } catch { changes = true; }
+        // Persist before merging: checks must still run after a conflict or a restart.
+        if (changes) task = await this.#save(ctx, task => ({ ...task, landing: { checks_pending: true } }));
+        try { await git(task.worktree!, ['merge', '--no-edit', 'FETCH_HEAD'], signal); }
+        catch (error) {
+          const files = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
+          await stop(files ? `Couldn't merge: it conflicts with newer work in ${files.split('\n').join(', ')}.` : `Couldn't merge: ${firstLine(error)}.`); return;
+        }
+        if (task.landing?.checks_pending) {
+          const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir));
+          const failed = checks.find(check => check.exit);
+          if (failed) { await stop(`The checks failed after merging newer work: ${firstLine(failed.output || failed.command)}.`); return; }
+          await this.#save(ctx, task => ({ ...task, landing: { checks_pending: false } }));
+        }
+        await this.#task(ctx);
+        try { await git(task.worktree!, ['push', remote, `HEAD:refs/heads/${base}`], signal); }
+        catch (error) { await stop(`The push was rejected: ${firstLine(error)}.`); return; }
+        await this.#event(ctx.id, 'landing-pushed', `Pushed to ${base}.`);
+      } else await this.#event(ctx.id, 'landing-no-remote', 'This project has no remote, so nothing was pushed.');
+      await this.#move(ctx, 'landed');
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      await stop(`Couldn't merge: ${firstLine(error)}.`);
+    }
   }
   async #shell(ctx: Context, command: string, cwd: string): Promise<{ exit: number; output: string }> {
     await this.#task(ctx);

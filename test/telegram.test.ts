@@ -115,7 +115,7 @@ test('Telegram note prompts/replies, stale actions, private /new photos and done
   await until(async () => (await f.store.getTask(task.id)).state === 'queued');
   assert.match((await f.store.getTask(task.id)).owner_notes, /Also check contrast/);
   await f.store.transition(task.id, 'start'); await f.store.transition(task.id, 'check'); await f.store.transition(task.id, 'ready');
-  await f.telegram.idle(); await f.store.transition(task.id, 'accept'); await f.telegram.idle();
+  await f.telegram.idle(); await f.store.transition(task.id, 'accept'); await f.store.transition(task.id, 'landed'); await f.telegram.idle();
   assert.ok(f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Done: Photo bug')));
   f.push(f.message('/status')); await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Needs you')));
   f.setFailed(true); await assert.rejects(f.telegram.connect({ token: 'bad' }), /Telegram didn't accept/);

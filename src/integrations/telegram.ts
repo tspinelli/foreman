@@ -238,7 +238,7 @@ export class Telegram {
     if (command === 'status') {
       const tasks = await this.store.listTasks(project?.id);
       const list = (states: string[]) => tasks.filter(task => states.includes(task.state)).slice(0, 25).map(task => `• ${task.title} — ${task.needs_you_reason || task.state}`).join('\n') || 'None.';
-      await this.#send(connection, `Needs you\n${list(['plan-ready', 'ready', 'stuck'])}\n\nWorking now\n${list(['planning', 'queued', 'running', 'checking'])}`, message.message_thread_id); return;
+      await this.#send(connection, `Needs you\n${list(['plan-ready', 'ready', 'stuck'])}\n\nWorking now\n${list(['planning', 'queued', 'running', 'checking', 'landing'])}`, message.message_thread_id); return;
     }
     if (!connection.is_forum) {
       const selector = command === 'new' ? args.includes(':') ? args.slice(0, args.indexOf(':')).trim() : '' : args.trim();

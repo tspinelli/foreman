@@ -66,8 +66,8 @@ test('Jira verifies privately, caches tickets, imports once and syncs without af
   // A coding retry must never repeat the first-start Jira transition.
   await store.transition(task.id, 'request-changes'); await store.transition(task.id, 'start');
   await store.transition(task.id, 'check'); await store.transition(task.id, 'ready');
-  await store.updateTask(task.id, task => ({ ...task, build: '104' }));
-  assert.equal((await store.transition(task.id, 'accept')).ok, true); await jira.idle();
+  assert.equal((await store.transition(task.id, 'accept', undefined, undefined, { build: '104' })).ok, true); await jira.idle();
+  assert.equal(comments.length, 0); await store.transition(task.id, 'landed'); await jira.idle();
   assert.deepEqual(transitions, [{ transition: { id: '11' } }, { transition: { id: '12' } }]);
   assert.deepEqual(assignments, [{ accountId: 'owner-id' }]);
   assert.equal(comments.length, 1); assert.equal(adfMarkdown(comments[0].body), 'Resolved in build 104.');

@@ -32,7 +32,12 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
   await store.transition(id, 'start'); await store.transition(id, 'check'); await store.transition(id, 'ready');
   assert.equal((await action('request-changes', 'Also test landscape.')).data.task.state, 'queued');
   await store.transition(id, 'start'); await store.transition(id, 'check'); await store.transition(id, 'ready');
-  assert.equal((await action('accept')).data.task.state, 'done');
+  const accepted = await json(`/api/tasks/${id}/actions/accept`, 'POST', { build: '104' });
+  assert.equal(accepted.data.task.state, 'landing'); assert.equal(accepted.data.task.build, '104');
+  assert.equal((await json('/api/projects/ibird-react')).data.project.last_build, '104');
+  assert.equal((await json('/api/overview')).data.running[0].state, 'landing');
+  assert.equal((await json('/api/overview')).data.projects[0].counts.landing, 1);
+  await store.transition(id, 'landed');
   const receipt = { run: 1, agent: 'codex' as const, model: '', step: 'code' as const,
     started: new Date().toISOString(), ended: new Date().toISOString(), exit: 0,
     tokens: { input: 100, cached: 20, output: 30 }, commits: [], session_id: 'test-session' };

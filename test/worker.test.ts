@@ -215,3 +215,41 @@ test('Claude sign-in pause keeps planning state while queued Codex work finishes
   assert.equal(paused.state, 'planning'); assert.equal(paused.worker?.pause?.kind, 'auth');
   assert.equal((await f.store.readRuns(f.task.id)).length, 1);
 });
+
+
+test('landing merges newer work, checks and pushes to a bare remote without changing the owner checkout', async t => {
+  const f = await fixture(t); const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); const ready = await f.state('ready');
+  await writeFile(join(f.repo, 'newer.txt'), 'Newer work.\n'); f.git('add', '.'); f.git('commit', '-qm', 'Newer work'); f.git('push', '-q');
+  const ownerHead = f.git('rev-parse', 'HEAD');
+  await writeFile(join(f.repo, 'answer.js'), 'Uncommitted owner work.\n');
+  const accepted = await f.store.transition(f.task.id, 'accept', undefined, undefined, { build: '104' });
+  assert.ok(accepted.ok); if (accepted.ok) assert.equal(accepted.task.state, 'landing');
+  await f.state('done');
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:answer.js'], { encoding: 'utf8' }).trim(), 'export const answer = 42;');
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:newer.txt'], { encoding: 'utf8' }).trim(), 'Newer work.');
+  assert.equal(f.git('rev-parse', 'HEAD'), ownerHead); assert.equal(await readFile(join(f.repo, 'answer.js'), 'utf8'), 'Uncommitted owner work.\n');
+  assert.equal((await f.store.getTask(f.task.id)).build, '104'); assert.equal((await f.store.getProject('trial')).last_build, '104');
+  const events = await f.store.readEvents(f.task.id);
+  assert.equal(events.filter(e => e.type === 'check-passed').length, 2);
+  assert.ok(events.some(e => e.text === 'Merging with the latest main.')); assert.ok(events.some(e => e.text === 'Pushed to main.'));
+  assert.ok(f.git('branch', '--list', ready.branch));
+});
+
+test('landing conflict gets stuck and retry lands the resolved work without coding again', async t => {
+  const f = await fixture(t); const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); const ready = await f.state('ready');
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n'); f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work'); f.git('push', '-q');
+  await f.store.transition(f.task.id, 'accept'); const stuck = await f.state('stuck');
+  assert.equal(stuck.needs_you, true); assert.equal(stuck.needs_you_reason, "Couldn't merge: it conflicts with newer work in answer.js.");
+  const runs = (await f.store.readRuns(f.task.id)).length;
+  await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 42;\n');
+  execFileSync('git', ['-C', ready.worktree, 'add', 'answer.js']);
+  await f.store.transition(f.task.id, 'retry'); await f.state('done');
+  assert.equal((await f.store.readRuns(f.task.id)).length, runs);
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:answer.js'], { encoding: 'utf8' }).trim(), 'export const answer = 42;');
+});

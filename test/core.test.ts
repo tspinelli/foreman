@@ -17,11 +17,11 @@ test('state table permits exactly the contracted actions and always permits retr
     inbox: { 'start-planning': 'planning' }, planning: { 'plan-ready': 'plan-ready' },
     'plan-ready': { approve: 'queued', 'change-plan': 'planning' }, queued: { start: 'running', 'start-planning': 'planning' },
     running: { check: 'checking' }, checking: { ready: 'ready' },
-    ready: { accept: 'done', 'request-changes': 'queued' },
-    stuck: { retry: 'queued', 'more-budget': 'queued' }, done: {}, cancelled: {},
+    ready: { accept: 'landing', 'request-changes': 'queued' },
+    landing: { landed: 'done' }, stuck: { retry: 'queued', 'more-budget': 'queued' }, done: {}, cancelled: {},
   };
   const actions: Action[] = ['start-planning', 'plan-ready', 'queue', 'approve', 'change-plan', 'start',
-    'check', 'ready', 'accept', 'request-changes', 'retry', 'more-budget', 'stuck', 'cancel'];
+    'check', 'ready', 'landed', 'accept', 'request-changes', 'retry', 'more-budget', 'stuck', 'cancel'];
   for (const state of states) for (const action of actions) {
     const task = { ...fixture, state } as Task;
     const result = transition(task, action, 'Please try again.');

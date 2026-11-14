@@ -917,3 +917,25 @@ Jira writes occur only on first running (configured start status) and after land
 (configured done status/assignee, plus one internal `Resolved in build <n>.` note if Accept supplied a
 build). Unset settings do nothing. No started/ready/accepted/cancelled progress comments are sent.
 Failures append best-effort events. The old `sync` setting no longer controls these rules.
+
+# Brief 4 — Part 2 (Accept lands the work)
+
+## POST /api/tasks/:id/actions/accept
+Optional body `{"build":"104"}` saves task `build` and project `last_build`. Empty/omitted build sends
+no Jira note. Example response (other task fields unchanged): `{"task":{"id":"trial-0001","project":"trial","title":"Fix the answer","state":"landing","needs_you":false,"needs_you_reason":"","build":"104","landing":{"checks_pending":false}}}`.
+Returns immediately. The worker fetches/merges the remote base in the task worktree, rechecks changed
+merges, and pushes without force before done. No remote skips push with an event. Failures are stuck.
+
+## GET /api/projects and GET /api/projects/:p
+Example project detail: `{"project":{"id":"trial","name":"Trial","repo":"/tmp/trial","subdir":"","setup":"","checks":[],"agent":"codex","rules":"","last_build":"104"},"tasks":[]}`.
+The project list includes the same optional `last_build`.
+
+## GET /api/tasks/:id
+Example changed task fields after acceptance: `{"task":{"id":"trial-0001","state":"landing","needs_you":false,"needs_you_reason":"","build":"104","landing":{"checks_pending":false}},"events":[],"runs":[]}` (other existing fields retained).
+
+## GET /api/overview
+Landing is included in working-now and counts. Example changed fields: `{"needs_you":[],"running":[{"id":"trial-0001","state":"landing"}],"recent":[],"projects":[{"id":"trial","name":"Trial","counts":{"inbox":0,"planning":0,"plan-ready":0,"queued":0,"running":0,"checking":0,"ready":0,"landing":1,"stuck":0,"done":0,"cancelled":0},"total":1}]}` (running tasks retain all existing fields).
+
+## POST /api/tasks/:id/actions/retry (and more-budget)
+After a landing failure, retry resumes landing. Example body `{}`; changed response fields:
+`{"task":{"id":"trial-0001","state":"landing","needs_you":false,"needs_you_reason":"","build":"104","landing":{"checks_pending":true}}}`.

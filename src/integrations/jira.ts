@@ -148,12 +148,12 @@ export class Jira {
   };
   async #sync(task: Task, event: TaskEvent) {
     if (!task.jira_key || !['running', 'done'].includes(task.state) || event.data.from === task.state) return;
-    const project = await this.store.getProject(task.project), credentials = (await readSecrets(this.store)).jira;
-    if (!credentials || !project.jira?.project) return;
     if (task.state === 'running') {
       if ((await this.store.readEvents(task.id)).some(e => e.type === 'jira-started')) return;
       await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-started', text: 'Recorded the first start for Jira.', data: {} });
     }
+    const project = await this.store.getProject(task.project), credentials = (await readSecrets(this.store)).jira;
+    if (!credentials || !project.jira?.project) return;
     const path = '/rest/api/3/issue/' + encodeURIComponent(task.jira_key);
     const attempt = async (write: () => Promise<unknown>) => {
       try { await write(); }
@@ -168,6 +168,6 @@ export class Jira {
     });
     if (task.state !== 'done') return;
     if (project.jira.done_assignee) await attempt(() => this.#request(credentials, path + '/assignee', 'PUT', { accountId: project.jira!.done_assignee }));
-    if ((task as Task & { build?: string }).build) await attempt(() => this.#request(credentials, path + '/comment', 'POST', { body: adfText(`Resolved in build ${(task as Task & { build?: string }).build}.`), properties: [{ key: 'sd.public.comment', value: { internal: true } }] }));
+    if (task.build) await attempt(() => this.#request(credentials, path + '/comment', 'POST', { body: adfText(`Resolved in build ${task.build}.`), properties: [{ key: 'sd.public.comment', value: { internal: true } }] }));
   }
 }

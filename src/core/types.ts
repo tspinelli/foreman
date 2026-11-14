@@ -1,9 +1,9 @@
-export const states = ['inbox', 'planning', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'stuck', 'done', 'cancelled'] as const;
+export const states = ['inbox', 'planning', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'landing', 'stuck', 'done', 'cancelled'] as const;
 export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review';
 export type Action = 'start-planning' | 'plan-ready' | 'queue' | 'approve' | 'change-plan' | 'start' |
-  'check' | 'ready' | 'accept' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
+  'check' | 'ready' | 'landed' | 'accept' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
 export const ownerActions = ['approve', 'change-plan', 'retry', 'accept', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
 export interface ModelRule { agent: Agent; model: string }
@@ -23,6 +23,7 @@ export interface Settings {
 export interface Project {
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }; agent: Agent; rules: string;
+  last_build?: string;
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
 }
@@ -43,6 +44,7 @@ export interface Task {
   request: string; plan: string; result: string; owner_notes: string; attachments: Attachment[];
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; worktree?: string;
+  build?: string; landing?: { checks_pending: boolean };
   worker?: WorkerCheckpoint;
 }
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> }

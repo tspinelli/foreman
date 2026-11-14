@@ -232,15 +232,22 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string }): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string }, input: { build?: string } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
+    if (input.build !== undefined) string(input.build, 'build');
     return withLock(join(this.root, id), async () => {
       const task = await this.getTask(id);
       if (guard && (guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
       const result = transition(task, action, note);
       if (!result.ok) return result;
+      if (action === 'accept') {
+        result.task.build = input.build?.trim() || undefined;
+        if (result.task.build) await withLock(join(this.root, 'project-input'), async () => {
+          await this.writeProject({ ...await this.getProject(task.project), last_build: result.task.build });
+        });
+      }
       await this.#appendEvent(id, result.event);
-      if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
+      if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
       await this.#saveTask(await this.taskFile(id), result.task);
       const saved = await this.getTask(id);
       this.changes.emit('transition', saved, result.event);
@@ -319,7 +326,7 @@ export class ForemanStore {
   }
   async overview(): Promise<Overview> {
     const projects = await this.listProjects(); const tasks = await this.listTasks();
-    return { needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state)).slice(0, 20),
+    return { needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state)).slice(0, 20),
       projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
   }
 }
