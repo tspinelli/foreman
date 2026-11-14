@@ -1,0 +1,137 @@
+import { spawn } from 'node:child_process';
+import { createWriteStream } from 'node:fs';
+import { finished } from 'node:stream/promises';
+import type { Agent, RunReceipt } from '../core/index.ts';
+
+type Tokens = RunReceipt['tokens'];
+export interface Pause { kind: 'auth' | 'limit'; until?: number }
+export interface Activity { text: string; meaningful: boolean }
+export interface Executable { command: string; args?: string[] }
+const number = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0;
+const oneLine = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
+
+/** Keep subscription login discovery, but remove alternate billing and provider credentials. */
+export function subscriptionEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(source).filter(([key]) => !/API_?KEY|AUTH_TOKEN|ACCESS_TOKEN|BEARER|SECRET|PASSWORD|CREDENTIAL|^AWS_|^AZURE_|^GOOGLE_|^CLOUD_ML_|^VERTEX_|^ANTHROPIC_|^OPENAI_|^CODEX_API_|^CLAUDE_CODE_USE_|^CLAUDECODE$|^CLAUDE_CODE_OAUTH_TOKEN$|^NODE_TEST_|^NODE_OPTIONS$|^GIT_(DIR|WORK_TREE|INDEX_FILE|CONFIG_COUNT|CONFIG_KEY_|CONFIG_VALUE_)/i.test(key)));
+}
+export function classifyFailure(value: unknown): Pause | undefined {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  if (!text) return;
+  const kind = /authentication_failed|not (?:logged|signed) in|please (?:run \/login|log in|sign in)|unauthorized|invalid.*(?:auth|token)|requires? authentication|401\b/i.test(text) ? 'auth' :
+    /(?:usage|rate|subscription)[_ -]?limit|limit (?:has been |was )?reached|too many requests|429\b|out of (?:usage|credits)|hit your limit/i.test(text) ? 'limit' : undefined;
+  if (!kind) return;
+  const obj = typeof value === 'object' && value ? value as any : {};
+  const reset = obj.resets_at ?? obj.reset_at ?? obj.retry_at ?? obj.reset_time ?? text.match(/\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)/)?.[0];
+  let until = typeof reset === 'number' ? (reset < 1e12 ? reset * 1000 : reset) : Date.parse(String(reset));
+  if (!Number.isFinite(until) && number(obj.retry_after)) until = Date.now() + number(obj.retry_after) * 1000;
+  return { kind, ...(Number.isFinite(until) ? { until } : {}) };
+}
+function commandActivity(command: string): Activity {
+  if (/\b(test|pytest|jest|vitest|check|lint|tsc)\b/.test(command)) return { text: 'Running the tests', meaningful: true };
+  const read = command.match(/^(?:cat|sed|head|tail|rg)\s+(.+)/);
+  return read ? { text: `Reading ${oneLine(read[1])}`, meaningful: false } : { text: `Running ${oneLine(command)}`, meaningful: true };
+}
+
+/** Unknown messages are deliberately ignored; raw lines are always retained by runAgent. */
+export class EventParser {
+  agent: Agent;
+  sessionId = '';
+  final = '';
+  tokens: Tokens = { input: 0, cached: 0, output: 0 };
+  pause?: Pause;
+  error = '';
+  #messages = new Map<string, Tokens>();
+  constructor(agent: Agent) { this.agent = agent; }
+  push(event: any): Activity | undefined {
+    if (!event || typeof event !== 'object') return;
+    this.sessionId = event.session_id ?? event.thread_id ?? this.sessionId;
+    if (event.type === 'thread.started') this.sessionId = event.thread_id ?? this.sessionId;
+    if (event.type === 'error' || event.type === 'turn.failed' || event.error || event.is_error) {
+      const failure = event.error ?? event.result ?? event;
+      this.pause = classifyFailure(failure) ?? this.pause;
+      this.error = oneLine(typeof failure === 'object' ? failure.message ?? JSON.stringify(failure) : failure);
+    }
+    if (this.agent === 'claude') {
+      const usage = event.type === 'result' ? event.usage : event.message?.usage;
+      if (usage) {
+        const tokens = { input: number(usage.input_tokens) + number(usage.cache_creation_input_tokens) + number(usage.cache_read_input_tokens), cached: number(usage.cache_read_input_tokens), output: number(usage.output_tokens) };
+        if (event.type === 'result') this.tokens = tokens;
+        else { this.#messages.set(event.message.id ?? String(this.#messages.size), tokens); this.tokens = [...this.#messages.values()].reduce((a, b) => ({ input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output }), { input: 0, cached: 0, output: 0 }); }
+      }
+      if (event.type === 'result') {
+        this.final = event.structured_output ? JSON.stringify(event.structured_output) : event.result ?? this.final;
+        if (event.is_error) this.pause = classifyFailure(event.result ?? event) ?? this.pause;
+      }
+      for (const block of event.message?.content ?? []) {
+        if (block.type === 'text' && event.type === 'assistant') this.final = block.text;
+        if (block.type === 'tool_use') {
+          const name = block.name; const input = block.input ?? {};
+          if (/Read|Glob|Grep/.test(name)) return { text: `Reading ${oneLine(input.file_path ?? input.path ?? input.pattern ?? 'project files')}`, meaningful: false };
+          if (/Edit|Write|NotebookEdit/.test(name)) return { text: `Editing ${oneLine(input.file_path ?? input.notebook_path ?? 'project files')}`, meaningful: true };
+          if (name === 'Bash') return commandActivity(input.command ?? 'a command');
+        }
+      }
+    } else {
+      if (event.type === 'turn.completed' && event.usage) {
+        this.tokens.input += number(event.usage.input_tokens); this.tokens.cached += number(event.usage.cached_input_tokens); this.tokens.output += number(event.usage.output_tokens);
+      }
+      const item = event.item;
+      if (!item) return;
+      if (['agent_message', 'agentMessage'].includes(item.type) && event.type === 'item.completed') this.final = item.text ?? this.final;
+      if (['command_execution', 'commandExecution'].includes(item.type) && event.type === 'item.started') return commandActivity(item.command ?? 'a command');
+      if (['file_change', 'fileChange'].includes(item.type)) return { text: `Editing ${oneLine(item.changes?.map((c: any) => c.path).join(', ') ?? 'project files')}`, meaningful: true };
+      if (item.type === 'reasoning') return { text: 'Thinking about the plan', meaningful: false };
+    }
+  }
+}
+
+/** One process group per command, so cancellation and budgets terminate spawned tools as well. */
+export async function runProcess(command: string, args: string[], options: {
+  cwd: string; signal: AbortSignal; input?: string; env?: NodeJS.ProcessEnv;
+  stdout?: (chunk: string) => void; stderr?: (chunk: string) => void;
+}): Promise<{ exit: number; output: string }> {
+  if (options.signal.aborted) throw options.signal.reason;
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env ?? subscriptionEnvironment(), detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let output = ''; let spawnError: Error | undefined;
+    const stop = () => {
+      if (!child.pid) return;
+      const kill = (signal: NodeJS.Signals) => { try { process.kill(-child.pid!, signal); } catch { /* Already exited. */ } };
+      kill('SIGTERM'); const timer = setTimeout(() => kill('SIGKILL'), 1000); timer.unref();
+    };
+    options.signal.addEventListener('abort', stop, { once: true });
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { output = (output + chunk).slice(-65536); options.stdout?.(chunk); });
+    child.stderr.on('data', chunk => { output = (output + chunk).slice(-65536); options.stderr?.(chunk); });
+    child.on('error', error => { spawnError = error; });
+    child.stdin.on('error', () => {}); child.stdin.end(options.input);
+    child.on('close', code => { options.signal.removeEventListener('abort', stop); if (spawnError) reject(spawnError); else resolve({ exit: code ?? 1, output }); });
+  });
+}
+
+export async function runAgent(options: {
+  agent: Agent; model: string; readonly: boolean; executable?: Executable; cwd: string;
+  prompt: string; transcript: string; signal: AbortSignal;
+  onEvent: (parser: EventParser, activity?: Activity) => void;
+}): Promise<{ parser: EventParser; exit: number }> {
+  const parser = new EventParser(options.agent);
+  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--tools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash'] :
+    ['-a', 'never', 'exec', '--json', '--ephemeral', '--ignore-user-config', '-s', options.readonly ? 'read-only' : 'workspace-write', '-c', 'forced_login_method="chatgpt"'];
+  if (options.model) args.push('--model', options.model);
+  args.push(options.agent === 'claude' ? options.prompt : '-');
+  const writer = createWriteStream(options.transcript, { flags: 'a' });
+  const writerDone = finished(writer); writerDone.catch(() => {});
+  let pending = ''; let stderr = '';
+  const line = (text: string) => { try { const event = JSON.parse(text); const activity = parser.push(event); options.onEvent(parser, activity); } catch { /* A CLI diagnostic is retained even when it isn't JSON. */ } };
+  let result;
+  try {
+    result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
+      cwd: options.cwd, signal: options.signal, input: options.agent === 'codex' ? options.prompt : undefined,
+      stdout: chunk => { writer.write(chunk); pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { line(pending.slice(0, end)); pending = pending.slice(end + 1); } },
+      stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
+    });
+    if (pending.trim()) line(pending);
+  } finally { writer.end(); await writerDone; }
+  if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }
+  return { parser, exit: result.exit };
+}
