@@ -135,7 +135,7 @@ export class ForemanStore {
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
       if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');
       if (!['codex', 'claude'].includes(candidate.agent)) throw new ForemanError('Choose Claude or Codex.');
-      if (candidate.jira !== undefined && (!object(candidate.jira) || typeof candidate.jira.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(candidate.jira.project) || candidate.jira.sync !== undefined && typeof candidate.jira.sync !== 'boolean')) throw new ForemanError('Enter a Jira project key.');
+      if (candidate.jira !== undefined && (!object(candidate.jira) || typeof candidate.jira.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(candidate.jira.project) || ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].some(key => candidate.jira[key] !== undefined && typeof candidate.jira[key] !== 'string'))) throw new ForemanError('Enter a Jira project key.');
       Object.assign(candidate, await validateRepo(candidate.repo, candidate.subdir, candidate.base));
       if (!id) {
         const ids = new Set((await this.listProjects()).map(p => p.id));

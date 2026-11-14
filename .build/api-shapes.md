@@ -900,3 +900,20 @@ on following lines; a photo on the message or replied to its task message become
 `/status` lists needs-you/working tasks. `/tickets` lists up to 50 open Jira tickets for that topic's
 project with Import buttons. In private chat use `/tickets <project>`. One forum topic per project is
 created on demand; private-chat task messages include the project name.
+
+# Brief 4 — Part 1 (replaces Brief 3 Jira write rules)
+
+## POST /api/projects and PUT /api/projects/:p
+Project Jira settings now accept optional status names and assignee account ID/display name.
+Example partial PUT body: `{"jira":{"project":"HELP","start_status":"In Progress","done_status":"Resolved","done_assignee":"owner-id","done_assignee_name":"Owner"}}`.
+Example response: `{"project":{"id":"example","name":"Example","repo":"/tmp/example","subdir":"","setup":"","checks":[],"agent":"codex","rules":"","jira":{"project":"HELP","start_status":"In Progress","done_status":"Resolved","done_assignee":"owner-id","done_assignee_name":"Owner"}}}`.
+GET `/api/projects` and `/api/projects/:p` return these same optional Jira settings.
+
+## GET /api/projects/:p/jira/options
+Example response: `{"statuses":[{"name":"In Progress"},{"name":"Resolved"}],"assignees":[{"accountId":"owner-id","name":"Owner"}]}`.
+Without credentials: 409 `{"error":"Connect Jira in Settings first."}`; without a link: 409 `{"error":"Link this project to a Jira project first."}`.
+
+Jira writes occur only on first running (configured start status) and after landing reaches done
+(configured done status/assignee, plus one internal `Resolved in build <n>.` note if Accept supplied a
+build). Unset settings do nothing. No started/ready/accepted/cancelled progress comments are sent.
+Failures append best-effort events. The old `sync` setting no longer controls these rules.

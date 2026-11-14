@@ -39,6 +39,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (path === '/api/settings/jira' && method === 'PUT') return send(res, await jira.connect(await body(req)));
     if (path === '/api/settings/jira' && method === 'DELETE') return send(res, await jira.disconnect());
     let match: RegExpMatchArray | null;
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/options$/)) && method === 'GET') return send(res, await jira.options(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets$/)) && method === 'GET') return send(res, { tickets: await jira.tickets(match[1], url.searchParams.get('q') ?? '', url.searchParams.get('refresh') === '1') });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2]) }, 201);
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });

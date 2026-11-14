@@ -80,6 +80,16 @@ export class Jira {
     if (!project.jira?.project) throw new ForemanError('Link this project to a Jira project first.', 409);
     return { credentials, project };
   }
+  async options(projectId: string) {
+    const { credentials, project } = await this.#context(projectId);
+    const key = encodeURIComponent(project.jira!.project);
+    const [types, users] = await Promise.all([
+      this.#request(credentials, `/rest/api/3/project/${key}/statuses`),
+      this.#request(credentials, `/rest/api/3/user/assignable/search?project=${key}&maxResults=1000`),
+    ]);
+    const names = new Set<string>((types ?? []).flatMap((type: any) => (type.statuses ?? []).map((status: any) => status.name)));
+    return { statuses: [...names].map(name => ({ name })), assignees: (users ?? []).map((user: any) => ({ accountId: user.accountId, name: user.displayName })) };
+  }
   async tickets(projectId: string, query = '', refresh = false) {
     const { credentials, project } = await this.#context(projectId);
     const cacheKey = JSON.stringify([credentials.site, credentials.email, project.jira!.project, query]);
@@ -137,22 +147,27 @@ export class Jira {
     });
   };
   async #sync(task: Task, event: TaskEvent) {
-    if (!task.jira_key || !['running', 'ready', 'done', 'cancelled'].includes(task.state) || event.data.from === task.state) return;
+    if (!task.jira_key || !['running', 'done'].includes(task.state) || event.data.from === task.state) return;
     const project = await this.store.getProject(task.project), credentials = (await readSecrets(this.store)).jira;
-    if (!credentials || project.jira?.sync === false || !project.jira?.project) return;
-    let text = task.state === 'ready' ? task.result || 'Foreman finished work; review the result in Foreman.' : task.state === 'done' ? 'Accepted.' : 'Foreman cancelled this task.';
-    const path = '/rest/api/3/issue/' + encodeURIComponent(task.jira_key);
+    if (!credentials || !project.jira?.project) return;
     if (task.state === 'running') {
       if ((await this.store.readEvents(task.id)).some(e => e.type === 'jira-started')) return;
-      await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-started', text: 'Notifying Jira that work started.', data: {} });
-      text = 'Foreman started work.';
-      // A failed transition must not prevent the internal start comment.
-      try {
-        const response = await this.#request(credentials, path + '/transitions?expand=transitions.to.statusCategory');
-        const next = response.transitions?.find((item: any) => item.to?.statusCategory?.key === 'indeterminate' || item.to?.statusCategory?.name === 'In Progress');
-        if (next) await this.#request(credentials, path + '/transitions', 'POST', { transition: { id: next.id } });
-      } catch { await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-error', text: "Couldn't update Jira: the status transition was unavailable.", data: {} }); }
+      await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-started', text: 'Recorded the first start for Jira.', data: {} });
     }
-    await this.#request(credentials, path + '/comment', 'POST', { body: adfText(text), properties: [{ key: 'sd.public.comment', value: { internal: true } }] });
+    const path = '/rest/api/3/issue/' + encodeURIComponent(task.jira_key);
+    const attempt = async (write: () => Promise<unknown>) => {
+      try { await write(); }
+      catch { await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-error', text: "Couldn't update Jira: the requested change was unavailable.", data: {} }); }
+    };
+    const status = task.state === 'running' ? project.jira.start_status : project.jira.done_status;
+    if (status) await attempt(async () => {
+      const response = await this.#request(credentials, path + '/transitions');
+      const next = response.transitions?.find((item: any) => item.to?.name === status);
+      if (!next) throw new Error('Status unavailable');
+      await this.#request(credentials, path + '/transitions', 'POST', { transition: { id: next.id } });
+    });
+    if (task.state !== 'done') return;
+    if (project.jira.done_assignee) await attempt(() => this.#request(credentials, path + '/assignee', 'PUT', { accountId: project.jira!.done_assignee }));
+    if ((task as Task & { build?: string }).build) await attempt(() => this.#request(credentials, path + '/comment', 'POST', { body: adfText(`Resolved in build ${(task as Task & { build?: string }).build}.`), properties: [{ key: 'sd.public.comment', value: { internal: true } }] }));
   }
 }

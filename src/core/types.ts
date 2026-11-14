@@ -22,7 +22,7 @@ export interface Settings {
 }
 export interface Project {
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
-  jira?: { site?: string; project: string; sync?: boolean }; agent: Agent; rules: string;
+  jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }; agent: Agent; rules: string;
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
 }
