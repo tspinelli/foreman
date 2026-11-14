@@ -78,7 +78,7 @@ export function markdown(header: object, body: string): string {
 }
 const sections = [['request', 'Request'], ['plan', 'Plan'], ['result', 'Result'], ['owner_notes', 'Owner notes']] as const;
 export function taskBody(task: { request: string; plan: string; result: string; owner_notes: string }): string {
-  return '\n' + sections.map(([key, title]) => `## ${title}\n\n${task[key].replace(/^(\\*)## (Request|Plan|Result|Owner notes)$/gm, '\\$&')}`).join('\n\n') + '\n';
+  return '\n' + sections.map(([key, title]) => `## ${title}\n\n${task[key].replace(/^(\\*)## (Request|Plan|Result|Owner notes)[ \t]*$/gm, '\\$&')}`).join('\n\n') + '\n';
 }
 export function parseTaskBody(body: string): { request: string; plan: string; result: string; owner_notes: string } {
   const result = { request: '', plan: '', result: '', owner_notes: '' };
@@ -89,7 +89,7 @@ export function parseTaskBody(body: string): { request: string; plan: string; re
     if (value.startsWith('\n')) value = value.slice(1);
     const suffix = index === headings.length - 1 ? '\n' : '\n\n';
     if (value.endsWith(suffix)) value = value.slice(0, -suffix.length);
-    result[key] = value.replace(/^\\(\\*## (?:Request|Plan|Result|Owner notes))$/gm, '$1');
+    result[key] = value.replace(/^\\(\\*## (?:Request|Plan|Result|Owner notes)[ \t]*)$/gm, '$1');
   }
   return result;
 }
