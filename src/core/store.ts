@@ -12,7 +12,7 @@ import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, N
 import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, required, string } from './validation.ts';
 
 const run = promisify(execFile);
-const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: [], limits: { max_parallel: 3 }, budget: { minutes: 45, tokens: 2000000 } };
+const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, limits: { max_parallel: 3 }, budget: { minutes: 45, tokens: 2000000 } };
 const seedProject: Project = { id: 'ibird-react', name: 'iBird React', repo: '/Users/anthonyspinelli/Development/MWG', subdir: 'ibird-react', setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], agent: 'codex', rules: '' };
 const slug = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'task';
 const projectId = (value: string) => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new ForemanError('Choose a project name using lowercase letters, numbers and hyphens.'); return value; };
@@ -208,10 +208,12 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { epoch: string }): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     return withLock(join(this.root, id), async () => {
-      const result = transition(await this.getTask(id), action, note);
+      const task = await this.getTask(id);
+      if (guard && task.worker?.epoch !== guard.epoch) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
+      const result = transition(task, action, note);
       if (!result.ok) return result;
       await this.#appendEvent(id, result.event);
       if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
@@ -229,6 +231,11 @@ export class ForemanStore {
     await this.#write(path, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + JSON.stringify(event) + '\n', { event });
   }
   async appendEvent(id: string, event: TaskEvent): Promise<void> { await withLock(join(this.root, id), () => this.#appendEvent(id, event)); }
+  /** Read activity is live only; edits and commands also belong in task history. */
+  async activity(id: string, text: string, meaningful = false): Promise<void> {
+    if (meaningful) await this.appendEvent(id, { t: new Date().toISOString(), type: 'activity', text, data: {} });
+    else this.#notify(await this.taskFile(id), { activity: { id, text } });
+  }
   #runNumber(n: number) { if (!Number.isInteger(n) || n < 1) throw new ForemanError('Choose a positive run number.'); return String(n); }
   async readRunReceipt(id: string, n: number): Promise<RunReceipt> {
     const receipt = json<RunReceipt>(await textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'receipt.json')), 'run receipt'); receiptFile(receipt); return receipt;

@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'node:http';
-import type { ForemanStore, Task, TaskEvent } from '../core/index.ts';
+import type { ForemanStore, Task, Change } from '../core/index.ts';
 
 interface Snapshot { fingerprint: string; events: number }
 
@@ -30,8 +30,9 @@ export class LiveStream {
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const client of this.#clients) this.#write(client, frame);
   }
-  #change = () => {
+  #change = (change?: Change) => {
     if (this.#closed) return;
+    if (change?.activity) { this.#broadcast('activity', change.activity); return; }
     this.#pending = true;
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => { void this.#refresh(); }, 20);

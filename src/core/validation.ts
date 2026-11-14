@@ -16,17 +16,24 @@ const strings = (value: unknown) => Array.isArray(value) && value.every(x => typ
 const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const budget = (value: any) => object(value) && count(value.minutes) && count(value.tokens);
 const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
+const modelRule = (value: any) => object(value) && agent(value.agent) && typeof value.model === 'string';
+const modelRules = (value: any) => object(value) && Object.entries(value).every(([key, rule]) => ['plan', 'execute', 'review'].includes(key) && modelRule(rule));
 export function settingsFile(value: any): asserts value is Settings {
-  validFile(object(value) && strings(value.projects) && Array.isArray(value.model_rules) && value.model_rules.every((rule: any) => object(rule) && steps.includes(rule.step) && agent(rule.agent) && typeof rule.model === 'string') && object(value.limits) && Number.isInteger(value.limits.max_parallel) && value.limits.max_parallel > 0 && budget(value.budget), 'settings');
+  validFile(object(value) && strings(value.projects) && (Array.isArray(value.model_rules) ? value.model_rules.every((rule: any) => modelRule(rule) && steps.includes(rule.step)) : modelRules(value.model_rules)) && object(value.limits) && Number.isInteger(value.limits.max_parallel) && value.limits.max_parallel > 0 && budget(value.budget) && (value.concurrency === undefined || Number.isInteger(value.concurrency) && value.concurrency > 0), 'settings');
+  if (value.worker !== undefined) validFile(object(value.worker) && (value.worker.worktree_root === undefined || typeof value.worker.worktree_root === 'string') && ['stagger_ms', 'poll_ms'].every(key => value.worker[key] === undefined || count(value.worker[key])) && (value.worker.executables === undefined || object(value.worker.executables) && Object.entries(value.worker.executables).every(([key, command]: [string, any]) => agent(key) && object(command) && typeof command.command === 'string' && Boolean(command.command.trim()) && (command.args === undefined || strings(command.args)))), 'settings');
 }
 export function projectFile(value: any): asserts value is Project {
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && typeof value.jira.site === 'string' && typeof value.jira.project === 'string'), 'project');
+  if (value.model_rules !== undefined) validFile(modelRules(value.model_rules), 'project');
 }
 export function taskFile(value: any): asserts value is Task {
   validFile(object(value) && ['id', 'project', 'title', 'model', 'needs_you_reason', 'request', 'plan', 'result', 'owner_notes'].every(key => typeof value[key] === 'string') && /^[a-z0-9]+-\d{4}$/.test(value.id) && Boolean(value.title.trim()) && states.includes(value.state) && typeof value.needs_you === 'boolean' && ['direct', 'jira'].includes(value.source) && ['small', 'medium', 'large'].includes(value.size) && Array.isArray(value.steps) && value.steps.every((step: any) => steps.includes(step)) && agent(value.agent) && budget(value.budget) && date(value.created) && date(value.updated) && ['branch', 'base', 'worktree', 'jira_key'].every(key => value[key] === undefined || typeof value[key] === 'string'), 'task');
+  const worker = value.worker;
+  if (worker !== undefined) validFile(object(worker) && typeof worker.epoch === 'string' && count(worker.spent_ms) && count(worker.tokens) && (!worker.pause || object(worker.pause) && agent(worker.pause.agent) && ['auth', 'limit'].includes(worker.pause.kind) && count(worker.pause.until)) && (!worker.process || object(worker.process) && Number.isInteger(worker.process.pid) && worker.process.pid > 0 && (worker.process.identity === undefined || typeof worker.process.identity === 'string')) && (!worker.pending_fix || object(worker.pending_fix) && ['check', 'review'].includes(worker.pending_fix.kind) && typeof worker.pending_fix.extra === 'string'), 'task worker');
 }
 export function receiptFile(value: any): asserts value is RunReceipt {
   validFile(object(value) && Number.isInteger(value.run) && value.run > 0 && agent(value.agent) && typeof value.model === 'string' && steps.includes(value.step) && date(value.started) && (value.ended === null || date(value.ended)) && (value.exit === null || Number.isInteger(value.exit)) && object(value.tokens) && ['input', 'cached', 'output'].every(key => count(value.tokens[key])) && strings(value.commits) && typeof value.session_id === 'string', 'run receipt');
+  validFile((value.process_pid === undefined || Number.isInteger(value.process_pid) && value.process_pid > 0) && ['process_identity', 'budget_epoch'].every(key => value[key] === undefined || typeof value[key] === 'string'), 'run receipt');
 }
 export function eventFile(value: any): asserts value is TaskEvent {
   validFile(object(value) && date(value.t) && typeof value.type === 'string' && typeof value.text === 'string' && Boolean(value.text.trim()) && object(value.data), 'event');

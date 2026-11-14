@@ -120,5 +120,8 @@ test('SSE delivers full task changes, external file changes and owner-readable a
   assert.equal((await until('task', value => value.title === 'External edit')).id, task.id);
   await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'activity', text: 'Reading the species screen.', data: {} });
   assert.equal((await until('activity', value => value.id === task.id)).text, 'Reading the species screen.');
+  await store.activity(task.id, 'Reading answer.js');
+  assert.equal((await until('activity', value => value.id === task.id)).text, 'Reading answer.js');
+  assert.ok(!(await store.readEvents(task.id)).some(event => event.text === 'Reading answer.js'));
   abort.abort();
 });

@@ -6,15 +6,32 @@ export type Action = 'start-planning' | 'plan-ready' | 'queue' | 'approve' | 'ch
   'check' | 'ready' | 'accept' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
 export const ownerActions = ['approve', 'change-plan', 'retry', 'accept', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
+export interface ModelRule { agent: Agent; model: string }
+export type ModelRules = Partial<Record<'plan' | 'execute' | 'review', ModelRule>>;
+export interface WorkerSettings {
+  worktree_root?: string; stagger_ms?: number; poll_ms?: number;
+  executables?: Partial<Record<Agent, { command: string; args?: string[] }>>;
+}
 export interface Settings {
   projects: string[];
-  model_rules: { step: Step; agent: Agent; model: string }[];
+  model_rules: { step: Step; agent: Agent; model: string }[] | ModelRules;
   limits: { max_parallel: number };
   budget: Budget;
+  concurrency?: number;
+  worker?: WorkerSettings;
 }
 export interface Project {
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site: string; project: string }; agent: Agent; rules: string;
+  model_rules?: ModelRules;
+}
+export interface CodeResult { summary: string; how_to_test: string; learned: string[] }
+export interface WorkerCheckpoint {
+  epoch: string; spent_ms: number; tokens: number;
+  pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number };
+  result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
+  pending_fix?: { kind: 'check' | 'review'; extra: string };
+  process?: { pid: number; identity?: string };
 }
 export interface Attachment { name: string; url: string }
 export interface AttachmentInput { name: string; base64: string }
@@ -25,17 +42,20 @@ export interface Task {
   request: string; plan: string; result: string; owner_notes: string; attachments: Attachment[];
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; worktree?: string;
+  worker?: WorkerCheckpoint;
 }
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> }
 export interface RunReceipt {
   run: number; agent: Agent; model: string; step: Step; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; output: number };
   commits: string[]; session_id: string;
+  process_pid?: number; process_identity?: string;
+  budget_epoch?: string;
 }
 export interface RunFiles { prompt: string; transcript: string }
 export interface Usage extends RunReceipt { project: string; task: string }
 export interface Note { file: string; content: string; updated: string }
-export interface Change { path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean }
+export interface Change { path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
 export interface Overview {
   needs_you: Task[]; running: Task[]; recent: Task[];
   projects: { id: string; name: string; counts: Record<State, number>; total: number }[];
