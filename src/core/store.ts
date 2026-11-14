@@ -11,7 +11,7 @@ import { atomicWrite, withLock, safePath, component, textFile, missing, json, js
 import { transition, transitionStamp } from './transitions.ts';
 import { ForemanError, states } from './types.ts';
 import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview } from './types.ts';
-import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, required, string } from './validation.ts';
+import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, required, string } from './validation.ts';
 
 const run = promisify(execFile);
 const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, limits: { max_parallel: 3 }, budget: { minutes: 45, tokens: 2000000 } };
@@ -130,10 +130,11 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates']) if (input[key] !== undefined) candidate[key] = input[key];
       required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
       if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');
+      if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Gates must contain commands and an optional list of sensitive words.');
       if (!['codex', 'claude'].includes(candidate.agent)) throw new ForemanError('Choose Claude or Codex.');
       if (candidate.jira !== undefined && (!object(candidate.jira) || typeof candidate.jira.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(candidate.jira.project) || ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].some(key => candidate.jira[key] !== undefined && typeof candidate.jira[key] !== 'string'))) throw new ForemanError('Enter a Jira project key.');
       Object.assign(candidate, await validateRepo(candidate.repo, candidate.subdir, candidate.base));
@@ -251,7 +252,7 @@ export class ForemanStore {
       }
       const result = transition(task, action, note);
       if (!result.ok) return result;
-      if (action === 'accept') {
+      if (action === 'accept' || action === 'accept-anyway') {
         result.task.build = input.build?.trim() || undefined;
         if (result.task.build) await withLock(join(this.root, 'project-input'), async () => {
           await this.writeProject({ ...await this.getProject(task.project), last_build: result.task.build });

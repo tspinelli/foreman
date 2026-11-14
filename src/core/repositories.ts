@@ -1,4 +1,4 @@
-import { stat, realpath, readFile } from 'node:fs/promises';
+import { stat, realpath, readFile, readdir } from 'node:fs/promises';
 import { resolve, relative, basename, join, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -22,14 +22,22 @@ export async function repoCheck(path: unknown): Promise<any> {
   const exists = async (name: string) => { try { return (await stat(join(folder, name))).isFile(); } catch { return false; } };
   const setup = await exists('package-lock.json') ? 'npm ci --ignore-scripts' : await exists('pnpm-lock.yaml') ? 'pnpm install --frozen-lockfile' : await exists('yarn.lock') ? 'yarn install --frozen-lockfile' : '';
   const checks: string[] = [];
-  if (await exists('tsconfig.json')) checks.push('npx tsc --noEmit');
+  const gates: Record<string, string> = {};
+  if (await exists('tsconfig.json')) { checks.push('npx tsc --noEmit'); gates.types = 'npx tsc --noEmit'; }
+  if ((await readdir(folder)).some(name => /^(?:eslint\.config\.(?:[cm]?[jt]s)|\.eslintrc(?:\.(?:[cm]?js|json|ya?ml))?)$/.test(name))) gates.lint = 'npx eslint {files}';
   try {
-    const script = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8')).scripts?.test;
+    const pkg = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8'));
+    const script = pkg.scripts?.test;
+    if (pkg.eslintConfig && typeof pkg.eslintConfig === 'object') gates.lint ??= 'npx eslint {files}';
+    if (typeof pkg.scripts?.lint === 'string' && pkg.scripts.lint.trim()) gates.lint ??= /\beslint\b/.test(pkg.scripts.lint) ? 'npx eslint {files}' : 'npm run lint -- {files}';
+    const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
+    if (dependencies.jest) gates.tests = 'npx jest --findRelatedTests {files} --passWithNoTests';
+    else if (dependencies.vitest) gates.tests = 'npx vitest related --run {files} --passWithNoTests';
     // Bare vitest/jest and CRA select interactive/watch modes; explicit run/CI modes are safe.
     if (typeof script === 'string' && !/(?:--watch|--interactive|--ui|\bwatch\b|\binquirer\b|\bprompt\b|react-scripts\s+test|no test specified)/i.test(script) &&
       !(/\bvitest\b/.test(script) && !/\brun\b|--run\b/.test(script))) checks.push('npm test');
   } catch { /* A missing/invalid package does not prevent inspecting the repo. */ }
-  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks } };
+  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates } };
 }
 export async function validateRepo(repo: unknown, subdir: unknown, base: unknown) {
   const inspected = await repoCheck(repo);

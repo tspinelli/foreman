@@ -1,6 +1,6 @@
 import { randomInt, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ForemanError, atomicWrite, withLock, transitionStamp } from '../core/index.ts';
+import { ForemanError, atomicWrite, withLock, transitionStamp, transition } from '../core/index.ts';
 import type { ForemanStore, Task, TaskEvent, Action, State } from '../core/index.ts';
 import { textFile } from '../core/files.ts';
 import { readSecrets, updateSecrets } from '../core/settings.ts';
@@ -15,13 +15,13 @@ interface MessageRoute {
   task?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
 }
 interface Routing { messages: MessageRoute[]; notified: Record<string, string> }
-const labels: Record<string, string> = { answer: 'Answered the questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel task', import: 'Import' };
+const labels: Record<string, string> = { answer: 'Answered the questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel task', import: 'Import' };
 const noteAction = (state: State): Action | undefined => state === 'questions' ? 'answer' : state === 'plan-ready' ? 'change-plan' : state === 'ready' ? 'request-changes' : state === 'stuck' ? 'retry' : undefined;
 export function telegramActions(task: Task): string[] {
   if (task.state === 'questions') return ['cancel'];
   if (task.state === 'plan-ready') return ['approve', 'change-plan'];
   if (task.state === 'ready') return ['accept', 'request-changes'];
-  if (task.state === 'stuck') return [...(/budget|time|token/i.test(task.needs_you_reason) ? ['more-budget'] : []), 'retry', 'retry-note', 'cancel'];
+  if (task.state === 'stuck') return [...(transition(task, 'accept-anyway').ok ? ['accept-anyway'] : []), ...(/budget|time|token/i.test(task.needs_you_reason) ? ['more-budget'] : []), 'retry', 'retry-note', 'cancel'];
   return [];
 }
 export class Telegram {
@@ -95,7 +95,7 @@ export class Telegram {
       const index = events.findLastIndex(saved => saved.t === event.t && saved.type === event.type && saved.data.to === event.data.to);
       const previousVersion = transitionStamp(events.slice(0, index));
       const previous = (await this.#routing()).messages.filter(ref => ref.task === task.id && ref.active && !ref.incoming && ref.state === event.data.from && ref.version === previousVersion);
-      const action = event.data.to === 'cancelled' ? 'cancel' : event.data.from === 'questions' ? 'answer' : event.data.from === 'plan-ready' ? event.data.to === 'queued' ? 'approve' : 'change-plan' : event.data.from === 'ready' ? event.data.to === 'landing' ? 'accept' : 'request-changes' : event.text.startsWith('Added more') ? 'more-budget' : 'retry';
+      const action = event.data.to === 'cancelled' ? 'cancel' : event.data.from === 'questions' ? 'answer' : event.data.from === 'plan-ready' ? event.data.to === 'queued' ? 'approve' : 'change-plan' : event.data.from === 'ready' ? event.data.to === 'landing' ? 'accept' : 'request-changes' : event.text.startsWith('Accepted with') ? 'accept-anyway' : event.text.startsWith('Added more') ? 'more-budget' : 'retry';
       for (const ref of previous) if (!ref.note && telegramActions({ ...task, state: ref.state! }).length) {
         try { await this.#editChoice(connection, ref, task.title, labels[action] ?? event.text); }
         catch { /* Deleted/old messages must not suppress the next needs-you notification. */ }

@@ -16,10 +16,9 @@ if (step === 'plan') {
   if (request.includes('questions-needed') && !prompt.includes('Answer: 42')) { done({ questions: ['Which answer should it return?', 'Should the existing check pass?'] }); process.exit(0); }
   if (request.includes('auth-plan')) { emit({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {}, session_id: 'signed-out' }); process.exit(1); }
   done({ size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
-} else if (step === 'review') {
-  const blocking = request.includes('blocking-review') && !existsSync('.fake-reviewed');
-  if (blocking) writeFileSync('.fake-reviewed', '1');
-  done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], summary: 'Reviewed against the plan.' });
+} else if (step === 'review' || step === 'security') {
+  const blocking = request.includes('blocking-review') && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
+  done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: ['Reviewed against the request.'] });
 } else {
   if (step === 'fix' && request.includes('pause-fix') && !existsSync('.fake-paused-fix')) {
     writeFileSync('.fake-paused-fix', '1');
@@ -36,8 +35,9 @@ if (step === 'plan') {
   } else if (prompt.includes('Owner notes:\nno-op') || request.includes('no-change') && !prompt.includes('Owner notes:\ntry now')) {
     done({ summary: 'No changes', how_to_test: 'node --test', learned: [] });
   } else {
+    if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
-    writeFileSync('answer.js', `export const answer = ${answer};\n`);
+    writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && request.includes('blocking-review') ? '// Reviewed edge case\n' : ''}`);
     execFileSync('git', ['add', 'answer.js']);
     try { execFileSync('git', ['commit', '-qm', 'Fix the answer']); } catch {}
     emit(claude ? { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: 'answer.js' } }] } } : { type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'answer.js' }] } });

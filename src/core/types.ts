@@ -1,10 +1,10 @@
 export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'landing', 'stuck', 'done', 'cancelled'] as const;
 export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
-export type Step = 'research' | 'plan' | 'code' | 'check' | 'review';
+export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
 export type Action = 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'change-plan' | 'start' |
-  'check' | 'ready' | 'landed' | 'accept' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
-export const ownerActions = ['answer', 'approve', 'change-plan', 'retry', 'accept', 'request-changes', 'cancel', 'more-budget'] as const;
+  'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
+export const ownerActions = ['answer', 'approve', 'change-plan', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
 export interface ModelRule { agent: Agent; model: string }
 export type ModelRules = Partial<Record<'plan' | 'execute' | 'review', ModelRule>>;
@@ -20,9 +20,16 @@ export interface Settings {
   concurrency?: number;
   worker?: WorkerSettings;
 }
+export interface GatePolicy { types?: string; lint?: string; tests?: string; sensitive?: string[] }
+export interface Gate {
+  key: string; name: string; why: string;
+  status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'overridden';
+  detail: string; rounds: number; log?: string;
+}
 export interface Project {
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }; agent: Agent; rules: string;
+  gates?: GatePolicy;
   last_build?: string;
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
@@ -32,7 +39,7 @@ export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
   pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number };
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
-  pending_fix?: { kind: 'check' | 'review'; extra: string };
+  pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string };
   process?: { pid: number; identity?: string };
 }
 export interface Attachment { name: string; url: string }
@@ -45,6 +52,7 @@ export interface Task {
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; worktree?: string;
   questions?: string[];
+  gates?: Gate[]; requested_gates?: string[];
   build?: string; landing?: { checks_pending: boolean };
   worker?: WorkerCheckpoint;
 }

@@ -963,3 +963,52 @@ Cancel is available from questions too. Example body `{}`; changed response fiel
 
 Telegram sends the numbered questions and a Cancel task button. Replying to that message submits free
 text as a combined answer to the question set, retained with every question in Owner notes.
+
+# Brief 7 — enforced project gates
+
+## Project policy: POST /api/projects, PUT /api/projects/:p, and project GETs
+Optional `gates` front matter is accepted, persisted and returned. Example partial PUT body:
+`{"gates":{"types":"npx tsc --noEmit","lint":"npx eslint {files}","tests":"npx jest --findRelatedTests {files} --passWithNoTests","sensitive":["auth","payment","package.json"]}}`.
+Example response (other project fields retained):
+`{"project":{"id":"trial","gates":{"types":"npx tsc --noEmit","lint":"npx eslint {files}","tests":"npx jest --findRelatedTests {files} --passWithNoTests","sensitive":["auth","payment","package.json"]}}}`.
+Absent `sensitive` uses the owner's default sensitive words; an explicit list replaces it.
+
+## POST /api/repo-check
+Suggestions now include `gates`; only detected tools get commands. Legacy `checks` suggestions remain.
+Example response:
+`{"ok":true,"repo":"/tmp/trial","subdir":"","name":"trial","branches":["main"],"current":"main","suggestion":{"setup":"npm ci --ignore-scripts","checks":["npx tsc --noEmit","npm test"],"gates":{"types":"npx tsc --noEmit","lint":"npx eslint {files}","tests":"npx jest --findRelatedTests {files} --passWithNoTests"}}}`.
+Vitest projects instead suggest `npx vitest related --run {files} --passWithNoTests`.
+
+## Task responses: GET /api/tasks/:id and all other task/list/action responses
+After coding, optional `gates` records each required gate in execution order. `rounds` counts fix attempts
+(0–2). `log`, when present, names the command output file within the task's runs folder (e.g. `1/gate-types-0.log`).
+Example changed fields (other task fields retained):
+`{"task":{"id":"trial-0001","state":"ready","gates":[{"key":"types","name":"Type check","why":"This project requires type checks for every code task.","status":"passed","detail":"Type check passed.","rounds":0,"log":"1/gate-types-0.log"},{"key":"review","name":"Adversarial review","why":"This is a medium task.","status":"passed","detail":"No blocking findings.","rounds":0}]},"events":[],"runs":[]}`.
+Statuses are `pending`, `running`, `passed`, `failed`, `skipped`, `overridden`. Empty eligible file lists
+skip file-scoped commands with a reason. Existing `checks[]` appear as gates named by their command.
+The Result lists all gate outcomes. Gate start/finish events carry plain owner sentences, for example
+`{"t":"2026-11-14T22:00:00Z","type":"gate-started","text":"Running adversarial review.","data":{"gate":"review"}}`.
+
+## POST /api/tasks/:id/actions/accept-anyway
+Only available for a task stuck on a failed gate after two fix attempts. Body has the same optional
+`build` as Accept, e.g. `{"build":"105"}`. It returns immediately and follows normal landing.
+Example changed response fields:
+`{"task":{"id":"trial-0001","state":"landing","needs_you":false,"needs_you_reason":"","build":"105","landing":{"checks_pending":false},"gates":[{"key":"review","name":"Adversarial review","why":"This is a medium task.","status":"overridden","detail":"1 blocking finding: The requested case is missing.","rounds":2}]}}`.
+Records `Accepted with Adversarial review failing.`. Other stuck reasons return 409
+`{"error":"That action is not available while the task is stuck.","code":"INVALID_ACTION"}`.
+Retry and retry with a note still always run a fresh coding attempt. Failed gates otherwise stop with
+`<Gate name> still fails after two fix attempts: <one line>.` and `needs_you: true`.
+
+The planner may return optional `gates: ["types", "lint", "tests", "review", "security"]` in its plan
+JSON. These additions persist as task `requested_gates`, and never subtract project-required gates.
+Example task fields: `{"requested_gates":["security"],"size":"small","steps":["code","check"]}`.
+
+Telegram offers `Accept anyway` alongside Retry/Retry with a note/Cancel only for a gate-failure stop.
+Example `telegramActions(task)` result: `["accept-anyway","retry","retry-note","cancel"]`.
+The button uses the same core transition and preserves the usual stale-action guards.
+
+On landing after merging newer work, configured command gates and legacy checks rerun without model
+fixes or baseline waivers, retaining Brief 4's hard-stop behavior. Their full logs use names such as
+`2/landing-types.log`. Example changed task gate: `{"key":"types","name":"Type check","why":"This project requires type checks for every code task.","status":"passed","detail":"Type check passed.","rounds":0,"log":"2/landing-types.log"}`.
+When a `lint` script uses another tool (no ESLint config/script), repo-check suggests that script:
+example `{"suggestion":{"setup":"","checks":[],"gates":{"lint":"npm run lint -- {files}"}}}`.
