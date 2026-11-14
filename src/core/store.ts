@@ -23,6 +23,9 @@ export class ForemanStore {
   changes = new EventEmitter();
   #watcher?: FSWatcher;
   #watchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  #pollTimer?: ReturnType<typeof setInterval>;
+  #polling = false;
+  #fileStats = new Map<string, string>();
   constructor(root: string) { this.root = resolve(root); }
 
   static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean } = {}): Promise<ForemanStore> {
@@ -52,16 +55,47 @@ export class ForemanStore {
   }
   async #write(path: string, content: string | Uint8Array, extra: Partial<Change> = {}) { await atomicWrite(path, content); this.#notify(path, extra); }
   startWatching(): void {
-    if (this.#watcher) return;
-    this.#watcher = watch(this.root, { recursive: true }, (_event, name) => {
+    if (this.#watcher || this.#pollTimer) return;
+    try { this.#watcher = watch(this.root, { recursive: true }, (_event, name) => {
       const file = name?.toString() ?? '';
       if (file.startsWith('.git/') || file === '.git' || file.endsWith('.tmp')) return;
       clearTimeout(this.#watchTimers.get(file));
       this.#watchTimers.set(file, setTimeout(() => { this.#watchTimers.delete(file); this.#notify(join(this.root, file), { external: true }); }, 35));
     });
-    this.#watcher.on('error', () => this.changes.emit('warning', 'The data folder could not be watched for changes.'));
+    this.#watcher.on('error', () => this.#startPolling());
+    } catch { this.#startPolling(); }
   }
-  close(): void { this.#watcher?.close(); this.#watcher = undefined; for (const timer of this.#watchTimers.values()) clearTimeout(timer); this.#watchTimers.clear(); }
+  #startPolling(): void {
+    this.#watcher?.close(); this.#watcher = undefined;
+    if (this.#pollTimer) return;
+    this.changes.emit('warning', 'The file watcher is unavailable; checking the data folder for edits instead.');
+    const scan = async () => {
+      if (this.#polling) return;
+      this.#polling = true;
+      try {
+        const next = new Map<string, string>();
+        const visit = async (dir: string) => {
+          for (const entry of await entries(dir)) {
+            if (entry.name.startsWith('.')) continue;
+            const path = await this.path(relative(this.root, dir), entry.name);
+            if (entry.isDirectory()) await visit(path);
+            else if (entry.isFile()) {
+              const info = await stat(path); const fingerprint = `${info.mtimeMs}:${info.size}:${info.ino}`;
+              next.set(path, fingerprint);
+              if (this.#fileStats.get(path) !== fingerprint) this.#notify(path, { external: true });
+            }
+          }
+        };
+        await visit(this.root);
+        for (const path of this.#fileStats.keys()) if (!next.has(path)) this.#notify(path, { external: true });
+        this.#fileStats = next;
+      } catch { /* A file may be renamed while scanning; the next scan sees the completed save. */ }
+      finally { this.#polling = false; }
+    };
+    this.#pollTimer = setInterval(() => { void scan(); }, 250); this.#pollTimer.unref();
+    void scan();
+  }
+  close(): void { this.#watcher?.close(); this.#watcher = undefined; clearInterval(this.#pollTimer); this.#pollTimer = undefined; for (const timer of this.#watchTimers.values()) clearTimeout(timer); this.#watchTimers.clear(); }
 
   async readSettings(): Promise<Settings> { const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings'); settingsFile(value); return value; }
   async writeSettings(settings: Settings): Promise<Settings> {
@@ -101,7 +135,7 @@ export class ForemanStore {
   async #insideTask(id: string, ...parts: string[]): Promise<string> { return this.path(relative(this.root, await this.#taskDir(id)), ...parts); }
   async #readTask(dir: string): Promise<Task> {
     const { header, body } = frontMatter(await textFile(await this.path(relative(this.root, dir), 'task.md')));
-    const task = { ...header, ...parseTaskBody(body), attachments: [] } as Task;
+    const task: unknown = { ...header, ...parseTaskBody(body), attachments: [] };
     validateTask(task);
     const attachmentDir = await this.path(relative(this.root, dir), 'attachments');
     task.attachments = (await entries(attachmentDir)).filter(entry => entry.isFile() && !entry.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name)).map(entry => ({ name: entry.name, url: `/api/tasks/${task.id}/attachments/${encodeURIComponent(entry.name)}` }));
