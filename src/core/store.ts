@@ -8,7 +8,7 @@ import { resolve, join, relative } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicWrite, withLock, safePath, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
-import { transition } from './transitions.ts';
+import { transition, transitionStamp } from './transitions.ts';
 import { ForemanError, states } from './types.ts';
 import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview } from './types.ts';
 import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, required, string } from './validation.ts';
@@ -40,9 +40,10 @@ export class ForemanStore {
     await mkdir(this.root, { recursive: true }); this.root = await realpath(this.root);
     await withLock(join(this.root, '.init'), async () => {
       const existing = await entries(this.root);
-      if (existing.length === 0) {
+      // launchd needs its log directory before it can start the first server process.
+      if (existing.every(entry => entry.name === 'logs' && entry.isDirectory())) {
         await run('git', ['init', '--quiet', this.root], { timeout: 10000, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } });
-        await this.#write(await this.path('.gitignore'), 'secrets.json\n.*.tmp\n');
+        await this.#write(await this.path('.gitignore'), 'secrets.json\nlogs/\n.*.tmp\n');
         await this.#write(await this.path('foreman.json'), JSON.stringify(defaultSettings, null, 2) + '\n');
         await this.writeProject(seedProject);
       } else { await this.readSettings(); }
@@ -231,11 +232,11 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string, guard?: { epoch: string }): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string }): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     return withLock(join(this.root, id), async () => {
       const task = await this.getTask(id);
-      if (guard && task.worker?.epoch !== guard.epoch) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
+      if (guard && (guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
       const result = transition(task, action, note);
       if (!result.ok) return result;
       await this.#appendEvent(id, result.event);

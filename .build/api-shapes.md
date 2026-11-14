@@ -760,7 +760,40 @@ Partial body `{"concurrency":2,"model_rules":{"execute":{"agent":"codex","model"
 
 ## POST /api/projects/:p/tasks (extended)
 Optional `jira_key`: body `{"title":"Check scrolling","request":"Reproduce it.","jira_key":"HELP-57"}`.
-Returns 201 `{ "task": { ...the existing full task shape, "jira_key": "HELP-57" } }`.
+Returns 201:
+```json
+{
+  "task": {
+    "id": "example-0001",
+    "project": "example",
+    "title": "Check scrolling",
+    "state": "inbox",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "direct",
+    "jira_key": "HELP-57",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 45,
+      "tokens": 2000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.337Z",
+    "request": "Reproduce it.",
+    "plan": "",
+    "result": "",
+    "owner_notes": "",
+    "attachments": []
+  }
+}
+```
 
 # Brief 3 — Part B (start at login)
 
@@ -793,7 +826,40 @@ Without a project link: 409 `{"error":"Link this project to a Jira project first
 
 ## POST /api/projects/:p/jira/tickets/:key/import
 Example `POST /api/projects/example/jira/tickets/HELP-57/import`, body `{}`.
-201 `{ "task": { ...the existing full task shape, "title":"Fix scrolling", "source":"jira", "jira_key":"HELP-57", "request":"Description\n\n## Comments\n\nCustomer: Please fix it." } }`.
+201:
+```json
+{
+  "task": {
+    "id": "example-0001",
+    "project": "example",
+    "title": "Fix scrolling",
+    "state": "inbox",
+    "needs_you": false,
+    "needs_you_reason": "",
+    "source": "jira",
+    "jira_key": "HELP-57",
+    "size": "medium",
+    "steps": [
+      "plan",
+      "code",
+      "check"
+    ],
+    "agent": "codex",
+    "model": "",
+    "budget": {
+      "minutes": 45,
+      "tokens": 2000000
+    },
+    "created": "2026-11-14T19:18:53.337Z",
+    "updated": "2026-11-14T19:18:53.337Z",
+    "request": "Description\n\n## Comments\n\nCustomer: Please fix it.",
+    "plan": "",
+    "result": "",
+    "owner_notes": "",
+    "attachments": []
+  }
+}
+```
 Repeated imports return 201 with the existing task. Imports convert ADF to markdown, include explicitly
 public customer comments (not internal comments), and download at most ten image attachments, ≤15 MB
 per file. Failed/oversized image downloads are noted in task history. Direct HTTP uploads retain their
@@ -803,3 +869,34 @@ Project `jira` accepts `{"project":"HELP","sync":false}` to disable all Jira wri
 Running first time adds an internal start comment and attempts an available In Progress transition;
 ready posts Result, done posts “Accepted.”, cancelled posts a cancellation comment. None closes issues.
 Sync failures append “Couldn't update Jira: …” and do not affect the saved task state.
+
+# Brief 3 — Part D (Telegram)
+
+## PUT /api/settings/telegram
+Body `{"token":"<BotFather bot token>"}` verifies `getMe`, saves private connection details and resets
+pairing. Returns (code illustrative):
+```json
+{"configured":false,"bot_username":"foreman_bot","pairing_code":"482901"}
+```
+The owner sends `/pair 482901` to this bot in the intended private chat or forum group. First match
+wins; the bot replies `Paired.`. Only that Telegram user and paired chat are then obeyed.
+`GET /api/settings` reports `{"connections":{"telegram":{"configured":true,"bot_username":"foreman_bot","chat_title":"Engineering"},"jira":{"configured":false}},"concurrency":3,"model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":"gpt-6.1-sol"},"review":{"agent":"claude","model":"opus"}}}`.
+No GET returns tokens, pairing codes or owner/chat ids. Verification failures return 400
+`{"error":"Telegram didn't accept that: check the bot token."}` without replacing the old connection.
+
+## DELETE /api/settings/telegram
+Example response: `{"configured":false}`. Stops using the bot and forgets its private connection and
+message routing. No webhook endpoints exist; the app long-polls `getUpdates` with bounded backoff.
+
+Telegram uses the existing task create and core action contracts. Needs-you messages offer:
+plan-ready → Approve plan / Change the plan; ready → Accept / Request changes;
+stuck → Try again / Try again with a note / Cancel task (plus Give it more time for budget/time stops).
+Actions needing notes prompt `Send your note as a reply to this message.`; the owner's reply is saved
+through the same core transition as HTTP. Used buttons are removed and the chosen action is shown.
+Stale buttons cannot act on a later task state. Activity lines do not send messages; done sends one.
+
+Commands: `/new <title>` in a project topic, or `/new <project>: <title>` in a private chat, with request
+on following lines; a photo on the message or replied to its task message becomes an attachment.
+`/status` lists needs-you/working tasks. `/tickets` lists up to 50 open Jira tickets for that topic's
+project with Import buttons. In private chat use `/tickets <project>`. One forum topic per project is
+created on demand; private-chat task messages include the project name.

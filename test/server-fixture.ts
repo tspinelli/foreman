@@ -11,19 +11,21 @@ import { memoryAgent, httpFetch } from './http-fixture.ts';
 export async function fixture(t: test.TestContext, options: (store: ForemanStore) => Parameters<typeof createServer>[1] = () => ({})) {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-http-'));
   const store = await ForemanStore.open(dir);
-  const server = createServer(store, options(store));
-  t.after(() => store.close());
+  const services = options(store);
+  const server = createServer(store, services);
+  const cleanups: (() => void | Promise<void>)[] = [];
+  const beforeClose = (cleanup: () => void | Promise<void>) => cleanups.push(cleanup);
   let agent: Agent | undefined;
   try { server.listen(0, '127.0.0.1'); await once(server, 'listening'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error; agent = memoryAgent(server); }
   const port = (server.address() as { port: number } | null)?.port ?? 14317;
   const fetch = httpFetch(agent);
-  t.after(async () => { agent?.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dir, { recursive: true, force: true }); });
+  t.after(async () => { for (const cleanup of cleanups) await cleanup(); await services?.telegram?.stop(); services?.jira?.stop(); await services?.jira?.idle(); store.close(); agent?.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dir, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${port}`;
   const json = async (path: string, method = 'GET', body?: unknown) => {
     const response = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: response.status, data: await response.json() as any };
   };
-  return { dir, store, server, base, port, json, fetch };
+  return { dir, store, server, base, port, json, fetch, beforeClose };
 }
 

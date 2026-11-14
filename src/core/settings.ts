@@ -1,5 +1,5 @@
 import { readFile, mkdir, writeFile, rename, rm } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ForemanStore } from './store.ts';
 import { withLock, missing, textFile, atomicWrite } from './files.ts';
@@ -10,6 +10,7 @@ export interface Secrets {
   jira?: { site: string; email: string; token: string };
   telegram?: { token: string; owner_id?: number; chat_id?: number; bot_username?: string; chat_title?: string; is_forum?: boolean; topics: Record<string, number>; pairing_code?: string; offset?: number };
 }
+export const secretTemporaryPath = (path: string) => join(dirname(path), '.' + randomUUID() + '.tmp');
 export async function readSecrets(store: ForemanStore): Promise<Secrets> {
   try { return JSON.parse(await readFile(await store.path('secrets.json'), 'utf8')); }
   catch (error) { if (missing(error)) return {}; throw new ForemanError('Could not read connection settings.', 500); }
@@ -20,8 +21,9 @@ export async function updateSecrets(store: ForemanStore, update: (secrets: Secre
     const secrets = await readSecrets(store); update(secrets);
     const ignorePath = await store.path('.gitignore');
     const ignored = await textFile(ignorePath, '');
-    if (!ignored.split('\n').includes('secrets.json')) await atomicWrite(ignorePath, ignored + (ignored.endsWith('\n') || !ignored ? '' : '\n') + 'secrets.json\n');
-    await mkdir(dirname(path), { recursive: true }); const temp = path + '.' + randomUUID() + '.tmp';
+    const additions = ['secrets.json', '.*.tmp'].filter(pattern => !ignored.split('\n').includes(pattern));
+    if (additions.length) await atomicWrite(ignorePath, ignored + (ignored.endsWith('\n') || !ignored ? '' : '\n') + additions.join('\n') + '\n');
+    await mkdir(dirname(path), { recursive: true }); const temp = secretTemporaryPath(path);
     try { await writeFile(temp, JSON.stringify(secrets, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); await rename(temp, path); }
     finally { await rm(temp, { force: true }); }
     return secrets;

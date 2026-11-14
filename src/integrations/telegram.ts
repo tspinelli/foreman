@@ -1,0 +1,280 @@
+import { randomInt, randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ForemanError, atomicWrite, withLock, transitionStamp } from '../core/index.ts';
+import type { ForemanStore, Task, TaskEvent, Action, State } from '../core/index.ts';
+import { textFile } from '../core/files.ts';
+import { readSecrets, updateSecrets } from '../core/settings.ts';
+import type { Secrets } from '../core/settings.ts';
+import type { Jira } from './jira.ts';
+import { limitedBytes } from './http.ts';
+import type { Transport } from './http.ts';
+
+type Connection = NonNullable<Secrets['telegram']>;
+interface MessageRoute {
+  id: string; chat: number; message: number; incoming?: boolean; thread?: number; project: string;
+  task?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
+}
+interface Routing { messages: MessageRoute[]; notified: Record<string, string> }
+const labels: Record<string, string> = { approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel task', import: 'Import' };
+const noteAction = (state: State): Action | undefined => state === 'plan-ready' ? 'change-plan' : state === 'ready' ? 'request-changes' : state === 'stuck' ? 'retry' : undefined;
+export function telegramActions(task: Task): string[] {
+  if (task.state === 'plan-ready') return ['approve', 'change-plan'];
+  if (task.state === 'ready') return ['accept', 'request-changes'];
+  if (task.state === 'stuck') return [...(/budget|time|token/i.test(task.needs_you_reason) ? ['more-budget'] : []), 'retry', 'retry-note', 'cancel'];
+  return [];
+}
+export class Telegram {
+  store: ForemanStore;
+  #jira: Jira;
+  #fetch: Transport;
+  #running = false;
+  #controller = new AbortController();
+  #loop?: Promise<void>;
+  #pending: Promise<void> = Promise.resolve();
+  constructor(store: ForemanStore, jira: Jira, options: { fetch?: Transport } = {}) { this.store = store; this.#jira = jira; this.#fetch = options.fetch ?? globalThis.fetch; }
+  async #call(token: string, method: string, body: any = {}, signal?: AbortSignal): Promise<any> {
+    try {
+      const response = await this.#fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(12000) });
+      if (!response.ok) { await response.body?.cancel(); throw new Error(); }
+      const result = await response.json() as any;
+      if (!result.ok) throw new Error(); return result.result;
+    } catch { throw new ForemanError('Telegram could not complete the request.'); }
+  }
+  async #routing(): Promise<Routing> { return JSON.parse(await textFile(await this.store.path('telegram-state.json'), '{"messages":[],"notified":{}}')); }
+  async #updateRouting(update: (state: Routing) => void) {
+    const path = await this.store.path('telegram-state.json');
+    return withLock(path, async () => { const state = await this.#routing(); update(state); state.messages = state.messages.slice(-2000); await atomicWrite(path, JSON.stringify(state, null, 2) + '\n'); return state; });
+  }
+  async #restartPolling() {
+    this.#controller.abort(); await this.#loop;
+    this.#controller = new AbortController(); if (this.#running) this.#loop = this.#poll(this.#controller.signal);
+  }
+  async connect(input: any) {
+    if (typeof input?.token !== 'string' || !input.token.trim() || /\s|\//.test(input.token)) throw new ForemanError("Telegram didn't accept that: check the bot token.");
+    let bot: any;
+    try { bot = await this.#call(input.token, 'getMe'); if (!bot?.username) throw new Error(); }
+    catch { throw new ForemanError("Telegram didn't accept that: check the bot token."); }
+    this.#controller.abort(); await this.#loop; await this.#pending;
+    const previous = (await readSecrets(this.store)).telegram;
+    const pairing_code = String(randomInt(100000, 1000000));
+    // Discard pre-connection updates so an old message cannot accidentally pair a reset connection.
+    let offset = previous?.token === input.token ? previous.offset ?? 0 : 0;
+    try { const old = await this.#call(input.token, 'getUpdates', { offset: -1, timeout: 0 }); offset = Math.max(offset, old.length ? old.at(-1).update_id + 1 : 0); } catch { /* Polling will retry; getMe already verified the token. */ }
+    await updateSecrets(this.store, secrets => { secrets.telegram = { token: input.token, bot_username: bot.username, pairing_code, topics: {}, offset }; });
+    await this.#updateRouting(state => { state.messages = []; state.notified = {}; });
+    await this.#restartPolling();
+    return { configured: false, bot_username: bot.username, pairing_code };
+  }
+  async disconnect() {
+    this.#controller.abort(); await this.#loop; await this.#pending;
+    await updateSecrets(this.store, secrets => { delete secrets.telegram; });
+    await this.#updateRouting(state => { state.messages = []; state.notified = {}; });
+    await this.#restartPolling(); return { configured: false };
+  }
+  start() {
+    if (this.#running) return;
+    this.#running = true; this.store.changes.on('transition', this.#changed);
+    this.#controller = new AbortController(); this.#loop = this.#poll(this.#controller.signal);
+    this.#enqueue(async () => { for (const task of await this.store.listTasks()) if (task.needs_you) await this.#notify(task); });
+  }
+  async stop() { this.#running = false; this.store.changes.off('transition', this.#changed); this.#controller.abort(); await this.#loop; await this.#pending; }
+  idle() { return this.#pending; }
+  #enqueue(work: () => Promise<void>, task?: Task) {
+    this.#pending = this.#pending.then(work).catch(async () => {
+      if (task) await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'telegram-error', text: "Couldn't update Telegram: the bot connection was unavailable.", data: {} }).catch(() => {});
+    });
+  }
+  #changed = (task: Task, event: TaskEvent) => {
+    this.#enqueue(async () => {
+      if (event.data.from === event.data.to) return;
+      const connection = (await readSecrets(this.store)).telegram;
+      if (!connection?.owner_id || !connection.chat_id) return;
+      const events = await this.store.readEvents(task.id);
+      const index = events.findLastIndex(saved => saved.t === event.t && saved.type === event.type && saved.data.to === event.data.to);
+      const previousVersion = transitionStamp(events.slice(0, index));
+      const previous = (await this.#routing()).messages.filter(ref => ref.task === task.id && ref.active && !ref.incoming && ref.state === event.data.from && ref.version === previousVersion);
+      const action = event.data.to === 'cancelled' ? 'cancel' : event.data.from === 'plan-ready' ? event.data.to === 'queued' ? 'approve' : 'change-plan' : event.data.from === 'ready' ? event.data.to === 'done' ? 'accept' : 'request-changes' : event.text.startsWith('Added more') ? 'more-budget' : 'retry';
+      for (const ref of previous) if (!ref.note && telegramActions({ ...task, state: ref.state! }).length) {
+        try { await this.#editChoice(connection, ref, task.title, labels[action] ?? event.text); }
+        catch { /* Deleted/old messages must not suppress the next needs-you notification. */ }
+      }
+      if (previous.length) await this.#updateRouting(state => { for (const ref of state.messages) if (previous.some(old => old.id === ref.id)) ref.active = false; });
+      if (task.needs_you || task.state === 'done') await this.#notify(task, `${event.t}:${index}`);
+    }, task);
+  };
+  async #editChoice(connection: Connection, ref: MessageRoute, title: string, choice: string) {
+    await this.#call(connection.token, 'editMessageText', { chat_id: ref.chat, message_id: ref.message, text: `${title}\nChosen: ${choice}`, reply_markup: { inline_keyboard: [] } });
+  }
+  async #topic(connection: Connection, project: string): Promise<number | undefined> {
+    if (!connection.is_forum) return undefined;
+    return withLock(this.store.root + '/telegram-topic/' + project, async () => {
+      const latest = (await readSecrets(this.store)).telegram;
+      if (!latest || latest.token !== connection.token) throw new Error('Connection changed.');
+      if (latest.topics[project]) return latest.topics[project];
+      const result = await this.#call(connection.token, 'createForumTopic', { chat_id: connection.chat_id, name: (await this.store.getProject(project)).name.slice(0, 128) });
+      await updateSecrets(this.store, secrets => { if (secrets.telegram?.token === connection.token) secrets.telegram.topics[project] = result.message_thread_id; });
+      return result.message_thread_id;
+    });
+  }
+  async #send(connection: Connection, text: string, thread?: number, extra: any = {}) {
+    return this.#call(connection.token, 'sendMessage', { chat_id: connection.chat_id, ...(thread ? { message_thread_id: thread } : {}), text: text.slice(0, 4000), ...extra });
+  }
+  async #notify(task: Task, expectedVersion?: string) {
+    const connection = (await readSecrets(this.store)).telegram;
+    if (!connection?.owner_id || !connection.chat_id) return;
+    const current = await this.store.getTask(task.id); if (current.state !== task.state) return;
+    const version = transitionStamp(await this.store.readEvents(task.id));
+    if (expectedVersion && version !== expectedVersion) return;
+    task = current;
+    if ((await this.#routing()).notified[task.id] === version) return;
+    const project = await this.store.getProject(task.project), thread = await this.#topic(connection, project.id);
+    const id = randomBytes(5).toString('hex');
+    const prefix = connection.is_forum ? '' : project.name + '\n';
+    const text = task.state === 'done' ? `${prefix}Done: ${task.title}` : `${prefix}${task.title}\n${task.needs_you_reason}\n\n${task.state === 'plan-ready' ? 'Plan:\n' + (task.plan || 'Open Foreman to review the plan.').slice(0, 3000) : task.state === 'ready' ? task.result.slice(0, 3000) : ''}`.trimEnd();
+    const keys = telegramActions(task);
+    const result = await this.#send(connection, text, thread, keys.length ? { reply_markup: { inline_keyboard: keys.map(key => [{ text: labels[key], callback_data: `f:${id}:${key}` }]) } } : {});
+    await this.#updateRouting(state => { state.notified[task.id] = version; state.messages.push({ id, chat: connection.chat_id!, message: result.message_id, thread, project: task.project, task: task.id, state: task.state, version, active: keys.length > 0 }); });
+  }
+  async #poll(signal: AbortSignal) {
+    let backoff = 1000;
+    while (this.#running && !signal.aborted) {
+      try {
+        const connection = (await readSecrets(this.store)).telegram;
+        if (!connection) { await delay(1000, undefined, { signal, ref: false }); continue; }
+        const updates = await this.#call(connection.token, 'getUpdates', { offset: connection.offset ?? 0, timeout: 30, allowed_updates: ['message', 'callback_query'] }, signal);
+        if (signal.aborted) break;
+        for (const update of updates) {
+          if (signal.aborted) break;
+          const latest = (await readSecrets(this.store)).telegram;
+          if (!latest || latest.token !== connection.token) break;
+          if (update.update_id < (latest.offset ?? 0)) continue;
+          try { await this.#processUpdate(latest, update); }
+          catch { /* Ignore malformed updates and transient command failures; polling must stay alive. */ }
+          await updateSecrets(this.store, secrets => { if (secrets.telegram?.token === connection.token) secrets.telegram.offset = update.update_id + 1; });
+        }
+        backoff = 1000;
+        if (!updates.length) await delay(200, undefined, { signal, ref: false });
+      } catch {
+        if (signal.aborted) break;
+        try { await delay(backoff, undefined, { signal, ref: false }); } catch { break; }
+        backoff = Math.min(backoff * 2, 30000);
+      }
+    }
+  }
+  async #processUpdate(connection: Connection, update: any) {
+    const message = update.message, callback = update.callback_query;
+    if (!connection.owner_id) {
+      const match = (message?.text ?? '').match(/^\/pair(?:@\w+)?\s+(\d{6})\s*$/);
+      if (!match || match[1] !== connection.pairing_code || !message.from?.id || message.from.is_bot) return;
+      const paired = await withLock(this.store.root + '/telegram-pair', async () => {
+        const latest = (await readSecrets(this.store)).telegram;
+        if (!latest || latest.token !== connection.token || latest.owner_id || latest.pairing_code !== match[1]) return undefined;
+        let chat = message.chat;
+        try { chat = { ...chat, ...await this.#call(connection.token, 'getChat', { chat_id: message.chat.id }) }; } catch { /* Message chat metadata still routes private chats. */ }
+        let claimed = false;
+        const secrets = await updateSecrets(this.store, secrets => {
+          const bot = secrets.telegram;
+          if (!bot || bot.token !== connection.token || bot.owner_id || bot.pairing_code !== match[1]) return;
+          claimed = true; bot.owner_id = message.from.id; bot.chat_id = message.chat.id; bot.chat_title = chat.title ?? chat.first_name ?? 'Private chat'; bot.is_forum = Boolean(chat.is_forum); delete bot.pairing_code;
+        });
+        return claimed ? secrets.telegram : undefined;
+      });
+      if (paired) { await this.#send(paired, 'Paired.'); this.#enqueue(async () => { for (const task of await this.store.listTasks()) if (task.needs_you) await this.#notify(task); }); }
+      return;
+    }
+    const sender = callback?.from ?? message?.from;
+    const chat = callback?.message?.chat ?? message?.chat;
+    if (sender?.id !== connection.owner_id || chat?.id !== connection.chat_id) return;
+    if (callback) {
+      try { await this.#callback(connection, callback); }
+      catch { await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'Could not complete that action. Try again shortly.' }); }
+      return;
+    }
+    if (!message) return;
+    const text = (message.text || message.caption || '').trim();
+    const reply = (await this.#routing()).messages.find(ref => ref.chat === chat.id && ref.message === message.reply_to_message?.message_id);
+    if (reply?.task && message.photo?.length) await this.#photo(connection, message, reply.task);
+    const command = text.match(/^\/(new|status|tickets)(?:@\w+)?(?:\s+([\s\S]*))?$/);
+    if (command) {
+      try { await this.#command(connection, message, command[1], command[2] ?? ''); }
+      catch (error) { await this.#send(connection, error instanceof ForemanError ? error.message : 'Could not complete that command. Try again shortly.', message.message_thread_id); }
+      return;
+    }
+    if (text && reply?.task && (!reply.note || reply.active)) {
+      const task = await this.store.getTask(reply.task), action = reply.note ?? noteAction(task.state);
+      if (action) await this.#apply(connection, reply.note ? reply : { ...reply, state: task.state, version: transitionStamp(await this.store.readEvents(task.id)) }, action, text);
+    }
+  }
+  async #callback(connection: Connection, callback: any) {
+    const match = callback.data?.match(/^f:([a-f0-9]+):([a-z-]+)$/); if (!match) return;
+    const ref = (await this.#routing()).messages.find(ref => ref.id === match[1] && ref.chat === callback.message.chat.id && ref.message === callback.message.message_id);
+    if (!ref?.active) { await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return; }
+    const action = match[2];
+    if (action === 'import' && ref.ticket) {
+      const task = await this.#jira.importTicket(ref.project, ref.ticket);
+      await this.#call(connection.token, 'editMessageText', { chat_id: ref.chat, message_id: ref.message, text: `Imported: ${task.title}`, reply_markup: { inline_keyboard: [] } });
+      await this.#updateRouting(state => { const route = state.messages.find(r => r.id === ref.id)!; route.task = task.id; route.state = task.state; route.active = false; });
+    } else if (ref.task) {
+      const task = await this.store.getTask(ref.task), version = transitionStamp(await this.store.readEvents(ref.task));
+      if (task.state !== ref.state || version !== ref.version || !telegramActions(task).includes(action)) {
+        await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return;
+      }
+      if (['change-plan', 'request-changes', 'retry-note'].includes(action)) {
+        const result = await this.#send(connection, 'Send your note as a reply to this message.', ref.thread, { reply_markup: { force_reply: true, selective: true }, reply_parameters: { message_id: ref.message } });
+        await this.#updateRouting(state => state.messages.push({ ...ref, id: randomBytes(5).toString('hex'), message: result.message_id, note: action === 'retry-note' ? 'retry' : action as Action, parent: ref.id }));
+      } else await this.#apply(connection, ref, action as Action);
+    }
+    await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id });
+  }
+  async #apply(connection: Connection, ref: MessageRoute, action: Action, note?: string) {
+    const result = await this.store.transition(ref.task!, action, note, { state: ref.state, event: ref.version });
+    if (!result.ok) { await this.#send(connection, result.error.message, ref.thread); return; }
+    // The saved transition listener edits the original notification and invalidates all its note prompts.
+  }
+  async #command(connection: Connection, message: any, command: string, args: string) {
+    const projects = await this.store.listProjects();
+    let project = connection.is_forum ? projects.find(p => connection.topics[p.id] === message.message_thread_id) : undefined;
+    if (command === 'status') {
+      const tasks = await this.store.listTasks(project?.id);
+      const list = (states: string[]) => tasks.filter(task => states.includes(task.state)).slice(0, 25).map(task => `• ${task.title} — ${task.needs_you_reason || task.state}`).join('\n') || 'None.';
+      await this.#send(connection, `Needs you\n${list(['plan-ready', 'ready', 'stuck'])}\n\nWorking now\n${list(['planning', 'queued', 'running', 'checking'])}`, message.message_thread_id); return;
+    }
+    if (!connection.is_forum) {
+      const selector = command === 'new' ? args.includes(':') ? args.slice(0, args.indexOf(':')).trim() : '' : args.trim();
+      project = projects.find(p => p.id === selector || p.name.toLowerCase() === selector.toLowerCase());
+      if (command === 'new' && args.includes(':')) args = args.slice(args.indexOf(':') + 1).trim();
+    }
+    if (!project) throw new ForemanError(connection.is_forum ? 'Use this command in a project topic. Foreman creates topics when a task needs you.' : 'Name the project: /new project: title, or /tickets project.');
+    if (command === 'tickets') {
+      const tickets = await this.#jira.tickets(project.id);
+      if (!tickets.length) { await this.#send(connection, 'No open Jira tickets.', message.message_thread_id); return; }
+      for (const ticket of tickets) {
+        const id = randomBytes(5).toString('hex');
+        const result = await this.#send(connection, `${connection.is_forum ? '' : project.name + '\n'}${ticket.key}: ${ticket.title}\n${ticket.status}\n${ticket.url}`, message.message_thread_id, { reply_markup: { inline_keyboard: [[{ text: 'Import', callback_data: `f:${id}:import` }]] } });
+        await this.#updateRouting(state => state.messages.push({ id, chat: connection.chat_id!, message: result.message_id, thread: message.message_thread_id, project: project!.id, ticket: ticket.key, active: true }));
+      }
+      return;
+    }
+    const [title, ...lines] = args.split('\n');
+    if (!title.trim()) throw new ForemanError('Add a title after /new.');
+    const task = await this.store.createTask(project.id, { title, request: lines.join('\n').trim() || title });
+    if (message.photo?.length) await this.#photo(connection, message, task.id);
+    const result = await this.#send(connection, `${connection.is_forum ? '' : project.name + '\n'}Created: ${task.title}`, message.message_thread_id);
+    await this.#updateRouting(state => {
+      const route = { chat: connection.chat_id!, thread: message.message_thread_id, project: project!.id, task: task.id, state: task.state, version: 'created', active: true };
+      state.messages.push({ ...route, id: randomBytes(5).toString('hex'), message: result.message_id }, { ...route, id: randomBytes(5).toString('hex'), message: message.message_id, incoming: true });
+    });
+  }
+  async #photo(connection: Connection, message: any, taskId: string) {
+    try {
+      const photo = message.photo.at(-1); if (photo.file_size > 15 * 1024 * 1024) throw new Error();
+      const file = await this.#call(connection.token, 'getFile', { file_id: photo.file_id });
+      if (!file.file_path || file.file_size > 15 * 1024 * 1024 || !/^[\w./-]+$/.test(file.file_path) || file.file_path.split('/').includes('..')) throw new Error();
+      const response = await this.#fetch(`https://api.telegram.org/file/bot${connection.token}/${file.file_path}`, { signal: AbortSignal.timeout(30000), redirect: 'error' });
+      const bytes = await limitedBytes(response, 15 * 1024 * 1024);
+      const name = 'telegram-' + String(photo.file_unique_id ?? message.message_id).replace(/[^\w-]/g, '_').slice(0, 100) + '.jpg';
+      await this.store.writeAttachment(taskId, { name, base64: bytes.toString('base64') }, 15 * 1024 * 1024);
+    } catch { await this.store.appendEvent(taskId, { t: new Date().toISOString(), type: 'telegram-photo', text: 'Could not download a Telegram photo; it was unavailable or larger than 15 MB.', data: {} }); }
+  }
+}

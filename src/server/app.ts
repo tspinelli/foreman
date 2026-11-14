@@ -1,3 +1,4 @@
+import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck } from '../core/repositories.ts';
 import { publicSettings, updatePublicSettings } from '../core/settings.ts';
@@ -10,8 +11,9 @@ import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
 import { taskDiff } from './diff.ts';
 
-export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira } = {}): Server {
+export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram } = {}): Server {
   const jira = options.jira ?? new Jira(store);
+  const telegram = options.telegram ?? new Telegram(store, jira);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   const stream = new LiveStream(store);
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -32,6 +34,8 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
     if (path === '/api/settings' && method === 'GET') return send(res, await publicSettings(store));
     if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));
+    if (path === '/api/settings/telegram' && method === 'PUT') return send(res, await telegram.connect(await body(req)));
+    if (path === '/api/settings/telegram' && method === 'DELETE') return send(res, await telegram.disconnect());
     if (path === '/api/settings/jira' && method === 'PUT') return send(res, await jira.connect(await body(req)));
     if (path === '/api/settings/jira' && method === 'DELETE') return send(res, await jira.disconnect());
     let match: RegExpMatchArray | null;

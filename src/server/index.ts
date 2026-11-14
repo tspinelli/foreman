@@ -1,3 +1,4 @@
+import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { ForemanStore } from '../core/index.ts';
 import { createServer } from './app.ts';
@@ -10,19 +11,21 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   let store: ForemanStore | undefined;
   let worker: Worker | undefined;
   let jira: Jira | undefined;
+  let telegram: Telegram | undefined;
   let shutdown: (() => Promise<void>) | undefined;
   try {
     store = await ForemanStore.open();
     jira = new Jira(store);
-    const server = createServer(store, { jira });
+    telegram = new Telegram(store, jira);
+    const server = createServer(store, { jira, telegram });
     let stopping: Promise<void> | undefined;
-    const stop = () => stopping ??= (async () => { server.close(); server.closeAllConnections(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); })();
+    const stop = () => stopping ??= (async () => { server.close(); server.closeAllConnections(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); })();
     shutdown = stop;
     server.on('error', () => { console.error('Foreman could not listen on its local port.'); void stop(); process.exitCode = 1; });
     process.once('SIGINT', () => { void stop(); }); process.once('SIGTERM', () => { void stop(); });
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
-    jira.start();
+    if (!stopping) { jira.start(); telegram.start(); }
     if (process.env.FOREMAN_WORKER !== 'off' && !stopping) { worker = new Worker(store); await worker.start(); }
     if (!stopping) console.log(`Foreman is ready at http://127.0.0.1:${port}`);
-  } catch { if (shutdown) await shutdown(); else { await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); } console.error('Foreman could not start with this data folder and local port.'); process.exitCode = 1; }
+  } catch { if (shutdown) await shutdown(); else { await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); } console.error('Foreman could not start with this data folder and local port.'); process.exitCode = 1; }
 }

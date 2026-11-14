@@ -1,4 +1,4 @@
-import type { Task, Action, TransitionResult, State } from './types.ts';
+import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
@@ -40,4 +40,10 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   const eventType = action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? 'The small task is planned and queued for work.' : copy[action];
   return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { from: task.state, to: state, ...(note?.trim() ? { note: note.trim() } : {}) } } };
+}
+
+/** Identifies the last saved state change, independent of worker checkpoint/activity writes. */
+export function transitionStamp(events: TaskEvent[]): string {
+  for (let i = events.length - 1; i >= 0; i--) if (typeof events[i].data.to === 'string') return `${events[i].t}:${i}`;
+  return 'created';
 }

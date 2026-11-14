@@ -189,3 +189,30 @@ Set `jira.sync: false` in a project to disable writes. Connection or permission 
 that task's history and do not fail the work. The API token needs issue read/comment/transition and
 attachment read permissions for HELP, with permission to create internal Service Management comments.
 Disconnect with `DELETE /api/settings/jira`. Exact payloads are in `.build/api-shapes.md`.
+
+## Telegram connection
+
+1. Create one bot with **@BotFather** → `/newbot`. Paste its token into Foreman's Settings → Telegram
+   and connect. The response supplies the bot username and a six-digit pairing code; tokens are never
+   included in GET settings.
+2. Choose one chat. For a group, enable **Topics**, add the bot as an administrator with **Manage Topics**
+   and **Send Messages** permissions. Pair directly in that group. For a private chat, open the bot and
+   pair there instead. Send `/pair <code>` from your own Telegram account and wait for **Paired.**
+   The first matching sender becomes the only owner; other users are ignored silently. Reconnect the
+   token in Settings to reset pairing or switch chat.
+3. For a forum group, create a task in Foreman and let it reach a needs-you state. The bot creates that
+   project's topic on demand. Create new work there with `/new Fix scrolling`, followed by the request
+   on new lines. In private chat use `/new ibird-react: Fix scrolling`. Attach a photo to that command
+   or reply with a photo to the original command or the bot's task message. If the bot cannot receive
+   replies to other users' messages, disable its privacy mode with BotFather `/setprivacy` and re-add
+   it to the group; only the paired owner is still obeyed.
+4. Use the needs-you buttons to approve/change plans, accept/request changes, retry, add budget or cancel.
+   A note button asks you to reply to its prompt; replying text to any task message also supplies a note
+   for its current needs-you state. Used buttons are removed. `/status` lists needs-you and working-now
+   tasks; `/tickets` in a project topic lists open linked Jira tickets with Import buttons. In a private
+   chat use `/tickets ibird-react`.
+
+The app must stay running for long polling; no webhook, public port or tunnel is needed. There are no
+activity-line alerts. `done` sends a short message. Pairing, topic ids, polling offsets and connection
+credentials survive restart in private secrets; plain `telegram-state.json` preserves task-message
+routing and notification deduplication. Disconnect with `DELETE /api/settings/telegram`.
