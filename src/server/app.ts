@@ -121,6 +121,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       return send(res, { task: result.task });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/diff$/)) && method === 'GET') return send(res, await taskDiff(store, await store.getTask(match[1]), { full: url.searchParams.get('full') === '1', since: url.searchParams.get('since') || undefined }));
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/log$/)) && method === 'GET') return send(res, { text: await store.readRunLog(match[1], url.searchParams.get('file') ?? '') });
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments$/)) && method === 'POST') return send(res, { task: await store.writeAttachment(match[1], await body(req)) }, 201);
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments\/([^/]+)$/)) && method === 'GET') {
       const bytes = await store.readAttachment(match[1], match[2]);

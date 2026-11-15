@@ -197,6 +197,15 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest?.("[data-drop-file]"); if (!b) return;
   store.drafts.get(b.dataset.dropFile)?.files?.splice(Number(b.dataset.i), 1); current.paint();
 });
+// A check's full output, fetched the first time its fold is opened.
+const gateLogs = new Map();
+const gateLogHtml = (taskId, g) => `<details id="gatelog-${esc(g.key)}" class="more" data-task="${esc(taskId)}" data-gate-log="${esc(g.log)}"><summary>Show the output</summary><div class="prose"><pre class="log" data-log="gate-${esc(g.key)}"><code>${esc(gateLogs.get(taskId + ":" + g.log) ?? "Loading…")}</code></pre></div></details>`;
+document.addEventListener("toggle", (e) => {
+  const d = e.target; if (!d.open || !d.dataset?.gateLog) return;
+  const k = d.dataset.task + ":" + d.dataset.gateLog; if (gateLogs.has(k)) return;
+  gateLogs.set(k, "Loading…");
+  api(`/api/tasks/${encodeURIComponent(d.dataset.task)}/log?file=${encodeURIComponent(d.dataset.gateLog)}`).then((r) => gateLogs.set(k, r.text || "The check printed nothing.")).catch((ex) => gateLogs.set(k, ex.message)).finally(() => current.paint());
+}, true);
 const buildBox = (t) => (t.jira_key && !store.overview?.projects?.find((p) => p.id === t.project)?.release ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept, merge and push", optional: true, field: "build", oneLine: true } : {});
 
 function questionsHtml(t) {
@@ -498,14 +507,14 @@ const views = {
         ${tabBar}`);
       const hasCode = !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state);
       const pages = {
-        overview: `${t.result?.trim() ? section("Result", null, `<div class="prose">${md(t.result)}</div>`) : ""}
+        overview: `${t.result?.trim() ? section("Result", null, `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
           ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp)$/i.test(a.name) ? `<a href="${esc(a.url)}" target="_blank"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>` : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
-        checks: `${t.gates?.length ? section("Checks", null, `<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
+        checks: `${t.gates?.length ? (`<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
           <span class="state ${g.status === "passed" ? "live" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : ""}" style="animation:none">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
-          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}</span></li>`).join("")}</ul>`) : ""}`,
-        plan: `${t.plan?.trim() ? section("Plan", null, `<div class="prose">${md(t.plan)}</div>`) : ""}`,
+          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span></li>`).join("")}</ul>`) : `<p class="empty">No checks have run yet.</p>`}`,
+        plan: `${t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">No plan yet.</p>`}`,
         history: `${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Nothing yet.</p>`)}
         ${runs.length ? `<details id="usage-detail"><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead>

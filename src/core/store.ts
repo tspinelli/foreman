@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
 import { mkdir, readdir, readFile, stat, realpath } from 'node:fs/promises';
+import { stripVTControlCharacters } from 'node:util';
 import { resolve, join, relative } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -226,6 +227,12 @@ export class ForemanStore {
   async readAttachment(id: string, name: string): Promise<Buffer> {
     const path = await this.#insideTask(id, 'attachments', component(name, 'attachment name'));
     try { return await readFile(path); } catch (error) { if (missing(error)) throw new ForemanError('That attachment could not be found.', 404, 'NOT_FOUND'); throw error; }
+  }
+  /** The saved output of one check run, e.g. "3/gate-tests-0.log"; the last 400 lines. */
+  async readRunLog(id: string, file: string): Promise<string> {
+    if (!/^\d+\/[A-Za-z0-9._-]+\.log$/.test(file)) throw new ForemanError('That output could not be found.', 404, 'NOT_FOUND');
+    try { return stripVTControlCharacters(await readFile(await this.#insideTask(id, 'runs', ...file.split('/')), 'utf8')).replace(/\r\n?/g, '\n').trimEnd().split('\n').slice(-400).join('\n'); }
+    catch (error) { if (missing(error)) throw new ForemanError('That output is no longer on disk.', 404, 'NOT_FOUND'); throw error; }
   }
   async writeAttachment(id: string, attachment: AttachmentInput, maxBytes = 10 * 1024 * 1024): Promise<Task> {
     const [file] = this.#attachments([attachment], maxBytes);

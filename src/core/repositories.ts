@@ -7,7 +7,7 @@ import { ForemanError } from './types.ts';
 const run = promisify(execFile);
 export const expandHome = (path: string) => path === '~' ? homedir() : path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 export async function git(repo: string, ...args: string[]) {
-  return (await run('git', ['-C', repo, ...args], { timeout: 5000, maxBuffer: 1024 * 1024 })).stdout.trim();
+  return (await run('git', ['-C', repo, ...args], { timeout: 20000, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
 }
 export async function ignored(folder: string, path: string) {
   try { await git(folder, 'check-ignore', '-q', '--', path); return true; } catch (error: any) { if (error.code === 1) return false; throw error; }
