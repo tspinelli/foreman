@@ -561,7 +561,7 @@ const views = {
       if (this.error) { el.innerHTML = `<p class="inline-error" role="alert">${esc(this.error)}</p>`; return; }
       const d = this.data, j = d.connections?.jira || {}, tg = d.connections?.telegram || {}, mr = d.model_rules || {};
       const rule = (k, label, hint) => `<div class="two"><div><label for="mr-${k}-a">${label}</label><select id="mr-${k}-a"><option value="claude" ${mr[k]?.agent === "claude" ? "selected" : ""}>Claude</option><option value="codex" ${mr[k]?.agent === "codex" ? "selected" : ""}>Codex</option></select><p class="hint">${hint}</p></div>
-        <div><label for="mr-${k}-m">Model</label><input id="mr-${k}-m" class="path" type="text" value="${esc(mr[k]?.model || "")}" placeholder="Leave empty for the default"></div></div>`;
+        <div><label for="mr-${k}-m">Model</label><span id="mr-${k}-slot">${modelPicker(k, mr[k]?.agent || "claude", mr[k]?.model || "")}</span></div></div>`;
       el.innerHTML = `
         <section><div class="sec-head"><h2>How work runs</h2></div><form class="card form" id="work">
           <div style="max-width:14rem"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
@@ -579,11 +579,16 @@ const views = {
           : `<form class="form" id="tg"><div><label for="tg-token">Bot token</label><input id="tg-token" type="password" required autocomplete="off"><p class="hint">In Telegram, message @BotFather, send /newbot, and paste the token it gives you. For a topic per project, add the bot to a group with Topics turned on and make it an admin.</p></div>
              <div class="actions" style="margin:0"><button class="primary" id="tg-save">Connect Telegram</button></div></form>`}<p class="inline-error" id="tg-err" role="alert" hidden></p></div></section>
         <section><div class="sec-head"><h2>Start when you log in</h2></div><div class="card prose"><p>Run this once in Terminal from the Foreman folder, then follow the one line it prints:</p><pre><code>npm run install-login-item</code></pre></div></section>`;
+      for (const k of ["plan", "execute", "review"]) {
+        const slot = document.getElementById(`mr-${k}-slot`);
+        document.getElementById(`mr-${k}-a`).addEventListener("change", (e) => { slot.innerHTML = modelPicker(k, e.target.value, RECOMMENDED[k][e.target.value]); });
+        slot.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") slot.innerHTML = modelPicker(k, document.getElementById(`mr-${k}-a`).value, e.target.value === "__other" ? "\u0000" : e.target.value); });
+      }
       const fail = (id, e) => { const er = document.getElementById(id); er.textContent = e.message; er.hidden = false; };
       const busy = (b, t) => { b.disabled = true; b.textContent = t; };
       document.getElementById("work").addEventListener("submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
-        const pick = (k) => ({ agent: document.getElementById(`mr-${k}-a`).value, model: document.getElementById(`mr-${k}-m`).value.trim() });
+        const pick = (k) => { const m = document.getElementById(`mr-${k}-m`).value; return { agent: document.getElementById(`mr-${k}-a`).value, model: m === "__other" ? document.getElementById(`mr-${k}-o`).value.trim() : m }; };
         try { this.data = await api("/api/settings", { method: "PUT", body: { concurrency: Number(document.getElementById("conc").value) || 3, model_rules: { plan: pick("plan"), execute: pick("execute"), review: pick("review") } } }); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save"; }
       });
@@ -606,6 +611,34 @@ const views = {
 
   missing: { async load() { view.innerHTML = `<div class="page-head"><h1>That page doesn't exist</h1><p class="lede"><a href="/">Go to the board</a></p></div>`; }, async refresh() {}, paint() {} },
 };
+
+// Model choices per agent, with what each is for. "" means whatever the CLI itself is set to.
+const MODELS = {
+  claude: [
+    { id: "opus", name: "Opus", about: "Strong reasoning for hard problems. A good fit for plans and reviews." },
+    { id: "fable", name: "Fable", about: "The most capable Claude model. Uses your Claude limit fastest, so keep it for the hardest work." },
+    { id: "sonnet", name: "Sonnet", about: "Faster and lighter on your Claude limit. Fine for small, clear tasks." },
+    { id: "", name: "Claude's own default", about: "Whatever model the Claude CLI is set to on this Mac." },
+  ],
+  codex: [
+    { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", about: "Your Codex default. The model that has done the coding so far." },
+    { id: "gpt-6-luna", name: "GPT-6 Luna", about: "Lighter and quicker. Suits small edits and docs-only work." },
+    { id: "", name: "Codex's own default", about: "Whatever model the Codex CLI is set to on this Mac." },
+  ],
+};
+const RECOMMENDED = { plan: { claude: "opus", codex: "gpt-6.1-sol" }, execute: { claude: "sonnet", codex: "gpt-6.1-sol" }, review: { claude: "opus", codex: "gpt-6.1-sol" } };
+const STEP_ADVICE = {
+  plan: "Recommended: Claude with Opus. The plan decides everything after it, so use a strong model here.",
+  execute: "Recommended: Codex with GPT-6.1 Sol. It keeps your Claude limit for planning and review.",
+  review: "Recommended: Claude with Opus. Review always runs on a different agent from the coder; if you pick the same one, Foreman switches to the other.",
+};
+function modelPicker(step, agent, model) {
+  const list = MODELS[agent] || [], known = list.some((m) => m.id === model), other = !known;
+  const cur = list.find((m) => m.id === model);
+  return `<select id="mr-${step}-m">${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${RECOMMENDED[step][agent] === m.id ? " (recommended)" : ""}</option>`).join("")}<option value="__other" ${other ? "selected" : ""}>Another model…</option></select>
+    ${other ? `<input id="mr-${step}-o" class="path" type="text" style="margin-top:.4rem" value="${esc(model === "\u0000" ? "" : model)}" placeholder="Exact model name the CLI accepts">` : ""}
+    <p class="hint">${esc(other ? "Type the exact model name. If the CLI rejects it, the task stops and tells you." : cur.about)}</p><p class="hint">${esc(STEP_ADVICE[step])}</p>`;
+}
 
 function projectFields(pr, branches) {
   const base = branches?.length
