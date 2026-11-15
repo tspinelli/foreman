@@ -457,11 +457,21 @@ export class Worker {
       if (recorded) await this.#gateSave(ctx, gate.key, { status: 'running' });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()} after merging newer work.`, { gate: gate.key });
       const result = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
-      results.push({ command, ...result });
-      const status = result.exit ? 'failed' : 'passed';
-      const detail = result.exit ? firstLine(problemLines(result.output, [cwd, task.worktree!]).join('\n')) : 'No new problems (0 were already there before this change).';
+      // Same rule as the gates: only problems that are not already on the newer base count.
+      let exit = result.exit, output = result.output, known = 0;
+      if (exit && !cannotRun(output)) {
+        const problems = problemLines(output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)]);
+        let newBase = task.base!; try { newBase = await git(task.worktree!, ['rev-parse', 'FETCH_HEAD'], ctx.controller.signal); } catch {}
+        const before = await this.#baselineProblems(ctx, project, task, gate, files, log, newBase);
+        const added = problems.filter(line => !before.includes(line));
+        if (added.length) output = added.join('\n');
+        else if (problems.length) { exit = 0; known = problems.length; }
+      }
+      results.push({ command, ...result, exit, output });
+      const status = exit ? 'failed' : 'passed';
+      const detail = exit ? firstLine(output) : `No new problems (${known} were already there before this change).`;
       if (recorded) await this.#gateSave(ctx, gate.key, { status, detail, log });
-      await this.#event(ctx.id, result.exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
+      await this.#event(ctx.id, exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
     }
     return results;
   }
@@ -565,11 +575,11 @@ export class Worker {
       await this.#fixGate(ctx, project, cwd);
     }
   }
-  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string): Promise<string[]> {
+  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, at = task.base!): Promise<string[]> {
     const baseline = await mkdtemp(join(tmpdir(), 'foreman-baseline-'));
     const path = join(baseline, 'tree');
     try {
-      await git(project.repo, ['worktree', 'add', '--detach', path, task.base!], ctx.controller.signal);
+      await git(project.repo, ['worktree', 'add', '--detach', path, at], ctx.controller.signal);
       const baseCwd = await workdir(path, project.subdir);
       await shareFiles(project, path, text => this.#event(ctx.id, 'share', text));
       const taskCwd = await workdir(task.worktree!, project.subdir);
