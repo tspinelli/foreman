@@ -108,7 +108,9 @@ function patch(el, html) {
   const a = document.activeElement;
   const key = a && el.contains(a) ? a.getAttribute("data-keep") : null;
   const sel = key && "selectionStart" in a ? [a.selectionStart, a.selectionEnd] : null;
+  const open = [...el.querySelectorAll("details[open][id]")].map((d) => d.id);
   el.innerHTML = html;
+  open.forEach((id) => document.getElementById(id)?.setAttribute("open", ""));
   if (key) {
     const again = el.querySelector(`[data-keep="${CSS.escape(key)}"]`);
     if (again) { again.focus(); if (sel) try { again.setSelectionRange(sel[0], sel[1]); } catch {} }
@@ -401,7 +403,7 @@ const views = {
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp)$/i.test(a.name) ? `<a href="${esc(a.url)}" target="_blank"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>` : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
         ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}
         ${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Nothing yet.</p>`)}
-        ${runs.length ? `<details><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
+        ${runs.length ? `<details id="usage-detail"><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead>
           <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`);
       // The diff lives outside the repainted region so comments and scroll survive live updates.
