@@ -169,6 +169,25 @@ async function tryTask(id, target, mode, stop) {
 }
 
 // Jira tasks ask for the build number at Accept; it is the only thing written to the ticket.
+// Images added to a note (Request changes, Change the plan, answers): uploaded to the task when the note is sent.
+async function addNoteFiles(taskId, list) {
+  const dr = store.drafts.get(taskId); if (!dr) return; dr.files ||= [];
+  for (const f of list) {
+    const base64 = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.readAsDataURL(f); });
+    const label = f.name || "screenshot.png";
+    dr.files.push({ label, name: `note-${Date.now().toString(36)}-${label.replace(/[^a-zA-Z0-9._-]/g, "_")}`.slice(0, 160), base64 });
+  }
+  current.paint();
+}
+document.addEventListener("change", (e) => { const i = e.target.closest?.("[data-note-files]"); if (i) addNoteFiles(i.dataset.noteFiles, [...i.files]); });
+document.addEventListener("paste", (e) => {
+  const box = e.target.closest?.("textarea[data-draft]"), images = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  if (box && images.length) { e.preventDefault(); addNoteFiles(box.dataset.draft, images); }
+});
+document.addEventListener("click", (e) => {
+  const b = e.target.closest?.("[data-drop-file]"); if (!b) return;
+  store.drafts.get(b.dataset.dropFile)?.files?.splice(Number(b.dataset.i), 1); current.paint();
+});
 const buildBox = (t) => (t.jira_key && !store.overview?.projects?.find((p) => p.id === t.project)?.release ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept, merge and push", optional: true, field: "build", oneLine: true } : {});
 
 function questionsHtml(t) {
@@ -200,7 +219,8 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
   if (open) {
     html += `<div class="note-box"><label for="note-${esc(t.id)}">${esc(open.note)}</label>
       ${open.oneLine ? `<input type="text" class="path" style="max-width:12rem" id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" value="${esc(draft.text)}" ${busy ? "disabled" : ""}>`
-        : `<textarea id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" rows="3" ${busy ? "disabled" : ""}>${esc(draft.text)}</textarea>`}</div>
+        : `<textarea id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" rows="3" ${busy ? "disabled" : ""}>${esc(draft.text)}</textarea>
+          <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste a screenshot into the box.${(draft.files || []).map((f, i) => ` <span class="chip">${esc(f.label)} <button class="quiet" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</p>`}</div>
       <div class="actions">
         <button class="primary" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
@@ -230,10 +250,13 @@ async function act(taskId, key) {
     return;
   }
   const lineNotes = a.key === "request-changes" ? commentsNote(taskId) : "";
-  if (a.note && !a.optional && !draft.text.trim() && !lineNotes) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
+  const files = (a.note && draft.files) || [];
+  const seeFiles = files.length ? `See the attached image${files.length > 1 ? "s" : ""}: ${files.map((f) => f.name).join(", ")}` : "";
+  if (a.note && !a.optional && !draft.text.trim() && !lineNotes && !files.length) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
   store.pending.set(taskId, a.busy); store.errors.delete(taskId); current.paint();
   try {
-    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: a.note ? (draft.text.trim() || lineNotes ? { [a.field || "note"]: [draft.text.trim(), lineNotes].filter(Boolean).join("\n\n") } : {}) : {} });
+    for (const f of files) await api(`/api/tasks/${encodeURIComponent(taskId)}/attachments`, { method: "POST", body: { name: f.name, base64: f.base64 } });
+    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {} });
     store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) clearComments(taskId);
   } catch (e) { store.errors.set(taskId, e.message); }
   store.pending.delete(taskId);
