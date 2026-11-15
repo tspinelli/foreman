@@ -373,7 +373,7 @@ export class Worker {
         if (step === 'code' && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges();
         if (await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
           await git(task.worktree!, ['add', '--all'], ctx.controller.signal);
-          await git(task.worktree!, ['commit', '-m', `Finish ${task.id}`], ctx.controller.signal);
+          await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`], ctx.controller.signal);
           await this.#event(ctx.id, 'committed', 'Saved the remaining changes in a local commit.');
         }
       }
