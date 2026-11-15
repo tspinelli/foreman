@@ -20,7 +20,7 @@ const oneLine = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim().slic
 
 /** Keep subscription login discovery, but remove alternate billing and provider credentials. */
 export function subscriptionEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(source).filter(([key]) => !/API_?KEY|AUTH_TOKEN|ACCESS_TOKEN|BEARER|SECRET|PASSWORD|CREDENTIAL|^AWS_|^AZURE_|^GOOGLE_|^CLOUD_ML_|^VERTEX_|^ANTHROPIC_|^OPENAI_|^CODEX_API_|^CLAUDE_CODE_USE_|^CLAUDECODE$|^CLAUDE_CODE_OAUTH_TOKEN$|^NODE_TEST_|^NODE_OPTIONS$|^GIT_(DIR|WORK_TREE|INDEX_FILE|CONFIG_COUNT|CONFIG_KEY_|CONFIG_VALUE_)/i.test(key)));
+  return Object.fromEntries(Object.entries(source).filter(([key]) => !/API_?KEY|AUTH_TOKEN|ACCESS_TOKEN|BEARER|SECRET|PASSWORD|CREDENTIAL|^AWS_|^AZURE_|^GOOGLE_|^CLOUD_ML_|^VERTEX_|^ANTHROPIC_|^OPENAI_|^CODEX_API_|^CLAUDE_CODE_USE_|^CLAUDECODE$|^CLAUDE_CODE_OAUTH_TOKEN$|^NODE_TEST_|^NODE_OPTIONS$|^NODE_ENV$|^GIT_(DIR|WORK_TREE|INDEX_FILE|CONFIG_COUNT|CONFIG_KEY_|CONFIG_VALUE_)/i.test(key)));
 }
 function resetClock(text: string): number {
   const match = text.match(/resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([^)]+)\))?/i);
