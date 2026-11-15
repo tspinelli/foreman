@@ -289,3 +289,9 @@ main:has(.dv table.split) { max-width: 84rem; }
 .log span, .rows .sub, .ticket .why, .panel p { overflow-wrap: anywhere; min-width: 0; }
 /* Wide screens get wide sheets, but sentences keep a readable length */
 .prose > p, .prose > ul, .prose > ol, .lede { max-width: 52rem; }
+
+/* Long gate findings fold to a couple of lines */
+details.more { background: transparent; border: 0; border-radius: 0; padding: 0; display: inline; }
+details.more > summary { font-weight: 400; padding: 0; display: inline; cursor: pointer; }
+details.more[open] > summary { display: block; color: var(--accent); margin-bottom: 0.3rem; }
+details.more[open] { padding: 0; display: block; }

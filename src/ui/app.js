@@ -141,6 +141,29 @@ function actionsFor(t) {
   return [{ key: "cancel", action: "cancel", label: "Cancel task", busy: "Cancelling…", quiet: true }];
 }
 
+// Try it: run the task's code the way the owner normally runs the app. One button per target.
+const tryState = { busy: null, error: new Map() };
+function tryHtml(t, project) {
+  const can = ["ready", "stuck"].includes(t.state), tr = t.trying, targets = project?.try || [];
+  if (!can && !tr) return "";
+  const err = tryState.error.get(t.id);
+  let body;
+  if (tr?.running) body = `<p><strong>${esc(tr.target ? "Trying on " + tr.target : "Trying it")}.</strong> ${esc(tr.reason || "")}</p>
+      <div class="actions"><button data-try-stop="${esc(t.id)}" ${tryState.busy ? "disabled" : ""}>Stop</button>${tr.mode === "fast" ? `<button class="quiet" data-try="${esc(t.id)}" data-target="${esc(tr.target || "")}" data-mode="full" ${tryState.busy ? "disabled" : ""}>Do a full build instead</button>` : ""}</div>`;
+  else if (!targets.length) body = `<p class="soft">No way to try this project is set up yet. <a href="/p/${esc(t.project)}/settings">Add a Try-it command in Project settings</a>.</p>`;
+  else body = `<p class="soft">Runs this task's copy of the code. Loads into the app already installed when it can; builds when the task changed native files.</p>
+      <div class="actions">${targets.map((x) => `<button data-try="${esc(t.id)}" data-target="${esc(x.name)}" ${tryState.busy ? "disabled" : ""}>${tryState.busy === t.id + x.name ? "Starting…" : "Try on " + esc(x.name)}</button>`).join("")}</div>`;
+  if (tr?.output) body += `<div class="prose" style="margin-top:.75rem"><pre><code>${esc(tr.output.split("\n").slice(-12).join("\n"))}</code></pre></div>`;
+  if (err) body += `<p class="inline-error" role="alert">${esc(err)}</p>`;
+  return section("Try it", null, `<div class="card">${body}</div>`);
+}
+async function tryTask(id, target, mode, stop) {
+  tryState.busy = id + (target || ""); tryState.error.delete(id); current.paint();
+  try { await api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : { target, ...(mode ? { mode } : {}) } }); }
+  catch (e) { tryState.error.set(id, e.message); }
+  tryState.busy = null; await refreshAll();
+}
+
 // Jira tasks ask for the build number at Accept; it is the only thing written to the ticket.
 const buildBox = (t) => (t.jira_key ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept, merge and push", optional: true, field: "build", oneLine: true } : {});
 
@@ -216,6 +239,9 @@ async function act(taskId, key) {
 document.addEventListener("click", (e) => {
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
+  const tryBtn = e.target.closest("[data-try]"), tryStop = e.target.closest("[data-try-stop]");
+  if (tryBtn) { tryTask(tryBtn.dataset.try, tryBtn.dataset.target, tryBtn.dataset.mode); return; }
+  if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
   const send = e.target.closest("[data-answer-send]");
   if (send) { sendAnswers(send.dataset.answerSend); return; }
   const close = e.target.closest("[data-close-note]");
@@ -267,6 +293,7 @@ const views = {
         : "Each of these is waiting on a decision only you can make.";
       patch(document.getElementById("home"), `
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
+        ${(o.notices || []).map((x) => `<p class="card" style="padding:.7rem 1.1rem"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a></p>`).join("")}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${o.running.map((t) => row(t)).join("")}</ul>` : `<p class="empty">Nothing is running.</p>`)}
         ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
@@ -371,9 +398,10 @@ const views = {
   },
 
   task: {
-    async load({ id }) { this.id = id; this.data = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); },
+    async load({ id }) { this.id = id; this.data = null; this.project = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
+      if (this.data && !this.project) try { this.project = (await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`)).project; } catch {}
       this.paint();
     },
     paint() {
@@ -393,9 +421,11 @@ const views = {
           <p class="status-line"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span></p>
         </div>
         ${t.needs_you ? `<div class="panel needs ${t.state === "stuck" ? "stuck" : ""}"><p>${esc(statusSentence(t))}</p>${acts}</div>` : `<div><p class="soft">${esc(statusSentence(t))}</p>${acts}</div>`}
+        ${tryHtml(t, this.project)}
+        ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
         ${t.gates?.length ? section("Checks", null, `<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
           <span class="state ${g.status === "passed" ? "live" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : ""}" style="animation:none">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
-          <span class="sub">${esc([g.why, g.detail].filter(Boolean).join(" "))}</span></li>`).join("")}</ul>`) : ""}
+          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}</span></li>`).join("")}</ul>`) : ""}
         ${t.result?.trim() ? section("Result", null, `<div class="prose">${md(t.result)}</div>`) : ""}`);
       patch(document.getElementById("task-rest"), `
         ${t.plan?.trim() ? section("Plan", null, `<div class="prose">${md(t.plan)}</div>`) : ""}
@@ -513,7 +543,7 @@ const views = {
           else { this.check = r; msg.className = "ok-line"; msg.textContent = "Found a git repository" + (r.subdir ? `, project folder ${r.subdir}` : "") + "."; }
         } catch (e) { msg.className = "inline-error"; msg.textContent = e.message; this.check = null; }
         btn.disabled = false; btn.textContent = "Check folder";
-        document.getElementById("pf-rest").innerHTML = this.check ? projectFields({ name: this.check.name, base: this.check.current, setup: this.check.suggestion?.setup || "", checks: this.check.suggestion?.gates ? [] : this.check.suggestion?.checks || [], gates: this.check.suggestion?.gates, agent: "codex", rules: "" }, this.check.branches) + `<div class="actions"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p>` : "";
+        document.getElementById("pf-rest").innerHTML = this.check ? projectFields({ name: this.check.name, base: this.check.current, setup: this.check.suggestion?.setup || "", checks: this.check.suggestion?.gates ? [] : this.check.suggestion?.checks || [], gates: this.check.suggestion?.gates, share: this.check.suggestion?.share, try: this.check.suggestion?.try, agent: "codex", rules: "" }, this.check.branches) + `<div class="actions"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p>` : "";
       };
       document.getElementById("pf-check").addEventListener("click", run);
       document.getElementById("pf").addEventListener("submit", async (e) => {
@@ -585,7 +615,11 @@ const views = {
           : this.pairing ? `<p>Now open Telegram and send this to <strong>@${esc(this.pairing.bot_username)}</strong>, in a private chat or in your group:</p><div class="prose"><pre><code>/pair ${esc(this.pairing.pairing_code)}</code></pre></div><div class="actions" style="margin:0"><button id="tg-done">I sent it</button><button class="quiet" id="tg-off">Start over</button></div>`
           : `<form class="form" id="tg"><div><label for="tg-token">Bot token</label><input id="tg-token" type="password" required autocomplete="off"><p class="hint">In Telegram, message @BotFather, send /newbot, and paste the token it gives you. For a topic per project, add the bot to a group with Topics turned on and make it an admin.</p></div>
              <div class="actions" style="margin:0"><button class="primary" id="tg-save">Connect Telegram</button></div></form>`}<p class="inline-error" id="tg-err" role="alert" hidden></p></div></section>
-        <section><div class="sec-head"><h2>Start when you log in</h2></div><div class="card prose"><p>Run this once in Terminal from the Foreman folder, then follow the one line it prints:</p><pre><code>npm run install-login-item</code></pre></div></section>`;
+        <section><div class="sec-head"><h2>Start when you log in</h2></div><div class="card form">${d.login_item
+          ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>
+             <div class="actions" style="margin:0"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
+             <p class="hint">${d.login_item.active ? "Turning it off stops Foreman; start it again from Terminal with npm start." : "Foreman restarts once to hand itself over. It takes a few seconds and this page reconnects by itself."}</p>`
+          : `<p class="soft">Not available in this version of Foreman.</p>`}<p class="inline-error" id="login-err" role="alert" hidden></p></div></section>`;
       for (const k of ["plan", "execute", "review"]) {
         const slot = document.getElementById(`mr-${k}-slot`);
         document.getElementById(`mr-${k}-a`).addEventListener("change", (e) => { slot.innerHTML = modelPicker(k, e.target.value, RECOMMENDED[k][e.target.value]); });
@@ -594,6 +628,11 @@ const views = {
       document.getElementById("models-refresh")?.addEventListener("click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.length) MODELS[a] = m.agents[a]; } catch {} this.paint(); });
       const fail = (id, e) => { const er = document.getElementById(id); er.textContent = e.message; er.hidden = false; };
       const busy = (b, t) => { b.disabled = true; b.textContent = t; };
+      document.getElementById("login-toggle")?.addEventListener("click", async (e) => {
+        const on = e.target.dataset.on === "1"; busy(e.target, on ? "Turning on…" : "Turning off…");
+        try { await api("/api/settings/login-item", { method: "POST", body: { enabled: on } }); setTimeout(() => this.fetch(), 4000); }
+        catch (ex) { fail("login-err", ex); e.target.disabled = false; e.target.textContent = on ? "Turn on" : "Turn off"; }
+      });
       document.getElementById("work").addEventListener("submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (k) => { const m = document.getElementById(`mr-${k}-m`).value; return { agent: document.getElementById(`mr-${k}-a`).value, model: m === "__other" ? document.getElementById(`mr-${k}-o`).value.trim() : m }; };
@@ -663,6 +702,8 @@ function projectFields(pr, branches) {
     <div class="two"><div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select></div>
       <div><label for="pf-jira">Jira project key</label><input id="pf-jira" class="path" type="text" value="${esc(pr.jira?.project || "")}" placeholder="Optional, for example HELP"></div></div>
     <div id="pf-jira-opts"></div>
+    <div><label for="pf-share">Local files each task needs</label><textarea id="pf-share" class="code" rows="3" placeholder=".env&#10;assets/db">${esc((pr.share || []).join("\n"))}</textarea><p class="hint">Files and folders git ignores that the app needs to run, one per line. Foreman copies them from your checkout into each task's copy. It never changes your originals.</p></div>
+    <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast].filter(Boolean).join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed.</p></div>
     <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea></div>`;
 }
 // Jira workflow choices for a linked project: the only things Foreman ever writes to a ticket.
@@ -682,6 +723,8 @@ function readProjectFields() {
   const pick = (id) => document.getElementById(id)?.value || undefined, who = document.getElementById("pf-jdone-who");
   const flow = jira ? { start_status: pick("pf-jstart"), done_status: pick("pf-jdone"), done_assignee: who?.value || undefined, done_assignee_name: who?.value ? who.selectedOptions[0].textContent : undefined } : {};
   return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(jira ? { jira: { project: jira, ...flow } } : {}),
+    share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
+    try: v("pf-try").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1]).map(([name, full, fast]) => ({ name, full, ...(fast ? { fast } : {}) })),
     gates: { ...(v("pf-g-types") ? { types: v("pf-g-types") } : {}), ...(v("pf-g-lint") ? { lint: v("pf-g-lint") } : {}), ...(v("pf-g-tests") ? { tests: v("pf-g-tests") } : {}), sensitive: v("pf-g-sens").split(",").map((x) => x.trim()).filter(Boolean) } };
 }
 
