@@ -319,6 +319,8 @@ function ticket(t, { where = true } = {}) {
     ${actionsHtml(t, { showCancelOnly: false })}
   </article>`;
 }
+// Running work keeps its place (oldest first) instead of jumping each time a task reports progress.
+const steady = (list) => [...list].sort((a, b) => String(a.created).localeCompare(String(b.created)));
 function row(t, { where = true, sub } = {}) {
   const live = LIVE.has(t.state);
   const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : "");
@@ -351,7 +353,7 @@ const views = {
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${(o.notices || []).map((x) => `<p class="card" style="padding:.7rem 1.1rem"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a></p>`).join("")}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
-        ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${o.running.map((t) => row(t)).join("")}</ul>` : `<p class="empty">Nothing is running.</p>`)}
+        ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Nothing is running.</p>`)}
         ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
           return `<a class="proj" href="/p/${esc(p.id)}"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`)}
         ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Finished tasks show up here.</p>`)}`);
@@ -464,7 +466,7 @@ const views = {
       const waiting = by((t) => t.state === "inbox"), finished = by((t) => ["done", "cancelled"].includes(t.state));
       patch(body, `
         ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false })).join("")) : ""}
-        ${section("Working now", working.length || null, working.length ? `<ul class="rows">${working.map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Nothing is running in this project.</p>`)}
+        ${section("Working now", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Nothing is running in this project.</p>`)}
         ${waiting.length ? section("Waiting to start", waiting.length, `<ul class="rows">${waiting.map((t) => row(t, { where: false, sub: "" })).join("")}</ul>`) : ""}
         ${finished.length ? section("Finished", finished.length, `<ul class="rows">${finished.map((t) => finishedRow(t, { where: false })).join("")}</ul>`) : ""}`);
     },
