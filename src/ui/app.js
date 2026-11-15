@@ -2,6 +2,7 @@
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
 import { mountDiff, commentsNote, clearComments } from "/diff.js";
+import { mountChat, chatEvent } from "/chat.js";
 
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
@@ -278,7 +279,7 @@ const views = {
     async load({ p }) {
       this.p = p; this.data = null; this.files = [];
       view.innerHTML = `
-        <div class="page-head"><h1 id="p-name">${esc(projectName(p))}</h1><p class="crumb"><a href="/p/${esc(p)}/notes">Notes</a> &nbsp;·&nbsp; <a href="/usage?project=${esc(p)}">Usage</a> &nbsp;·&nbsp; <a href="/p/${esc(p)}/settings">Project settings</a></p></div>
+        <div class="page-head"><h1 id="p-name">${esc(projectName(p))}</h1><p class="crumb"><a href="/p/${esc(p)}/notes">Notes</a> &nbsp;·&nbsp; <a href="/usage?project=${esc(p)}">Usage</a> &nbsp;·&nbsp; <a href="/p/${esc(p)}/chat">Chat</a> &nbsp;·&nbsp; <a href="/p/${esc(p)}/settings">Project settings</a></p></div>
         <form class="composer" id="composer" autocomplete="off">
           <div><label for="c-title" class="soft">New task</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
@@ -369,7 +370,7 @@ const views = {
   },
 
   task: {
-    async load({ id }) { this.id = id; this.data = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); },
+    async load({ id }) { this.id = id; this.data = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; this.chatView = null; await this.refresh(); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
       this.paint();
@@ -404,6 +405,14 @@ const views = {
         ${runs.length ? `<details><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead>
           <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`);
+      // Conversation with the agent: steer it while it works, or ask about a plan or result.
+      if (!["done", "cancelled"].includes(t.state) && !this.chatView) {
+        const now = () => this.data.task.state;
+        this.chatView = openChat(document.getElementById("chat-host"), { scope: "task", id: t.id, api, md,
+          title: () => (LIVE.has(now()) ? "Message the agent" : "Ask the agent"),
+          hint: () => (LIVE.has(now()) ? "It gets your message at its next step and keeps working." : ["inbox", "queued"].includes(now()) ? "Your message is saved as a note for when work starts." : "Ask about this plan or result. Nothing changes until you use a button above."),
+          onSuggest: (action, text) => { store.drafts.set(t.id, { key: action === "retry" ? "retry-note" : action, text }); this.paint(); scrollTo(0, 0); } });
+      } else this.chatView?.repaint();
       // The diff lives outside the repainted region so comments and scroll survive live updates.
       const hasCode = !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state);
       if (hasCode && !this.diffView) { this.diffView = mountDiff(document.getElementById("diff-host"), { taskId: t.id, api }); this.diffState = t.state; }
@@ -601,6 +610,29 @@ const views = {
     },
   },
 
+  projectChat: {
+    async load({ p }) {
+      this.p = p; this.diffView = null; document.title = "Chat — " + projectName(p);
+      view.innerHTML = `<div class="page-head"><p class="crumb"><a href="/p/${esc(p)}">${esc(projectName(p))}</a></p><h1>Chat</h1>
+        <p class="lede">Ask about the code, or ask for a small change. Changes stay in a separate copy of the code until you turn them into a task, which then runs the project's checks.</p></div>
+        <div id="pc-chat"></div><div id="pc-actions"></div><div id="pc-diff"></div>`;
+      this.chat = openChat(document.getElementById("pc-chat"), { scope: "project", id: p, api, md, title: "Conversation", hint: "Message the agent", onChange: () => this.refresh() });
+    },
+    async refresh() {
+      let d; try { d = await api(`/api/projects/${encodeURIComponent(this.p)}/chat`); } catch { return; }
+      const el = document.getElementById("pc-actions"); if (!el) return;
+      el.innerHTML = d.messages.length ? `<div class="actions" style="margin:0"><button class="primary" id="pc-task">${d.changes ? "Turn these changes into a task" : "Turn this into a task"}</button><button id="pc-reset">Start a new conversation</button></div><p class="inline-error" id="pc-err" role="alert" hidden></p>` : "";
+      const fail = (e) => { const er = document.getElementById("pc-err"); er.textContent = e.message; er.hidden = false; };
+      document.getElementById("pc-task")?.addEventListener("click", async (e) => { e.target.disabled = true; e.target.textContent = "Creating the task…";
+        try { const { task } = await api(`/api/projects/${encodeURIComponent(this.p)}/chat/task`, { method: "POST" }); go(`/t/${task.id}`); } catch (ex) { fail(ex); e.target.disabled = false; e.target.textContent = "Turn this into a task"; } });
+      document.getElementById("pc-reset")?.addEventListener("click", async () => { try { await api(`/api/projects/${encodeURIComponent(this.p)}/chat`, { method: "DELETE" }); render(); } catch (ex) { fail(ex); } });
+      const host = document.getElementById("pc-diff");
+      if (d.changes) { if (this.diffView) this.diffView.reload(); else this.diffView = mountDiff(host, { taskId: "chat:" + this.p, api, url: `/api/projects/${encodeURIComponent(this.p)}/chat/diff` }); }
+      else { host.innerHTML = ""; this.diffView = null; }
+    },
+    paint() {},
+  },
+
   missing: { async load() { view.innerHTML = `<div class="page-head"><h1>That page doesn't exist</h1><p class="lede"><a href="/">Go to the board</a></p></div>`; }, async refresh() {}, paint() {} },
 };
 
@@ -621,17 +653,22 @@ function readProjectFields() {
   return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(jira ? { jira: { project: jira } } : {}) };
 }
 
+// Chats mounted on the current page; unmounted when the page changes.
+const openChats = [];
+function openChat(host, options) { const c = mountChat(host, options); openChats.push(c); return c; }
+
 // ---------- routing ----------
 const routes = [
   [/^\/$/, "home", []], [/^\/p\/([^/]+)$/, "project", ["p"]], [/^\/p\/([^/]+)\/notes(?:\/([^/]+))?$/, "notes", ["p", "file"]],
   [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []],
-  [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []],
+  [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []], [/^\/p\/([^/]+)\/chat$/, "projectChat", ["p"]],
 ];
 let current = views.home;
 async function render() {
   const path = location.pathname;
   let name = "missing", params = {};
   for (const [re, v, keys] of routes) { const m = re.exec(path); if (m) { name = v; keys.forEach((k, i) => (params[k] = m[i + 1] && decodeURIComponent(m[i + 1]))); break; } }
+  openChats.splice(0).forEach((c) => c.unmount());
   current = views[name]; paintNav();
   await current.load(params); paintTheme();
 }
@@ -676,6 +713,7 @@ function connect() {
       if (nodes.length) nodes.forEach((n) => (n.textContent = text)); else if (current === views.task && current.id === id) current.paint();
     } catch {}
   });
+  es.addEventListener("chat", (e) => { try { chatEvent(JSON.parse(e.data)); } catch {} });
   es.addEventListener("error", () => { linkState.textContent = "Reconnecting to Foreman…"; linkState.classList.add("off"); });
 }
 

@@ -284,3 +284,13 @@ section > .attachments { margin-top: var(--s3); }
 
 /* Side by side needs room */
 main:has(.dv table.split) { max-width: 84rem; }
+
+/* Conversations with agents */
+#chat-host:empty, #pc-actions:empty, #pc-diff:empty { display: none; }
+.chat-log { list-style: none; margin: 0 0 var(--s4); padding: 0; display: grid; gap: var(--s3); }
+.chat-log li { max-width: 46rem; }
+.chat-log li.me { justify-self: end; background: var(--accent-soft); border-radius: var(--r-lg) var(--r-lg) var(--r-sm) var(--r-lg); padding: var(--s3) var(--s4); }
+.chat-log li.agent { justify-self: start; background: var(--code-bg); border-radius: var(--r-lg) var(--r-lg) var(--r-lg) var(--r-sm); padding: var(--s3) var(--s4); }
+.chat-log .who { font-size: 0.82rem; font-weight: 600; color: var(--soft); margin-bottom: 0.15rem; }
+.chat-log .who time { font-weight: 400; }
+.chat-form textarea { min-height: 3.4rem; }

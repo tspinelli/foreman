@@ -61,7 +61,7 @@ function color(src, name) {
   return out + esc(src.slice(i));
 }
 
-export function mountDiff(host, { taskId, api }) {
+export function mountDiff(host, { taskId, api, url }) {
   const state = { files: null, error: null, view: "unified", closed: new Set(), open: new Set(), since: false, prev: null, head: null, editing: null };
   const mine = () => { if (!comments.has(taskId)) comments.set(taskId, new Map()); return comments.get(taskId); };
   const seenKey = "foreman-seen-" + taskId;
@@ -70,7 +70,7 @@ export function mountDiff(host, { taskId, api }) {
     try {
       const seen = JSON.parse(localStorage.getItem(seenKey) || "{}");
       const q = state.since && seen.prev ? `&since=${seen.prev}` : "";
-      const d = await api(`/api/tasks/${encodeURIComponent(taskId)}/diff?full=1${q}`);
+      const d = await api(`${url || `/api/tasks/${encodeURIComponent(taskId)}/diff`}?full=1${q}`);
       state.files = parse(d.diff || ""); state.head = d.head || null; state.error = null;
       if (d.head && seen.cur !== d.head) localStorage.setItem(seenKey, JSON.stringify({ prev: seen.cur || null, cur: d.head }));
       state.prev = JSON.parse(localStorage.getItem(seenKey) || "{}").prev || null;
