@@ -17,8 +17,10 @@ export class TryManager {
   #active?: Trying;
   #queue: Promise<unknown> = Promise.resolve();
   #closed = false;
+  #starting = 0;
   readonly store: ForemanStore;
   constructor(store: ForemanStore) { this.store = store; store.changes.on('before-transition', this.#action); }
+  get alive() { return Boolean(this.#starting || (this.#active && (!this.#active.pid || processGroupAlive(this.#active.pid)))); }
   #action = async (id: string, action: Action) => {
     if (['accept', 'accept-anyway', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action)) await this.stop(id);
   };
@@ -33,6 +35,7 @@ export class TryManager {
     return ctx.pending;
   }
   async start(id: string, input: any): Promise<Task> {
+    this.#starting++;
     return this.#serial(async () => {
       if (this.#closed) throw new ForemanError('Foreman is shutting down.', 409);
       const task = await this.store.getTask(id), project = await this.store.getProject(task.project);
@@ -76,7 +79,7 @@ export class TryManager {
         }).finally(() => { if (this.#active === ctx && !ctx.stopping) this.#active = undefined; resolve(); }).catch(() => {});
       }));
       return this.store.getTask(id);
-    });
+    }).finally(() => { this.#starting--; });
   }
   async #stop(text = 'Stopped trying this task.') {
     const ctx = this.#active; if (!ctx) return;

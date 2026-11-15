@@ -32,11 +32,23 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   let task = await store.createTask('trial', { title: 'Fix the answer', request });
   if (queued) task = await store.updateTask(task.id, task => ({ ...task, state: 'queued', size: 'small', plan: 'Fix the answer.\n\n## Done when\nThe test passes.' }));
   const workers: Worker[] = [];
-  const start = async () => { const worker = new Worker(store); workers.push(worker); await worker.start(); return worker; };
+  const start = async (paused = false) => { const worker = new Worker(store); workers.push(worker); if (paused) await worker.pauseWhenIdle(); await worker.start(); return worker; };
   t.after(async () => { for (const worker of workers) await worker.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
   const state = (wanted: string) => until(async () => { const current = await store.getTask(task.id); return current.state === wanted && current; }).catch(async error => { throw new Error(`${error.message}; wanted ${wanted}: ${JSON.stringify(await store.getTask(task.id))}; events: ${JSON.stringify(await store.readEvents(task.id))}`); });
   return { root, repo, store, task, start, state, git };
 }
+
+test('login handover pauses queued starts but refuses to pause an active worker', async t => {
+  const f = await fixture(t, 'hang', true);
+  const worker = await f.start(true);
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal((await f.store.getTask(f.task.id)).state, 'queued');
+  assert.equal((await f.store.readRuns(f.task.id)).length, 0);
+  worker.resume();
+  await f.state('running');
+  assert.equal(await worker.pauseWhenIdle(), false);
+  assert.equal((await f.store.getTask(f.task.id)).state, 'running');
+});
 
 test('inbox reaches ready with independent checks, receipts, usage, learnings, diff and accept cleanup', async t => {
   const f = await fixture(t);

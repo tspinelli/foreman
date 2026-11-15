@@ -12,7 +12,7 @@ export async function fixture(t: test.TestContext, options: (store: ForemanStore
   const dir = await mkdtemp(join(tmpdir(), 'foreman-http-'));
   const store = await ForemanStore.open(dir);
   const services = options(store);
-  const server = createServer(store, services);
+  const server = createServer(store, { ...services, models: { codex: '/usr/bin/false', claude: '/usr/bin/false', ...services?.models }, loginItem: { home: dir, checkout: dir, launchctl: '/usr/bin/false', loginPath: '/usr/bin:/bin', exit: () => {}, ...services?.loginItem } });
   const cleanups: (() => void | Promise<void>)[] = [];
   const beforeClose = (cleanup: () => void | Promise<void>) => cleanups.push(cleanup);
   let agent: Agent | undefined;

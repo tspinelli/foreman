@@ -1,11 +1,15 @@
 import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 const checkoutRoot = fileURLToPath(new URL('../', import.meta.url));
 const xml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
-export async function installLoginItem(options: { home?: string; checkout?: string; node?: string } = {}) {
+export async function installLoginItem(options: { home?: string; checkout?: string; node?: string; loginPath?: string } = {}) {
   const home = options.home ?? homedir(), checkout = resolve(options.checkout ?? checkoutRoot);
+  const loginPath = options.loginPath ?? (await promisify(execFile)(userInfo().shell || process.env.SHELL || '/bin/zsh', ['-ilc', 'printf "\\nFOREMAN_PATH=%s\\n" "$PATH"'], { timeout: 10000 })).stdout.match(/^FOREMAN_PATH=(.*)$/m)?.[1];
+  if (!loginPath) throw new Error('Could not read your login-shell PATH.');
   const path = join(home, 'Library/LaunchAgents/dev.foreman.plist');
   const logs = join(checkout, 'data/logs');
   await mkdir(dirname(path), { recursive: true }); await mkdir(logs, { recursive: true });
@@ -19,7 +23,7 @@ export async function installLoginItem(options: { home?: string; checkout?: stri
 <key>KeepAlive</key><true/>
 <key>ThrottleInterval</key><integer>10</integer>
 <key>EnvironmentVariables</key><dict>
-<key>PATH</key><string>${xml(['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local/bin'), '/usr/bin', '/bin', '/usr/sbin', '/sbin', process.env.PATH ?? ''].join(':'))}</string>
+<key>PATH</key><string>${xml(['/opt/homebrew/bin', loginPath, '/usr/local/bin', join(home, '.local/bin'), '/usr/bin', '/bin', '/usr/sbin', '/sbin', process.env.PATH ?? ''].join(':'))}</string>
 <key>FOREMAN_DATA</key><string>${xml(join(checkout, 'data'))}</string>
 </dict>
 <key>StandardOutPath</key><string>${xml(join(logs, 'foreman.out.log'))}</string>

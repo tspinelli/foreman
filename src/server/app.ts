@@ -3,6 +3,8 @@ import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck } from '../core/repositories.ts';
 import { publicSettings, updatePublicSettings } from '../core/settings.ts';
+import { Models } from '../core/models.ts';
+import type { ModelOptions } from '../core/models.ts';
 import { createServer as httpServer } from 'node:http';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -11,13 +13,19 @@ import type { ForemanStore, Action } from '../core/index.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
 import { taskDiff } from './diff.ts';
+import { LoginItem } from './login-item.ts';
+import type { LoginItemOptions } from './login-item.ts';
+import type { Worker } from '../worker/index.ts';
 
-export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager } = {}): Server {
+export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; worker?: Worker; loginItem?: LoginItemOptions; models?: ModelOptions } = {}): Server {
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   const stream = new LiveStream(store);
   const trying = options.trying ?? new TryManager(store);
+  const loginItem = new LoginItem(options.loginItem);
+  const models = new Models(store, options.models);
+  let changingLoginItem = false;
   async function route(req: IncomingMessage, res: ServerResponse) {
     guardHost(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -25,16 +33,47 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     try { url = new URL(req.url || '/', 'http://127.0.0.1'); path = decodeURIComponent(url.pathname); }
     catch { throw new ForemanError('Use a valid URL.'); }
     const method = req.method || 'GET';
+    if (changingLoginItem && !['GET', 'HEAD'].includes(method)) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
     if (!path.startsWith('/api/') && path !== '/api') {
       if (method !== 'GET' && method !== 'HEAD') throw new ForemanError('Use GET to read this page.', 405);
       return staticFile(res, uiDir, path, method === 'HEAD');
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
-    if (method === 'GET' && path === '/api/overview') return send(res, await store.overview());
+    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), notices: await models.notices() });
+    if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
+    if (method === 'POST' && path === '/api/models/seen') return send(res, await models.seen());
     if (method === 'GET' && path === '/api/projects') return send(res, { projects: await store.listProjects() });
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
-    if (path === '/api/settings' && method === 'GET') return send(res, await publicSettings(store));
+    if (path === '/api/settings' && method === 'GET') {
+      const settings = await publicSettings(store);
+      return send(res, { ...settings, model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
+    }
+    if (path === '/api/settings/login-item' && method === 'POST') {
+      const { enabled } = await body(req);
+      if (typeof enabled !== 'boolean') throw new ForemanError('Choose whether to start Foreman when you log in.');
+      // Reserve the handover across filesystem and launchctl awaits, including queued worker starts.
+      if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
+      changingLoginItem = true;
+      let paused = false;
+      try {
+        if (enabled) {
+          if (trying.alive || (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state))) {
+            throw new ForemanError('Wait until nothing is running, then turn this on.', 409);
+          }
+          if (options.worker) {
+            paused = await options.worker.pauseWhenIdle();
+            if (!paused) throw new ForemanError('Wait until nothing is running, then turn this on.', 409);
+          }
+        }
+        const { stop, ...result } = await loginItem.change(enabled);
+        if (stop) res.once('finish', () => loginItem.afterResponse(enabled));
+        else { changingLoginItem = false; if (paused) options.worker?.resume(); }
+        return send(res, result);
+      } catch (error) {
+        changingLoginItem = false; if (paused) options.worker?.resume(); throw error;
+      }
+    }
     if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));
     if (path === '/api/settings/telegram' && method === 'PUT') return send(res, await telegram.connect(await body(req)));
     if (path === '/api/settings/telegram' && method === 'DELETE') return send(res, await telegram.disconnect());
@@ -54,6 +93,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try(\/stop)?$/)) && method === 'POST') {
       const input = await body(req);
+      if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
       return send(res, { task: match[2] ? await trying.stop(match[1]) : await trying.start(match[1], input) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'GET') {

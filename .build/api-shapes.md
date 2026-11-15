@@ -1059,3 +1059,57 @@ Example changed fields: `{"task":{"id":"bird-0001","check_steps":["Open a specie
 Self-exit records `Try it stopped: <last line>`. Code results require `check_steps` (at least one) and
 `watch_for` arrays; the coder gets one request to supply missing fields, without a gate fix round.
 Result includes “How to check it” and “Also watch for”; Telegram ready messages include check steps.
+
+# Brief 10 — login item settings
+
+`GET /api/settings` additionally returns `login_item: { "installed": false, "active": false }`.
+`installed` means `~/Library/LaunchAgents/dev.foreman.plist` exists; `active` means
+`launchctl print gui/<uid>/dev.foreman` succeeds.
+
+## POST /api/settings/login-item
+
+Body: `{"enabled":true}` or `{"enabled":false}` (boolean required).
+Success (200): `{"login_item":{"installed":true,"active":true}}` when enabled;
+`{"login_item":{"installed":false,"active":false}}` when disabled.
+If disabling the launchd-owned Foreman, the response also includes
+`"message":"Foreman will stop now. Start it again with npm start."` before it stops.
+Enabling writes this checkout's plist and bootstraps the user job; after responding,
+the current process exits approximately one second later to hand over the port.
+Enabling while a task is planning/running/checking/landing or a Try-it process is alive
+returns 409: `{"error":"Wait until nothing is running, then turn this on."}`.
+Invalid bodies return 400; launchctl/write failures return 500 with `{"error":"..."}`.
+During handover, further writes return 409: `{"error":"Foreman is restarting. Try again in a moment."}`.
+
+# Brief 11 — provider model catalogs
+
+## GET /api/models and GET /api/models?refresh=1
+
+Returns 200, with `checked` an ISO timestamp (null before any check):
+```json
+{"checked":"2026-11-15T20:00:00.000Z","agents":{"codex":[{"id":"","name":"Codex's own default","about":"","isNew":false},{"id":"example-model","name":"Example model","about":"Provider description.","isNew":false}],"claude":[{"id":"","name":"Claude's own default","about":"","isNew":false},{"id":"sonnet","name":"sonnet","about":"Faster and lighter on the limit.","isNew":false}]}}
+```
+Checks run at most once per 24 hours, unless refresh=1. `models.json` in the configured data
+folder stores current and previous provider lists, the check timestamp and unseen announcements.
+Codex lists only `visibility: "list"` entries in catalog order from `codex debug models`
+(object with `models` or bare array). Claude aliases come from the `--model` examples in
+`claude --help`; known aliases have built-in descriptions, unknown aliases use
+`"New Claude model tier."`. Defaults are always present. `isNew` compares each successful
+check with the previous successful list; the first successful check has no new entries.
+CLI failures retain that provider's cached list and add top-level `"stale":true`, including
+subsequent cached responses, until both providers check successfully.
+
+## POST /api/models/seen
+
+Body `{}` (optional). Returns 200: `{"ok":true}`. Clears pending model announcements in the cache.
+
+## GET /api/overview (extended)
+
+Adds `notices: []`, or, until seen, for example:
+`{"notices":[{"kind":"models","text":"New models are available: Example model, fable","href":"/settings"}]}`.
+Announcements survive further checks and server restarts until POST /api/models/seen.
+
+## GET /api/settings (extended)
+
+Adds `model_warnings: []`, or, for a configured rule whose non-default model is absent:
+`{"model_warnings":["execute: old-model is no longer offered by codex."]}`.
+Warnings use the last cached catalog; a provider with no successful check produces no warnings.

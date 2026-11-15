@@ -20,7 +20,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     jira = new Jira(store);
     telegram = new Telegram(store, jira);
     trying = new TryManager(store);
-    const server = createServer(store, { jira, telegram, trying });
+    worker = new Worker(store);
+    const server = createServer(store, { jira, telegram, trying, worker, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
     let stopping: Promise<void> | undefined;
     const stop = () => stopping ??= (async () => { server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); })();
     shutdown = stop;
@@ -28,7 +29,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     process.once('SIGINT', () => { void stop(); }); process.once('SIGTERM', () => { void stop(); });
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
     if (!stopping) { jira.start(); telegram.start(); }
-    if (process.env.FOREMAN_WORKER !== 'off' && !stopping) { worker = new Worker(store); await worker.start(); }
+    if (process.env.FOREMAN_WORKER !== 'off' && !stopping) await worker.start();
     if (!stopping) console.log(`Foreman is ready at http://127.0.0.1:${port}`);
   } catch { if (shutdown) await shutdown(); else { await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); } console.error('Foreman could not start with this data folder and local port.'); process.exitCode = 1; }
 }

@@ -58,12 +58,20 @@ export class Worker {
   #timer?: ReturnType<typeof setInterval>;
   #closed = true;
   #pumping = false;
+  #paused = false;
   #nextStart = 0;
   #cleaned = new Set<string>();
   #recovering = new Set<string>();
   #orphanStops = new Map<number, number>();
   #waiting = new Set<string>();
   constructor(store: ForemanStore) { this.store = store; }
+  async pauseWhenIdle(): Promise<boolean> {
+    this.#paused = true;
+    while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
+    if (!this.#active.size) return true;
+    this.resume(); return false;
+  }
+  resume() { this.#paused = false; void this.#pump(); }
   async start(): Promise<void> {
     if (!this.#closed) return;
     this.#closed = false;
@@ -86,7 +94,7 @@ export class Worker {
     await this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data });
   }
   async #pump(): Promise<void> {
-    if (this.#closed || this.#pumping) return;
+    if (this.#closed || this.#paused || this.#pumping) return;
     this.#pumping = true;
     try {
       const [tasks, settings] = await Promise.all([this.store.listTasks(), this.store.readSettings()]);
@@ -120,13 +128,13 @@ export class Worker {
       const capacity = settings.concurrency ?? settings.limits.max_parallel ?? 3;
       // Oldest first; a paused CLI never occupies a slot needed by the other CLI.
       for (const task of [...tasks].reverse()) {
-        if (this.#closed || this.#active.size >= capacity || Date.now() < this.#nextStart) break;
+        if (this.#closed || this.#paused || this.#active.size >= capacity || Date.now() < this.#nextStart) break;
         if (!activeStates.includes(task.state) || this.#active.has(task.id) || waiting.has(task.id)) continue;
         if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
         const project = await this.store.getProject(task.project);
         const agent = modelRule(settings, project, task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code').agent;
         if (!['checking', 'landing'].includes(task.state) && blocked.has(agent)) continue;
-        if (this.#closed) break;
+        if (this.#closed || this.#paused) break;
         await this.#launch(task);
         this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
       }

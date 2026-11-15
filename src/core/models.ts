@@ -1,0 +1,97 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { ForemanStore } from './store.ts';
+import { atomicWrite, textFile, withLock } from './files.ts';
+
+type Agent = 'codex' | 'claude';
+interface Model { id: string; name: string; about: string; isNew: boolean }
+interface Cache {
+  checked: string | null;
+  agents: Partial<Record<Agent, Model[]>>;
+  previous: Partial<Record<Agent, Model[]>>;
+  unseen: string[];
+  stale?: boolean;
+}
+export interface ModelOptions { codex?: string; claude?: string }
+const agents: Agent[] = ['codex', 'claude'];
+const descriptions: Record<string, string> = {
+  fable: 'Most capable, uses the Claude limit fastest.',
+  opus: 'Strong reasoning for hard problems.',
+  sonnet: 'Faster and lighter on the limit.',
+  haiku: 'Fastest, for trivial work.',
+};
+const run = promisify(execFile);
+
+function codexModels(output: string): Model[] {
+  const catalog = JSON.parse(output);
+  const rows = Array.isArray(catalog) ? catalog : catalog.models;
+  if (!Array.isArray(rows)) throw new Error('No Codex catalog.');
+  return rows.filter(row => row.visibility === 'list').map(row => {
+    if (typeof row.slug !== 'string' || !row.slug || typeof row.display_name !== 'string' || typeof row.description !== 'string') throw new Error('Invalid Codex model.');
+    return { id: row.slug, name: row.display_name, about: row.description, isNew: false };
+  });
+}
+function claudeModels(output: string): Model[] {
+  const modelHelp = output.match(/--model\b([\s\S]*?)(?=\n\s*-\w|\n\s*--|$)/)?.[1] ?? '';
+  // Full model identifiers are examples too; only read the alias part of the help.
+  const aliasHelp = modelHelp.split(/\bor (?:a )?full\b/i)[0];
+  const examples = aliasHelp.match(/\be\.g\.\s*([\s\S]*?)(?:\)|$)/i)?.[1] ?? '';
+  const aliases = [...new Set([...examples.matchAll(/['"]([a-z][a-z0-9_-]*)['"]/g)].map(match => match[1]))];
+  if (!aliases.length) throw new Error('No Claude aliases.');
+  return aliases.map(id => ({ id, name: id, about: descriptions[id] ?? 'New Claude model tier.', isNew: false }));
+}
+
+export class Models {
+  private store: ForemanStore;
+  private options: ModelOptions;
+  constructor(store: ForemanStore, options: ModelOptions = {}) { this.store = store; this.options = options; }
+  private async read(): Promise<Cache> {
+    try { return JSON.parse(await textFile(await this.store.path('models.json'))); }
+    catch { return { checked: null, agents: {}, previous: {}, unseen: [] }; }
+  }
+  async get(refresh = false) {
+    const path = await this.store.path('models.json');
+    return withLock(path, async () => {
+      const cache = await this.read();
+      if (refresh || !cache.checked || Date.now() - Date.parse(cache.checked) >= 86_400_000) {
+        const results = await Promise.allSettled(agents.map(async agent => {
+          const { stdout } = await run(this.options[agent] ?? agent, agent === 'codex' ? ['debug', 'models'] : ['--help'], { cwd: this.store.root, timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
+          return agent === 'codex' ? codexModels(stdout) : claudeModels(stdout);
+        }));
+        cache.stale = results.some(result => result.status === 'rejected');
+        for (const [index, agent] of agents.entries()) {
+          const result = results[index];
+          if (result.status !== 'fulfilled') continue;
+          const previous = cache.agents[agent];
+          const models = result.value.map(model => ({ ...model, isNew: previous !== undefined && !previous.some(old => old.id === model.id) }));
+          cache.previous[agent] = previous ?? [];
+          cache.agents[agent] = models;
+          for (const model of models) if (model.isNew && !cache.unseen.includes(model.name)) cache.unseen.push(model.name);
+        }
+        cache.checked = new Date().toISOString();
+        await atomicWrite(path, JSON.stringify(cache, null, 2) + '\n');
+      }
+      const list = (agent: Agent) => [{ id: '', name: `${agent === 'codex' ? 'Codex' : 'Claude'}'s own default`, about: '', isNew: false }, ...cache.agents[agent] ?? []];
+      return { checked: cache.checked, agents: { codex: list('codex'), claude: list('claude') }, ...(cache.stale ? { stale: true } : {}) };
+    });
+  }
+  async seen() {
+    const path = await this.store.path('models.json');
+    return withLock(path, async () => {
+      const cache = await this.read(); cache.unseen = [];
+      await atomicWrite(path, JSON.stringify(cache, null, 2) + '\n');
+      return { ok: true };
+    });
+  }
+  async notices() {
+    await this.get();
+    const { unseen } = await this.read();
+    return unseen.length ? [{ kind: 'models', text: `New models are available: ${unseen.join(', ')}`, href: '/settings' }] : [];
+  }
+  async warnings(rules: Record<string, { agent: Agent; model: string }>) {
+    await this.get();
+    const { agents } = await this.read();
+    return Object.entries(rules).filter(([, rule]) => rule.model && agents[rule.agent] && !agents[rule.agent]!.some(model => model.id === rule.model))
+      .map(([step, rule]) => `${step}: ${rule.model} is no longer offered by ${rule.agent}.`);
+  }
+}

@@ -55,6 +55,7 @@ test('Try-it API chooses modes, streams bounded output, replaces and stops proce
   beforeClose(async () => { await json(`/api/tasks/${tasks[1].id}/try/stop`, 'POST', {}); });
   const start = (id: string, body = { target: 'phone' }) => json(`/api/tasks/${id}/try`, 'POST', body);
   assert.equal((await start(tasks[0].id)).data.task.trying.mode, 'fast');
+  assert.equal((await json('/api/settings/login-item', 'POST', { enabled: true })).status, 409);
   const until = async (check: () => Promise<any>) => { for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise(r => setTimeout(r, 25)); } assert.fail('Try did not update'); };
   await until(async () => (await store.getTask(tasks[0].id)).trying?.output === 'fast');
   assert.equal(await readFile(join(f.tree, '.env'), 'utf8'), 'local');
