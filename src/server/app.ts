@@ -1,3 +1,4 @@
+import { TryManager } from '../worker/try.ts';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck } from '../core/repositories.ts';
@@ -11,11 +12,12 @@ import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
 import { taskDiff } from './diff.ts';
 
-export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram } = {}): Server {
+export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager } = {}): Server {
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   const stream = new LiveStream(store);
+  const trying = options.trying ?? new TryManager(store);
   async function route(req: IncomingMessage, res: ServerResponse) {
     guardHost(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -49,6 +51,10 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
       return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key }) }, 201);
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try(\/stop)?$/)) && method === 'POST') {
+      const input = await body(req);
+      return send(res, { task: match[2] ? await trying.stop(match[1]) : await trying.start(match[1], input) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'GET') {
       const task = await store.getTask(match[1]); const [events, runs] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id)]);
@@ -87,6 +93,6 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('close', () => stream.close());
+  server.on('close', () => { stream.close(); void trying.close(); });
   return server;
 }

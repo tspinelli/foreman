@@ -1,3 +1,4 @@
+import { shareFiles } from '../core/shared.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, open, stat, readFile, readdir, symlink, realpath } from 'node:fs/promises';
 import { dirname, join, resolve, relative, basename } from 'node:path';
@@ -42,9 +43,12 @@ function problemLines(output: string, roots: string[]): string[] {
 function cannotRun(output: string): boolean {
   return /(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output));
 }
-const codeResult = (value: any): CodeResult => {
+const hasCheckSteps = (value: any) => Array.isArray(value?.check_steps) && value.check_steps.length > 0 && value.check_steps.every((step: any) => typeof step === 'string' && step.trim()) && Array.isArray(value.watch_for) && value.watch_for.every((step: any) => typeof step === 'string' && step.trim());
+const ownerChecks = (result: CodeResult) => `How to check it:\n${result.check_steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}\n\nAlso watch for:\n${result.watch_for.length ? result.watch_for.map(step => `- ${step}`).join('\n') : 'No nearby behaviour identified.'}`;
+const codeResult = (value: any, requireSteps = true): CodeResult => {
   if (!value || typeof value.summary !== 'string' || !value.summary.trim() || typeof value.how_to_test !== 'string' || !Array.isArray(value.learned) || !value.learned.every((s: unknown) => typeof s === 'string')) throw new Error('The agent did not return the required result JSON.');
-  return { summary: value.summary, how_to_test: value.how_to_test, learned: value.learned };
+  if (requireSteps && !hasCheckSteps(value)) throw new Error('The agent did not supply steps for checking the app.');
+  return { summary: value.summary, how_to_test: value.how_to_test, learned: value.learned, check_steps: value.check_steps, watch_for: value.watch_for };
 };
 
 /** The server owns this worker and store. No HTTP request waits on its work. */
@@ -262,6 +266,7 @@ export class Worker {
           const setup = await this.#shell(ctx, project.setup, cwd);
           if (setup.exit) throw new Error(setup.output.trim() || `Setup exited with status ${setup.exit}`);
         }
+        await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
       } catch (error) {
         if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
         await this.#event(ctx.id, 'setup-failed', `Couldn't get the project ready: ${firstLine(error)}.`);
@@ -269,8 +274,8 @@ export class Worker {
       }
       const cwd = await workdir(task.worktree!, project.subdir);
       if (!task.worker!.result) {
-        const result = codeResult(await this.#agent(ctx, project, 'code', cwd));
-        task = await this.#save(ctx, task => { task.worker!.result = result; return task; });
+        const result = await this.#codingResult(ctx, project, 'code', cwd);
+        task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
       }
       const files = await changedFiles(task, project.subdir, ctx.controller.signal);
       await this.#save(ctx, task => ({ ...task, gates: requiredGates(project, task, files) }));
@@ -278,13 +283,14 @@ export class Worker {
     }
     if (task.state !== 'checking') return;
     const cwd = await workdir(task.worktree!, project.subdir);
+    await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
     await this.#verify(ctx, project, cwd);
     task = await this.#task(ctx);
     if (!await hasChanges(task, ctx.controller.signal)) { await this.#move(ctx, 'stuck', 'The agent finished without changing anything.'); return; }
     const result = task.worker!.result;
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
     const outcomes = gateOutcomes(task);
-    await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\nHow to test:\n${result.how_to_test}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
+    await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     await this.#learnings(project.id, result.learned);
     await this.#task(ctx);
     await this.#move(ctx, 'ready');
@@ -295,6 +301,7 @@ export class Worker {
     const stop = async (reason: string) => { await this.#move(ctx, 'stuck', reason); };
     try {
       await ensureWorktree(project, task, signal);
+      await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
       if (!base) {
         try { base = (await git(task.worktree!, ['symbolic-ref', 'refs/remotes/origin/HEAD'], signal)).replace('refs/remotes/origin/', ''); } catch {}
         if (!base) for (const name of ['main', 'master']) {
@@ -352,7 +359,7 @@ export class Worker {
     await this.#task(ctx);
     return log ? { ...result, output: await readFile(log, 'utf8') } : result;
   }
-  async #agent(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = ''): Promise<any> {
+  async #agent(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
     const task = await this.#task(ctx);
     const settings = await this.store.readSettings();
     let rule = modelRule(settings, project, step === 'fix' ? 'code' : step);
@@ -372,9 +379,9 @@ export class Worker {
     let initialSnapshot = '';
     try {
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
-      if (step === 'code') initialSnapshot = await snapshot(task, ctx.controller.signal);
+      if (step === 'code' && !instructionsOnly) initialSnapshot = await snapshot(task, ctx.controller.signal);
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      outcome = await runAgent({ ...rule, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, readonly: step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+      outcome = await runAgent({ ...rule, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, readonly: instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
@@ -386,8 +393,8 @@ export class Worker {
         },
       });
       receipt.exit = outcome.exit;
-      if ((step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        codeResult(JSON.parse(outcome.parser.final));
+      if (!instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
+        codeResult(JSON.parse(outcome.parser.final), false);
         await this.#task(ctx);
         if (step === 'code' && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges();
         if (await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
@@ -443,10 +450,18 @@ export class Worker {
   async #gateSave(ctx: Context, key: string, update: Partial<Gate>) {
     return this.#save(ctx, task => { Object.assign(task.gates!.find(g => g.key === key)!, update); return task; });
   }
+  async #codingResult(ctx: Context, project: Project, step: 'code' | 'fix', cwd: string, extra = ''): Promise<CodeResult> {
+    let value = await this.#agent(ctx, project, step, cwd, extra);
+    if (!hasCheckSteps(value)) {
+      const supplied = await this.#agent(ctx, project, 'code', cwd, `FOREMAN_CHECK_STEPS_ONLY: Do not edit files. Supply the missing owner instructions for the completed change. Return STRICT JSON only: {"check_steps":["Open this screen, tap this, expect this"],"watch_for":["Nearby behaviour to check"]}. At least one check step is required.\nCompleted result:\n${JSON.stringify(value)}`, true);
+      value = { ...value, check_steps: supplied?.check_steps, watch_for: supplied?.watch_for };
+    }
+    return codeResult(value);
+  }
   async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> {
     const task = await this.#task(ctx);
     const pending = task.worker!.pending_fix!;
-    const result = codeResult(await this.#agent(ctx, project, 'fix', cwd, pending.extra));
+    const result = await this.#codingResult(ctx, project, 'fix', cwd, pending.extra);
     const changed = pending.before !== await snapshot(task, ctx.controller.signal);
     const files = await changedFiles(task, project.subdir, ctx.controller.signal);
     await this.#save(ctx, task => {
@@ -460,6 +475,7 @@ export class Worker {
         task.gates = required.map(next => task.gates!.find(g => g.key === next.key) ?? next);
       }
       task.worker!.result = result;
+      task.check_steps = result.check_steps; task.watch_for = result.watch_for;
       task.worker![pending.kind === 'check' ? 'check_fix' : 'review_fix'] = true;
       delete task.worker!.pending_fix;
       return task;
@@ -520,7 +536,7 @@ export class Worker {
       if (!failure) continue;
       if (projectProblem || gate.rounds >= 2) {
         const result = (await this.#task(ctx)).worker!.result!;
-        await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\nHow to test:\n${result.how_to_test}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
+        await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
         await this.#move(ctx, 'stuck', projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${firstLine(detail)}.`);
         throw new Interrupted('A required gate still fails.');
       }
@@ -537,6 +553,7 @@ export class Worker {
     try {
       await git(project.repo, ['worktree', 'add', '--detach', path, task.base!], ctx.controller.signal);
       const baseCwd = await workdir(path, project.subdir);
+      await shareFiles(project, path, text => this.#event(ctx.id, 'share', text));
       const taskCwd = await workdir(task.worktree!, project.subdir);
       const taskRoot = await realpath(task.worktree!);
       // Reuse setup's installed state, including workspace-root dependencies in monorepos.

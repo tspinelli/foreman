@@ -1,3 +1,4 @@
+import { sharedEntries } from './shared.ts';
 import { validateRepo } from './repositories.ts';
 import { object } from './validation.ts';
 import { EventEmitter } from 'node:events';
@@ -11,7 +12,7 @@ import { atomicWrite, withLock, safePath, component, textFile, missing, json, js
 import { transition, transitionStamp } from './transitions.ts';
 import { ForemanError, states } from './types.ts';
 import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview } from './types.ts';
-import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, required, string } from './validation.ts';
+import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, required, string } from './validation.ts';
 
 const run = promisify(execFile);
 const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, limits: { max_parallel: 3 }, budget: { minutes: 45, tokens: 2000000 } };
@@ -131,14 +132,17 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates', 'share', 'try']) if (input[key] !== undefined) candidate[key] = input[key];
       required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
       if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');
       if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Gates must contain commands and an optional list of sensitive words.');
+      if (candidate.share !== undefined && (!Array.isArray(candidate.share) || candidate.share.some((path: any) => typeof path !== 'string'))) throw new ForemanError('Shared paths must be a list of paths.');
+      if (candidate.try !== undefined && !tryTargets(candidate.try)) throw new ForemanError('Each Try-it target needs a unique name and a full command.');
       if (!['codex', 'claude'].includes(candidate.agent)) throw new ForemanError('Choose Claude or Codex.');
       if (candidate.jira !== undefined && (!object(candidate.jira) || typeof candidate.jira.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(candidate.jira.project) || ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].some(key => candidate.jira[key] !== undefined && typeof candidate.jira[key] !== 'string'))) throw new ForemanError('Enter a Jira project key.');
       Object.assign(candidate, await validateRepo(candidate.repo, candidate.subdir, candidate.base));
+      await sharedEntries(candidate);
       if (!id) {
         const ids = new Set((await this.listProjects()).map(p => p.id));
         const initial = slug(candidate.name); id = initial; let suffix = 2;
@@ -237,6 +241,7 @@ export class ForemanStore {
   async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string }, input: { build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
+    for (const listener of this.changes.listeners('before-transition')) await (listener as any)(id, action);
     return withLock(join(this.root, id), async () => {
       const task = await this.getTask(id);
       if (guard && (guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };

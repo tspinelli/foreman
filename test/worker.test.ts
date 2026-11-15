@@ -42,6 +42,9 @@ test('inbox reaches ready with independent checks, receipts, usage, learnings, d
   const f = await fixture(t);
   const worker = await f.start(); const ready = await f.state('ready');
   assert.equal(ready.needs_you, true); assert.match(ready.plan, /Done when/);
+  assert.deepEqual(ready.check_steps, ['Open the answer screen. Expect 42.']);
+  assert.deepEqual(ready.watch_for, ['Other answers still open.']);
+  assert.match(ready.result, /How to check it/); assert.match(ready.result, /Also watch for/);
   assert.match(ready.result, /Corrected the answer/); assert.match(ready.result, /passed/);
   assert.equal((await readFile(join(ready.worktree, 'answer.js'), 'utf8')).trim(), 'export const answer = 42;');
   assert.equal(f.git('show', 'main:answer.js').trim(), 'export const answer = 0;');
@@ -127,10 +130,12 @@ test('cancel terminates a live process and preserves branch and worktree', async
 
 for (const regression of [false, true]) test(`command gates compare findings with installed baseline dependencies (${regression ? 'new error' : 'same errors'})`, async t => {
   const f = await fixture(t, 'Fix answer.js', true, 'mkdir -p node_modules .fake-cache; echo installed > node_modules/marker; echo prepared > .fake-cache/marker');
-  await writeFile(join(f.repo, '.gitignore'), 'node_modules/\n.fake-*\n');
+  await writeFile(join(f.repo, '.gitignore'), 'node_modules/\n.fake-*\n.env\n');
+  await writeFile(join(f.repo, '.env'), 'owner input');
   await writeFile(join(f.repo, 'check.js'), `
 import { readFileSync } from 'node:fs';
 import { answer } from './answer.js';
+if (readFileSync('.env', 'utf8') !== 'owner input') throw Error('Shared input missing');
 if (readFileSync('node_modules/marker', 'utf8').trim() !== 'installed' || readFileSync('.fake-cache/marker', 'utf8').trim() !== 'prepared') throw Error('Dependencies missing');
 const line = answer ? 99 : 12;
 for (const code of [1001, 1002, ...(${regression} && answer ? [1003] : [])]) console.log('\\x1b[31m' + process.cwd() + '/answer.js(' + line + ',2): error TS' + code + ': Problem ' + code + '\\x1b[0m');
@@ -140,7 +145,7 @@ process.exit(1);
 `);
   f.git('add', '.'); f.git('commit', '-qm', 'Checks fixture');
   const command = `${process.execPath} check.js`;
-  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [command], gates: { types: command } });
+  await f.store.writeProject({ ...await f.store.getProject('trial'), share: ['.env'], checks: [command], gates: { types: command } });
   await f.start(); const task = await f.state(regression ? 'stuck' : 'ready');
   const gate = task.gates!.find(g => g.key === 'types')!;
   assert.equal(gate.status, regression ? 'failed' : 'passed');
@@ -381,4 +386,13 @@ test('a small sensitive change runs ordered command gates, full logs and isolate
   const security = (await f.store.readRunFiles(ready.id, runs.at(-1)!.run)).prompt;
   assert.match(security, /security problems only/); assert.doesNotMatch(security, /Corrected the answer|ES modules/);
   assert.deepEqual((await f.store.readEvents(ready.id)).filter(e => e.type === 'gate-started').map(e => e.data.gate), ['types', 'lint', 'tests', 'review', 'security']);
+});
+
+test('missing check steps get one instruction-only agent reply without a gate fix round', async t => {
+  const f = await fixture(t, 'missing-check-steps', true); await f.start(); const ready = await f.state('ready');
+  assert.deepEqual(ready.check_steps, ['Open the answer screen. Expect 42.']);
+  assert.deepEqual(ready.watch_for, ['Other answers still open.']);
+  assert.equal((await f.store.readRuns(f.task.id)).length, 2);
+  assert.ok(ready.gates!.every(g => g.rounds === 0));
+  assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /FOREMAN_CHECK_STEPS_ONLY/);
 });

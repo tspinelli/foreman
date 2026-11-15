@@ -1012,3 +1012,50 @@ fixes or baseline waivers, retaining Brief 4's hard-stop behavior. Their full lo
 `2/landing-types.log`. Example changed task gate: `{"key":"types","name":"Type check","why":"This project requires type checks for every code task.","status":"passed","detail":"Type check passed.","rounds":0,"log":"2/landing-types.log"}`.
 When a `lint` script uses another tool (no ESLint config/script), repo-check suggests that script:
 example `{"suggestion":{"setup":"","checks":[],"gates":{"lint":"npm run lint -- {files}"}}}`.
+
+# Brief 9 — shared inputs, Try it, and owner check steps
+
+## POST /api/projects and PUT /api/projects/:p
+Optional `share: string[]` and `try: [{name, full, fast?, native?: string[]}]` are saved and returned.
+Paths are relative to the project folder. Only git-ignored inputs may be shared; mixed tracked folders
+copy only their ignored entries. Existing destination files are preserved. Invalid paths/targets return
+400 with a plain error. Example POST body (or partial PUT):
+`{"name":"Bird app","repo":"/tmp/bird","share":[".env","assets/db","ios"],"try":[{"name":"sim-iphone","full":"just sim-iphone","fast":"npx expo start --dev-client --port 8090"}]}`.
+Example response (existing project fields retained; POST 201, PUT 200):
+`{"project":{"id":"bird","share":[".env","assets/db","ios"],"try":[{"name":"sim-iphone","full":"just sim-iphone","fast":"npx expo start --dev-client --port 8090"}]}}`.
+
+## GET /api/projects and GET /api/projects/:p
+Both include configured `share` and `try`. Example detail (other fields retained):
+`{"project":{"id":"bird","share":[".env"],"try":[{"name":"sim-iphone","full":"just sim-iphone"}]},"tasks":[]}`.
+Example list: `{"projects":[{"id":"bird","share":[".env"],"try":[{"name":"sim-iphone","full":"just sim-iphone"}]}]}`.
+
+## POST /api/repo-check
+Suggestions include ignored app inputs and named Try-it targets from justfile recipes/package scripts.
+Expo dev-client detection enables a fast suggestion. Ignored ios/android are suggested only for app configs.
+Example response (other fields retained):
+`{"ok":true,"suggestion":{"setup":"npm ci --ignore-scripts","checks":[],"gates":{},"share":[".env","assets/db","ios"],"try":[{"name":"sim-iphone","full":"just sim-iphone","fast":"npx expo start --dev-client"}]}}`.
+
+## POST /api/tasks/:id/try
+Body `{"target":"sim-iphone","mode":"full"}`; mode is optional. Automatic mode prefers fast when set
+and no changed file matches the target's native words/globs; otherwise full. Default native patterns:
+`ios/`, `android/`, `Podfile`, `app.json`, `app.config.*`, `eas.json`, `package.json`,
+`package-lock.json`, `patches/`, `plugins/`, `*.entitlements`, `Info.plist`.
+Returns 200 with the task, preserving its state. Example (other task fields retained):
+`{"task":{"id":"bird-0001","state":"ready","trying":{"since":"2026-11-15T15:00:00.000Z","running":true,"output":"","target":"sim-iphone","mode":"full","reason":"Building the app because you asked for a full build."}}}`.
+Only ready/stuck tasks with a worktree may start (landing failures are stuck tasks with landing metadata).
+Unavailable state/worktree/target returns 409 with a plain sentence. No configured command returns 409:
+`{"error":"Set a Try-it command in Project settings first."}`.
+Starting another stops the previous process group and records:
+`Stopped trying this because you started trying another task.`
+
+## POST /api/tasks/:id/try/stop
+Body `{}`. Returns 200 with the task (other fields retained):
+`{"task":{"id":"bird-0001","state":"ready","trying":{"since":"2026-11-15T15:00:00.000Z","running":false,"output":"Metro ready","target":"sim-iphone","mode":"fast","reason":"Loading this task's code into the app already on the simulator."}}}`.
+TERM stops the process group, with KILL after five seconds. Owner actions and shutdown also stop it.
+
+## GET /api/tasks/:id and all task responses, including task SSE
+Optional `trying` keeps the last 40 ANSI-free output lines, updated at most once a second while running.
+Example changed fields: `{"task":{"id":"bird-0001","check_steps":["Open a species and tap Description. Expect its heading at the top."],"watch_for":["The tab bar stays in place."],"trying":{"since":"2026-11-15T15:00:00.000Z","running":false,"output":"Metro stopped","target":"sim-iphone","mode":"fast","reason":"Loading this task's code into the app already on the simulator."}},"events":[],"runs":[]}`.
+Self-exit records `Try it stopped: <last line>`. Code results require `check_steps` (at least one) and
+`watch_for` arrays; the coder gets one request to supply missing fields, without a gate fix round.
+Result includes “How to check it” and “Also watch for”; Telegram ready messages include check steps.
