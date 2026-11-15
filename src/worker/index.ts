@@ -467,7 +467,11 @@ export class Worker {
       let detail = ''; let failure = ''; let log: string | undefined;
       if (model) {
         await this.store.activity(ctx.id, gate.key === 'review' ? 'Looking for bugs and missed requirements.' : 'Checking permissions, data handling and dependencies.', true);
-        const review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}`);
+        // Reviewers must not fight each other: a change made to resolve the other reviewer's finding is in scope.
+        const other = gate.key === 'review' ? 'Security review' : 'Adversarial review';
+        const asked = [...new Set((await this.store.readEvents(ctx.id)).filter(e => e.text.startsWith(`${other} failed`)).map(e => e.text))].slice(-2);
+        const scope = asked.length ? `\n\nThe coder was told to fix these findings from the ${other.toLowerCase()}. Changes that resolve them are in scope; do not report them as unrequested, and do not ask for them to be undone:\n${asked.map(text => `- ${text}`).join('\n')}` : '';
+        const review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}${scope}`);
         if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) throw new Error('The reviewer did not return the required review JSON.');
         detail = review.blocking.length ? `${review.blocking.length} blocking finding${review.blocking.length === 1 ? '' : 's'}: ${review.blocking.join('; ')}` : ['No blocking findings.', ...review.notes].join(' ');
         if (review.blocking.length) failure = review.blocking.join('\n');
