@@ -384,7 +384,7 @@ const views = {
       else body = `<ul class="rows">${this.tickets.map((k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><strong>${esc(k.key)}</strong> &nbsp;${esc(k.title)}</button>
         ${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
         <span class="sub">${esc([k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))} &nbsp;·&nbsp; <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
-        ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}</div>` : ""}</li>`).join("")}</ul>`;
+        ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}</li>`).join("")}</ul>`;
       el.innerHTML = `<section><div class="sec-head"><h2>Open tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${body}</section>`;
       el.querySelectorAll("[data-ticket]").forEach((b) => b.addEventListener("click", async () => {
         const key = b.dataset.ticket; this.openTicket = this.openTicket === key ? null : key; this.paintTickets();
@@ -395,6 +395,13 @@ const views = {
         }
       }));
       document.getElementById("jira-refresh").addEventListener("click", () => { this.tickets = null; this.paintTickets(); this.loadTickets(true); });
+      el.querySelectorAll("[data-mark-next]").forEach((b) => b.addEventListener("click", () => { document.getElementById("mk-" + b.dataset.markNext).value = b.dataset.build; }));
+      el.querySelectorAll("[data-mark]").forEach((b) => b.addEventListener("click", async () => {
+        const key = b.dataset.mark; this.markBuild = document.getElementById("mk-" + key).value.trim();
+        this.marking = key; this.markError = null; this.paintTickets();
+        try { await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets/${encodeURIComponent(key)}/done`, { method: "POST", body: { build: this.markBuild } }); this.marking = null; this.markBuild = ""; this.openTicket = null; this.tickets = null; this.paintTickets(); await this.loadTickets(true); }
+        catch (e) { this.marking = null; this.markError = e.message; this.paintTickets(); }
+      }));
       el.querySelectorAll("[data-import]").forEach((b) => b.addEventListener("click", async () => {
         this.importing = b.dataset.import; this.paintTickets();
         try { const { task } = await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets/${encodeURIComponent(b.dataset.import)}/import`, { method: "POST" }); this.importing = null; go(`/t/${task.id}`); }
@@ -799,6 +806,17 @@ function projectFields(pr, branches) {
     <div id="pf-jira-opts"></div>`;
 }
 // A Jira ticket shown in place: what the reporter wrote, their comments and screenshots.
+// For a ticket whose work is already done elsewhere: apply the project's "finished" Jira choices without a task.
+function markDoneHtml(pv, key) {
+  const j = pv.data?.project?.jira || {}, n = pv.data?.next_build, k = esc(key), busy = pv.marking === key;
+  const does = [j.done_status && `moves it to ${esc(j.done_status)}`, j.done_assignee && `assigns it to ${esc(j.done_assignee_name || "the person you chose")}`].filter(Boolean);
+  if (!does.length) return `<p class="hint">To mark a ticket as already implemented, first choose its finished status in <a href="/p/${esc(pv.p)}/settings">Project settings</a>.</p>`;
+  return `<div class="form" style="margin-top:1rem"><div><label for="mk-${k}">Already implemented?</label>
+    <div class="field-row" style="max-width:32rem"><input id="mk-${k}" class="path" type="text" data-keep="mk-${k}" placeholder="Build number (optional)" value="${busy || pv.markError ? esc(pv.markBuild || "") : ""}" ${busy ? "disabled" : ""}><button data-mark="${k}" ${busy ? "disabled" : ""}>${busy ? "Updating Jira…" : "Mark ready for testing"}</button></div>
+    ${n ? `<p><button class="quiet" data-mark-next="${k}" data-build="${esc(n)}">Use the next build, ${esc(n)}</button></p>` : ""}
+    <p class="hint">Updates Jira without making a task: ${does.join(" and ")}. With a build number it also adds the internal note "Resolved in build N."</p>
+    ${pv.markError && !busy ? `<p class="inline-error" role="alert">${esc(pv.markError)}</p>` : ""}</div></div>`;
+}
 function ticketView(project, d) {
   if (!d) return `<p class="soft">Loading the ticket…</p>`;
   if (d.error) return `<p class="inline-error">${esc(d.error)}</p>`;

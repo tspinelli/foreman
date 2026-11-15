@@ -165,6 +165,32 @@ export class Jira {
       return this.store.getTask(task.id);
     });
   }
+  /** Owner marks a ticket as already implemented: the same "complete" changes, without a task. */
+  async markDone(projectId: string, key: string, build?: string) {
+    const { project, credentials } = await this.#owner(projectId);
+    const jira = project.jira!;
+    if (!key.startsWith(jira.project + '-')) throw new ForemanError('That ticket is not in this project.', 404);
+    if (!jira.done_status && !jira.done_assignee) throw new ForemanError('Choose what Foreman changes on a finished ticket in Project settings first.', 409);
+    const path = '/rest/api/3/issue/' + encodeURIComponent(key), failed: string[] = [];
+    if (jira.done_status) try {
+      const response = await this.#request(credentials, path + '/transitions');
+      const next = response.transitions?.find((item: any) => item.to?.name === jira.done_status);
+      if (next) await this.#request(credentials, path + '/transitions', 'POST', { transition: { id: next.id } });
+      else if ((await this.#request(credentials, path + '?fields=status')).fields?.status?.name !== jira.done_status) throw new Error('Status unavailable');
+    } catch { failed.push(`move it to ${jira.done_status}`); }
+    if (jira.done_assignee) try { await this.#request(credentials, path + '/assignee', 'PUT', { accountId: jira.done_assignee }); } catch { failed.push('assign it'); }
+    if (build?.trim()) try { await this.#request(credentials, path + '/comment', 'POST', { body: adfText(`Resolved in build ${build.trim()}.`), properties: [{ key: 'sd.public.comment', value: { internal: true } }] }); } catch { failed.push('add the build note'); }
+    this.#cache.clear();
+    if (failed.length) throw new ForemanError(`Jira did not let Foreman ${failed.join(', or ')} on ${key}.`, 502);
+    return { key };
+  }
+  async #owner(projectId: string) {
+    const credentials = (await readSecrets(this.store)).jira;
+    if (!credentials) throw new ForemanError('Connect Jira in Settings first.', 409);
+    const project = await this.store.getProject(projectId);
+    if (!project.jira?.project) throw new ForemanError('Link this project to a Jira project first.', 409);
+    return { project, credentials };
+  }
   /** Owner asks to apply the "complete" Jira changes to a finished task now (e.g. it finished before Jira was linked). */
   async syncDone(taskId: string, build?: string): Promise<Task> {
     let task = await this.store.getTask(taskId);
