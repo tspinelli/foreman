@@ -1,6 +1,6 @@
 import { basename } from 'node:path';
 import { ForemanError, withLock } from '../core/index.ts';
-import type { ForemanStore, Task, TaskEvent } from '../core/index.ts';
+import type { ForemanStore, Project, Task, TaskEvent } from '../core/index.ts';
 import { readSecrets, updateSecrets } from '../core/settings.ts';
 import type { Secrets } from '../core/settings.ts';
 import { limitedBytes, httpReason } from './http.ts';
@@ -44,6 +44,10 @@ export function adfMarkdown(node: any): string {
   }
 }
 const adfText = (text: string) => ({ version: 1, type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: text || 'Foreman finished work.' }] }] });
+type Flow = { project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string };
+/** Every Jira project linked to a Foreman project; each has its own workflow choices. */
+const flows = (project: Project): Flow[] => project.jira?.project ? [project.jira, ...(project.jira.also ?? [])] : [];
+const flowFor = (project: Project, key: string): Flow | undefined => flows(project).find(flow => key.toUpperCase().startsWith(flow.project.toUpperCase() + '-'));
 export class Jira {
   store: ForemanStore;
   #fetch: Transport;
@@ -80,9 +84,10 @@ export class Jira {
     if (!project.jira?.project) throw new ForemanError('Link this project to a Jira project first.', 409);
     return { credentials, project };
   }
-  async options(projectId: string) {
+  async options(projectId: string, jiraProject?: string) {
     const { credentials, project } = await this.#context(projectId);
-    const key = encodeURIComponent(project.jira!.project);
+    if (jiraProject !== undefined && !/^[A-Za-z][A-Za-z0-9_]*$/.test(jiraProject)) throw new ForemanError('Enter a Jira project key.');
+    const key = encodeURIComponent(jiraProject ?? project.jira!.project);
     const [types, users] = await Promise.all([
       this.#request(credentials, `/rest/api/3/project/${key}/statuses`),
       this.#request(credentials, `/rest/api/3/user/assignable/search?project=${key}&maxResults=1000`),
@@ -92,11 +97,11 @@ export class Jira {
   }
   async tickets(projectId: string, query = '', refresh = false) {
     const { credentials, project } = await this.#context(projectId);
-    const cacheKey = JSON.stringify([credentials.site, credentials.email, project.jira!.project, query]);
+    const cacheKey = JSON.stringify([credentials.site, credentials.email, flows(project).map(flow => flow.project), query]);
     let cached = this.#cache.get(cacheKey);
     if (!cached || cached.expires <= Date.now() || refresh) {
       const quote = (value: string) => '"' + value.replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"';
-      const jql = `project = ${quote(project.jira!.project)} AND statusCategory != Done${query ? ` AND text ~ ${quote(query)}` : ''} ORDER BY updated DESC`;
+      const jql = `project in (${flows(project).map(flow => quote(flow.project)).join(', ')}) AND statusCategory != Done${query ? ` AND text ~ ${quote(query)}` : ''} ORDER BY updated DESC`;
       const params = new URLSearchParams({ jql, maxResults: '50', fields: 'summary,status,issuetype,priority,reporter,updated' });
       const response = await this.#request(credentials, '/rest/api/3/search/jql?' + params);
       cached = { expires: Date.now() + 60000, issues: (response.issues ?? []).slice(0, 50) }; this.#cache.set(cacheKey, cached);
@@ -110,7 +115,7 @@ export class Jira {
   async ticket(projectId: string, key: string) {
     if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
     const { credentials, project } = await this.#context(projectId);
-    if (!key.toUpperCase().startsWith(project.jira!.project.toUpperCase() + '-')) throw new ForemanError('Choose a ticket from this project.');
+    if (!flowFor(project, key)) throw new ForemanError('Choose a ticket from this project.');
     const path = '/rest/api/3/issue/' + encodeURIComponent(key.toUpperCase());
     const issue = await this.#request(credentials, path);
     const page = await this.#request(credentials, path + '/comment?expand=properties&maxResults=50');
@@ -138,7 +143,7 @@ export class Jira {
     key = key.toUpperCase();
     return withLock(`${this.store.root}/jira-import/${projectId}/${key}`, async () => {
       const { credentials, project } = await this.#context(projectId);
-      if (!key.startsWith(project.jira!.project.toUpperCase() + '-')) throw new ForemanError('Choose a ticket from this project.');
+      if (!flowFor(project, key)) throw new ForemanError('Choose a ticket from this project.');
       const existing = (await this.store.listTasks(projectId)).find(task => task.jira_key === key); if (existing) return existing;
       const path = '/rest/api/3/issue/' + encodeURIComponent(key);
       const issue = await this.#request(credentials, path);
@@ -168,8 +173,8 @@ export class Jira {
   /** Owner marks a ticket as already implemented: the same "complete" changes, without a task. */
   async markDone(projectId: string, key: string, build?: string) {
     const { project, credentials } = await this.#owner(projectId);
-    const jira = project.jira!;
-    if (!key.startsWith(jira.project + '-')) throw new ForemanError('That ticket is not in this project.', 404);
+    const jira = flowFor(project, key);
+    if (!jira) throw new ForemanError('That ticket is not in this project.', 404);
     if (!jira.done_status && !jira.done_assignee) throw new ForemanError('Choose what Foreman changes on a finished ticket in Project settings first.', 409);
     const path = '/rest/api/3/issue/' + encodeURIComponent(key), failed: string[] = [];
     if (jira.done_status) try {
@@ -216,14 +221,15 @@ export class Jira {
       await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-started', text: 'Recorded the first start for Jira.', data: {} });
     }
     const project = await this.store.getProject(task.project), credentials = (await readSecrets(this.store)).jira;
-    if (!credentials || !project.jira?.project) return;
+    const flow = flowFor(project, task.jira_key);
+    if (!credentials || !flow) return;
     if (task.state === 'done' && project.release?.trim() && !task.build) return; // updated when its release is cut
     const path = '/rest/api/3/issue/' + encodeURIComponent(task.jira_key);
     const attempt = async (write: () => Promise<unknown>) => {
       try { await write(); }
       catch { await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-error', text: "Couldn't update Jira: the requested change was unavailable.", data: {} }); }
     };
-    const status = task.state === 'running' ? project.jira.start_status : project.jira.done_status;
+    const status = task.state === 'running' ? flow.start_status : flow.done_status;
     if (status) await attempt(async () => {
       const response = await this.#request(credentials, path + '/transitions');
       const next = response.transitions?.find((item: any) => item.to?.name === status);
@@ -231,7 +237,7 @@ export class Jira {
       await this.#request(credentials, path + '/transitions', 'POST', { transition: { id: next.id } });
     });
     if (task.state !== 'done') return;
-    if (project.jira.done_assignee) await attempt(() => this.#request(credentials, path + '/assignee', 'PUT', { accountId: project.jira!.done_assignee }));
+    if (flow.done_assignee) await attempt(() => this.#request(credentials, path + '/assignee', 'PUT', { accountId: flow.done_assignee }));
     if (task.build) await attempt(() => this.#request(credentials, path + '/comment', 'POST', { body: adfText(`Resolved in build ${task.build}.`), properties: [{ key: 'sd.public.comment', value: { internal: true } }] }));
   }
 }
