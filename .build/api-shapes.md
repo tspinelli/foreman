@@ -1012,3 +1012,44 @@ fixes or baseline waivers, retaining Brief 4's hard-stop behavior. Their full lo
 `2/landing-types.log`. Example changed task gate: `{"key":"types","name":"Type check","why":"This project requires type checks for every code task.","status":"passed","detail":"Type check passed.","rounds":0,"log":"2/landing-types.log"}`.
 When a `lint` script uses another tool (no ESLint config/script), repo-check suggests that script:
 example `{"suggestion":{"setup":"","checks":[],"gates":{"lint":"npm run lint -- {files}"}}}`.
+
+# Brief 6 — conversations
+
+Messages persist in task/project `chat.jsonl`: `{id,t,role,text,state,run?}`; roles are
+`you`/`agent`, states `sent`/`waiting`/`answered`/`failed`. Optional `suggest_action` is
+`change-plan`, `request-changes`, or `retry`. POSTs acknowledge without waiting on agents.
+SSE `chat` carries `{scope,id,message}` for every new/updated message; `activity` carries `{id,text}`.
+Optional message metadata: `reply_to` correlates an agent answer with its owner message;
+`waiting_reason` explains a waiting state. Chat receipts use `step:"chat"`; task chat receipts
+also store `chat_step` to distinguish the plan/code/review/security session being continued.
+
+## GET /api/tasks/:id/chat
+Example: `{"messages":[{"id":"m1","t":"2026-11-15T12:00:00Z","role":"you","text":"Why this approach?","state":"answered","run":3}]}`.
+
+## POST /api/tasks/:id/chat
+Body example: `{"text":"Why this approach?"}`. Response example:
+`{"message":{"id":"m1","t":"2026-11-15T12:00:00Z","role":"you","text":"Why this approach?","state":"sent"}}`.
+Running tasks are steered; decision states discuss read-only. inbox/queued save owner notes.
+An explicit change request at a decision also returns e.g. `"suggest_action":"request-changes"`.
+Done/cancelled return 409: `{"error":"This task has ended. Create a new task to continue."}`.
+
+## GET /api/projects/:p/chat
+Example: `{"messages":[],"changes":false}`. Does not create a worktree.
+
+## POST /api/projects/:p/chat
+Body example: `{"text":"Fix the typo in the heading."}`. Example:
+`{"message":{"id":"m2","t":"2026-11-15T12:00:00Z","role":"you","text":"Fix the typo in the heading.","state":"sent"}}`.
+Turns serialize; waiting messages carry `waiting_reason` explaining task capacity/subscription pauses.
+
+## DELETE /api/projects/:p/chat
+Example: `{"messages":[],"changes":false}`. Ends the conversation and removes its worktree and records.
+
+## GET /api/projects/:p/chat/diff?full=1
+Example: `{"diff":"diff --git a/title.txt b/title.txt\n…","head":"0123456789abcdef0123456789abcdef01234567"}`.
+Includes uncommitted and new files in the chat worktree.
+
+## POST /api/projects/:p/chat/task
+Body example: `{"title":"Fix the heading"}` (title optional). Example:
+`{"task":{"id":"trial-0001","project":"trial","title":"Fix the heading","state":"checking","needs_you":false,"needs_you_reason":"","source":"direct","size":"medium","steps":["code","check"],"agent":"codex","model":"","budget":{"minutes":45,"tokens":2000000},"created":"2026-11-15T12:00:00Z","updated":"2026-11-15T12:00:00Z","request":"Fix the typo in the heading.","plan":"## Done when\nThe requested change passes the project gates.","result":"","owner_notes":"","attachments":[]}}`.
+Changed conversations adopt the chat worktree/branch and run all required gates; unchanged ones
+create an inbox task. Busy conversations return 409 until their turn finishes.
