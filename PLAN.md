@@ -68,7 +68,7 @@ needs_you: false            # true exactly when the owner has an action; drives 
 needs_you_reason: ""        # one plain sentence
 source: direct | jira
 jira_key: HELP-57           # optional
-size: small | medium | large   # set by the plan step; small skips plan approval
+size: small | medium | large   # set by the plan step; small skips plan approval, except Jira tickets, which always wait for it
 steps: [code, check]        # chosen from: research, plan, code, check, review
 agent: codex | claude       # executor
 model: ""                   # resolved from model rules
