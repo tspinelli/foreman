@@ -38,6 +38,7 @@ export class ReleaseManager {
     if (!project.base) throw new ForemanError('Set the base branch in Project settings first.', 409);
     const state: ReleaseState = { running: true, since: new Date().toISOString(), build: '', tasks: [], output: 'Getting a clean copy of ' + project.base + '…' };
     this.#state.set(id, state); this.#stopped = false;
+    await writeFile(this.#file(id), JSON.stringify(state, null, 2)).catch(() => {}); // so a restart mid-release is reported, not forgotten
     void this.#run(id, state, notes).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(() => writeFile(this.#file(id), JSON.stringify(state, null, 2)).catch(() => {}));
     return state;
   }
