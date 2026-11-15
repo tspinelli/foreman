@@ -100,7 +100,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context$/)) && method === 'GET') return send(res, await projectContext(store, match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/skills\/([^/]+)$/))) {
       if (method === 'GET') return send(res, await readSkill(store, await store.getProject(match[1]), match[2]));
-      if (method === 'PUT') return send(res, await editSkill(store, match[1], match[2], (await body(req)).content));
+      if (method === 'PUT') { const input = await body(req); return send(res, await editSkill(store, match[1], match[2], input.content, typeof input.source === 'string' && input.source ? input.source.slice(0, 500) : undefined)); }
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/skills\/([^/]+)\/enabled$/)) && method === 'POST') return send(res, await enableSkill(store, match[1], match[2], (await body(req)).enabled));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'rule-add', title: 'Update project rules', why: 'Owner edit.', after: (await body(req)).managed }) });

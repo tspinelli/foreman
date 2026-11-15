@@ -28,7 +28,7 @@ export async function saveProposal(store: ForemanStore, proposal: Proposal) {
   store.changes.emit('change', { path, project: proposal.project });
   store.changes.emit('proposal', proposal); return proposal;
 }
-export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null }): Promise<Proposal> {
+export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean }): Promise<Proposal> {
   const project = await store.getProject(projectId);
   let path: string, before: string | null, scope: 'shared' | undefined;
   if (typeof input.title !== 'string' || typeof input.why !== 'string' || input.after !== null && typeof input.after !== 'string') throw new ForemanError('Send a title, reason and proposed content.');
@@ -46,7 +46,7 @@ export async function propose(store: ForemanStore, projectId: string, input: { k
     if (!['skill-new', 'skill-update', 'skill-remove', 'skill-promote'].includes(input.kind)) throw new ForemanError('Choose a valid proposal kind.');
     if (input.kind === 'skill-new' && before !== null || input.kind !== 'skill-new' && before === null) throw new ForemanError('The skill changed; read it again.', 409);
     if (input.after !== null) {
-      const problems = inspectSkill(input.name!, input.after).problems;
+      const problems = input.as_is ? [] : inspectSkill(input.name!, input.after).problems; // the owner may add a skill written elsewhere as it is
       if (problems.length) throw new ForemanError(problems.join(' '));
     } else if (['skill-new', 'skill-update'].includes(input.kind)) throw new ForemanError('Send skill content.');
   }
@@ -59,16 +59,16 @@ export async function propose(store: ForemanStore, projectId: string, input: { k
     return saveProposal(store, { id: randomUUID(), project: projectId, kind: input.kind, title: input.title, why: input.why, path, before, after, created: new Date().toISOString(), status: 'open', ...(scope ? { scope } : {}) });
   });
 }
-export async function editSkill(store: ForemanStore, projectId: string, name: string, content: string) {
+export async function editSkill(store: ForemanStore, projectId: string, name: string, content: string, source?: string) {
   skillName(name); if (typeof content !== 'string') throw new ForemanError('Send skill content.');
-  const problems = inspectSkill(name, content).problems; if (problems.length) throw new ForemanError(problems.join(' '));
+  const problems = inspectSkill(name, content).problems; if (problems.length && !source) throw new ForemanError(problems.join(' '));
   const project = await store.getProject(projectId), skill = (await listSkills(store, project)).find(s => s.name === name);
   if (skill?.scope === 'shared') {
     await atomicWrite(await store.path('skills', name, 'SKILL.md'), content);
     store.changes.emit('change', { path: store.root + '/skills/' + name });
     return { skill: { name, scope: 'shared', content } };
   }
-  return { proposal: await propose(store, projectId, { kind: skill ? 'skill-update' : 'skill-new', name, title: `${skill ? 'Update' : 'Add'} ${name}`, why: 'Owner edit.', after: content }) };
+  return { proposal: await propose(store, projectId, { kind: skill ? 'skill-update' : 'skill-new', name, title: `${skill ? 'Update' : 'Add'} ${name}`, why: source ? `You added this from ${source}.${problems.length ? ` It does not follow Foreman's usual skill layout: ${problems.join(' ')}` : ''}` : 'Owner edit.', after: content, as_is: Boolean(source) }) };
 }
 export async function enableSkill(store: ForemanStore, id: string, name: string, enabled: boolean) {
   if (typeof enabled !== 'boolean') throw new ForemanError('Send enabled as true or false.');

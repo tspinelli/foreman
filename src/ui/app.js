@@ -661,7 +661,7 @@ const views = {
     },
     async linkAdd() {
       this.linkBusy = "add"; this.linkError = null; this.paint();
-      try { await api(`/api/projects/${encodeURIComponent(this.p)}/skills/${encodeURIComponent(this.linkSkill.name)}`, { method: "PUT", body: { content: this.linkSkill.content } }); this.linkSkill = null; this.linkUrl = ""; }
+      try { await api(`/api/projects/${encodeURIComponent(this.p)}/skills/${encodeURIComponent(this.linkSkill.name)}`, { method: "PUT", body: { content: this.linkSkill.content, source: this.linkSkill.source } }); this.linkSkill = null; this.linkUrl = ""; }
       catch (e) { this.linkError = e.message; }
       this.linkBusy = null; await this.refresh();
     },
