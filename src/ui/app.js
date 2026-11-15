@@ -511,7 +511,7 @@ const views = {
           else { this.check = r; msg.className = "ok-line"; msg.textContent = "Found a git repository" + (r.subdir ? `, project folder ${r.subdir}` : "") + "."; }
         } catch (e) { msg.className = "inline-error"; msg.textContent = e.message; this.check = null; }
         btn.disabled = false; btn.textContent = "Check folder";
-        document.getElementById("pf-rest").innerHTML = this.check ? projectFields({ name: this.check.name, base: this.check.current, setup: this.check.suggestion?.setup || "", checks: this.check.suggestion?.checks || [], agent: "codex", rules: "" }, this.check.branches) + `<div class="actions"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p>` : "";
+        document.getElementById("pf-rest").innerHTML = this.check ? projectFields({ name: this.check.name, base: this.check.current, setup: this.check.suggestion?.setup || "", checks: this.check.suggestion?.gates ? [] : this.check.suggestion?.checks || [], gates: this.check.suggestion?.gates, agent: "codex", rules: "" }, this.check.branches) + `<div class="actions"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p>` : "";
       };
       document.getElementById("pf-check").addEventListener("click", run);
       document.getElementById("pf").addEventListener("submit", async (e) => {
@@ -533,6 +533,7 @@ const views = {
         <div><label>Folder</label><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
         ${projectFields(project)}
         <div class="actions"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></form>`;
+      paintJiraOptions(p, project.jira);
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
         try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: readProjectFields() }); await loadOverview(); ok.textContent = "Saved"; }
@@ -611,14 +612,34 @@ function projectFields(pr, branches) {
   return `<div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required></div>
       <div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
     <div><label for="pf-setup">Get it ready</label><input id="pf-setup" class="path" type="text" value="${esc(pr.setup || "")}" placeholder="npm ci"><p class="hint">Runs once in each fresh copy, before any work. Usually the install command.</p></div>
-    <div><label for="pf-checks">Checks</label><textarea id="pf-checks" class="code" rows="3" placeholder="One command per line">${esc((pr.checks || []).join("\n"))}</textarea><p class="hint">Foreman runs these itself after every change. Work only counts as finished when they pass.</p></div>
+    <div><label for="pf-checks">Checks</label><textarea id="pf-checks" class="code" rows="3" placeholder="One command per line">${esc((pr.checks || []).join("\n"))}</textarea><p class="hint">Extra commands Foreman runs itself after every change.</p></div>
+    <div class="two"><div><label for="pf-g-types">Type check</label><input id="pf-g-types" class="path" type="text" value="${esc(pr.gates?.types || "")}" placeholder="npx tsc --noEmit"></div>
+      <div><label for="pf-g-lint">Lint</label><input id="pf-g-lint" class="path" type="text" value="${esc(pr.gates?.lint || "")}" placeholder="npx eslint {files}"></div></div>
+    <div><label for="pf-g-tests">Related tests</label><input id="pf-g-tests" class="path" type="text" value="${esc(pr.gates?.tests || "")}" placeholder="npx jest --findRelatedTests {files} --passWithNoTests"><p class="hint">{files} is replaced with the files a task changed. A task can't be marked ready until these pass.</p></div>
+    <div><label for="pf-g-sens">Sensitive code</label><input id="pf-g-sens" class="path" type="text" value="${esc((pr.gates?.sensitive || []).join(", "))}" placeholder="auth, token, sync, package.json"><p class="hint">Words in file paths, separated by commas. Touching one adds an adversarial review and a security check.</p></div>
     <div class="two"><div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select></div>
       <div><label for="pf-jira">Jira project key</label><input id="pf-jira" class="path" type="text" value="${esc(pr.jira?.project || "")}" placeholder="Optional, for example HELP"></div></div>
+    <div id="pf-jira-opts"></div>
     <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea></div>`;
+}
+// Jira workflow choices for a linked project: the only things Foreman ever writes to a ticket.
+async function paintJiraOptions(p, jira) {
+  const el = document.getElementById("pf-jira-opts"); if (!el || !jira?.project) return;
+  try {
+    const o = await api(`/api/projects/${encodeURIComponent(p)}/jira/options`);
+    const sel = (id, label, hint, items, cur, none) => `<div><label for="${id}">${label}</label><select id="${id}"><option value="">${none}</option>${items.map((i) => `<option value="${esc(i.value)}" ${i.value === cur ? "selected" : ""}>${esc(i.name)}</option>`).join("")}</select><p class="hint">${hint}</p></div>`;
+    const st = o.statuses.map((x) => ({ value: x.name, name: x.name })), people = o.assignees.map((x) => ({ value: x.accountId, name: x.name }));
+    el.innerHTML = `<div class="two">${sel("pf-jstart", "When work starts, move the ticket to", "Leave unset to not touch the ticket at the start.", st, jira.start_status, "Leave it alone")}
+      ${sel("pf-jdone", "When you accept, move the ticket to", "Applied after the merge and push succeed.", st, jira.done_status, "Leave it alone")}</div>
+      ${sel("pf-jdone-who", "And assign it to", "Foreman also adds one internal note with the build number you give at Accept. Nothing else is written to Jira.", people, jira.done_assignee, "Leave the assignee")}`;
+  } catch (e) { el.innerHTML = `<p class="hint">Ticket workflow choices appear here once Jira is connected. ${esc(e.message)}</p>`; }
 }
 function readProjectFields() {
   const v = (id) => document.getElementById(id).value.trim(), jira = v("pf-jira").toUpperCase();
-  return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(jira ? { jira: { project: jira } } : {}) };
+  const pick = (id) => document.getElementById(id)?.value || undefined, who = document.getElementById("pf-jdone-who");
+  const flow = jira ? { start_status: pick("pf-jstart"), done_status: pick("pf-jdone"), done_assignee: who?.value || undefined, done_assignee_name: who?.value ? who.selectedOptions[0].textContent : undefined } : {};
+  return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(jira ? { jira: { project: jira, ...flow } } : {}),
+    gates: { ...(v("pf-g-types") ? { types: v("pf-g-types") } : {}), ...(v("pf-g-lint") ? { lint: v("pf-g-lint") } : {}), ...(v("pf-g-tests") ? { tests: v("pf-g-tests") } : {}), sensitive: v("pf-g-sens").split(",").map((x) => x.trim()).filter(Boolean) } };
 }
 
 // ---------- routing ----------
