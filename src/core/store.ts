@@ -28,6 +28,7 @@ export class ForemanStore {
   #pollTimer?: ReturnType<typeof setInterval>;
   #polling = false;
   #fileStats = new Map<string, string>();
+  #lastActivity = new Map<string, string>();
   constructor(root: string) { this.root = resolve(root); }
 
   static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean } = {}): Promise<ForemanStore> {
@@ -278,8 +279,13 @@ export class ForemanStore {
   async appendEvent(id: string, event: TaskEvent): Promise<void> { await withLock(join(this.root, id), () => this.#appendEvent(id, event)); }
   /** Read activity is live only; edits and commands also belong in task history. */
   async activity(id: string, text: string, meaningful = false): Promise<void> {
-    if (meaningful) await this.appendEvent(id, { t: new Date().toISOString(), type: 'activity', text, data: {} });
-    else this.#notify(await this.taskFile(id), { activity: { id, text } });
+    await withLock(join(this.root, id), async () => {
+      const previous = this.#lastActivity.get(id) ?? (await this.readEvents(id)).findLast(event => event.type === 'activity')?.text;
+      if (previous === text) return;
+      this.#lastActivity.set(id, text);
+      if (meaningful) await this.#appendEvent(id, { t: new Date().toISOString(), type: 'activity', text, data: {} });
+      else this.#notify(await this.taskFile(id), { activity: { id, text } });
+    });
   }
   #runNumber(n: number) { if (!Number.isInteger(n) || n < 1) throw new ForemanError('Choose a positive run number.'); return String(n); }
   async readRunReceipt(id: string, n: number): Promise<RunReceipt> {

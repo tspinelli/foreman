@@ -75,6 +75,11 @@ test('atomic writes and task locks preserve concurrent file updates', async t =>
   assert.equal(saved.owner_notes.trim().split('\n').length, 20);
   assert.equal(saved.request, tasks[0].request);
   assert.equal((await store.readEvents(task.id)).length, 21);
+  await Promise.all([store.activity(task.id, 'Running the tests', true), store.activity(task.id, 'Running the tests', true)]);
+  await store.activity(task.id, 'Reading answer.js');
+  await store.activity(task.id, 'Reading answer.js');
+  await store.activity(task.id, 'Running the tests', true);
+  assert.equal((await store.readEvents(task.id)).filter(e => e.text === 'Running the tests').length, 2);
   const target = join(dir, 'atomic.json');
   await atomicWrite(target, JSON.stringify({ value: -1 }));
   let writing = true;

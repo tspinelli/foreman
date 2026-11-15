@@ -18,7 +18,7 @@ if (step === 'plan') {
   done({ size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
   const blocking = request.includes('blocking-review') && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
-  done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: ['Reviewed against the request.'] });
+  done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'] });
 } else {
   if (step === 'fix' && request.includes('pause-fix') && !existsSync('.fake-paused-fix')) {
     writeFileSync('.fake-paused-fix', '1');

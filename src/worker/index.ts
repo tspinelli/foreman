@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, open, stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { mkdtemp, rm, open, stat, readFile, readdir, symlink, realpath } from 'node:fs/promises';
+import { dirname, join, resolve, relative, basename } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { homedir, tmpdir } from 'node:os';
 import { ForemanStore, withLock } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate } from '../core/index.ts';
@@ -16,12 +17,31 @@ class Paused extends Error {}
 class NoChanges extends Error { constructor() { super('The agent finished without changing anything.'); } }
 interface Context {
   id: string; epoch: string; controller: AbortController; started: number;
-  spent: number; tokens: number; lastActivity: number; lastSave: number;
+  spent: number; tokens: number; lastSave: number;
   promise: Promise<void>;
 }
-interface Check { command: string; exit: number; output: string; baseline?: boolean }
+interface Check { command: string; exit: number; output: string }
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
 const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
+const gateOutcomes = (task: Task) => task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n');
+function problemLines(output: string, roots: string[]): string[] {
+  let clean = stripVTControlCharacters(output);
+  for (const root of [...roots].sort((a, b) => b.length - a.length)) clean = clean.replaceAll(root + '/', '');
+  const lines = clean.split(/\r?\n/).map(line => line.trim()
+    .replace(/^\s*\d+:\d+\s*/, '')
+    .replace(/^(?:>\s*)?\d+\s*[|│]\s*/, '')
+    .replace(/\(\d+,\s*\d+\)|:\d+(?::\d+)?/g, '')
+    .replace(/(?<![\w./-])(?:[A-Za-z]:[\\/]|\/)[^\s'"<>()[\]]+/g, path => basename(path))
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds?)?|minutes?)\b/gi, '')
+    .replace(/^\s*not ok \d+\s*-?\s*/, 'FAIL ')
+    .replace(/^\s*[×✖❯]\s*/, 'FAIL ').replace(/\s+/g, ' ').trim())
+    .filter(line => line && !/^(?:at |ℹ |TAP version |ok \d+|1\.\.\d+|Found \d+ errors?|Test (?:Suites|Files):?|Tests\s|Tests:|Snapshots:|Time:|Duration|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration)|\d+ (?:failed|passed|errors?|warnings?|problems?)\b|FAIL (?:failing tests:|\d+ problems?)|npm (?:ERR!|error) (?:code|path|command|A complete log))/i.test(line));
+  // Keep diagnostic continuation lines (including assertion diffs), not just error headings.
+  return [...new Set(lines)];
+}
+function cannotRun(output: string): boolean {
+  return /(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output));
+}
 const codeResult = (value: any): CodeResult => {
   if (!value || typeof value.summary !== 'string' || !value.summary.trim() || typeof value.how_to_test !== 'string' || !Array.isArray(value.learned) || !value.learned.every((s: unknown) => typeof s === 'string')) throw new Error('The agent did not return the required result JSON.');
   return { summary: value.summary, how_to_test: value.how_to_test, learned: value.learned };
@@ -178,7 +198,7 @@ export class Worker {
     });
     const checkpoint = current.worker!;
     if (this.#closed) return;
-    const ctx: Context = { id: task.id, epoch: checkpoint.epoch, controller: new AbortController(), started: Date.now(), spent: checkpoint.spent_ms, tokens: checkpoint.tokens, lastActivity: 0, lastSave: Date.now(), promise: Promise.resolve() };
+    const ctx: Context = { id: task.id, epoch: checkpoint.epoch, controller: new AbortController(), started: Date.now(), spent: checkpoint.spent_ms, tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
     this.#active.set(task.id, ctx);
     ctx.promise = this.#flow(ctx).catch(async error => {
       if (error instanceof Paused || error instanceof Interrupted) return;
@@ -263,7 +283,7 @@ export class Worker {
     if (!await hasChanges(task, ctx.controller.signal)) { await this.#move(ctx, 'stuck', 'The agent finished without changing anything.'); return; }
     const result = task.worker!.result;
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
-    const outcomes = task.gates!.map(gate => `${gate.name}: ${gate.status}. ${gate.detail}`).join('\n');
+    const outcomes = gateOutcomes(task);
     await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\nHow to test:\n${result.how_to_test}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     await this.#learnings(project.id, result.learned);
     await this.#task(ctx);
@@ -330,7 +350,7 @@ export class Worker {
       result = await runProcess('/bin/sh', ['-c', command], { cwd, signal: ctx.controller.signal, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' }, onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); } });
     } finally { await writes.finally(() => file?.close()); await this.#save(ctx, task => { delete task.worker!.process; return task; }).catch(() => {}); }
     await this.#task(ctx);
-    return result;
+    return log ? { ...result, output: await readFile(log, 'utf8') } : result;
   }
   async #agent(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = ''): Promise<any> {
     const task = await this.#task(ctx);
@@ -354,14 +374,13 @@ export class Worker {
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
       if (step === 'code') initialSnapshot = await snapshot(task, ctx.controller.signal);
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      outcome = await runAgent({ ...rule, gitDir, readonly: step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+      outcome = await runAgent({ ...rule, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, readonly: step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
           ctx.tokens = startingTokens + parser.tokens.input + parser.tokens.output;
           if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
-          if (activity && Date.now() - ctx.lastActivity >= 1000) {
-            ctx.lastActivity = Date.now();
+          if (activity) {
             activityWrites = activityWrites.then(() => this.store.activity(ctx.id, activity.text, activity.meaningful));
           }
         },
@@ -412,14 +431,12 @@ export class Worker {
       const recorded = task.gates?.some(g => g.key === gate.key);
       if (recorded) await this.#gateSave(ctx, gate.key, { status: 'running' });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()} after merging newer work.`, { gate: gate.key });
-      await this.#event(ctx.id, 'check-started', `Running ${command}.`);
       const result = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
       results.push({ command, ...result });
       const status = result.exit ? 'failed' : 'passed';
-      const detail = result.exit ? firstLine(result.output) : `${gate.name} passed.`;
+      const detail = result.exit ? firstLine(problemLines(result.output, [cwd, task.worktree!]).join('\n')) : 'No new problems (0 were already there before this change).';
       if (recorded) await this.#gateSave(ctx, gate.key, { status, detail, log });
-      await this.#event(ctx.id, 'gate-finished', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
-      await this.#event(ctx.id, result.exit ? 'check-failed' : 'check-passed', result.exit ? `${command} failed: ${firstLine(result.output)}.` : `${command} passed.`, { command, exit: result.exit });
+      await this.#event(ctx.id, result.exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
     }
     return results;
   }
@@ -464,7 +481,7 @@ export class Worker {
       const { command, reason } = model ? {} : gateCommand(project, gate, files);
       await this.#gateSave(ctx, gate.key, { status: 'running' });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, { gate: gate.key });
-      let detail = ''; let failure = ''; let log: string | undefined;
+      let detail = ''; let failure = ''; let log: string | undefined; let projectProblem = false;
       if (model) {
         await this.store.activity(ctx.id, gate.key === 'review' ? 'Looking for bugs and missed requirements.' : 'Checking permissions, data handling and dependencies.', true);
         // Reviewers must not fight each other: a change made to resolve the other reviewer's finding is in scope.
@@ -480,25 +497,31 @@ export class Worker {
         const runs = await this.store.readRuns(ctx.id);
         log = `${Math.max(...runs.map(run => run.run))}/gate-${gate.key}-${gate.rounds}.log`;
         const output = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
-        // Preserve existing check event consumers; full output lives in the run file.
-        await this.#event(ctx.id, output.exit ? 'check-failed' : 'check-passed', output.exit ? `${gate.name} failed: ${firstLine(output.output)}.` : `${gate.name} passed.`, { command, exit: output.exit });
         if (output.exit) {
-          failure = output.output || `Command exited with status ${output.exit}.`;
-          detail = firstLine(failure);
-          if (gate.rounds > 0 && await this.#baselineFails(ctx, project, task, gate, files, log)) {
-            failure = ''; detail = 'was already failing before this change';
-            await this.#event(ctx.id, 'check-baseline', `${gate.name} was already failing before this change.`, { command });
+          const roots = [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)];
+          if (cannotRun(output.output)) {
+            projectProblem = true;
+            detail = `The check itself couldn't run: ${firstLine(problemLines(output.output, roots).join('\n'))}.`;
+            failure = detail;
+          } else {
+            const problems = problemLines(output.output, roots);
+            const baseline = await this.#baselineProblems(ctx, project, task, gate, files, log);
+            const added = problems.filter(line => !baseline.includes(line));
+            if (added.length || !problems.length) {
+              failure = added.join('\n') || `Command exited with status ${output.exit}.`;
+              detail = `${added.length || 1} new problem${added.length === 1 || !added.length ? '' : 's'}: ${firstLine(failure)}`;
+            } else detail = `No new problems (${problems.length} were already there before this change).`;
           }
-        } else detail = `${gate.name} passed.`;
+        } else detail = 'No new problems (0 were already there before this change).';
       }
       const status = failure ? 'failed' : !model && !command ? 'skipped' : 'passed';
       await this.#gateSave(ctx, gate.key, { status, detail, ...(log ? { log } : {}) });
-      await this.#event(ctx.id, 'gate-finished', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
+      await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
       if (!failure) continue;
-      if (gate.rounds >= 2) {
+      if (projectProblem || gate.rounds >= 2) {
         const result = (await this.#task(ctx)).worker!.result!;
-        await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\nHow to test:\n${result.how_to_test}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail}`).join('\n')}` }));
-        await this.#move(ctx, 'stuck', `${gate.name} still fails after two fix attempts: ${firstLine(failure)}.`);
+        await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\nHow to test:\n${result.how_to_test}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
+        await this.#move(ctx, 'stuck', projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${firstLine(detail)}.`);
         throw new Interrupted('A required gate still fails.');
       }
       // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
@@ -508,22 +531,33 @@ export class Worker {
       await this.#fixGate(ctx, project, cwd);
     }
   }
-  async #baselineFails(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string): Promise<boolean> {
+  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string): Promise<string[]> {
     const baseline = await mkdtemp(join(tmpdir(), 'foreman-baseline-'));
     const path = join(baseline, 'tree');
     try {
       await git(project.repo, ['worktree', 'add', '--detach', path, task.base!], ctx.controller.signal);
       const baseCwd = await workdir(path, project.subdir);
-      if (project.setup) {
-        const setup = await this.#shell(ctx, project.setup, baseCwd);
-        if (setup.exit) throw new Error(`Could not prepare baseline checks: ${firstLine(setup.output)}`);
+      const taskCwd = await workdir(task.worktree!, project.subdir);
+      const taskRoot = await realpath(task.worktree!);
+      // Reuse setup's installed state, including workspace-root dependencies in monorepos.
+      for (let folder = taskCwd; ; folder = dirname(folder)) {
+        const ignored = (await git(folder, ['status', '--porcelain', '--ignored', '--untracked-files=normal', '-z', '--', '.'], ctx.controller.signal))
+          .split('\0').filter(entry => entry.startsWith('!! ')).map(entry => entry.slice(3).replace(/\/$/, ''));
+        for (const name of await readdir(folder)) {
+          const source = join(folder, name);
+          if (name !== 'node_modules' && !ignored.includes(relative(taskRoot, source))) continue;
+          const target = join(path, relative(taskRoot, source));
+          try { await symlink(source, target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+        }
+        if (folder === taskRoot) break;
       }
       const baseFiles: string[] = [];
       for (const file of files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
       const { command } = gateCommand(project, gate, baseFiles);
-      if (!command) return false; // Missing new files are not evidence of an existing failure.
+      if (!command) return []; // Missing new files are not evidence of an existing failure.
       const result = await this.#shell(ctx, command, baseCwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')));
-      return result.exit !== 0;
+      // An unusable baseline can never prove the task's problems predate the change.
+      return result.exit && !cannotRun(result.output) ? problemLines(result.output, [baseCwd, path, await realpath(path)]) : [];
     } finally {
       try { await git(project.repo, ['worktree', 'remove', '--force', path], AbortSignal.timeout(10000)); } finally { await rm(baseline, { recursive: true, force: true }); }
     }
