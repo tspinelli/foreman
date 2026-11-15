@@ -641,7 +641,7 @@ const views = {
       });
       document.getElementById("jira")?.addEventListener("submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("jira-save"); busy(b, "Checking with Jira…");
-        try { await api("/api/settings/jira", { method: "PUT", body: { site: document.getElementById("j-site").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, ""), email: document.getElementById("j-email").value.trim(), token: document.getElementById("j-token").value } }); await this.fetch(); }
+        try { await api("/api/settings/jira", { method: "PUT", body: { site: "https://" + document.getElementById("j-site").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, ""), email: document.getElementById("j-email").value.trim(), token: document.getElementById("j-token").value } }); await this.fetch(); }
         catch (ex) { fail("jira-err", ex); b.disabled = false; b.textContent = "Connect Jira"; }
       });
       document.getElementById("jira-off")?.addEventListener("click", async () => { try { await api("/api/settings/jira", { method: "DELETE" }); await this.fetch(); } catch (ex) { fail("jira-err", ex); } });
