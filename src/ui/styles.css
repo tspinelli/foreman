@@ -300,3 +300,10 @@ details.more[open] { padding: 0; display: block; }
 .rows .tk { border: 0; background: transparent; padding: 0; border-radius: var(--r-sm); text-align: left; font: inherit; font-weight: 500; color: var(--ink); cursor: pointer; }
 .rows .tk:hover { color: var(--accent); }
 .rows .tk-view { margin-top: var(--s3); padding: var(--s4); background: var(--code-bg); border-radius: var(--r-md); color: var(--ink); font-size: 1rem; }
+
+/* Named groups inside a settings form */
+.form-sec { border-top: 1px solid var(--line); padding-top: var(--s4); margin-top: var(--s2); }
+.form-sec:first-child, #pf-rest > .form-sec:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.form-sec h3 { font-size: 1.15rem; }
+#pf-jira-opts { display: grid; gap: var(--s4); }
+#pf-jira-opts:empty { display: none; }
