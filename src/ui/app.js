@@ -635,7 +635,35 @@ const views = {
       const ruleBlock = `<div class="card prose"><p>File: <code>${esc(rules.path)}</code> · ${esc(rules.whole_lines)} lines in the file.</p>${rules.over_budget ? `<p class="inline-error" role="status">This rules file is over the 150-line budget. Keep rules short so agents can use them.</p>` : ""}${rules.claude_warning ? `<p class="inline-error">${esc(rules.claude_warning)}</p>` : ""}<pre><code>${esc(rules.managed || "No managed rules yet.")}</code></pre><p><a href="/p/${esc(this.p)}/settings">Edit your own rules in Project settings</a>. Your edits save at once.</p></div>`;
       const skillList = skills.length ? `<div class="stack">${skills.map((skill) => `<div class="card prose"><h3>${esc(skill.name)}</h3><p>${esc(skill.description || "No description yet.")}</p><p class="soft">${skill.scope === "shared" ? "Shared skill" : "Project skill"} · Used ${esc(skill.used)} ${skill.used === 1 ? "time" : "times"}${skill.last_used ? ` · Last used ${esc(date(skill.last_used))}` : " · Not used yet"}.</p>${skill.problems.length ? `<ul>${skill.problems.map((problem) => `<li>${esc(problem)}</li>`).join("")}</ul>` : `<p class="hint">No quality problems found.</p>`}<div class="actions"><button role="switch" aria-checked="${skill.enabled}" aria-label="Use ${esc(skill.name)} in this project" data-context-action="enabled" data-id="${esc(skill.name)}" data-enabled="${!skill.enabled}" ${this.busy ? "disabled" : ""}>${skill.enabled ? "On — turn off" : "Off — turn on"}</button></div><details id="context-skill-${esc(skill.name)}" data-skill="${esc(skill.name)}"><summary>Read this skill</summary><pre><code>${esc(this.skillTexts.get(skill.name) ?? "Loading…")}</code></pre></details></div>`).join("")}</div>` : `<p class="empty">No project or shared skills yet.</p>`;
       const table = scorecard.length ? `<div class="table-wrap"><table><thead><tr><th>Week starting</th><th class="num">Finished tasks</th><th class="num">Tokens per task, median</th><th class="num">Retries per task</th><th class="num">Sent back</th><th class="num">Got stuck</th></tr></thead><tbody>${scorecard.map((w) => `<tr><td>${esc(w.week)}</td><td class="num">${esc(w.tasks)}</td><td class="num">${tokens(w.tokens_per_task)}</td><td class="num">${esc(w.retries_per_task.toFixed(1))}</td><td class="num">${Math.round(w.sent_back * 100)}%</td><td class="num">${Math.round(w.stuck * 100)}%</td></tr>`).join("")}</tbody></table></div><p class="hint">Weeks start on Monday in UTC. Each row follows tasks created that week. Tokens and retries use finished tasks. Percentages use all tasks in that week.</p>` : `<p class="empty">The scorecard will appear after this project has tasks.</p>`;
-      patch(el, `${this.error || this.fetchError ? `<p class="inline-error" role="alert">${esc(this.error || this.fetchError)}</p>` : ""}${this.notice ? `<p class="ok-line" role="status">${esc(this.notice)}</p>` : ""}${section("Review now", null, review)}${section("Waiting for you", open.length, waiting)}${section("Rules agents read", null, ruleBlock)}${section("Skills", skills.length, skillList)}${section("Scorecard", null, table)}`);
+      patch(el, `${this.error || this.fetchError ? `<p class="inline-error" role="alert">${esc(this.error || this.fetchError)}</p>` : ""}${this.notice ? `<p class="ok-line" role="status">${esc(this.notice)}</p>` : ""}${section("Review now", null, review)}${section("Waiting for you", open.length, waiting)}${section("Rules agents read", null, ruleBlock)}${section("Skills", skills.length, skillList)}${section("Add a skill from a link", null, this.linkBox())}${section("Scorecard", null, table)}`);
+      const lu = document.getElementById("sk-url"); if (lu) lu.oninput = () => { this.linkUrl = lu.value; };
+      const lf = document.getElementById("sk-fetch"); if (lf) lf.onclick = () => this.linkFetch();
+      const la = document.getElementById("sk-add"); if (la) la.onclick = () => this.linkAdd();
+      const ld = document.getElementById("sk-drop"); if (ld) ld.onclick = () => { this.linkSkill = null; this.linkError = null; this.paint(); };
+    },
+    // A skill from the web is only ever fetched for reading; it joins "Waiting for you" and is installed by Approve.
+    linkBox() {
+      const k = this.linkSkill;
+      return `<div class="card form"><div><label for="sk-url">Link to a skill on GitHub</label>
+        <div class="field-row"><input id="sk-url" class="path" type="text" data-keep="sk-url" value="${esc(this.linkUrl || "")}" placeholder="https://github.com/owner/repo/tree/main/skills/skill-name"><button type="button" id="sk-fetch" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "fetch" ? "Fetching…" : "Fetch it"}</button></div>
+        <p class="hint">Foreman downloads the skill's SKILL.md so you can read it. Nothing is installed yet. A skill is a set of instructions agents follow in your code, so only add ones from sources you trust.</p></div>
+        ${this.linkError ? `<p class="inline-error" role="alert">${esc(this.linkError)}</p>` : ""}
+        ${k ? `<div><p><strong>${esc(k.name)}</strong> <span class="soft">from ${esc(k.source)}</span></p>
+          <div class="prose"><pre class="log" data-log="sk-text"><code>${esc(k.content)}</code></pre></div>
+          ${k.other_files.length ? `<p class="hint">This skill also ships with ${esc(k.other_files.join(", "))}. Those are not installed; if its instructions depend on them, add them to the repository yourself.</p>` : ""}
+          <div class="actions"><button type="button" class="primary" id="sk-add" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "add" ? "Adding…" : "Add it to the changes waiting for you"}</button><button type="button" class="quiet" id="sk-drop">Discard</button></div>
+          <p class="hint">It then appears under Waiting for you. Approve there to put it in this project's repository; Reject to drop it.</p></div>` : ""}</div>`;
+    },
+    async linkFetch() {
+      this.linkBusy = "fetch"; this.linkError = null; this.linkSkill = null; this.paint();
+      try { this.linkSkill = await api("/api/skills/fetch", { method: "POST", body: { url: this.linkUrl || "" } }); } catch (e) { this.linkError = e.message; }
+      this.linkBusy = null; this.paint();
+    },
+    async linkAdd() {
+      this.linkBusy = "add"; this.linkError = null; this.paint();
+      try { await api(`/api/projects/${encodeURIComponent(this.p)}/skills/${encodeURIComponent(this.linkSkill.name)}`, { method: "PUT", body: { content: this.linkSkill.content } }); this.linkSkill = null; this.linkUrl = ""; }
+      catch (e) { this.linkError = e.message; }
+      this.linkBusy = null; await this.refresh();
     },
   },
   notes: {
