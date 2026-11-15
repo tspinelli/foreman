@@ -554,7 +554,12 @@ const views = {
         <div id="set" class="stack"><p class="empty">Loading…</p></div>`;
       await this.fetch();
     },
-    async fetch() { try { this.data = await api("/api/settings"); this.error = null; } catch (e) { this.error = e.message; } this.paint(); },
+    async fetch() {
+      try { this.data = await api("/api/settings"); this.error = null; } catch (e) { this.error = e.message; }
+      // Model lists come from the providers when Foreman can read them; the built-in list is the fallback.
+      try { const m = await api("/api/models"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.length) MODELS[a] = m.agents[a]; } catch {}
+      this.paint();
+    },
     async refresh() {},
     paint() {
       const el = document.getElementById("set"); if (!el) return;
@@ -566,6 +571,8 @@ const views = {
         <section><div class="sec-head"><h2>How work runs</h2></div><form class="card form" id="work">
           <div style="max-width:14rem"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
           ${rule("plan", "Planning", "Reads the request and the code, writes the plan.")}${rule("execute", "Coding", "Makes the change.")}${rule("review", "Review", "Checks the change against the request.")}
+          ${(d.model_warnings || []).map((w) => `<p class="inline-error">${esc(w)}</p>`).join("")}
+          ${this.models ? `<p class="hint">Model lists checked ${esc(when(this.models.checked))}${this.models.stale ? " (couldn't reach a CLI; showing the last list)" : ""}. <button type="button" class="quiet" id="models-refresh">Check for new models</button></p>` : ""}
           <div class="actions"><button class="primary" id="work-save">Save</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
         <section><div class="sec-head"><h2>Jira</h2></div><div class="card form">${j.configured
           ? `<p>Connected to <strong>${esc(j.site)}</strong> as ${esc(j.email)}.</p><div class="actions" style="margin:0"><button id="jira-off">Disconnect Jira</button></div>`
@@ -584,6 +591,7 @@ const views = {
         document.getElementById(`mr-${k}-a`).addEventListener("change", (e) => { slot.innerHTML = modelPicker(k, e.target.value, RECOMMENDED[k][e.target.value]); });
         slot.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") slot.innerHTML = modelPicker(k, document.getElementById(`mr-${k}-a`).value, e.target.value === "__other" ? "\u0000" : e.target.value); });
       }
+      document.getElementById("models-refresh")?.addEventListener("click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.length) MODELS[a] = m.agents[a]; } catch {} this.paint(); });
       const fail = (id, e) => { const er = document.getElementById(id); er.textContent = e.message; er.hidden = false; };
       const busy = (b, t) => { b.disabled = true; b.textContent = t; };
       document.getElementById("work").addEventListener("submit", async (e) => {
@@ -635,7 +643,7 @@ const STEP_ADVICE = {
 function modelPicker(step, agent, model) {
   const list = MODELS[agent] || [], known = list.some((m) => m.id === model), other = !known;
   const cur = list.find((m) => m.id === model);
-  return `<select id="mr-${step}-m">${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${RECOMMENDED[step][agent] === m.id ? " (recommended)" : ""}</option>`).join("")}<option value="__other" ${other ? "selected" : ""}>Another model…</option></select>
+  return `<select id="mr-${step}-m">${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${RECOMMENDED[step][agent] === m.id ? " (recommended)" : ""}${m.isNew ? " (new)" : ""}</option>`).join("")}<option value="__other" ${other ? "selected" : ""}>Another model…</option></select>
     ${other ? `<input id="mr-${step}-o" class="path" type="text" style="margin-top:.4rem" value="${esc(model === "\u0000" ? "" : model)}" placeholder="Exact model name the CLI accepts">` : ""}
     <p class="hint">${esc(other ? "Type the exact model name. If the CLI rejects it, the task stops and tells you." : cur.about)}</p><p class="hint">${esc(STEP_ADVICE[step])}</p>`;
 }
