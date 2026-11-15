@@ -109,7 +109,10 @@ function patch(el, html) {
   const key = a && el.contains(a) ? a.getAttribute("data-keep") : null;
   const sel = key && "selectionStart" in a ? [a.selectionStart, a.selectionEnd] : null;
   const open = [...el.querySelectorAll("details[open][id]")].map((d) => d.id);
+  const logs = [...el.querySelectorAll("pre[data-log]")].map((p) => [p.dataset.log, p.scrollTop, p.scrollTop + p.clientHeight >= p.scrollHeight - 4]);
   el.innerHTML = html;
+  // Logs stay where the owner scrolled them; a log left at the bottom keeps following new lines.
+  el.querySelectorAll("pre[data-log]").forEach((p) => { const was = logs.find((l) => l[0] === p.dataset.log); p.scrollTop = !was || was[2] ? p.scrollHeight : was[1]; });
   open.forEach((id) => document.getElementById(id)?.setAttribute("open", ""));
   if (key) {
     const again = el.querySelector(`[data-keep="${CSS.escape(key)}"]`);
@@ -154,7 +157,7 @@ function tryHtml(t, project) {
   else if (!targets.length) body = `<p class="soft">No way to try this project is set up yet. <a href="/p/${esc(t.project)}/settings">Add a Try-it command in Project settings</a>.</p>`;
   else body = `<p class="soft">Runs this task's copy of the code. Loads into the app already installed when it can; builds when the task changed native files.</p>
       <div class="actions">${targets.map((x) => `<button data-try="${esc(t.id)}" data-target="${esc(x.name)}" ${tryState.busy ? "disabled" : ""}>${tryState.busy === t.id + x.name ? "Starting…" : "Try on " + esc(x.name)}</button>`).join("")}</div>`;
-  if (tr?.output) body += `<div class="prose" style="margin-top:.75rem"><pre><code>${esc(tr.output.split("\n").slice(-12).join("\n"))}</code></pre></div>`;
+  if (tr?.output) body += `<div class="prose" style="margin-top:.75rem"><pre class="log" data-log="try-${esc(t.id)}"><code>${esc(tr.output)}</code></pre></div>`;
   if (err) body += `<p class="inline-error" role="alert">${esc(err)}</p>`;
   return section("Try it", null, `<div class="card">${body}</div>`);
 }
@@ -714,7 +717,7 @@ const views = {
       if (!command) return patch(el, `<p class="empty">This project has no release command yet. <a href="/p/${esc(this.p)}/settings">Add one in Project settings, under Advanced</a>.</p>`);
       const build = n ? "build " + n : "the next build";
       const list = waiting.length ? `<ul class="rows">${waiting.map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Nothing has been accepted since the last build.</p>`;
-      const log = s?.output ? `<div class="prose" style="margin-top:.75rem"><pre><code>${esc(s.output.split("\n").slice(-20).join("\n"))}</code></pre></div>` : "";
+      const log = s?.output ? `<div class="prose" style="margin-top:.75rem"><pre class="log" data-log="release"><code>${esc(s.output)}</code></pre></div>` : "";
       let body;
       if (s?.running) body = `<div class="card"><p><strong>Cutting ${esc(s.build ? "build " + s.build : "the release")}.</strong> A full build and upload takes a while. You can leave this page.</p><div class="actions"><button data-release-stop ${this.busy ? "disabled" : ""}>Stop</button></div>${log}</div>`;
       else body = `${s?.result ? `<div class="card"><p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : log}</div>` : ""}

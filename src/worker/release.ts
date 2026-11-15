@@ -60,7 +60,7 @@ export class ReleaseManager {
     const child = spawn('/bin/sh', ['-c', project.release!], { cwd: await workdir(copy, project.subdir), env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     this.#pid = child.pid;
     let buffer = '';
-    const output = (chunk: string) => { buffer = (buffer + chunk).slice(-262144); state.output = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-60).join('\n'); };
+    const output = (chunk: string) => { buffer = (buffer + chunk).slice(-262144); state.output = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-300).join('\n'); };
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); child.stdout.on('data', output); child.stderr.on('data', output); child.on('error', error => output(error.message));
     const code = await new Promise<number | null>(done => child.once('close', done));
     this.#pid = undefined;

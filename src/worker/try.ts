@@ -33,7 +33,7 @@ export class TryManager {
   }
   async #event(id: string, text: string) { await this.store.appendEvent(id, { t: new Date().toISOString(), type: 'try', text, data: {} }); }
   #save(ctx: Trying) {
-    const output = stripVTControlCharacters(ctx.buffer).replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n$/, '').split('\n').slice(-40).join('\n');
+    const output = stripVTControlCharacters(ctx.buffer).replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n$/, '').split('\n').slice(-300).join('\n');
     const value = { ...ctx.value, output }; ctx.value = value;
     ctx.pending = ctx.pending.then(async () => { await this.store.updateTask(ctx.id, task => ({ ...task, trying: value })); });
     return ctx.pending;
