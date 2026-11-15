@@ -181,8 +181,17 @@ async function addNoteFiles(taskId, list) {
 }
 document.addEventListener("change", (e) => { const i = e.target.closest?.("[data-note-files]"); if (i) addNoteFiles(i.dataset.noteFiles, [...i.files]); });
 document.addEventListener("paste", (e) => {
-  const box = e.target.closest?.("textarea[data-draft]"), images = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  const box = e.target.closest?.("textarea[data-draft]"), images = [...(e.clipboardData?.items || [])].filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile()).filter(Boolean);
   if (box && images.length) { e.preventDefault(); addNoteFiles(box.dataset.draft, images); }
+});
+// A file dragged onto Foreman must never replace the page; dropped images go to the open note.
+const dragsFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+document.addEventListener("dragover", (e) => { if (dragsFiles(e)) e.preventDefault(); });
+document.addEventListener("drop", (e) => {
+  if (!dragsFiles(e)) return;
+  e.preventDefault();
+  const box = document.querySelector("textarea[data-draft]"), images = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/"));
+  if (box && images.length) addNoteFiles(box.dataset.draft, images);
 });
 document.addEventListener("click", (e) => {
   const b = e.target.closest?.("[data-drop-file]"); if (!b) return;
@@ -220,7 +229,7 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
     html += `<div class="note-box"><label for="note-${esc(t.id)}">${esc(open.note)}</label>
       ${open.oneLine ? `<input type="text" class="path" style="max-width:12rem" id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" value="${esc(draft.text)}" ${busy ? "disabled" : ""}>`
         : `<textarea id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" rows="3" ${busy ? "disabled" : ""}>${esc(draft.text)}</textarea>
-          <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste a screenshot into the box.${(draft.files || []).map((f, i) => ` <span class="chip">${esc(f.label)} <button class="quiet" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</p>`}</div>
+          <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.${(draft.files || []).map((f, i) => ` <span class="chip">${esc(f.label)} <button class="quiet" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</p>`}</div>
       <div class="actions">
         <button class="primary" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
