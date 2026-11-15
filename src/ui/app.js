@@ -423,9 +423,9 @@ const views = {
       if (this.ticketError) body = `<p class="empty">${esc(this.ticketError)} <a href="/settings">Open Settings</a></p>`;
       else if (!this.tickets) body = `<p class="empty">Loading tickets…</p>`;
       else if (!this.tickets.length) body = `<p class="empty">No open tickets in ${esc(key)}.</p>`;
-      else body = `<ul class="rows">${this.tickets.map((k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><strong>${esc(k.key)}</strong> &nbsp;${esc(k.title)}</button>
+      else body = `<ul class="rows">${[...this.tickets].sort((a, b) => (a.task_state === "done") - (b.task_state === "done")).map((k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><strong>${esc(k.key)}</strong> &nbsp;${esc(k.title)}</button>
         ${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
-        <span class="sub">${esc([k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))} &nbsp;·&nbsp; <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
+        <span class="sub">${esc([k.task_state === "done" ? "Finished in Foreman; Jira is updated when its build is cut" : "", k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))} &nbsp;·&nbsp; <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
         ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}</li>`).join("")}</ul>`;
       el.innerHTML = `<section><div class="sec-head"><h2>Open tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${body}</section>`;
       el.querySelectorAll("[data-ticket]").forEach((b) => b.addEventListener("click", async () => {

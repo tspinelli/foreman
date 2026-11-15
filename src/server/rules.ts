@@ -25,8 +25,11 @@ Write the rule text only: one to four short, plain sentences an agent can follow
 
 Return only the rule text (or the question). No preamble, no markdown fences.`;
   const dir = await mkdtemp(join(tmpdir(), 'foreman-rule-'));
+  const started = new Date().toISOString();
   try {
     const { parser, exit } = await runAgent({ ...rule, readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: resolve(project.repo, project.subdir), prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.timeout(240000), onEvent: () => {} });
+    // Counted on the Usage page like any other agent run.
+    await store.appendUsage({ run: 1, agent: rule.agent, model: rule.model ?? '', step: 'chat', started, ended: new Date().toISOString(), exit, tokens: { ...parser.tokens }, commits: [], session_id: parser.sessionId, project: projectId, task: `rules:${projectId}` }).catch(() => {});
     const answer = parser.final.trim();
     if (exit !== 0 || !answer) throw new ForemanError(parser.pause ? "The agent can't run right now: it is not signed in or its limit was reached." : 'The agent did not return a rule. Try again.', 502);
     return /^QUESTION:/i.test(answer) ? { question: answer.replace(/^QUESTION:\s*/i, '') } : { rule: answer };

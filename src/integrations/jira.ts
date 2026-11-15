@@ -104,7 +104,7 @@ export class Jira {
     }
     const tasks = await this.store.listTasks(projectId);
     return cached.issues.map(issue => ({ key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '', priority: issue.fields.priority?.name ?? '', reporter: issue.fields.reporter?.displayName ?? '', updated: issue.fields.updated ?? '', url: credentials.site + '/browse/' + encodeURIComponent(issue.key),
-      ...(tasks.find(task => task.jira_key === issue.key) ? { task_id: tasks.find(task => task.jira_key === issue.key)!.id } : {}) }));
+      ...(tasks.find(task => task.jira_key === issue.key) ? { task_id: tasks.find(task => task.jira_key === issue.key)!.id, task_state: tasks.find(task => task.jira_key === issue.key)!.state } : {}) }));
   }
   /** Read one ticket for viewing inside Foreman: description, customer-visible comments, image list. */
   async ticket(projectId: string, key: string) {
