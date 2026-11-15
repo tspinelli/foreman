@@ -369,20 +369,31 @@ test('decision chat stores a read-only reply without changing state or files', a
 
 test('project chat edits its copy and hands it to a task through every gate', async t => {
   const f = await fixture(t, 'unused'); await f.store.transition(f.task.id, 'cancel');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), agent: 'claude' });
   await f.start(); await f.store.sendChat('project', 'trial', 'Fix answer.js to return 42.');
   await until(async () => (await f.store.readChat('project', 'trial')).some(m => m.role === 'agent'));
+  const firstSession = (await f.store.readChatSession('trial'))!.session_id;
+  await f.store.sendChat('project', 'trial', 'Explain the change.');
+  await until(async () => (await f.store.readChat('project', 'trial')).filter(m => m.role === 'agent').length === 2);
+  assert.equal((await f.store.readChatSession('trial'))!.session_id, firstSession);
   const { projectChatInfo, projectChatTask, endProjectChat } = await import('../src/worker/index.ts');
   assert.equal((await projectChatInfo(f.store, 'trial')).changes, true);
   const task = await projectChatTask(f.store, 'trial');
-  assert.equal(task.state, 'checking');
+  assert.equal(task.state, 'checking'); assert.equal(task.agent, 'codex');
   const ready = await until(async () => { const latest = await f.store.getTask(task.id); if (latest.state === 'stuck') throw new Error(JSON.stringify(latest)); return latest.state === 'ready' && latest; });
   assert.ok(ready.gates.some(g => g.key === 'review' && g.status === 'passed'));
+  assert.ok((await f.store.readRuns(task.id)).filter(r => r.step === 'review').every(r => r.agent !== task.agent));
   assert.ok(ready.gates.some(g => g.key === 'check-0' && g.status === 'passed'));
   assert.equal((await readFile(join(f.repo, 'answer.js'), 'utf8')).trim(), 'export const answer = 0;');
   assert.deepEqual(await f.store.readChat('project', 'trial'), []);
   assert.ok((await f.store.readUsage()).some(u => u.task === 'chat:trial' && u.step === 'chat'));
-  await f.store.sendChat('project', 'trial', 'Why 42?');
+  const waiting: string[] = [];
+  f.store.changes.on('change', change => { if (change.chat?.message.state === 'waiting') waiting.push(change.chat.message.waiting_reason); });
+  await f.store.sendChat('project', 'trial', 'Why 42? pause-chat');
   await until(async () => (await f.store.readChat('project', 'trial')).some(m => m.role === 'agent'));
+  assert.ok(waiting.some(reason => /subscription/.test(reason)));
+  const chatTree = (await f.store.readChatSession('trial'))!.worktree;
   await endProjectChat(f.store, 'trial');
+  await assert.rejects(readdir(chatTree), /ENOENT/);
   assert.deepEqual(await f.store.readChat('project', 'trial'), []);
 });

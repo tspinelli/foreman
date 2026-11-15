@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const args = process.argv.slice(2);
 const claude = args.includes('-p');
-const prompt = claude ? args.at(-1) : readFileSync(0, 'utf8');
+const prompt = readFileSync(0, 'utf8');
 const step = prompt.match(/FOREMAN_STEP: (\w+)/)?.[1];
 const request = prompt.match(/Request:\n([\s\S]*?)\n\nApproved plan:/)?.[1] ?? '';
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
@@ -13,6 +13,11 @@ const done = value => {
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(value) } }); emit({ type: 'turn.completed', usage }); }
 };
 if (step === 'chat') {
+  if (prompt.includes('pause-chat') && !existsSync('.fake-chat-paused')) {
+    writeFileSync('.fake-chat-paused', '1');
+    emit({ type: 'turn.failed', error: { message: 'Usage limit reached', resets_at: new Date(Date.now() + 180).toISOString() } }); process.exit(1);
+  }
+  if (prompt.includes('Discuss READ ONLY') && !args.some(arg => arg.includes('sandbox_mode="read-only"')) && !(claude && args[args.indexOf('--tools') + 1] === 'Read,Glob,Grep')) throw new Error('Discussion was not restricted to read-only tools.');
   if (args.includes('read-only') || args.some(arg => arg.includes('sandbox_mode="read-only"')) || claude) {
     done('The answer is 42 because the existing test requires it.');
   } else {

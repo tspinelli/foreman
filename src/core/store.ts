@@ -291,7 +291,7 @@ export class ForemanStore {
     if (text.length > 30000) throw new ForemanError('Keep the message under 30000 characters.');
     const task = scope === 'task' ? await this.getTask(id) : undefined;
     if (task && ['done', 'cancelled', 'landing'].includes(task.state)) throw new ForemanError('This task has ended. Create a new task to continue.', 409);
-    const suggest_action = task && ['plan-ready', 'questions', 'ready', 'stuck'].includes(task.state) && /^(?:(?:please|(?:can|could|would) you(?: please)?|I (?:want|need) (?:you )?to)\s+)?(?:change|fix|update|add|remove|replace|implement|rewrite|retry|use|make|do)\b/i.test(text.trim())
+    const suggest_action = task && ['plan-ready', 'questions', 'ready', 'stuck'].includes(task.state) && /^(?:(?:please|(?:can|could|would) you(?: please)?|I (?:want|need) (?:you )?to)\s+)?(?:change|fix|update|add|remove|replace|implement|rewrite|retry|try|use|make|do|switch|run|rename|delete|create|move|set|ensure|stop|revert|apply|enable|disable)\b/i.test(text.trim())
       ? task.state === 'plan-ready' || task.state === 'questions' ? 'change-plan' : task.state === 'ready' ? 'request-changes' : 'retry' : undefined;
     const note = task && ['inbox', 'queued'].includes(task.state);
     if (note) await this.updateTask(id, latest => ({ ...latest, owner_notes: [latest.owner_notes, text.trim()].filter(Boolean).join('\n\n') }));
@@ -312,6 +312,17 @@ export class ForemanStore {
   }
   async writeChatSession(id: string, session: ChatSession): Promise<void> {
     await this.#write(await this.chatPath('project', id, 'chat-session.json'), JSON.stringify(session) + '\n');
+  }
+  async removeChatUsage(id: string): Promise<void> {
+    const dir = await this.chatPath('project', id, 'chat-runs');
+    const starts = new Set<string>();
+    for (const number of await readdir(dir).catch(() => [])) {
+      if (/^[1-9]\d*$/.test(number)) starts.add(json<RunReceipt>(await textFile(join(dir, number, 'receipt.json')), 'chat receipt').started);
+    }
+    await withLock(join(this.root, 'usage'), async () => {
+      const usage = (await this.readUsage()).filter(u => u.task !== `chat:${id}` || !starts.has(u.started));
+      await this.#write(await this.path('usage.jsonl'), usage.map(u => JSON.stringify(u) + '\n').join(''));
+    });
   }
   async writeChatRun(scope: 'task' | 'project', id: string, receipt: RunReceipt, prompt?: string, record = false): Promise<string> {
     if (scope === 'task') {

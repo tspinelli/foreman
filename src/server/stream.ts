@@ -32,6 +32,7 @@ export class LiveStream {
   }
   #change = (change?: Change) => {
     if (this.#closed) return;
+    if (change?.chat) { this.#broadcast('chat', change.chat); return; }
     if (change?.activity) { this.#broadcast('activity', change.activity); return; }
     this.#pending = true;
     clearTimeout(this.#timer);

@@ -150,19 +150,19 @@ export async function runAgent(options: {
   onSpawn?: (pid: number) => Promise<void>;
   gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal;
 }): Promise<{ parser: EventParser; exit: number }> {
-  const parser = new EventParser(options.agent);
+  const parser = new EventParser(options.agent); parser.sessionId = options.sessionId ?? '';
   const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: [] }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash'] :
     ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), '--json', '--ignore-user-config', '-c', `sandbox_mode="${options.readonly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
   if (options.agent === 'claude' && options.sessionId) args.push('--resume', options.sessionId);
   if (options.model) args.push('--model', options.model);
   if (options.agent === 'codex' && !options.readonly && options.gitDir) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify([options.gitDir])}`);
-  args.push(options.agent === 'claude' ? options.prompt : '-');
+  if (options.agent === 'codex') args.push('-');
   const writer = createWriteStream(options.transcript, { flags: 'a' });
   const writerDone = finished(writer); writerDone.catch(() => {});
   const interrupted = new AbortController();
   const toolsInFlight = new Set<string>(); let interruptTimer: ReturnType<typeof setTimeout> | undefined;
   const requestInterrupt = () => {
-    if (!toolsInFlight.size) interrupted.abort();
+    if (parser.sessionId && !toolsInFlight.size) interrupted.abort();
     else interruptTimer ??= setTimeout(() => interrupted.abort(), 19000);
   };
   options.interrupt?.addEventListener('abort', requestInterrupt, { once: true });
@@ -175,18 +175,18 @@ export async function runAgent(options: {
       if (block.type === 'tool_use') toolsInFlight.add(block.id ?? block.name);
       if (block.type === 'tool_result') toolsInFlight.delete(block.tool_use_id);
     }
-    if (options.interrupt?.aborted && !toolsInFlight.size) interrupted.abort(); } catch { /* A CLI diagnostic is retained even when it isn't JSON. */ } };
+    if (options.interrupt?.aborted && parser.sessionId && !toolsInFlight.size) interrupted.abort(); } catch { /* A CLI diagnostic is retained even when it isn't JSON. */ } };
   let result;
   try {
     result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
-      cwd: options.cwd, signal: AbortSignal.any([options.signal, interrupted.signal]), input: options.agent === 'codex' ? options.prompt : undefined, onSpawn: options.onSpawn,
+      cwd: options.cwd, signal: AbortSignal.any([options.signal, interrupted.signal]), input: options.prompt, onSpawn: options.onSpawn,
       stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });
     if (pending.trim()) { writer.write(pending + '\n'); line(pending); }
   } finally { clearTimeout(interruptTimer); options.interrupt?.removeEventListener('abort', requestInterrupt); writer.end(); await writerDone; }
   if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }
-  if (options.sessionId && !options.signal.aborted && !options.interrupt?.aborted && !parser.pause && result.exit && /(?:session|thread|conversation).*(?:not found|does not exist|unknown|cannot (?:find|resume))|unknown (?:subcommand|argument).*resume|unexpected argument.*resume/i.test(parser.error + stderr)) {
+  if (options.sessionId && !options.signal.aborted && !options.interrupt?.aborted && !parser.pause && result.exit && /no (?:session|thread|conversation) found|(?:session|thread|conversation).*(?:not found|does not exist|unknown|cannot (?:find|resume))|unknown (?:subcommand|argument).*resume|unexpected argument.*resume/i.test(parser.error + stderr)) {
     return runAgent({ ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt });
   }
   return { parser, exit: result.exit };

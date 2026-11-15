@@ -62,7 +62,7 @@ export interface RunReceipt {
   exit: number | null; tokens: { input: number; cached: number; output: number };
   commits: string[]; session_id: string;
   process_pid?: number; process_identity?: string;
-  budget_epoch?: string; chat_step?: 'plan' | 'code';
+  budget_epoch?: string; chat_step?: Step;
 }
 export interface RunFiles { prompt: string; transcript: string }
 export interface Usage extends RunReceipt { project: string; task: string }
@@ -73,7 +73,7 @@ export interface ChatMessage {
   suggest_action?: 'change-plan' | 'request-changes' | 'retry'; waiting_reason?: string; reply_to?: string;
 }
 export interface ChatSession {
-  worktree: string; branch: string; base: string; session_id?: string; agent?: Agent;
+  worktree: string; branch: string; base: string; session_id?: string; agent?: Agent; model?: string;
   title?: string; request?: string; prepared?: boolean; pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number };
 }
 export interface Change { chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }

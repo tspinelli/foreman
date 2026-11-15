@@ -32,6 +32,8 @@ const codeResult = (value: any): CodeResult => {
 export class Worker {
   store: ForemanStore;
   #active = new Map<string, Context>();
+  #recoveredChats = new Set<string>();
+  #endingChats = new Set<string>();
   #chats = new Map<string, { controller: AbortController; promise: Promise<void> }>();
   #timer?: ReturnType<typeof setInterval>;
   #closed = true;
@@ -46,20 +48,22 @@ export class Worker {
     if (!this.#closed) return;
     this.#closed = false;
     for (const task of await this.store.listTasks()) this.#recovering.add(task.id);
-    this.store.changes.on('change', this.#changed);
+    this.store.changes.on('change', this.#changed); this.store.changes.on('chat-stop', this.#stopChat); this.store.changes.on('chat-ended', this.#chatEnded);
     const settings = await this.store.readSettings();
     this.#timer = setInterval(() => { void this.#pump(); }, Math.max(20, settings.worker?.poll_ms ?? 250));
     this.#timer.unref();
     await this.#pump();
   }
   async stop(): Promise<void> {
-    this.#closed = true; clearInterval(this.#timer); this.store.changes.off('change', this.#changed);
+    this.#closed = true; clearInterval(this.#timer); this.store.changes.off('change', this.#changed); this.store.changes.off('chat-stop', this.#stopChat); this.store.changes.off('chat-ended', this.#chatEnded);
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
     while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
     for (const chat of this.#chats.values()) chat.controller.abort();
     await Promise.allSettled([...this.#active.values()].map(ctx => ctx.promise).concat([...this.#chats.values()].map(chat => chat.promise)));
   }
+  #chatEnded = (id: string) => { this.#endingChats.delete(id); };
+  #stopChat = (id: string, pending: Promise<void>[]) => { this.#endingChats.add(id); const chat = this.#chats.get(`project:${id}`); if (chat) { chat.controller.abort(); pending.push(chat.promise); } };
   #changed = (change: Change) => { if (!change.activity) void this.#pump(); };
   async #event(id: string, type: string, text: string, data: Record<string, unknown> = {}) {
     await this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data });
@@ -121,10 +125,11 @@ export class Worker {
     for (const project of await this.store.listProjects()) scopes.push({ scope: 'project', id: project.id });
     for (const { scope, id, task } of scopes) {
       const key = `${scope}:${id}`;
-      if (this.#chats.has(key)) continue;
-      const message = (await this.store.readChat(scope, id)).find(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
+      if (scope === 'project' && this.#endingChats.has(id) || this.#chats.has(key) || scope === 'task' && this.#recovering.has(id)) continue;
+      const ctx = scope === 'task' ? this.#active.get(id) : undefined;
+      const message = (await this.store.readChat(scope, id)).find(m => m.role === 'you' && m.id !== ctx?.chatId && ['sent', 'waiting'].includes(m.state));
       if (!message) continue;
-      const ctx = this.#active.get(id);
+      if (scope === 'project' && !this.#recoveredChats.has(id)) { if (!await this.#recoverProjectChat(id)) continue; this.#recoveredChats.add(id); }
       if (scope === 'task' && ctx) { if (ctx.chatId !== message.id) ctx.turnInterrupt?.abort(); continue; }
       if (task && ['inbox', 'queued'].includes(task.state)) {
         await this.store.updateTask(id, latest => ({ ...latest, owner_notes: [latest.owner_notes, message.text].filter(Boolean).join('\n\n') }));
@@ -141,6 +146,31 @@ export class Worker {
       }).finally(() => { this.#chats.delete(key); });
       this.#chats.set(key, { controller, promise });
     }
+  }
+  async #recoverProjectChat(id: string): Promise<boolean> {
+    const dir = await this.store.chatPath('project', id, 'chat-runs');
+    const usage = await this.store.readUsage();
+    for (const number of await readdir(dir).catch(() => [])) {
+      if (!/^[1-9]\d*$/.test(number)) continue;
+      const receipt: RunReceipt = JSON.parse(await readFile(join(dir, number, 'receipt.json'), 'utf8'));
+      if (!receipt.ended && receipt.process_pid && processGroupAlive(receipt.process_pid)) {
+        const pid = receipt.process_pid, requested = this.#orphanStops.get(pid);
+        if (requested || receipt.process_identity && await processIdentity(pid) === receipt.process_identity) {
+          try { process.kill(-pid, requested && Date.now() - requested > 1000 ? 'SIGKILL' : 'SIGTERM'); } catch {}
+          if (!requested) this.#orphanStops.set(pid, Date.now());
+        }
+        return false;
+      }
+      if (!receipt.ended) {
+        const parser = new EventParser(receipt.agent);
+        for (const line of (await readFile(join(dir, number, 'transcript.jsonl'), 'utf8')).split('\n')) { try { parser.push(JSON.parse(line)); } catch {} }
+        receipt.tokens = parser.tokens; receipt.session_id = parser.sessionId; receipt.exit = -1; receipt.ended = new Date().toISOString();
+        const session = await this.store.readChatSession(id);
+        if (session && parser.sessionId) { session.session_id = parser.sessionId; session.agent = receipt.agent; await this.store.writeChatSession(id, session); }
+      }
+      if (!usage.some(u => u.task === `chat:${id}` && u.started === receipt.started && u.run === receipt.run)) await this.store.writeChatRun('project', id, receipt, undefined, true);
+    }
+    return true;
   }
   async #chatTurn(scope: 'task' | 'project', id: string, message: ChatMessage, settings: Settings, signal: AbortSignal): Promise<void> {
     const task = scope === 'task' ? await this.store.getTask(id) : undefined;
@@ -189,6 +219,7 @@ export class Worker {
     const numbers = task ? runs.map(r => r.run) : (await readdir(await this.store.chatPath(scope, id, 'chat-runs')).catch(() => [])).map(Number).filter(Number.isFinite);
     const receipt: RunReceipt = { ...rule, run: Math.max(0, ...numbers) + 1, step: 'chat', ...(task ? { chat_step: ['plan-ready', 'questions'].includes(task.state) ? 'plan' as const : 'code' as const } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
     const transcript = await this.store.writeChatRun(scope, id, receipt, prompt);
+    this.store.changes.emit('change', { path: transcript, activity: { id, text: 'Thinking about your message.' } });
     const turn = new AbortController();
     const timeout = setTimeout(() => turn.abort(new Error('The chat turn ran out of its time budget.')), (task?.budget ?? settings.budget).minutes * 60000);
     let writes = Promise.resolve();
@@ -214,7 +245,7 @@ export class Worker {
     if (outcome.parser.pause) {
       const pause = { agent: rule.agent, kind: outcome.parser.pause.kind, until: outcome.parser.pause.until ?? Date.now() + 15 * 60000 };
       await this.store.pauseChat(rule.agent, pause);
-      if (session) { session.pause = pause; await this.store.writeChatSession(id, session); }
+      if (session) { session.session_id = receipt.session_id || session.session_id; session.agent = rule.agent; session.model = rule.model; session.pause = pause; await this.store.writeChatSession(id, session); }
       // Decision discussion never changes task.md, even on a subscription pause.
       await this.store.saveChat(scope, id, { ...message, state: 'waiting', waiting_reason: pause.kind === 'auth' ? 'Sign in on this Mac to continue the conversation.' : `Waiting for the subscription limit to reset at ${new Date(pause.until).toISOString()}.`, run: receipt.run });
       return;
@@ -224,9 +255,13 @@ export class Worker {
     const value = task ? undefined : lastJson(outcome.parser.final);
     const reply = message.suggest_action ? `Use the "${actionLabel}" button with your message as the note to change this task.` : value?.reply ?? outcome.parser.final;
     if (!reply?.trim()) throw new Error('The agent did not return an answer.');
-    if (session) { session.session_id = receipt.session_id; session.agent = rule.agent; session.title = value?.title; session.request = value?.request; delete session.pause; await this.store.writeChatSession(id, session); }
-    await this.store.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: reply, state: 'answered', run: receipt.run, reply_to: message.id, ...(message.suggest_action ? { suggest_action: message.suggest_action } : {}) });
+    const saveAnswer = async () => {
+    if (signal.aborted) return;
+    if (session) { session.session_id = receipt.session_id; session.agent = rule.agent; session.model = rule.model; session.title = value?.title; session.request = value?.request; delete session.pause; await this.store.writeChatSession(id, session); }
     await this.store.saveChat(scope, id, { ...message, state: 'answered', run: receipt.run, waiting_reason: undefined });
+    await this.store.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: reply, state: 'answered', run: receipt.run, reply_to: message.id, ...(message.suggest_action ? { suggest_action: message.suggest_action } : {}) });
+    };
+    if (scope === 'project') await withLock(await this.store.chatPath(scope, id, 'chat-control'), saveAnswer); else await saveAnswer();
   }
   async #recover(task: Task): Promise<boolean> {
     const runs = await this.store.readRuns(task.id);
@@ -458,7 +493,7 @@ export class Worker {
   async #agent(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = ''): Promise<any> {
     let previous: RunReceipt | undefined;
     const latestRuns = await this.store.readRuns(ctx.id);
-    previous = [...latestRuns].reverse().find(r => r.step === (step === 'fix' ? 'code' : step) || r.step === 'chat' && r.chat_step === (step === 'plan' ? 'plan' : 'code'));
+    previous = [...latestRuns].reverse().find(r => r.step === (step === 'fix' ? 'code' : step) || r.step === 'chat' && r.chat_step === (step === 'fix' ? 'code' : step));
     for (;;) {
       const message = (await this.store.readChat('task', ctx.id)).find(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
       try { return await this.#agentTurn(ctx, project, step, cwd, extra, message ? { message, previous } : undefined); }
@@ -476,11 +511,11 @@ export class Worker {
     if (step === 'code' || step === 'fix') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     let prompt = await promptFor(this.store, project, task, step, extra);
     if (continuation) {
-      prompt += `\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
+      prompt += `\nConversation history:\n${(await this.store.readChat('task', ctx.id)).map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates. ${step === 'review' || step === 'security' ? 'Remain read-only. If the owner requests a code change, report it as a blocking finding so the worker can implement it and rerun the gates.' : ''}\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
     const receipts = await this.store.readRuns(ctx.id);
-    const receipt: RunReceipt = { run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: step === 'plan' ? 'plan' as const : 'code' as const } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
+    const receipt: RunReceipt = { run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: step === 'fix' ? 'code' as const : step } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
     const transcript = join(dirname(await this.store.taskFile(ctx.id)), 'runs', String(receipt.run), 'transcript.jsonl');
     const startingTokens = ctx.tokens;
@@ -506,7 +541,13 @@ export class Worker {
         },
       });
       receipt.exit = outcome.exit;
-      if (turnInterrupt.signal.aborted) throw new Steered(receipt);
+      if (turnInterrupt.signal.aborted) {
+        if (continuation) {
+          await this.store.saveChat('task', ctx.id, { ...continuation.message, state: 'answered', run: receipt.run });
+          if (outcome.parser.firstText) await this.store.saveChat('task', ctx.id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: outcome.parser.firstText, state: 'answered', run: receipt.run, reply_to: continuation.message.id });
+        }
+        throw new Steered(receipt);
+      }
       if (continuation && !outcome.parser.pause && !outcome.exit && !outcome.parser.error) {
         const reply = outcome.parser.firstText || outcome.parser.final;
         await this.store.saveChat('task', ctx.id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: reply, state: 'answered', run: receipt.run, reply_to: continuation.message.id });
@@ -522,6 +563,9 @@ export class Worker {
           await this.#event(ctx.id, 'committed', 'Saved the remaining changes in a local commit.');
         }
       }
+    } catch (error) {
+      if (turnInterrupt.signal.aborted && !ctx.controller.signal.aborted) throw new Steered(receipt);
+      throw error;
     } finally {
       if (ctx.turnInterrupt === turnInterrupt) { delete ctx.turnInterrupt; delete ctx.chatId; }
       await activityWrites.catch(() => {});
@@ -731,17 +775,17 @@ async function clearProjectChat(store: ForemanStore, id: string) {
   for (const name of ['chat.jsonl', 'chat-session.json', 'chat-runs']) await rm(await store.chatPath('project', id, name), { recursive: true, force: true });
 }
 export async function endProjectChat(store: ForemanStore, id: string): Promise<void> {
-  await withLock(await store.chatPath('project', id, 'chat-control'), async () => {
-    await idleProjectChat(store, id);
+  const pending: Promise<void>[] = []; store.changes.emit('chat-stop', id, pending); await Promise.allSettled(pending);
+  try { await withLock(await store.chatPath('project', id, 'chat-control'), async () => {
     const session = await store.readChatSession(id);
     if (session) {
       const project = await store.getProject(id);
       await git(project.repo, ['worktree', 'remove', '--force', session.worktree], AbortSignal.timeout(20000));
       await git(project.repo, ['branch', '-D', session.branch], AbortSignal.timeout(20000));
     }
+    await store.removeChatUsage(id);
     await clearProjectChat(store, id);
-    // Project conversation receipts are discarded; aggregate usage remains an accounting record.
-  });
+  }); } finally { store.changes.emit('chat-ended', id); }
 }
 export async function projectChatTask(store: ForemanStore, id: string, title?: string): Promise<Task> {
   return withLock(await store.chatPath('project', id, 'chat-control'), async () => {
@@ -758,7 +802,7 @@ export async function projectChatTask(store: ForemanStore, id: string, title?: s
       await store.writeChatSession(id, session);
     }
     const task = await store.createTask(id, { title: title?.trim() || session?.title?.trim() || messages.find(m => m.role === 'you')!.text.slice(0, 100), request: session?.request?.trim() || messages.map(m => `${m.role}: ${m.text}`).join('\n\n') }, task => changes ? {
-      ...task, state: 'checking', steps: ['code', 'check'], branch: session.branch, base: session.base, worktree: session.worktree,
+      ...task, state: 'checking', steps: ['code', 'check'], agent: session.agent ?? task.agent, model: session.model ?? task.model, branch: session.branch, base: session.base, worktree: session.worktree,
       plan: '## Done when\nThe requested change passes the project gates.',
       worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: { summary: [...messages].reverse().find(m => m.role === 'agent')?.text ?? task.title, how_to_test: 'Run the project gates and review the diff against the request.', learned: [] } },
     } : task);
