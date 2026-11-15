@@ -427,9 +427,26 @@ const views = {
       else if (!this.tickets.length) body = `<p class="empty">No open tickets in ${esc(key)}.</p>`;
       else body = `<ul class="rows">${[...this.tickets].sort((a, b) => (a.task_state === "done") - (b.task_state === "done")).map((k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><strong>${esc(k.key)}</strong> &nbsp;${esc(k.title)}</button>
         ${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
-        <span class="sub">${esc([k.task_state === "done" ? "Finished in Foreman; Jira is updated when its build is cut" : "", k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))} &nbsp;·&nbsp; <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
+        <span class="sub">${k.task_id ? "" : `<label class="pick" style="display:inline"><input type="checkbox" data-pick="${esc(k.key)}" ${this.picked?.has(k.key) ? "checked" : ""}> Add to queue</label> &nbsp;·&nbsp; `}${esc([k.task_state === "done" ? "Finished in Foreman; Jira is updated when its build is cut" : "", k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))} &nbsp;·&nbsp; <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
         ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}</li>`).join("")}</ul>`;
-      el.innerHTML = `<section><div class="sec-head"><h2>Open tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${body}</section>`;
+      el.innerHTML = `<section><div class="sec-head"><h2>Open tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${this.picked?.size ? `<div class="card form" id="q-bar"><p><strong>${this.picked.size} ticket${this.picked.size === 1 ? "" : "s"} in the queue:</strong> ${esc([...this.picked].join(", "))}</p>
+        <label class="pick"><input type="checkbox" id="q-auto" ${this.queueAuto ? "checked" : ""}> Don't stop for me to approve each plan</label>
+        <div class="actions"><button class="primary" id="q-go" ${this.queueing ? "disabled" : ""}>${this.queueing ? "Starting…" : `Work on ${this.picked.size === 1 ? "this ticket" : "these " + this.picked.size + " tickets"}`}</button><button class="quiet" id="q-clear">Clear</button></div>
+        <p class="hint">Foreman works on a few at a time and the rest wait their turn. Each one stops when it is ready for you to try and accept; nothing is merged without you. If the planner has a question, that ticket waits for your answer.</p>
+        ${this.queueError ? `<p class="inline-error" role="alert">${esc(this.queueError)}</p>` : ""}</div>` : ""}${body}</section>`;
+      el.querySelectorAll("[data-pick]").forEach((c) => c.addEventListener("change", () => { this.picked ||= new Set(); c.checked ? this.picked.add(c.dataset.pick) : this.picked.delete(c.dataset.pick); this.paintTickets(); }));
+      document.getElementById("q-auto")?.addEventListener("change", (e) => { this.queueAuto = e.target.checked; });
+      document.getElementById("q-clear")?.addEventListener("click", () => { this.picked.clear(); this.paintTickets(); });
+      document.getElementById("q-go")?.addEventListener("click", async () => {
+        this.queueing = true; this.queueError = null; this.paintTickets();
+        for (const key of [...this.picked]) {
+          try { await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets/${encodeURIComponent(key)}/import`, { method: "POST", body: { auto_plan: Boolean(this.queueAuto) } }); this.picked.delete(key); }
+          catch (e) { this.queueError = `${key}: ${e.message}`; break; }
+        }
+        this.queueing = false;
+        if (!this.queueError) return go(`/p/${this.p}`);
+        this.paintTickets();
+      });
       el.querySelectorAll("[data-ticket]").forEach((b) => b.addEventListener("click", async () => {
         const key = b.dataset.ticket; this.openTicket = this.openTicket === key ? null : key; this.paintTickets();
         if (this.openTicket && !(this.ticketData ||= {})[key]) {
