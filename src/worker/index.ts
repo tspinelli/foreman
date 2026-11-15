@@ -172,7 +172,7 @@ export class Worker {
       await this.store.recordRun(task.id, receipt);
     }
     if (task.worker) {
-      const tokens = runs.filter(run => run.budget_epoch === task.worker!.epoch).reduce((total, run) => total + run.tokens.input + run.tokens.output, 0);
+      const tokens = runs.filter(run => run.budget_epoch === task.worker!.epoch).reduce((total, run) => total + run.tokens.input - run.tokens.cached + run.tokens.output, 0); // cached input is re-read context, not new work
       await this.store.updateTask(task.id, latest => { if (latest.worker?.epoch === task.worker!.epoch) { latest.worker.tokens = Math.max(latest.worker.tokens, tokens); delete latest.worker.process; } return latest; });
     }
     if (['planning', 'running', 'checking', 'landing'].includes(task.state)) await this.#event(task.id, 'recovered', 'Foreman restarted and picked this back up.');
@@ -393,7 +393,7 @@ export class Worker {
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
-          ctx.tokens = startingTokens + parser.tokens.input + parser.tokens.output;
+          ctx.tokens = startingTokens + parser.tokens.input - parser.tokens.cached + parser.tokens.output;
           if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
           if (activity) {
             activityWrites = activityWrites.then(() => this.store.activity(ctx.id, activity.text, activity.meaningful));

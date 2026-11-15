@@ -52,4 +52,10 @@ fixture also places diagnostics before more than 64 KB of trailing whitespace to
 
 ## Commit
 
-Commit attempt pending.
+Implementation, tests, and the initial done note were committed as **7dea264**,
+`Compare command findings and simplify task activity`.
+
+This follow-up edit recording the commit outcome remains uncommitted: staging it for an amend failed
+with `fatal: Unable to create '/Users/anthonyspinelli/Development/foreman/.git/index.lock': Operation not permitted`.
+The committed version of this note still says the commit attempt is pending. Per the brief, the
+follow-up edit is left uncommitted; no permission workaround was used.

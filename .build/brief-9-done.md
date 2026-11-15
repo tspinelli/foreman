@@ -96,4 +96,10 @@ behaviour under “Also watch for”.
 
 ## Commit
 
-Commit attempt pending; the outcome will be recorded below.
+Implementation, tests, API contract, plan and initial done note were committed as **af448a6**,
+`Add shared app inputs, Try-it targets and owner check steps`.
+
+This follow-up edit recording the outcome remains uncommitted. Staging it and amending failed with
+`fatal: Unable to create '/Users/anthonyspinelli/Development/foreman/.git/index.lock': Operation not permitted`.
+Per the brief, it was left uncommitted and no permission workaround was attempted. The committed note
+still says the commit attempt is pending. The pre-existing `.build/brief-8-done.md` edit was excluded.
