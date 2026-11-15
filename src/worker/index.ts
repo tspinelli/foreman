@@ -119,7 +119,12 @@ export class Worker {
             const project = await this.store.getProject(task.project);
             // No force: unexpected untracked work is kept and reported.
             await git(project.repo, ['worktree', 'remove', task.worktree], AbortSignal.timeout(20000));
-            await this.#event(task.id, 'worktree-removed', 'Removed the accepted worktree and kept the branch.');
+            // The branch goes too once its work is on a remote branch; otherwise it is the only copy and stays.
+            let gone = false;
+            if (task.branch) try {
+              if (await git(project.repo, ['branch', '-r', '--contains', task.branch], AbortSignal.timeout(20000))) { await git(project.repo, ['branch', '-D', task.branch], AbortSignal.timeout(20000)); gone = true; }
+            } catch {}
+            await this.#event(task.id, 'worktree-removed', gone ? "Removed the task's working copy and branch." : 'Removed the accepted worktree and kept the branch.');
           } catch (error) { await this.#event(task.id, 'cleanup-failed', `Kept the worktree: ${firstLine(error)}.`); }
         }
       }
@@ -345,6 +350,11 @@ export class Worker {
           await this.#save(ctx, task => ({ ...task, landing: { checks_pending: false } }));
         }
         await this.#task(ctx);
+        // One commit per task on the base branch: collapse the task's working commits onto the latest base.
+        await git(task.worktree!, ['reset', '--soft', 'FETCH_HEAD'], signal);
+        let staged = true;
+        try { await git(task.worktree!, ['diff', '--cached', '--quiet'], signal); staged = false; } catch {}
+        if (staged) await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`, '-m', `Foreman task ${task.id}`], signal);
         try { await git(task.worktree!, ['push', remote, `HEAD:refs/heads/${base}`], signal); }
         catch (error) { await stop(`The push was rejected: ${firstLine(error)}.`); return; }
         await this.#event(ctx.id, 'landing-pushed', `Pushed to ${base}.`);
