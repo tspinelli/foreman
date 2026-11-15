@@ -44,12 +44,13 @@ export function inspectSkill(name: string, content: string) {
 export async function listSkills(store: ForemanStore, project: Project, root = project.repo) {
   const result: any[] = [], seen = new Set<string>();
   const promoted = new Set((await listProposals(store, project.id)).filter(p => p.kind === 'skill-promote' && p.status === 'approved').map(p => p.path));
-  for (const scope of ['project', 'shared'] as const) {
-    const dir = scope === 'project' ? await repoPath(project, '.claude/skills', root) : await store.path('skills');
+  // A project's skills may live in any of the folders the CLIs and repos commonly use; the first copy of a name wins.
+  for (const [scope, folder] of [['project', '.claude/skills'], ['project', '.agents/skills'], ['project', 'skills'], ['shared', '']] as const) {
+    const dir = scope === 'project' ? await repoPath(project, folder, root) : await store.path('skills');
     let names: string[]; try { names = await readdir(dir); } catch (e) { if (!missing(e)) throw e; names = []; }
     for (const name of names.sort()) {
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || seen.has(name)) continue;
-      if (scope === 'project' && promoted.has(join(project.subdir, '.claude/skills', name, 'SKILL.md'))) continue;
+      if (scope === 'project' && promoted.has(join(project.subdir, folder, name, 'SKILL.md'))) continue;
       const path = await safePath(dir, name, 'SKILL.md');
       let content: string; try { content = await textFile(path); } catch (e) { if ((e as any).status === 404 || (e as any).code === 'ENOTDIR') continue; throw e; }
       seen.add(name);
@@ -92,7 +93,7 @@ export async function prepareSkills(store: ForemanStore, project: Project, tree:
   const excludePath = resolve(tree, await git(tree, 'rev-parse', '--git-path', 'info/exclude'));
   let exclude = await textFile(excludePath, '');
   for (const skill of skills.filter(s => s.enabled)) {
-    for (const folder of skill.scope === 'shared' ? ['.claude/skills', '.agents/skills'] : ['.agents/skills']) {
+    for (const folder of ['.claude/skills', '.agents/skills']) {
       const path = join(project.subdir, folder, skill.name, 'SKILL.md');
       const full = await safePath(tree, path);
       if (await textFile(full, '') || await git(tree, 'ls-files', '--', path)) continue;
