@@ -165,6 +165,16 @@ export class Jira {
       return this.store.getTask(task.id);
     });
   }
+  /** Owner asks to apply the "complete" Jira changes to a finished task now (e.g. it finished before Jira was linked). */
+  async syncDone(taskId: string, build?: string): Promise<Task> {
+    let task = await this.store.getTask(taskId);
+    if (task.state !== 'done' || !task.jira_key) throw new ForemanError('Only a finished task that is linked to a Jira ticket can update Jira.', 409);
+    await this.#context(task.project);
+    if (build?.trim()) task = await this.store.updateTask(taskId, t => ({ ...t, build: build.trim() }));
+    await this.#sync(task, { t: new Date().toISOString(), type: 'done', text: '', data: { from: 'landing' } } as TaskEvent);
+    await this.store.appendEvent(taskId, { t: new Date().toISOString(), type: 'jira-updated', text: `Updated ${task.jira_key} in Jira.`, data: {} });
+    return this.store.getTask(taskId);
+  }
   start() { if (this.#started) return; this.#started = true; this.store.changes.on('transition', this.#changed); }
   stop() { this.#started = false; this.store.changes.off('transition', this.#changed); }
   idle() { return this.#pending; }
