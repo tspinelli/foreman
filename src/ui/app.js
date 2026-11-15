@@ -651,7 +651,7 @@ const views = {
         <div><label>Folder</label><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
         ${projectFields(project)}
         <div class="actions"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></form>`;
-      paintJiraOptions(p, project.jira);
+      paintJiraOptions(p, project.jira); wireRuleHelp(p);
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
         try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: readProjectFields() }); await loadOverview(); ok.textContent = "Saved"; }
@@ -841,7 +841,11 @@ function projectFields(pr, branches) {
     </div></details>
     <div class="form-sec"><h3>Agents</h3></div>
     <div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select></div>
-    <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea></div>
+    <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea>
+      ${pr.id ? `<div class="rule-help"><label for="pf-rule-ask">Get help writing a rule</label>
+        <div class="field-row"><input id="pf-rule-ask" type="text" placeholder="Say it in your own words, e.g. leave the assets folder alone except the database"><button type="button" id="pf-rule-go">Draft a rule</button></div>
+        <p class="hint">An agent looks at the project (read only) and writes the rule. It may ask you a question first. Nothing is kept until you add the rule and save these settings.</p>
+        <div id="pf-rule-out"></div></div>` : ""}</div>
     <div class="form-sec"><h3>Jira</h3><p class="hint">Link this project to a Jira project and choose what Foreman changes on a ticket.</p></div>
     <div><label for="pf-jira">Jira project key</label><input id="pf-jira" class="path" type="text" value="${esc(pr.jira?.project || "")}" placeholder="Optional, for example HELP"></div>
     <div id="pf-jira-opts"></div>`;
@@ -864,6 +868,33 @@ function ticketView(project, d) {
   return `<div class="prose">${md(d.body) || `<p class="soft">The ticket has no description.</p>`}
     ${d.comments?.length ? `<h3>Comments</h3>${d.comments.map((c) => `<p><strong>${esc(c.author)}</strong> <span class="soft">${esc(when(c.t))}</span></p>${md(c.body)}`).join("")}` : ""}</div>
     ${d.images?.length ? `<div class="attachments">${d.images.map((i) => { const u = `/api/projects/${encodeURIComponent(project)}/jira/images/${encodeURIComponent(i.id)}`; return `<a href="${u}" target="_blank"><img src="${u}" alt="${esc(i.name)}" loading="lazy"></a>`; }).join("")}</div>` : ""}`;
+}
+
+// "Get help writing a rule": a short back-and-forth with a read-only agent; the result lands in the Rules box.
+function wireRuleHelp(p) {
+  const ask = document.getElementById("pf-rule-ask"), go = document.getElementById("pf-rule-go"), out = document.getElementById("pf-rule-out"), rules = document.getElementById("pf-rules");
+  if (!ask) return;
+  let said = [];
+  const send = async () => {
+    const text = ask.value.trim(); if (!text || go.disabled) return;
+    said.push("Owner: " + text); go.disabled = true; go.textContent = "Thinking…";
+    const draft = document.getElementById("pf-rule-draft")?.value || "";
+    try {
+      const r = await api(`/api/projects/${encodeURIComponent(p)}/rules/draft`, { method: "POST", body: { ask: said.join("\n"), draft, rules: rules.value } });
+      ask.value = "";
+      if (r.question) { said.push("Agent asked: " + r.question); out.innerHTML = `<p><strong>The agent asks:</strong> ${esc(r.question)}</p><p class="hint">Answer in the box above and press Draft a rule.</p>`; ask.focus(); }
+      else {
+        out.innerHTML = `<label for="pf-rule-draft">Draft rule</label><textarea id="pf-rule-draft" rows="4">${esc(r.rule)}</textarea>
+          <div class="actions"><button type="button" class="primary" id="pf-rule-add">Add to rules</button><button type="button" class="quiet" id="pf-rule-drop">Discard</button></div>
+          <p class="hint">Want it different? Edit it here, or say what to change in the box above and press Draft a rule again.</p>`;
+        document.getElementById("pf-rule-add").onclick = () => { rules.value = [rules.value.trim(), document.getElementById("pf-rule-draft").value.trim()].filter(Boolean).join("\n\n"); out.innerHTML = `<p class="ok-line">Added. Save project settings to keep it.</p>`; said = []; };
+        document.getElementById("pf-rule-drop").onclick = () => { out.innerHTML = ""; said = []; };
+      }
+    } catch (e) { said.pop(); out.innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; }
+    go.disabled = false; go.textContent = "Draft a rule";
+  };
+  go.addEventListener("click", send);
+  ask.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send(); } });
 }
 
 // Jira workflow choices for a linked project: the only things Foreman ever writes to a ticket.
