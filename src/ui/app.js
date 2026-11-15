@@ -223,7 +223,7 @@ async function act(taskId, key) {
   const draft = store.drafts.get(taskId);
   if (a.note && (!draft || draft.key !== key)) {
     store.drafts.set(taskId, { key, text: "" }); store.errors.delete(taskId); current.paint(); document.getElementById("note-" + taskId)?.focus();
-    if (a.field === "build") api(`/api/projects/${encodeURIComponent(t.project)}`).then((d) => { const dr = store.drafts.get(taskId); if (dr && dr.key === key && !dr.text && d.project.last_build) { dr.text = String(d.project.last_build); current.paint(); } }).catch(() => {});
+    if (a.field === "build") api(`/api/projects/${encodeURIComponent(t.project)}`).then((d) => { const dr = store.drafts.get(taskId); if (dr && dr.key === key && !dr.text && (d.next_build || d.project.last_build)) { dr.text = String(d.next_build || d.project.last_build); current.paint(); } }).catch(() => {});
     return;
   }
   const lineNotes = a.key === "request-changes" ? commentsNote(taskId) : "";
@@ -245,6 +245,8 @@ document.addEventListener("click", (e) => {
   const tryBtn = e.target.closest("[data-try]"), tryStop = e.target.closest("[data-try-stop]");
   if (tryBtn) { tryTask(tryBtn.dataset.try, tryBtn.dataset.target, tryBtn.dataset.mode); return; }
   if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
+  const nextB = e.target.closest("[data-next-build]");
+  if (nextB) { document.getElementById("jira-build").value = nextB.dataset.nextBuild; return; }
   const sync = e.target.closest("[data-sync]");
   if (sync) { sync.disabled = true; sync.textContent = "Updating Jira…"; api(`/api/tasks/${encodeURIComponent(sync.dataset.sync)}/jira/sync`, { method: "POST", body: { build: document.getElementById("jira-build").value.trim() } }).then(() => refreshAll()).catch((ex) => { const er = document.getElementById("jira-sync-err"); er.textContent = ex.message; er.hidden = false; sync.disabled = false; sync.textContent = "Update the Jira ticket"; }); return; }
   const send = e.target.closest("[data-answer-send]");
@@ -418,7 +420,7 @@ const views = {
     async load({ id }) { this.id = id; this.data = null; this.project = null; this.tab = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
-      if (this.data && !this.project) try { this.project = (await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`)).project; } catch {}
+      if (this.data && !this.project) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = d.project; this.nextBuild = d.next_build; } catch {}
       this.paint();
     },
     paint() {
@@ -445,7 +447,7 @@ const views = {
           <p class="status-line"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span></p>
         </div>
         ${t.needs_you ? `<div class="panel needs ${t.state === "stuck" ? "stuck" : ""}"><p>${esc(statusSentence(t))}</p>${acts}</div>` : `<div><p class="soft">${esc(statusSentence(t))}</p>${acts}</div>`}
-        ${t.state === "done" && t.jira_key ? `<div class="card form"><div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row" style="max-width:26rem"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">Update the Jira ticket</button></div>
+        ${t.state === "done" && t.jira_key ? `<div class="card form"><div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row" style="max-width:26rem"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">Update the Jira ticket</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${tryHtml(t, this.project)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
