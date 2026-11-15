@@ -22,7 +22,7 @@ export class TryManager {
   constructor(store: ForemanStore) { this.store = store; store.changes.on('before-transition', this.#action); }
   /** After a restart no try process is ours any more: clear "running" left behind on tasks. */
   async recover(): Promise<void> {
-    for (const task of await this.store.listTasks()) if (task.trying?.running) await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, running: false } })).catch(() => {});
+    for (const task of await this.store.listTasks()) if (task.trying?.running) await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, running: false, output: t.trying!.output + '\nStopped because Foreman restarted. Press Try again.' } })).catch(() => {});
   }
   get alive() { return Boolean(this.#starting || (this.#active && (!this.#active.pid || processGroupAlive(this.#active.pid)))); }
   #action = async (id: string, action: Action) => {
