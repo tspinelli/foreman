@@ -33,10 +33,10 @@ function problemLines(output: string, roots: string[]): string[] {
     .replace(/^(?:>\s*)?\d+\s*[|│]\s*/, '')
     .replace(/\(\d+,\s*\d+\)|:\d+(?::\d+)?/g, '')
     .replace(/(?<![\w./-])(?:[A-Za-z]:[\\/]|\/)[^\s'"<>()[\]]+/g, path => basename(path))
-    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds?)?|minutes?)\b/gi, '')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds?)?|minutes?)\b/gi, '').replace(/\(\s*\)/g, '')
     .replace(/^\s*not ok \d+\s*-?\s*/, 'FAIL ')
     .replace(/^\s*[×✖❯]\s*/, 'FAIL ').replace(/\s+/g, ' ').trim())
-    .filter(line => line && !/^(?:at |ℹ |TAP version |ok \d+|1\.\.\d+|Found \d+ errors?|Test (?:Suites|Files):?|Tests\s|Tests:|Snapshots:|Time:|Duration|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration)|\d+ (?:failed|passed|errors?|warnings?|problems?)\b|FAIL (?:failing tests:|\d+ problems?)|npm (?:ERR!|error) (?:code|path|command|A complete log))/i.test(line));
+    .filter(line => line && !/^(?:PASS |at |ℹ |TAP version |ok \d+|1\.\.\d+|Found \d+ errors?|Test (?:Suites|Files):?|Tests\s|Tests:|Snapshots:|Time:|Duration|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration)|\d+ (?:failed|passed|errors?|warnings?|problems?)\b|FAIL (?:failing tests:|\d+ problems?)|npm (?:ERR!|error) (?:code|path|command|A complete log))/i.test(line));
   // Keep diagnostic continuation lines (including assertion diffs), not just error headings.
   return [...new Set(lines)];
 }
