@@ -12,6 +12,7 @@ import { promptFor } from './prompts.ts';
 
 class Interrupted extends Error {}
 class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunReceipt) { super('Owner steering'); this.receipt = receipt; } }
+class Recheck extends Error {}
 class BudgetStop extends Error {}
 class Paused extends Error {}
 class NoChanges extends Error { constructor() { super('The agent finished without changing anything.'); } }
@@ -496,8 +497,9 @@ export class Worker {
     previous = [...latestRuns].reverse().find(r => r.step === (step === 'fix' ? 'code' : step) || r.step === 'chat' && r.chat_step === (step === 'fix' ? 'code' : step));
     for (;;) {
       const message = (await this.store.readChat('task', ctx.id)).find(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
+      if (message && (step === 'review' || step === 'security')) throw new Recheck();
       try { return await this.#agentTurn(ctx, project, step, cwd, extra, message ? { message, previous } : undefined); }
-      catch (error) { if (!(error instanceof Steered)) throw error; previous = error.receipt; }
+      catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security') throw new Recheck(); previous = error.receipt; }
     }
   }
   async #agentTurn(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }): Promise<any> {
@@ -511,7 +513,7 @@ export class Worker {
     if (step === 'code' || step === 'fix') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     let prompt = await promptFor(this.store, project, task, step, extra);
     if (continuation) {
-      prompt += `\nConversation history:\n${(await this.store.readChat('task', ctx.id)).map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates. ${step === 'review' || step === 'security' ? 'Remain read-only. If the owner requests a code change, report it as a blocking finding so the worker can implement it and rerun the gates.' : ''}\n`;
+      prompt += `\nConversation history:\n${(await this.store.readChat('task', ctx.id)).map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
     const receipts = await this.store.readRuns(ctx.id);
@@ -650,9 +652,10 @@ export class Worker {
       task = await this.#task(ctx);
       const pendingChat = (await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
       if (pendingChat) {
-        const result = codeResult(await this.#agent(ctx, project, 'fix', cwd));
+        const result = codeResult(await this.#agent(ctx, project, 'code', cwd));
         const files = await changedFiles(task, project.subdir, ctx.controller.signal);
-        task = await this.#save(ctx, task => { task.worker!.result = result; task.gates = requiredGates(project, task, files); return task; });
+        task = await this.#save(ctx, task => { task.worker!.result = result; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
+        await this.#event(ctx.id, 'check-restarted', 'Checking again after your message.');
       }
       const gate = task.gates!.find(g => !['passed', 'skipped'].includes(g.status));
       if (!gate) return;
@@ -664,7 +667,9 @@ export class Worker {
       let detail = ''; let failure = ''; let log: string | undefined;
       if (model) {
         await this.store.activity(ctx.id, gate.key === 'review' ? 'Looking for bugs and missed requirements.' : 'Checking permissions, data handling and dependencies.', true);
-        const review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}`);
+        let review;
+        try { review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}`); }
+        catch (error) { if (error instanceof Recheck) continue; throw error; }
         if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) throw new Error('The reviewer did not return the required review JSON.');
         detail = review.blocking.length ? `${review.blocking.length} blocking finding${review.blocking.length === 1 ? '' : 's'}: ${review.blocking.join('; ')}` : ['No blocking findings.', ...review.notes].join(' ');
         if (review.blocking.length) failure = review.blocking.join('\n');
@@ -684,6 +689,8 @@ export class Worker {
           }
         } else detail = `${gate.name} passed.`;
       }
+      // Command gates finish before steering; discard their stale outcome, including failures.
+      if ((await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) continue;
       const status = failure ? 'failed' : !model && !command ? 'skipped' : 'passed';
       await this.#gateSave(ctx, gate.key, { status, detail, ...(log ? { log } : {}) });
       await this.#event(ctx.id, 'gate-finished', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });

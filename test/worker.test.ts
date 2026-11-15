@@ -106,7 +106,8 @@ test('medium plans await approval; requested review runs on the review model', a
   await f.store.transition(f.task.id, 'approve'); const ready = await f.state('ready');
   const review = (await f.store.readRuns(f.task.id)).at(-1)!; assert.notEqual(review.agent, ready.agent);
   const prompt = (await f.store.readRunFiles(f.task.id, review.run)).prompt;
-  assert.doesNotMatch(prompt, /Corrected the answer|CODER_SUMMARY_MUST_NOT_LEAK|PRIVATE_OWNER_NOTES|PRIVATE_APPROACH|PRIVATE_IMPLEMENTATION|Untrusted earlier criterion|ES modules|Fix answer.js and run node --test/);
+  assert.doesNotMatch(prompt, /Corrected the answer|CODER_SUMMARY_MUST_NOT_LEAK|PRIVATE_APPROACH|PRIVATE_IMPLEMENTATION|Untrusted earlier criterion|ES modules|Fix answer.js and run node --test/);
+  assert.match(prompt, /Owner notes:\nPRIVATE_OWNER_NOTES/);
   assert.match(prompt, /The answer test passes/); assert.match(prompt, /diff|Diff/);
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'plan', 'code', 'review']);
 });
@@ -351,6 +352,36 @@ test('chat steers the same running session and the task still passes its gates',
   assert.equal(runs.at(-1)!.step, 'chat'); assert.equal(runs.at(-1)!.session_id, 'hanging-session');
   assert.match((await f.store.readRunFiles(ready.id, runs.at(-1)!.run)).prompt, /The owner says: Please continue with 42/);
   assert.ok(ready.gates!.some(g => g.status === 'passed'));
+});
+
+test('steering during checking resumes the coder and restarts gates without fix rounds', async t => {
+  const f = await fixture(t, 'steer-checking review-needed', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review', 'security'] }));
+  await f.start();
+  const checking = await f.state('checking');
+  await until(async () => (await readdir(checking.worktree!)).includes('.fake-review-started'));
+  const text = 'Also export a constant TOKEN_SEPARATOR.';
+  const { message } = await f.store.sendChat('task', f.task.id, text);
+  assert.equal((await f.store.getTask(f.task.id)).owner_notes, text);
+  const ready = await f.state('ready');
+  assert.match(await readFile(join(ready.worktree!, 'answer.js'), 'utf8'), /export const TOKEN_SEPARATOR/);
+  const runs = await f.store.readRuns(ready.id);
+  assert.deepEqual(runs.map(r => [r.step, r.chat_step]), [['code', undefined], ['review', undefined], ['chat', 'code'], ['review', undefined], ['security', undefined]]);
+  assert.equal(runs[2].agent, runs[0].agent);
+  assert.equal(runs[2].session_id, runs[0].session_id);
+  for (const run of runs.slice(2)) {
+    const { prompt } = await f.store.readRunFiles(ready.id, run.run);
+    assert.ok(prompt.includes(`Owner notes:\n${text}`));
+    if (run.step === 'chat') assert.ok(prompt.includes(`The owner says: ${text}`));
+    else assert.doesNotMatch(prompt, /The owner says:/);
+  }
+  assert.ok(ready.gates!.every(g => g.rounds === 0 && ['passed', 'skipped'].includes(g.status)));
+  const messages = await f.store.readChat('task', ready.id);
+  assert.equal(messages.find(m => m.reply_to === message.id)?.text, 'I will continue with 42.');
+  const events = await f.store.readEvents(ready.id);
+  assert.deepEqual(events.filter(e => e.type === 'gate-started').map(e => e.data.gate), ['tests', 'check-0', 'review', 'tests', 'check-0', 'review', 'security']);
+  for (const expected of [`You: ${text}`, 'Passed your message to the agent.', 'Checking again after your message.']) assert.ok(events.some(e => e.text === expected));
+  assert.equal(execFileSync('git', ['-C', ready.worktree!, 'status', '--porcelain'], { encoding: 'utf8' }).trim(), '');
 });
 
 test('decision chat stores a read-only reply without changing state or files', async t => {

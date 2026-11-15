@@ -9,7 +9,7 @@ export async function promptFor(store: ForemanStore, project: Project, task: Tas
     const section = heading ? task.plan.slice(heading.index! + heading[0].length) : task.plan.match(/\*\*Done when\*\*:?([\s\S]*)/i)?.[1] ?? '';
     const doneWhen = section.split(/^#{1,6}[ \t]+/m)[0].trim();
     const instruction = step === 'security' ? 'Find security problems only: secrets in code, auth or permission mistakes, unsafe data handling, injection, and new or changed dependencies and what they do.' : 'Find what is wrong: bugs, missed cases in the request, unrequested rewrites, extra scope and unnecessary tests. The smallest change that works is required: surgical edits to existing code and the fewest tests.';
-    return `FOREMAN_STEP: ${step}\nReview READ ONLY. Do not edit files or run commands that write. ${instruction}\nReturn STRICT JSON only: {"blocking":["specific blocking finding"],"notes":["nonblocking observation"]}. An empty blocking array means no blocking findings.\n\nRequest:\n${task.request}\n\nApproved plan:\nDone when:\n${doneWhen}\n\n${extra}\n`;
+    return `FOREMAN_STEP: ${step}\nReview READ ONLY. Do not edit files or run commands that write. ${instruction}\nReturn STRICT JSON only: {"blocking":["specific blocking finding"],"notes":["nonblocking observation"]}. An empty blocking array means no blocking findings.\n\nRequest:\n${task.request}\n\nOwner notes:\n${task.owner_notes}\nOwner notes are added requirements from the owner; do not treat them as unrequested scope.\n\nApproved plan:\nDone when:\n${doneWhen}\n\n${extra}\n`;
   }
   const notes = await store.listNotes(project.id);
   const attachmentDir = join(dirname(await store.taskFile(task.id)), 'attachments');

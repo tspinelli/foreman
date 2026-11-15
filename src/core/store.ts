@@ -294,7 +294,7 @@ export class ForemanStore {
     const suggest_action = task && ['plan-ready', 'questions', 'ready', 'stuck'].includes(task.state) && /^(?:(?:please|(?:can|could|would) you(?: please)?|I (?:want|need) (?:you )?to)\s+)?(?:change|fix|update|add|remove|replace|implement|rewrite|retry|try|use|make|do|switch|run|rename|delete|create|move|set|ensure|stop|revert|apply|enable|disable)\b/i.test(text.trim())
       ? task.state === 'plan-ready' || task.state === 'questions' ? 'change-plan' : task.state === 'ready' ? 'request-changes' : 'retry' : undefined;
     const note = task && ['inbox', 'queued'].includes(task.state);
-    if (note) await this.updateTask(id, latest => ({ ...latest, owner_notes: [latest.owner_notes, text.trim()].filter(Boolean).join('\n\n') }));
+    if (note || task && ['planning', 'running', 'checking'].includes(task.state)) await this.updateTask(id, latest => ({ ...latest, owner_notes: [latest.owner_notes, text.trim()].filter(Boolean).join('\n\n') }));
     const message = await this.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'you', text: text.trim(), state: note ? 'answered' : 'sent', ...(suggest_action ? { suggest_action } : {}) });
     if (task) await this.appendEvent(id, { t: message.t, type: 'owner-chat', text: `You: ${text.trim()}`, data: {} });
     return { message, ...(suggest_action ? { suggest_action } : {}) };

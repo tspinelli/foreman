@@ -29,8 +29,14 @@ if (step === 'chat') {
   if (request.includes('auth-plan')) { emit({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {}, session_id: 'signed-out' }); process.exit(1); }
   done({ size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
-  const blocking = request.includes('blocking-review') && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
-  done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: ['Reviewed against the request.'] });
+  if (step === 'review' && request.includes('steer-checking') && !existsSync('.fake-review-started')) {
+    emit({ type: 'system', subtype: 'init', session_id: 'review-session' });
+    writeFileSync('.fake-review-started', '1');
+    setInterval(() => {}, 1000);
+  } else {
+    const blocking = request.includes('blocking-review') && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
+    done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: ['Reviewed against the request.'] });
+  }
 } else {
   if (step === 'fix' && request.includes('pause-fix') && !existsSync('.fake-paused-fix')) {
     writeFileSync('.fake-paused-fix', '1');
@@ -50,8 +56,9 @@ if (step === 'chat') {
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
     writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && request.includes('blocking-review') ? '// Reviewed edge case\n' : ''}`);
+    if (request.includes('steer-checking') && prompt.includes('The owner says:')) writeFileSync('answer.js', 'export const answer = 42;\nexport const TOKEN_SEPARATOR = ":";\n');
     execFileSync('git', ['add', 'answer.js']);
-    try { execFileSync('git', ['commit', '-qm', 'Fix the answer']); } catch {}
+    if (!request.includes('steer-checking')) try { execFileSync('git', ['commit', '-qm', 'Fix the answer']); } catch {}
     emit(claude ? { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: 'answer.js' } }] } } : { type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'answer.js' }] } });
     if (prompt.includes('The owner says:')) emit({ type: 'item.completed', item: { type: 'agent_message', text: 'I will continue with 42.' } });
     done({ summary: 'Corrected the answer.', how_to_test: 'Run node --test.', learned: ['The answer fixture uses ES modules.', 'The answer fixture uses ES modules.'] });
