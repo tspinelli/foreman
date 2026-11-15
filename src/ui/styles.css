@@ -295,3 +295,8 @@ details.more { background: transparent; border: 0; border-radius: 0; padding: 0;
 details.more > summary { font-weight: 400; padding: 0; display: inline; cursor: pointer; }
 details.more[open] > summary { display: block; color: var(--accent); margin-bottom: 0.3rem; }
 details.more[open] { padding: 0; display: block; }
+
+/* Jira ticket rows open in place */
+.rows .tk { border: 0; background: transparent; padding: 0; border-radius: var(--r-sm); text-align: left; font: inherit; font-weight: 500; color: var(--ink); cursor: pointer; }
+.rows .tk:hover { color: var(--accent); }
+.rows .tk-view { margin-top: var(--s3); padding: var(--s4); background: var(--code-bg); border-radius: var(--r-md); color: var(--ink); font-size: 1rem; }

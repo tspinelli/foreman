@@ -369,10 +369,19 @@ const views = {
       if (this.ticketError) body = `<p class="empty">${esc(this.ticketError)} <a href="/settings">Open Settings</a></p>`;
       else if (!this.tickets) body = `<p class="empty">Loading tickets…</p>`;
       else if (!this.tickets.length) body = `<p class="empty">No open tickets in ${esc(key)}.</p>`;
-      else body = `<ul class="rows">${this.tickets.map((k) => `<li><span><a class="t" href="${esc(k.url)}" target="_blank" rel="noopener">${esc(k.key)}</a> &nbsp;${esc(k.title)}</span>
+      else body = `<ul class="rows">${this.tickets.map((k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><strong>${esc(k.key)}</strong> &nbsp;${esc(k.title)}</button>
         ${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
-        <span class="sub">${esc([k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))}</span></li>`).join("")}</ul>`;
+        <span class="sub">${esc([k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))} &nbsp;·&nbsp; <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
+        ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}</div>` : ""}</li>`).join("")}</ul>`;
       el.innerHTML = `<section><div class="sec-head"><h2>Jira tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${body}</section>`;
+      el.querySelectorAll("[data-ticket]").forEach((b) => b.addEventListener("click", async () => {
+        const key = b.dataset.ticket; this.openTicket = this.openTicket === key ? null : key; this.paintTickets();
+        if (this.openTicket && !(this.ticketData ||= {})[key]) {
+          try { this.ticketData[key] = await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets/${encodeURIComponent(key)}`); }
+          catch (e) { this.ticketData[key] = { error: e.message }; }
+          this.paintTickets();
+        }
+      }));
       document.getElementById("jira-refresh").addEventListener("click", () => { this.tickets = null; this.paintTickets(); this.loadTickets(true); });
       el.querySelectorAll("[data-import]").forEach((b) => b.addEventListener("click", async () => {
         this.importing = b.dataset.import; this.paintTickets();
@@ -706,6 +715,15 @@ function projectFields(pr, branches) {
     <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast].filter(Boolean).join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed.</p></div>
     <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea></div>`;
 }
+// A Jira ticket shown in place: what the reporter wrote, their comments and screenshots.
+function ticketView(project, d) {
+  if (!d) return `<p class="soft">Loading the ticket…</p>`;
+  if (d.error) return `<p class="inline-error">${esc(d.error)}</p>`;
+  return `<div class="prose">${md(d.body) || `<p class="soft">The ticket has no description.</p>`}
+    ${d.comments?.length ? `<h3>Comments</h3>${d.comments.map((c) => `<p><strong>${esc(c.author)}</strong> <span class="soft">${esc(when(c.t))}</span></p>${md(c.body)}`).join("")}` : ""}</div>
+    ${d.images?.length ? `<div class="attachments">${d.images.map((i) => { const u = `/api/projects/${encodeURIComponent(project)}/jira/images/${encodeURIComponent(i.id)}`; return `<a href="${u}" target="_blank"><img src="${u}" alt="${esc(i.name)}" loading="lazy"></a>`; }).join("")}</div>` : ""}`;
+}
+
 // Jira workflow choices for a linked project: the only things Foreman ever writes to a ticket.
 async function paintJiraOptions(p, jira) {
   const el = document.getElementById("pf-jira-opts"); if (!el || !jira?.project) return;

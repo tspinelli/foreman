@@ -106,6 +106,33 @@ export class Jira {
     return cached.issues.map(issue => ({ key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '', priority: issue.fields.priority?.name ?? '', reporter: issue.fields.reporter?.displayName ?? '', updated: issue.fields.updated ?? '', url: credentials.site + '/browse/' + encodeURIComponent(issue.key),
       ...(tasks.find(task => task.jira_key === issue.key) ? { task_id: tasks.find(task => task.jira_key === issue.key)!.id } : {}) }));
   }
+  /** Read one ticket for viewing inside Foreman: description, customer-visible comments, image list. */
+  async ticket(projectId: string, key: string) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
+    const { credentials, project } = await this.#context(projectId);
+    if (!key.toUpperCase().startsWith(project.jira!.project.toUpperCase() + '-')) throw new ForemanError('Choose a ticket from this project.');
+    const path = '/rest/api/3/issue/' + encodeURIComponent(key.toUpperCase());
+    const issue = await this.#request(credentials, path);
+    const page = await this.#request(credentials, path + '/comment?expand=properties&maxResults=50');
+    const visible = (page.comments ?? []).filter((c: any) => c.jsdPublic === true || c.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === false));
+    return {
+      key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '',
+      reporter: issue.fields.reporter?.displayName ?? '', created: issue.fields.created, url: `${credentials.site}/browse/${issue.key}`,
+      body: adfMarkdown(issue.fields.description),
+      comments: visible.map((c: any) => ({ author: c.author?.displayName ?? 'Customer', t: c.created, body: adfMarkdown(c.body) })),
+      images: (issue.fields.attachment ?? []).filter((a: any) => a.mimeType?.startsWith('image/')).slice(0, 10).map((a: any) => ({ id: String(a.id), name: a.filename })),
+    };
+  }
+  /** Proxy one ticket image; the browser has no Jira sign-in. */
+  async image(projectId: string, id: string): Promise<{ bytes: Buffer; type: string }> {
+    if (!/^\d+$/.test(id)) throw new ForemanError('Choose a valid attachment.');
+    const { credentials } = await this.#context(projectId);
+    const response = await this.#fetch(`${credentials.site}/rest/api/3/attachment/content/${id}`, { headers: { Authorization: 'Basic ' + Buffer.from(`${credentials.email}:${credentials.token}`).toString('base64') }, redirect: 'follow', signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new ForemanError('That image is not available from Jira.', 404);
+    const type = response.headers.get('content-type') ?? '';
+    if (!type.startsWith('image/')) throw new ForemanError('That attachment is not an image.', 400);
+    return { bytes: await limitedBytes(response, 15 * 1024 * 1024), type };
+  }
   async importTicket(projectId: string, key: string): Promise<Task> {
     if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
     key = key.toUpperCase();
