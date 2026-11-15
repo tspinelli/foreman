@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fixture } from './server-fixture.ts';
+
+test('graph connects a note and a finished task to a changed file, without writing data', async t => {
+  const { store, dir, json } = await fixture(t);
+  const repo = join(dir, 'repo'); await mkdir(join(repo, 'src'), { recursive: true });
+  await writeFile(join(repo, 'src', 'bird.ts'), 'export const bird = 1;\n');
+  const project = await store.getProject('ibird-react');
+  await store.writeProject({ ...project, repo, subdir: '', rules: 'Read src/bird.ts.' });
+  const task = await store.createTask(project.id, { title: 'Fix bird', request: 'Fix bird.' });
+  await store.updateTask(task.id, task => ({ ...task, state: 'done', result: 'Changed `src/bird.ts`.', needs_you: false }));
+  await store.writeNote(project.id, 'birds.md', `# Birds\nSee src/bird.ts and ${task.id}.`);
+  const snapshot = async (folder: string): Promise<Record<string, string>> => {
+    const result: Record<string, string> = {};
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      if (entry.name === '.git') continue;
+      const path = join(folder, entry.name);
+      if (entry.isDirectory()) Object.assign(result, await snapshot(path));
+      else if (entry.isFile()) result[path] = await readFile(path, 'utf8');
+    }
+    return result;
+  };
+  const before = await snapshot(dir);
+  const response = await json(`/api/projects/${project.id}/graph`);
+  assert.equal(response.status, 200);
+  const { nodes, edges } = response.data;
+  const file = nodes.find((n: any) => n.kind === 'file' && n.label === 'src/bird.ts');
+  const note = nodes.find((n: any) => n.kind === 'note');
+  const item = nodes.find((n: any) => n.kind === 'task');
+  assert.ok(file); assert.equal(item.label, 'Fix bird');
+  assert.ok(edges.some((e: any) => e.from === item.id && e.to === file.id && e.why === 'Changed this file'));
+  assert.ok(edges.some((e: any) => e.from === note.id && e.to === file.id && e.why === 'Mentions this path'));
+  assert.ok(edges.some((e: any) => e.from === note.id && e.to === item.id));
+  assert.equal(file.weight, edges.filter((e: any) => e.from === file.id || e.to === file.id).length);
+  assert.deepEqual((await json(`/api/projects/${project.id}/graph`)).data, response.data);
+  assert.equal((await json('/api/projects/missing/graph')).status, 404);
+  assert.deepEqual(await snapshot(dir), before);
+});
+
+test('insights aggregates new tokens and suggests better cache reuse with measured evidence', async t => {
+  const { store, json } = await fixture(t);
+  const task = await store.createTask('ibird-react', { title: 'Bird names', request: 'Fix names.' });
+  const now = Date.now();
+  for (let n = 1; n <= 3; n++) {
+    const started = new Date(now - (4 - n) * 1000).toISOString();
+    if (n === 2) await store.appendEvent(task.id, { t: new Date(Date.parse(started) - 1).toISOString(), type: 'check-failed', text: 'Types failed.', data: { gate: 'types', status: 'failed' } });
+    await store.recordRun(task.id, { run: n, agent: 'codex', model: 'gpt-6.1-sol', step: 'code', started, ended: started, exit: 0, tokens: { input: 10000, cached: 1000, output: 2000 }, commits: [], session_id: 'fixture' });
+  }
+  const { status, data } = await json('/api/insights?project=ibird-react');
+  assert.equal(status, 200);
+  assert.deepEqual(data.totals, { runs: 3, new_tokens: 33000, cached_share: 0.1 });
+  assert.deepEqual(data.by_step, [{ label: 'code', new_tokens: 33000, share: 1 }]);
+  assert.equal(data.tasks[0].title, 'Bird names');
+  assert.equal(data.tasks[0].fix_rounds, 1);
+  assert.equal(data.rework.new_tokens, 11000);
+  assert.equal(data.rework.share, 1 / 3);
+  assert.ok(data.suggestions.some((s: any) => s.title === 'Reuse more context in code' && s.why.includes('10%')));
+  assert.equal((await json('/api/insights?days=bad')).status, 400);
+  assert.equal((await json('/api/insights?project=missing')).status, 404);
+  assert.equal((await json('/api/insights?days=0')).data.totals.runs, 3);
+});
+
+test('graph reads a live diff, skill reads, lessons and rules, and caps shared files', async t => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { store, dir, json } = await fixture(t);
+  const repo = join(dir, 'repo'); await mkdir(repo);
+  const git = (...args: string[]) => promisify(execFile)('git', args, { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } });
+  await git('init', '--quiet', '--initial-branch=main');
+  await writeFile(join(repo, 'bird.ts'), 'before\n'); await git('add', '.');
+  await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '-m', 'Initial');
+  await git('checkout', '--quiet', '-b', 'work');
+  await writeFile(join(repo, 'bird.ts'), 'after\n'); await writeFile(join(repo, 'new.ts'), 'new\n');
+  await mkdir(join(repo, '.agents', 'skills', 'bird-care'), { recursive: true });
+  await writeFile(join(repo, '.agents', 'skills', 'bird-care', 'SKILL.md'), '---\nname: bird-care\ndescription: Use when caring for birds.\n---\n# Goal\nRead bird.ts\n# Steps\nCheck birds.\n# Verify\nLook.\n# Gotchas\nNone.');
+  await writeFile(join(repo, 'AGENTS.md'), 'Read bird.ts'); await writeFile(join(repo, 'CLAUDE.md'), '@AGENTS.md');
+  const p = await store.getProject('ibird-react'); await store.writeProject({ ...p, repo, subdir: '', base: 'main', rules: 'Read bird.ts' });
+  const task = await store.createTask(p.id, { title: 'Care for birds', request: 'Care.' });
+  await store.updateTask(task.id, t => ({ ...t, worktree: repo, base: 'main', branch: 'work' }));
+  await store.writeNote(p.id, 'learnings.md', '# Learnings\nBirds need care.');
+  await writeFile(await store.path('projects', p.id, 'lessons.jsonl'), JSON.stringify({ task: task.id, kind: 'learned', text: 'Birds need care.' }) + '\n');
+  const now = new Date().toISOString();
+  await store.recordRun(task.id, { run: 1, agent: 'codex', model: '', step: 'code', started: now, ended: now, exit: 0, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' }, { transcript: JSON.stringify({ item: { type: 'command_execution', command: 'cat .agents/skills/bird-care/SKILL.md' } }) + '\n' });
+  const { data } = await json(`/api/projects/${p.id}/graph`);
+  for (const label of ['bird.ts', 'new.ts']) assert.ok(data.nodes.some((n: any) => n.kind === 'file' && n.label === label));
+  assert.equal(data.nodes.filter((n: any) => n.kind === 'rules').length, 3);
+  assert.ok(data.edges.some((e: any) => e.from === `task:${task.id}` && e.to === 'skill:bird-care' && e.why === 'Used this skill'));
+  assert.ok(data.edges.some((e: any) => e.from === `task:${task.id}` && e.to === 'note:learnings.md' && e.why === 'Added a learned fact'));
+  assert.equal((await json(`/api/projects/${p.id}/graph`, 'POST', {})).status, 405);
+  // A separate store has a separate cache even for the same project id.
+  const { projectGraph } = await import('../src/server/graph.ts');
+  const { ForemanStore } = await import('../src/core/store.ts');
+  for (let i = 0; i < 65; i++) await writeFile(join(repo, `source-${i}.ts`), '');
+  const uncached = new ForemanStore(dir);
+  const capped = await projectGraph(uncached, p.id);
+  assert.equal(capped.nodes.filter(n => n.kind === 'file').length, 60);
+});
+
+test('insights separates first pass, owner changes, retries and reviews and handles empty usage', async t => {
+  const { store, json } = await fixture(t);
+  const empty = (await json('/api/insights')).data;
+  assert.deepEqual(empty.totals, { runs: 0, new_tokens: 0, cached_share: 0 });
+  assert.deepEqual(empty.suggestions, []);
+  const task = await store.createTask('ibird-react', { title: 'Small fix', request: 'Fix.' });
+  await store.updateTask(task.id, t => ({ ...t, size: 'small' }));
+  const start = Date.now() - 100000;
+  const event = (offset: number, type: string, data = {}) => store.appendEvent(task.id, { t: new Date(start + offset).toISOString(), type, text: type, data });
+  const usage = async (n: number, step: 'review' | 'code') => {
+    const date = new Date(start + n * 1000).toISOString();
+    await store.recordRun(task.id, { run: n, agent: 'claude', model: 'opus', step, started: date, ended: date, exit: 0, tokens: { input: 100, cached: 50, output: 50 }, commits: [], session_id: '' });
+  };
+  await usage(1, 'review');
+  await event(1500, 'queued', { from: 'ready', to: 'queued' }); await usage(2, 'review');
+  await event(2500, 'ready'); await event(2600, 'queued', { from: 'ready', to: 'queued' }); await usage(3, 'review');
+  await event(3500, 'ready'); await event(3600, 'queued', { from: 'ready', to: 'queued' }); await usage(4, 'code');
+  await event(4500, 'ready'); await event(4600, 'retried'); await usage(5, 'code');
+  const data = (await json('/api/insights?days=14')).data;
+  assert.equal(data.totals.new_tokens, 500);
+  assert.equal(data.rework.new_tokens, 300);
+  assert.equal(data.tasks[0].retries, 1);
+  assert.equal(data.tasks[0].reviews, 3);
+  assert.ok(data.suggestions.some((s: any) => s.title === 'Try a lighter model for small tasks'));
+  assert.ok(data.suggestions.some((s: any) => s.title === 'Stop at the plan for similar work'));
+  assert.equal((await json('/api/insights', 'PUT', {})).status, 405);
+});

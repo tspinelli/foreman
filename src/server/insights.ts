@@ -1,0 +1,90 @@
+import type { ForemanStore } from '../core/store.ts';
+import type { TaskEvent, Usage } from '../core/types.ts';
+import { ForemanError } from '../core/types.ts';
+
+type Suggestion = { title: string; why: string; saving_estimate?: string; action?: { href: string } };
+const tokens = (u: Usage) => u.tokens.input - u.tokens.cached + u.tokens.output;
+const percent = (share: number) => `${Math.round(share * 100)}%`;
+const count = (n: number) => n.toLocaleString('en-US');
+const ownerChange = (e: TaskEvent) => e.type === 'request-changes' || e.data.from === 'ready' && e.data.to === 'queued';
+const failedGate = (e: TaskEvent) => e.type === 'check-failed' || e.type === 'gate-finished' && e.data.status === 'failed';
+
+/** All suggestions are observations, never settings writes. Rules and thresholds:
+ * - Small-task plan/review on Opus or Astra: >=3 runs and >=10% of all new tokens.
+ *   Estimate is tokens eligible for a lighter model, not a claimed price reduction.
+ * - Low cache reuse per step: >=3 runs, >=10,000 input tokens, cached/input <20%.
+ * - Dominant failing gate: >=2 failures that led to code fixes, >50% of such fixes.
+ * - Owner changes: >=3 requests on one task in the selected period.
+ * - Chat/rule helpers: >=3 runs and >30% of all new tokens.
+ * At most five suggestions, in that order. No evidence means no suggestion.
+ * Fixes are code runs following a recorded gate failure, consumed once per failure.
+ * Owner-change/retry attempts last until ready/done/cancelled; owner changes and
+ * fixes count as rework, retries alone do not imply that earlier code was wrong.
+ * Counts overlap (a fix in a retried attempt can be both). Each token counts once.
+ */
+export async function usageInsights(store: ForemanStore, filters: { project?: string; days?: string | null } = {}) {
+  const days = filters.days == null || filters.days === '' ? 14 : Number(filters.days);
+  if (!Number.isInteger(days) || days < 0 || days > 36500) throw new ForemanError('Choose a whole number of days from 0 to 36500. Use 0 for all time.');
+  if (filters.project) await store.getProject(filters.project);
+  const until = Date.now(), since = days ? until - days * 86400000 : -Infinity;
+  const usage = await store.readUsage({ project: filters.project, ...(days ? { from: new Date(since).toISOString() } : {}), to: new Date(until).toISOString() });
+  const tasks = await store.listTasks(filters.project), projects = await store.listProjects();
+  const byTask = new Map(tasks.map(t => [t.id, t])), names = new Map(projects.map(p => [p.id, p.name]));
+  const total = usage.reduce((n, u) => n + tokens(u), 0), input = usage.reduce((n, u) => n + u.tokens.input, 0), cached = usage.reduce((n, u) => n + u.tokens.cached, 0);
+  const breakdown = (key: (u: Usage) => string, labelFor: (key: string) => string = key => key) => {
+    const groups = new Map<string, number>();
+    for (const u of usage) groups.set(key(u), (groups.get(key(u)) ?? 0) + tokens(u));
+    return [...groups].map(([key, new_tokens]) => ({ label: labelFor(key), new_tokens, share: total ? new_tokens / total : 0 })).sort((a, b) => b.new_tokens - a.new_tokens || a.label.localeCompare(b.label));
+  };
+  const flags = new Map<Usage, { fix: boolean; retry: boolean; owner: boolean }>(), gates = new Map<string, number>();
+  let changesTask: { title: string; changes: number; project: string } | undefined;
+  for (const id of new Set(usage.map(u => u.task))) {
+    const own = usage.filter(u => u.task === id).sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run);
+    if (!byTask.has(id)) continue;
+    const events = (await store.readEvents(id)).sort((a, b) => a.t.localeCompare(b.t));
+    // Include earlier runs so a failure consumed before the date window is not attributed twice.
+    const starts = new Map((await store.readRuns(id)).map(r => [`${r.run}:${r.started}`, { ...r, selected: undefined as Usage | undefined }]));
+    for (const u of own) starts.set(`${u.run}:${u.started}`, { ...u, selected: u });
+    let cursor = 0, owner = false, retry = false, pending: string | undefined;
+    for (const u of [...starts.values()].sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run)) {
+      while (cursor < events.length && events[cursor].t <= u.started) {
+        const e = events[cursor++];
+        if (['ready', 'done', 'cancelled'].includes(e.type)) { owner = false; retry = false; pending = undefined; }
+        if (ownerChange(e)) owner = true;
+        if (e.type === 'retried') { retry = true; pending = undefined; }
+        if (failedGate(e)) pending = typeof e.data.gate === 'string' ? e.data.gate : 'Project checks';
+      }
+      const fix = !!pending && (u.step === 'code' || u.step === 'chat' && u.chat_step === 'code');
+      if (u.selected) {
+        flags.set(u.selected, { fix, owner, retry });
+        if (fix) gates.set(pending!, (gates.get(pending!) ?? 0) + 1);
+      }
+      if (fix) pending = undefined;
+    }
+    const changes = events.filter(e => ownerChange(e) && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length;
+    if (changes >= 3 && (!changesTask || changes > changesTask.changes)) changesTask = { title: byTask.get(id)!.title, changes, project: byTask.get(id)!.project };
+  }
+  const reworkTokens = usage.reduce((n, u) => n + (flags.get(u)?.fix || flags.get(u)?.owner ? tokens(u) : 0), 0);
+  const taskTotals = [...new Set(usage.map(u => u.task))].filter(id => byTask.has(id)).map(id => {
+    const own = usage.filter(u => u.task === id);
+    return { id, title: byTask.get(id)!.title, new_tokens: own.reduce((n, u) => n + tokens(u), 0), runs: own.length,
+      fix_rounds: own.filter(u => flags.get(u)?.fix).length, retries: own.filter(u => flags.get(u)?.retry).length,
+      reviews: own.filter(u => u.step === 'review' || u.step === 'security' || u.step === 'chat' && ['review', 'security'].includes(u.chat_step ?? '')).length };
+  }).sort((a, b) => b.new_tokens - a.new_tokens || a.title.localeCompare(b.title)).slice(0, 10);
+  const suggestions: Suggestion[] = [];
+  const smallStrong = usage.filter(u => byTask.get(u.task)?.size === 'small' && ['plan', 'review'].includes(u.step) && /opus|astra/i.test(u.model));
+  const strongTokens = smallStrong.reduce((n, u) => n + tokens(u), 0);
+  if (smallStrong.length >= 3 && total && strongTokens / total >= 0.1) suggestions.push({ title: 'Try a lighter model for small tasks', why: `${smallStrong.length} planning or review runs on small tasks used Opus or Astra: ${count(strongTokens)} new tokens (${percent(strongTokens / total)} of this period).`, saving_estimate: `${count(strongTokens)} tokens could move to a lighter model. Token counts alone cannot predict the cost saving.`, action: { href: '/settings' } });
+  for (const step of [...new Set(usage.map(u => u.step))]) {
+    const own = usage.filter(u => u.step === step), i = own.reduce((n, u) => n + u.tokens.input, 0), c = own.reduce((n, u) => n + u.tokens.cached, 0);
+    if (own.length >= 3 && i >= 10000 && c / i < 0.2) suggestions.push({ title: `Reuse more context in ${step}`, why: `Only ${percent(c / i)} of ${count(i)} input tokens were cached across ${own.length} ${step} runs. Keep repeated instructions stable and review lengthy project context.` });
+  }
+  const fixCount = [...gates.values()].reduce((a, b) => a + b, 0), topGate = [...gates].sort((a, b) => b[1] - a[1])[0];
+  if (topGate && topGate[1] >= 2 && topGate[1] / fixCount > 0.5) suggestions.push({ title: `Check ${topGate[0]} earlier`, why: `${topGate[0]} caused ${topGate[1]} of ${fixCount} fix rounds (${percent(topGate[1] / fixCount)}). Add its expectations to the task before work starts.`, action: { href: filters.project ? `/p/${encodeURIComponent(filters.project)}/settings` : '/settings' } });
+  if (changesTask) suggestions.push({ title: 'Stop at the plan for similar work', why: `“${changesTask.title}” needed ${changesTask.changes} owner change requests in this period. Agree on the expected behavior before starting similar tasks.`, action: { href: `/p/${encodeURIComponent(changesTask.project)}/settings` } });
+  const helpers = usage.filter(u => u.step === 'chat' || /rule.?helper|rules?[:_-]/i.test(u.task)), helperTokens = helpers.reduce((n, u) => n + tokens(u), 0);
+  if (helpers.length >= 3 && total && helperTokens / total > 0.3) suggestions.push({ title: 'Review time spent in chat and rule help', why: `${helpers.length} helper runs used ${count(helperTokens)} new tokens (${percent(helperTokens / total)} of this period). Put recurring answers in short project notes.` });
+  return { totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
+    by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id), tasks: taskTotals,
+    rework: { new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions: suggestions.slice(0, 5) };
+}

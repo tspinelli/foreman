@@ -1234,3 +1234,72 @@ The next automatic review is due at `at` (seven days after the last successful p
 first task/project creation before any pass), or once `tasks_remaining` more tasks finish,
 whichever happens first. `due` indicates either threshold has already been reached.
 Unknown projects return 404 with the existing plain error envelope.
+
+# Brief 15 — project graph and token insights
+
+## GET /api/projects/:p/graph
+
+Read-only. Derived from existing project notes, all skills returned by `listSkills`, repository
+AGENTS.md/CLAUDE.md, the owner's rules, all tasks, task history, run tool reads and learned facts.
+Cached in memory per store/project for 30 seconds. Unknown projects return 404; other methods return 405.
+File items require two distinct referring items or one task change, with the 60 most connected retained.
+Existing worktrees use read-only git file lists (committed, pending and untracked changes); removed or
+unreadable worktrees fall back to paths recorded in the result, plan and events. Learned-fact links require
+the recorded lesson to remain in the note. Skill-use links require a receipt's transcript to read its skill.
+No new files are stored. Weight counts incident connections, including different reasons for the same pair.
+
+```json
+{
+  "nodes": [
+    { "id": "note:birds.md", "kind": "note", "label": "Birds", "href": "/p/ibird-react/notes/birds.md", "detail": "birds.md", "weight": 2 },
+    { "id": "task:ibird-0001", "kind": "task", "label": "Fix bird names", "href": "/t/ibird-0001", "detail": "Task · done", "weight": 2 },
+    { "id": "file:src/bird.ts", "kind": "file", "label": "src/bird.ts", "detail": "Source file or folder", "weight": 2 }
+  ],
+  "edges": [
+    { "from": "task:ibird-0001", "to": "file:src/bird.ts", "why": "Changed this file" },
+    { "from": "note:birds.md", "to": "file:src/bird.ts", "why": "Mentions this path" },
+    { "from": "note:birds.md", "to": "task:ibird-0001", "why": "Mentions this item" }
+  ]
+}
+```
+
+Other kinds are `skill` and `rules`; their Open links lead to `/p/:p/context`. File items have no Open
+link. The empty response is `{"nodes":[],"edges":[]}`. IDs are stable within each project.
+
+## GET /api/insights?project=&days=
+
+Read-only usage interpretation. `project` is optional; unknown projects return 404. `days` defaults to
+14, accepts whole numbers 0–36500, and uses 0 for all time. Invalid periods return 400; other methods
+return 405. The window uses run start times through now. Shares are fractions from 0 to 1.
+New tokens = input − cached + output. Cached share = cached input / all input.
+Breakdowns are sorted by new tokens. Project labels use project names and models include the agent.
+
+```json
+{
+  "totals": { "runs": 3, "new_tokens": 33000, "cached_share": 0.1 },
+  "by_step": [{ "label": "code", "new_tokens": 33000, "share": 1 }],
+  "by_model": [{ "label": "codex gpt-6.1-sol", "new_tokens": 33000, "share": 1 }],
+  "by_project": [{ "label": "iBird React", "new_tokens": 33000, "share": 1 }],
+  "tasks": [{ "id": "ibird-0001", "title": "Fix bird names", "new_tokens": 33000, "runs": 3, "fix_rounds": 1, "retries": 0, "reviews": 0 }],
+  "rework": { "new_tokens": 11000, "share": 0.3333333333333333, "first_pass_tokens": 22000, "first_pass_share": 0.6666666666666666 },
+  "suggestions": [{ "title": "Reuse more context in code", "why": "Only 10% of 30,000 input tokens were cached across 3 code runs. Keep repeated instructions stable and review lengthy project context." }]
+}
+```
+
+`tasks` contains up to ten actual tasks by new tokens; helpers without a task record still count toward
+totals and breakdowns. Fixes are code runs following a recorded failed gate. Owner-change attempts and
+retry attempts run until the next ready/done/cancelled event. Rework counts fixes and owner-change runs
+once; a retry alone does not prove rework. Reviews include security reviews. Fix/retry/review counts may
+overlap. Earlier receipts are considered so a failure consumed before the window is not counted again.
+
+Suggestions are limited to five and have `{title, why, saving_estimate?, action?: {href}}`. Each includes
+measured evidence; no suggestion changes settings. Rules (also documented in `src/server/insights.ts`):
+
+- At least 3 small-task planning/review runs on Opus or Astra using at least 10% of total new tokens:
+  suggest a lighter model. Estimate states the tokens eligible to move, without inventing a price saving.
+- At least 3 runs for a step, at least 10,000 input tokens and less than 20% cached: suggest stable context.
+- One gate caused at least 2 fixes and more than half of all fixes: suggest checking it earlier.
+- A task received at least 3 owner change requests in the period: suggest agreeing on a plan for similar work.
+- At least 3 chat/rule-helper runs used more than 30% of all new tokens: suggest reviewing helper use.
+
+No usage returns zero totals, empty breakdowns/tasks/suggestions, and zero rework/first-pass shares.

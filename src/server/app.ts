@@ -1,3 +1,5 @@
+import { projectGraph } from './graph.ts';
+import { usageInsights } from './insights.ts';
 import { projectContext, readSkill, improvementStatus } from '../core/context.ts';
 import { listProposals, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
 import { projectChatInfo, projectChatDiff, projectChatTask, endProjectChat } from '../worker/index.ts';
@@ -86,7 +88,9 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (path === '/api/settings/telegram' && method === 'DELETE') return send(res, await telegram.disconnect());
     if (path === '/api/settings/jira' && method === 'PUT') return send(res, await jira.connect(await body(req)));
     if (path === '/api/settings/jira' && method === 'DELETE') return send(res, await jira.disconnect());
+    if (path === '/api/insights') { if (method !== 'GET') throw new ForemanError('Use GET to read insights.', 405); return send(res, await usageInsights(store, { project: url.searchParams.get('project') || undefined, days: url.searchParams.get('days') })); }
     let match: RegExpMatchArray | null;
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/graph$/))) { if (method !== 'GET') throw new ForemanError('Use GET to read the graph.', 405); return send(res, await projectGraph(store, match[1])); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context$/)) && method === 'GET') return send(res, await projectContext(store, match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/skills\/([^/]+)$/))) {
       if (method === 'GET') return send(res, await readSkill(store, await store.getProject(match[1]), match[2]));

@@ -3,6 +3,8 @@
 
 import { mountDiff, commentsNote, clearComments } from "/diff.js";
 import { mountChat, chatEvent } from "/chat.js";
+import { mountGraph } from "/graph.js";
+import { insightsHtml } from "/insights.js";
 
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
@@ -460,7 +462,7 @@ const views = {
       document.getElementById("p-name").textContent = project.name; document.title = project.name + " — Foreman";
       const tool = (href, name, about) => `<a class="proj" href="${href}"><strong>${name}</strong><span class="soft">${about}</span></a>`;
       document.getElementById("p-tools").innerHTML = `<div class="grid">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(jiraKeys(project.jira).join(" or "))} ticket to work on`) : ""}
-        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one") : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
+        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one") : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
       const by = (f) => tasks.filter(f).sort((a, b) => b.updated.localeCompare(a.updated));
       const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking", "landing"].includes(t.state));
       const waiting = by((t) => t.state === "inbox"), finished = by((t) => ["done", "cancelled"].includes(t.state));
@@ -540,6 +542,15 @@ const views = {
     },
   },
 
+  graph: {
+    async load({ p }) {
+      document.title = "Graph — " + projectName(p);
+      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Graph</h1><p class="lede">How notes, tasks and files connect.</p></div><div id="graph-host"></div>`;
+      this.graph = mountGraph(document.getElementById("graph-host"), { project: p, api, go });
+    },
+    async refresh() { this.graph?.reload(); },
+    unmount() { this.graph?.unmount(); },
+  },
   context: {
     async load({ p }) {
       clearTimeout(this.timer);
@@ -654,21 +665,23 @@ const views = {
       view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">Tokens used by every agent run. Cached input is context the model had already seen, which costs far less.</p></div>
         <div class="filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
         <div><label for="u-d">Period</label><select id="u-d"><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option><option value="0">All time</option></select></div></div>
-        <div id="usage-body" class="stack"><p class="empty">Loading…</p></div>`;
+        <div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div>`;
       document.title = "Usage — Foreman";
       document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; history.replaceState(null, "", this.project ? `/usage?project=${this.project}` : "/usage"); this.refresh(); });
       document.getElementById("u-d").addEventListener("change", (e) => { this.days = Number(e.target.value); this.refresh(); });
       await this.refresh();
     },
     async refresh() {
+      const version = this.version = (this.version || 0) + 1;
       const q = new URLSearchParams(); if (this.project) q.set("project", this.project);
       if (this.days) q.set("from", new Date(Date.now() - this.days * 864e5).toISOString().slice(0, 10));
-      try { this.data = await api(`/api/usage?${q}`); this.error = null; } catch (e) { this.error = e.message; }
+      try { const [data, insights] = await Promise.all([api(`/api/usage?${q}`), api(`/api/insights?${new URLSearchParams({ project: this.project, days: String(this.days) })}`)]); if (version !== this.version) return; this.data = data; this.insights = insights; this.error = null; } catch (e) { if (version !== this.version) return; this.error = e.message; }
       this.paint();
     },
     paint() {
       const body = document.getElementById("usage-body"); if (!body) return;
-      if (this.error) return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`);
+      if (this.error) { patch(document.getElementById("insights-body"), ""); return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`); }
+      patch(document.getElementById("insights-body"), insightsHtml(this.insights));
       const { usage, totals } = this.data;
       if (!usage.length) return patch(body, `<p class="empty">No agent runs in this period.</p>`);
       const group = (keyFn) => { const m = new Map(); for (const u of usage) { const k = keyFn(u); const g = m.get(k) || { k, runs: 0, i: 0, c: 0, o: 0 }; g.runs++; g.i += u.tokens?.input || 0; g.c += u.tokens?.cached || 0; g.o += u.tokens?.output || 0; m.set(k, g); } return [...m.values()]; };
@@ -1047,7 +1060,7 @@ function openChat(host, options) { const c = mountChat(host, options); openChats
 // ---------- routing ----------
 const routes = [
   [/^\/$/, "home", []], [/^\/p\/([^/]+)$/, "project", ["p"]], [/^\/p\/([^/]+)\/notes(?:\/([^/]+))?$/, "notes", ["p", "file"]],
-  [/^\/p\/([^/]+)\/context$/, "context", ["p"]], [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []],
+  [/^\/p\/([^/]+)\/graph$/, "graph", ["p"]], [/^\/p\/([^/]+)\/context$/, "context", ["p"]], [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []],
   [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []], [/^\/p\/([^/]+)\/tickets$/, "tickets", ["p"]], [/^\/p\/([^/]+)\/release$/, "release", ["p"]], [/^\/p\/([^/]+)\/chat$/, "projectChat", ["p"]],
 ];
 let current = views.home;
@@ -1056,7 +1069,7 @@ async function render() {
   let name = "missing", params = {};
   for (const [re, v, keys] of routes) { const m = re.exec(path); if (m) { name = v; keys.forEach((k, i) => (params[k] = m[i + 1] && decodeURIComponent(m[i + 1]))); break; } }
   openChats.splice(0).forEach((c) => c.unmount());
-  current = views[name]; paintNav();
+  current.unmount?.(); current = views[name]; paintNav();
   await current.load(params); paintTheme();
 }
 function go(url) { if (url !== location.pathname + location.search) history.pushState(null, "", url); render().then(() => { view.focus({ preventScroll: true }); scrollTo(0, 0); }); }
