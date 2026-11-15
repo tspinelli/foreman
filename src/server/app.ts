@@ -61,7 +61,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       if (!result.ok) throw new ForemanError(result.error.message, 409, result.error.code);
       return send(res, { task: result.task });
     }
-    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/diff$/)) && method === 'GET') return send(res, { diff: await taskDiff(store, await store.getTask(match[1])) });
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/diff$/)) && method === 'GET') return send(res, await taskDiff(store, await store.getTask(match[1]), { full: url.searchParams.get('full') === '1', since: url.searchParams.get('since') || undefined }));
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments\/([^/]+)$/)) && method === 'GET') {
       const bytes = await store.readAttachment(match[1], match[2]);
       res.writeHead(200, { 'Content-Type': contentType(match[2]), 'Content-Length': bytes.length, 'Cache-Control': 'no-cache',

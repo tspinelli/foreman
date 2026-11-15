@@ -247,3 +247,40 @@ section > .attachments { margin-top: var(--s3); }
 
 /* A passed/failed gate chip is a result, not something live */
 .rows .state.live[style]::before { display: none; }
+
+/* Diff review */
+#diff-host:empty { display: none; }
+.dv > * + * { margin-top: var(--s3); }
+.dv-bar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; }
+.dv-check { display: inline-flex; gap: 0.4rem; align-items: center; margin: 0; font-weight: 500; }
+.dv-count { font-size: 0.88rem; color: var(--wait-ink); background: var(--wait); border: 1px solid var(--wait-line); border-radius: 999px; padding: 0.2rem 0.7rem; }
+.dv-files { list-style: none; margin: 0; padding: var(--s2) var(--s5); background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-lg); font: 0.86rem/1.5 var(--mono); }
+.dv-files li { display: flex; justify-content: space-between; gap: var(--s4); padding: 0.3rem 0; }
+.dv-files li + li { border-top: 1px solid var(--line); }
+.dv-files a { color: var(--ink); overflow-wrap: anywhere; }
+.dv-stat { white-space: nowrap; font: 600 0.82rem/1.5 var(--mono); }
+.dv-stat .p { color: var(--good); } .dv-stat .m { color: var(--bad-ink); }
+.dv-file { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: clip; scroll-margin-top: 4.5rem; }
+.dv-head { display: flex; justify-content: space-between; gap: var(--s3); align-items: center; padding: 0.45rem var(--s4); background: var(--code-bg); position: sticky; top: 3.3rem; z-index: 2; border-bottom: 1px solid var(--code-line); }
+.dv-toggle { border: 0; background: transparent; padding: 0.2rem 0; border-radius: var(--r-sm); text-align: left; font-weight: 600; overflow-wrap: anywhere; }
+.dv-toggle code { font: 600 0.86rem/1.4 var(--mono); color: var(--accent); }
+.dv-scroll { overflow-x: auto; }
+.dv table { border-collapse: collapse; width: 100%; font: 0.8rem/1.6 var(--mono); }
+.dv td { border: 0; padding: 0; vertical-align: top; white-space: pre; }
+.dv td.ln { width: 1%; text-align: right; color: var(--soft); user-select: none; background: color-mix(in srgb, var(--ink) 3%, transparent); }
+.dv td.ln button { border: 0; background: transparent; border-radius: 0; padding: 0 0.6rem; font: inherit; color: inherit; min-width: 3ch; cursor: pointer; }
+.dv td.ln button:hover { background: var(--accent); color: var(--accent-ink); }
+.dv td.sign { width: 1.4ch; text-align: center; color: var(--soft); user-select: none; }
+.dv td.code { padding: 0 0.6rem; width: 99%; }
+.dv table.split td.code { width: 49%; border-left: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dv tr.a td.code, .dv tr.a td.sign, .dv td.code.a { background: var(--add); }
+.dv tr.d td.code, .dv tr.d td.sign, .dv td.code.d { background: var(--del); }
+.dv tr.fold td { background: var(--accent-soft); text-align: center; padding: 0.15rem; }
+.dv tr.fold button { border: 0; background: transparent; color: var(--accent); font: 600 0.8rem/1.4 var(--body); padding: 0.2rem 0.8rem; }
+.dv tr.cm td { white-space: normal; padding: var(--s2) var(--s4); background: var(--wait); border-block: 1px solid var(--wait-line); font-family: var(--body); }
+.dv .cm-chip { border: 0; background: transparent; padding: 0; border-radius: var(--r-sm); text-align: left; font: 0.9rem/1.5 var(--body); color: var(--wait-ink); white-space: pre-wrap; }
+.dv td .c { color: var(--soft); font-style: italic; } .dv td .s { color: var(--good); } .dv td .n { color: var(--bad-ink); } .dv td .k { color: var(--accent); font-weight: 600; }
+@media (max-width: 60rem) { .dv .wide-only { display: none; } }
+
+/* Side by side needs room */
+main:has(.dv table.split) { max-width: 84rem; }

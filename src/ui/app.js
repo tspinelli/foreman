@@ -1,6 +1,8 @@
 // Foreman board. No build step: one ES module, server-sent events for live updates.
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
+import { mountDiff, commentsNote, clearComments } from "/diff.js";
+
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
 const linkState = document.getElementById("link-state");
@@ -198,11 +200,12 @@ async function act(taskId, key) {
     if (a.field === "build") api(`/api/projects/${encodeURIComponent(t.project)}`).then((d) => { const dr = store.drafts.get(taskId); if (dr && dr.key === key && !dr.text && d.project.last_build) { dr.text = String(d.project.last_build); current.paint(); } }).catch(() => {});
     return;
   }
-  if (a.note && !a.optional && !draft.text.trim()) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
+  const lineNotes = a.key === "request-changes" ? commentsNote(taskId) : "";
+  if (a.note && !a.optional && !draft.text.trim() && !lineNotes) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
   store.pending.set(taskId, a.busy); store.errors.delete(taskId); current.paint();
   try {
-    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: a.note ? (draft.text.trim() ? { [a.field || "note"]: draft.text.trim() } : {}) : {} });
-    store.drafts.delete(taskId); knownTasks.set(task.id, task);
+    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: a.note ? (draft.text.trim() || lineNotes ? { [a.field || "note"]: [draft.text.trim(), lineNotes].filter(Boolean).join("\n\n") } : {}) : {} });
+    store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) clearComments(taskId);
   } catch (e) { store.errors.set(taskId, e.message); }
   store.pending.delete(taskId);
   await refreshAll();
@@ -366,21 +369,16 @@ const views = {
   },
 
   task: {
-    async load({ id }) { this.id = id; this.data = null; this.diff = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div>`; await this.refresh(); },
+    async load({ id }) { this.id = id; this.data = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
       this.paint();
-    },
-    async loadDiff() {
-      try { this.diff = (await api(`/api/tasks/${encodeURIComponent(this.id)}/diff`)).diff || ""; } catch (e) { this.diff = ""; }
-      const el = document.getElementById("diff"); if (el) el.innerHTML = diffHtml(this.diff);
     },
     paint() {
       const root = document.getElementById("task"); if (!root) return;
       if (this.error) return patch(root, `<p class="crumb"><a href="/">Home</a></p><p class="inline-error" role="alert">${esc(this.error)}</p>`);
       if (!this.data) return;
       const { task: t, events, runs } = this.data; remember([t]); document.title = t.title + " — Foreman";
-      const wasOpen = document.getElementById("changes")?.open;
       const live = LIVE.has(t.state) ? store.activity.get(t.id) : null;
       const log = events.slice(-60).map((e) => `<li><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time><span>${esc(e.text)}</span></li>`).join("") +
         (live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "");
@@ -396,19 +394,20 @@ const views = {
         ${t.gates?.length ? section("Checks", null, `<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
           <span class="state ${g.status === "passed" ? "live" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : ""}" style="animation:none">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
           <span class="sub">${esc([g.why, g.detail].filter(Boolean).join(" "))}</span></li>`).join("")}</ul>`) : ""}
-        ${t.result?.trim() ? section("Result", null, `<div class="prose">${md(t.result)}</div>`) : ""}
+        ${t.result?.trim() ? section("Result", null, `<div class="prose">${md(t.result)}</div>`) : ""}`);
+      patch(document.getElementById("task-rest"), `
         ${t.plan?.trim() ? section("Plan", null, `<div class="prose">${md(t.plan)}</div>`) : ""}
         ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp)$/i.test(a.name) ? `<a href="${esc(a.url)}" target="_blank"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>` : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
         ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}
         ${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Nothing yet.</p>`)}
-        <details id="changes" ${wasOpen ? "open" : ""}><summary>Code changes</summary><div class="diff" id="diff">${this.diff == null ? `<div class="h">Loading…</div>` : diffHtml(this.diff)}</div></details>
         ${runs.length ? `<details><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead>
           <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`);
-      const d = document.getElementById("changes");
-      d.addEventListener("toggle", () => { if (d.open) this.loadDiff(); });
-      if (d.open && this.diff == null) this.loadDiff();
+      // The diff lives outside the repainted region so comments and scroll survive live updates.
+      const hasCode = !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state);
+      if (hasCode && !this.diffView) { this.diffView = mountDiff(document.getElementById("diff-host"), { taskId: t.id, api }); this.diffState = t.state; }
+      else if (this.diffView && this.diffState !== t.state) { this.diffState = t.state; this.diffView.reload(); }
     },
   },
 
@@ -620,16 +619,6 @@ function projectFields(pr, branches) {
 function readProjectFields() {
   const v = (id) => document.getElementById(id).value.trim(), jira = v("pf-jira").toUpperCase();
   return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(jira ? { jira: { project: jira } } : {}) };
-}
-
-function diffHtml(diff) {
-  if (!diff || !diff.trim()) return `<div class="h">No code changes yet.</div>`;
-  return diff.split("\n").map((l) => {
-    if (l.startsWith("diff --git")) return `<div class="f">${esc(l.replace(/^diff --git a\/(.*?) b\/.*$/, "$1"))}</div>`;
-    if (/^(index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(l)) return "";
-    const c = l.startsWith("@@") ? "h" : l.startsWith("+") ? "a" : l.startsWith("-") ? "d" : "";
-    return `<div class="${c}">${esc(l) || " "}</div>`;
-  }).join("");
 }
 
 // ---------- routing ----------
