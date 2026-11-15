@@ -338,3 +338,51 @@ test('a small sensitive change runs ordered command gates, full logs and isolate
   assert.match(security, /security problems only/); assert.doesNotMatch(security, /Corrected the answer|ES modules/);
   assert.deepEqual((await f.store.readEvents(ready.id)).filter(e => e.type === 'gate-started').map(e => e.data.gate), ['types', 'lint', 'tests', 'review', 'security']);
 });
+
+test('chat steers the same running session and the task still passes its gates', async t => {
+  const f = await fixture(t, 'hang chat-steer', true); await f.start();
+  await until(async () => (await f.store.readRunFiles(f.task.id, 1)).transcript.includes('hanging-session'));
+  await f.store.sendChat('task', f.task.id, 'Please continue with 42.');
+  const ready = await f.state('ready');
+  const messages = await f.store.readChat('task', ready.id);
+  assert.ok(messages.some(m => m.role === 'agent' && /42/.test(m.text)));
+  assert.equal(messages[0].state, 'answered');
+  const runs = await f.store.readRuns(ready.id);
+  assert.equal(runs.at(-1)!.step, 'chat'); assert.equal(runs.at(-1)!.session_id, 'hanging-session');
+  assert.match((await f.store.readRunFiles(ready.id, runs.at(-1)!.run)).prompt, /The owner says: Please continue with 42/);
+  assert.ok(ready.gates!.some(g => g.status === 'passed'));
+});
+
+test('decision chat stores a read-only reply without changing state or files', async t => {
+  const f = await fixture(t); await f.start(); const ready = await f.state('ready');
+  const before = await readFile(await f.store.taskFile(ready.id), 'utf8');
+  await f.store.sendChat('task', ready.id, 'Why did you use 42?');
+  await until(async () => (await f.store.readChat('task', ready.id)).some(m => m.role === 'agent'));
+  assert.equal(await readFile(await f.store.taskFile(ready.id), 'utf8'), before);
+  assert.equal(await readFile(join(ready.worktree!, 'answer.js'), 'utf8'), 'export const answer = 42;\n');
+  assert.equal((await f.store.readRuns(ready.id)).at(-1)!.step, 'chat');
+  const sent = await f.store.sendChat('task', ready.id, 'Please change the answer.');
+  assert.equal(sent.suggest_action, 'request-changes');
+  await until(async () => (await f.store.readChat('task', ready.id)).some(m => /Request changes/.test(m.text)));
+  assert.equal((await f.store.getTask(ready.id)).state, 'ready');
+});
+
+test('project chat edits its copy and hands it to a task through every gate', async t => {
+  const f = await fixture(t, 'unused'); await f.store.transition(f.task.id, 'cancel');
+  await f.start(); await f.store.sendChat('project', 'trial', 'Fix answer.js to return 42.');
+  await until(async () => (await f.store.readChat('project', 'trial')).some(m => m.role === 'agent'));
+  const { projectChatInfo, projectChatTask, endProjectChat } = await import('../src/worker/index.ts');
+  assert.equal((await projectChatInfo(f.store, 'trial')).changes, true);
+  const task = await projectChatTask(f.store, 'trial');
+  assert.equal(task.state, 'checking');
+  const ready = await until(async () => { const latest = await f.store.getTask(task.id); if (latest.state === 'stuck') throw new Error(JSON.stringify(latest)); return latest.state === 'ready' && latest; });
+  assert.ok(ready.gates.some(g => g.key === 'review' && g.status === 'passed'));
+  assert.ok(ready.gates.some(g => g.key === 'check-0' && g.status === 'passed'));
+  assert.equal((await readFile(join(f.repo, 'answer.js'), 'utf8')).trim(), 'export const answer = 0;');
+  assert.deepEqual(await f.store.readChat('project', 'trial'), []);
+  assert.ok((await f.store.readUsage()).some(u => u.task === 'chat:trial' && u.step === 'chat'));
+  await f.store.sendChat('project', 'trial', 'Why 42?');
+  await until(async () => (await f.store.readChat('project', 'trial')).some(m => m.role === 'agent'));
+  await endProjectChat(f.store, 'trial');
+  assert.deepEqual(await f.store.readChat('project', 'trial'), []);
+});

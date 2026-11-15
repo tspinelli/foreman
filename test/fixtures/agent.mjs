@@ -6,13 +6,20 @@ const prompt = claude ? args.at(-1) : readFileSync(0, 'utf8');
 const step = prompt.match(/FOREMAN_STEP: (\w+)/)?.[1];
 const request = prompt.match(/Request:\n([\s\S]*?)\n\nApproved plan:/)?.[1] ?? '';
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
-if (!claude) emit({ type: 'thread.started', thread_id: `codex-${Date.now()}` });
+if (!claude) emit({ type: 'thread.started', thread_id: args.includes('resume') ? args[args.indexOf('resume') + 1] : `codex-${Date.now()}` });
 const usage = { input_tokens: 100, cached_input_tokens: 20, output_tokens: 10 };
 const done = value => {
   if (claude) emit({ type: 'result', session_id: `claude-${Date.now()}`, result: JSON.stringify(value), usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(value) } }); emit({ type: 'turn.completed', usage }); }
 };
-if (step === 'plan') {
+if (step === 'chat') {
+  if (args.includes('read-only') || args.some(arg => arg.includes('sandbox_mode="read-only"')) || claude) {
+    done('The answer is 42 because the existing test requires it.');
+  } else {
+    if (/Fix answer.js to return 42/.test(prompt)) writeFileSync('answer.js', 'export const answer = 42;\n');
+    done({ reply: 'Updated the answer to 42.', title: 'Fix the answer', request: 'Fix answer.js to return 42 and pass its tests.' });
+  }
+} else if (step === 'plan') {
   if (request.includes('questions-needed') && !prompt.includes('Answer: 42')) { done({ questions: ['Which answer should it return?', 'Should the existing check pass?'] }); process.exit(0); }
   if (request.includes('auth-plan')) { emit({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {}, session_id: 'signed-out' }); process.exit(1); }
   done({ size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
@@ -28,7 +35,7 @@ if (step === 'plan') {
     writeFileSync('.fake-paused', '1');
     emit({ type: 'turn.failed', error: { message: 'Usage limit reached', resets_at: new Date(Date.now() + 250).toISOString() } }); process.exit(1);
   }
-  if (/\bhang\b/.test(request) && !prompt.includes('Owner notes:\ntry now')) {
+  if (/\bhang\b/.test(request) && !prompt.includes('Owner notes:\ntry now') && !prompt.includes('The owner says:')) {
     emit({ type: 'thread.started', thread_id: 'hanging-session' });
     if (request.includes('token-budget')) emit({ type: 'turn.completed', usage: { input_tokens: 9999, cached_input_tokens: 0, output_tokens: 9999 } });
     setInterval(() => {}, 1000);
@@ -41,6 +48,7 @@ if (step === 'plan') {
     execFileSync('git', ['add', 'answer.js']);
     try { execFileSync('git', ['commit', '-qm', 'Fix the answer']); } catch {}
     emit(claude ? { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: 'answer.js' } }] } } : { type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'answer.js' }] } });
+    if (prompt.includes('The owner says:')) emit({ type: 'item.completed', item: { type: 'agent_message', text: 'I will continue with 42.' } });
     done({ summary: 'Corrected the answer.', how_to_test: 'Run node --test.', learned: ['The answer fixture uses ES modules.', 'The answer fixture uses ES modules.'] });
   }
 }

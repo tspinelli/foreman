@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { validateRepo } from './repositories.ts';
 import { object } from './validation.ts';
 import { EventEmitter } from 'node:events';
@@ -10,7 +11,7 @@ import { promisify } from 'node:util';
 import { atomicWrite, withLock, safePath, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
 import { ForemanError, states } from './types.ts';
-import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview } from './types.ts';
+import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
 import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, required, string } from './validation.ts';
 
 const run = promisify(execFile);
@@ -180,7 +181,7 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira' }): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira' }, prepare?: (task: Task) => Task): Promise<Task> {
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
     const attachments = this.#attachments(input.attachments ?? []);
@@ -191,9 +192,10 @@ export class ForemanStore {
       const counter = Math.max(0, ...all.filter(task => task.id.startsWith(short + '-')).map(task => Number(task.id.split('-').at(-1)))) + 1;
       if (counter > 9999) throw new ForemanError('This project has used all four-digit task numbers.', 409, 'COUNTER_FULL');
       const id = `${short}-${String(counter).padStart(4, '0')}`; const now = new Date().toISOString();
-      const task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
+      let task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
+      if (prepare) task = prepare(task);
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
       return withLock(join(this.root, id), async () => {
         for (const attachment of attachments) await this.#write(await this.path(relative(this.root, dir), 'attachments', attachment.name), attachment.bytes);
@@ -265,6 +267,62 @@ export class ForemanStore {
       this.changes.emit('transition', saved, result.event);
       return { ...result, task: saved };
     });
+  }
+  async chatPath(scope: 'task' | 'project', id: string, ...parts: string[]): Promise<string> {
+    if (scope === 'task') return this.#insideTask(id, ...parts);
+    await this.getProject(id); return this.path('projects', projectId(id), ...parts);
+  }
+  async readChat(scope: 'task' | 'project', id: string): Promise<ChatMessage[]> {
+    const lines = jsonLines<ChatMessage>(await textFile(await this.chatPath(scope, id, 'chat.jsonl'), ''));
+    // Append-only updates retain the file contract while readers see each message's latest version.
+    return [...new Map(lines.map(message => [message.id, message])).values()];
+  }
+  async saveChat(scope: 'task' | 'project', id: string, message: ChatMessage): Promise<ChatMessage> {
+    const path = await this.chatPath(scope, id, 'chat.jsonl');
+    await withLock(path, async () => { await this.#write(path, await textFile(path, '') + JSON.stringify(message) + '\n', { chat: { scope, id, message } }); });
+    return message;
+  }
+  async sendChat(scope: 'task' | 'project', id: string, text: string): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
+    if (scope === 'project') return withLock(await this.chatPath(scope, id, 'chat-control'), () => this.#sendChat(scope, id, text));
+    return this.#sendChat(scope, id, text);
+  }
+  async #sendChat(scope: 'task' | 'project', id: string, text: string): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
+    required(text, 'a message');
+    if (text.length > 30000) throw new ForemanError('Keep the message under 30000 characters.');
+    const task = scope === 'task' ? await this.getTask(id) : undefined;
+    if (task && ['done', 'cancelled', 'landing'].includes(task.state)) throw new ForemanError('This task has ended. Create a new task to continue.', 409);
+    const suggest_action = task && ['plan-ready', 'questions', 'ready', 'stuck'].includes(task.state) && /^(?:(?:please|(?:can|could|would) you(?: please)?|I (?:want|need) (?:you )?to)\s+)?(?:change|fix|update|add|remove|replace|implement|rewrite|retry|use|make|do)\b/i.test(text.trim())
+      ? task.state === 'plan-ready' || task.state === 'questions' ? 'change-plan' : task.state === 'ready' ? 'request-changes' : 'retry' : undefined;
+    const note = task && ['inbox', 'queued'].includes(task.state);
+    if (note) await this.updateTask(id, latest => ({ ...latest, owner_notes: [latest.owner_notes, text.trim()].filter(Boolean).join('\n\n') }));
+    const message = await this.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'you', text: text.trim(), state: note ? 'answered' : 'sent', ...(suggest_action ? { suggest_action } : {}) });
+    if (task) await this.appendEvent(id, { t: message.t, type: 'owner-chat', text: `You: ${text.trim()}`, data: {} });
+    return { message, ...(suggest_action ? { suggest_action } : {}) };
+  }
+  async chatPauses(): Promise<Partial<Record<'claude' | 'codex', { agent: 'claude' | 'codex'; kind: 'auth' | 'limit'; until: number }>>> {
+    return json(await textFile(await this.path('chat-pauses.json'), '{}'), 'chat pauses');
+  }
+  async pauseChat(agent: 'claude' | 'codex', pause: { kind: 'auth' | 'limit'; until: number }): Promise<void> {
+    const path = await this.path('chat-pauses.json');
+    await withLock(path, async () => { await this.#write(path, JSON.stringify({ ...await this.chatPauses(), [agent]: { ...pause, agent } }) + '\n'); });
+  }
+  async readChatSession(id: string): Promise<ChatSession | undefined> {
+    const text = await textFile(await this.chatPath('project', id, 'chat-session.json'), '');
+    return text ? json<ChatSession>(text, 'chat session') : undefined;
+  }
+  async writeChatSession(id: string, session: ChatSession): Promise<void> {
+    await this.#write(await this.chatPath('project', id, 'chat-session.json'), JSON.stringify(session) + '\n');
+  }
+  async writeChatRun(scope: 'task' | 'project', id: string, receipt: RunReceipt, prompt?: string, record = false): Promise<string> {
+    if (scope === 'task') {
+      if (record) await this.recordRun(id, receipt); else await this.writeRun(id, receipt, prompt === undefined ? undefined : { prompt, transcript: '' });
+      return this.#insideTask(id, 'runs', String(receipt.run), 'transcript.jsonl');
+    }
+    const dir = await this.chatPath(scope, id, 'chat-runs', String(receipt.run));
+    if (prompt !== undefined) { await this.#write(join(dir, 'prompt.md'), prompt); await this.#write(join(dir, 'transcript.jsonl'), ''); }
+    await this.#write(join(dir, 'receipt.json'), JSON.stringify(receipt) + '\n');
+    if (record) await this.appendUsage({ ...receipt, project: id, task: `chat:${id}` });
+    return join(dir, 'transcript.jsonl');
   }
   async readEvents(id: string): Promise<TaskEvent[]> {
     const events = jsonLines<TaskEvent>(await textFile(await this.#insideTask(id, 'events.jsonl'), ''));

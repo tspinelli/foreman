@@ -3,7 +3,7 @@ import type { Task, Action, TransitionResult, State, TaskEvent } from './types.t
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
   ask: { planning: 'questions' }, answer: { questions: 'planning' },
-  approve: { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning' },
+  approve: { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning', questions: 'planning' },
   start: { queued: 'running' }, check: { running: 'checking' }, ready: { checking: 'ready' },
   'accept-anyway': { stuck: 'landing' }, accept: { ready: 'landing' }, landed: { landing: 'done' }, 'request-changes': { ready: 'queued' }, retry: { stuck: 'queued' },
   'more-budget': { stuck: 'queued' },
@@ -42,7 +42,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
     owner_notes: ownerNote ? [task.owner_notes, ownerNote].filter(Boolean).join('\n\n') : task.owner_notes,
     budget: action === 'more-budget' ? { minutes: task.budget.minutes + 45, tokens: task.budget.tokens + 2000000 } : { ...task.budget },
-    ...(action === 'answer' ? { questions: undefined } : {}),
+    ...(['answer', 'change-plan'].includes(action) ? { questions: undefined } : {}),
     ...(['accept', 'accept-anyway'].includes(action) ? { landing: { checks_pending: false } } : {}),
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
     ...(['answer', 'accept', 'accept-anyway', 'approve', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),

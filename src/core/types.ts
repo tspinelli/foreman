@@ -58,16 +58,25 @@ export interface Task {
 }
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> }
 export interface RunReceipt {
-  run: number; agent: Agent; model: string; step: Step; started: string; ended: string | null;
+  run: number; agent: Agent; model: string; step: Step | 'chat'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; output: number };
   commits: string[]; session_id: string;
   process_pid?: number; process_identity?: string;
-  budget_epoch?: string;
+  budget_epoch?: string; chat_step?: 'plan' | 'code';
 }
 export interface RunFiles { prompt: string; transcript: string }
 export interface Usage extends RunReceipt { project: string; task: string }
 export interface Note { file: string; content: string; updated: string }
-export interface Change { path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
+export interface ChatMessage {
+  id: string; t: string; role: 'you' | 'agent'; text: string;
+  state: 'sent' | 'waiting' | 'answered' | 'failed'; run?: number;
+  suggest_action?: 'change-plan' | 'request-changes' | 'retry'; waiting_reason?: string; reply_to?: string;
+}
+export interface ChatSession {
+  worktree: string; branch: string; base: string; session_id?: string; agent?: Agent;
+  title?: string; request?: string; prepared?: boolean; pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number };
+}
+export interface Change { chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
 export interface Overview {
   needs_you: Task[]; running: Task[]; recent: Task[];
   projects: { id: string; name: string; counts: Record<State, number>; total: number }[];

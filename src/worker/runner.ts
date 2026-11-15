@@ -63,6 +63,7 @@ export class EventParser {
   agent: Agent;
   sessionId = '';
   final = '';
+  firstText = '';
   tokens: Tokens = { input: 0, cached: 0, output: 0 };
   pause?: Pause;
   error = '';
@@ -90,7 +91,7 @@ export class EventParser {
         if (event.is_error) this.pause = classifyFailure(event.result ?? event) ?? this.pause;
       }
       for (const block of event.message?.content ?? []) {
-        if (block.type === 'text' && event.type === 'assistant') this.final = block.text;
+        if (block.type === 'text' && event.type === 'assistant') { this.firstText ||= block.text; this.final = block.text; }
         if (block.type === 'tool_use') {
           const name = block.name; const input = block.input ?? {};
           if (/Read|Glob|Grep/.test(name)) return { text: `Reading ${oneLine(input.file_path ?? input.path ?? input.pattern ?? 'project files')}`, meaningful: false };
@@ -104,7 +105,7 @@ export class EventParser {
       }
       const item = event.item;
       if (!item) return;
-      if (['agent_message', 'agentMessage'].includes(item.type) && event.type === 'item.completed') this.final = item.text ?? this.final;
+      if (['agent_message', 'agentMessage'].includes(item.type) && event.type === 'item.completed') { this.firstText ||= item.text ?? ''; this.final = item.text ?? this.final; }
       if (['command_execution', 'commandExecution'].includes(item.type) && event.type === 'item.started') return commandActivity(item.command ?? 'a command');
       if (['file_change', 'fileChange'].includes(item.type)) return { text: `Editing ${oneLine(item.changes?.map((c: any) => c.path).join(', ') ?? 'project files')}`, meaningful: true };
       if (item.type === 'reasoning') return { text: 'Thinking about the plan', meaningful: false };
@@ -147,27 +148,46 @@ export async function runAgent(options: {
   prompt: string; transcript: string; signal: AbortSignal;
   onEvent: (parser: EventParser, activity?: Activity) => void;
   onSpawn?: (pid: number) => Promise<void>;
-  gitDir?: string;
+  gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal;
 }): Promise<{ parser: EventParser; exit: number }> {
   const parser = new EventParser(options.agent);
-  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: [] }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash'] :
-    ['-a', 'never', 'exec', '--json', '--ephemeral', '--ignore-user-config', '-s', options.readonly ? 'read-only' : 'workspace-write', '-c', 'forced_login_method="chatgpt"'];
+  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: [] }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash'] :
+    ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), '--json', '--ignore-user-config', '-c', `sandbox_mode="${options.readonly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
+  if (options.agent === 'claude' && options.sessionId) args.push('--resume', options.sessionId);
   if (options.model) args.push('--model', options.model);
-  if (options.agent === 'codex' && !options.readonly && options.gitDir) args.push('--add-dir', options.gitDir);
+  if (options.agent === 'codex' && !options.readonly && options.gitDir) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify([options.gitDir])}`);
   args.push(options.agent === 'claude' ? options.prompt : '-');
   const writer = createWriteStream(options.transcript, { flags: 'a' });
   const writerDone = finished(writer); writerDone.catch(() => {});
+  const interrupted = new AbortController();
+  const toolsInFlight = new Set<string>(); let interruptTimer: ReturnType<typeof setTimeout> | undefined;
+  const requestInterrupt = () => {
+    if (!toolsInFlight.size) interrupted.abort();
+    else interruptTimer ??= setTimeout(() => interrupted.abort(), 19000);
+  };
+  options.interrupt?.addEventListener('abort', requestInterrupt, { once: true });
+  if (options.interrupt?.aborted) requestInterrupt();
   let pending = ''; let stderr = '';
-  const line = (text: string) => { try { const event = JSON.parse(text); const activity = parser.push(event); options.onEvent(parser, activity); } catch { /* A CLI diagnostic is retained even when it isn't JSON. */ } };
+  const line = (text: string) => { try { const event = JSON.parse(text); const activity = parser.push(event); options.onEvent(parser, activity);
+    if (event.type === 'item.started' && !['agent_message', 'reasoning'].includes(event.item?.type)) toolsInFlight.add(event.item?.id ?? event.item?.type);
+    if (event.type === 'item.completed') toolsInFlight.delete(event.item?.id ?? event.item?.type);
+    for (const block of event.message?.content ?? []) {
+      if (block.type === 'tool_use') toolsInFlight.add(block.id ?? block.name);
+      if (block.type === 'tool_result') toolsInFlight.delete(block.tool_use_id);
+    }
+    if (options.interrupt?.aborted && !toolsInFlight.size) interrupted.abort(); } catch { /* A CLI diagnostic is retained even when it isn't JSON. */ } };
   let result;
   try {
     result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
-      cwd: options.cwd, signal: options.signal, input: options.agent === 'codex' ? options.prompt : undefined, onSpawn: options.onSpawn,
+      cwd: options.cwd, signal: AbortSignal.any([options.signal, interrupted.signal]), input: options.agent === 'codex' ? options.prompt : undefined, onSpawn: options.onSpawn,
       stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });
     if (pending.trim()) { writer.write(pending + '\n'); line(pending); }
-  } finally { writer.end(); await writerDone; }
+  } finally { clearTimeout(interruptTimer); options.interrupt?.removeEventListener('abort', requestInterrupt); writer.end(); await writerDone; }
   if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }
+  if (options.sessionId && !options.signal.aborted && !options.interrupt?.aborted && !parser.pause && result.exit && /(?:session|thread|conversation).*(?:not found|does not exist|unknown|cannot (?:find|resume))|unknown (?:subcommand|argument).*resume|unexpected argument.*resume/i.test(parser.error + stderr)) {
+    return runAgent({ ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt });
+  }
   return { parser, exit: result.exit };
 }
