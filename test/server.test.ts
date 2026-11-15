@@ -16,6 +16,10 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
   assert.equal(created.status, 201);
   const id = created.data.task.id;
   assert.equal(created.data.task.state, 'inbox');
+  assert.equal((await json(`/api/tasks/${id}/chat`, 'POST', {})).status, 400);
+  const note = await json(`/api/tasks/${id}/chat`, 'POST', { text: 'Keep it small.' });
+  assert.equal(note.data.message.state, 'answered');
+  assert.equal((await json(`/api/tasks/${id}/chat`)).data.messages[0].text, 'Keep it small.');
   const action = (name: string, note?: string) => json(`/api/tasks/${id}/actions/${name}`, 'POST', { note });
   assert.equal((await action('approve')).status, 409);
   assert.ok((await store.transition(id, 'start-planning')).ok);
@@ -42,6 +46,7 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
   assert.equal((await json('/api/overview')).data.running[0].state, 'landing');
   assert.equal((await json('/api/overview')).data.projects[0].counts.landing, 1);
   await store.transition(id, 'landed');
+  assert.equal((await json(`/api/tasks/${id}/chat`, 'POST', { text: 'Continue' })).status, 409);
   const receipt = { run: 1, agent: 'codex' as const, model: '', step: 'code' as const,
     started: new Date().toISOString(), ended: new Date().toISOString(), exit: 0,
     tokens: { input: 100, cached: 20, output: 30 }, commits: [], session_id: 'test-session' };
@@ -75,6 +80,24 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
   assert.equal((await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Unsafe', request: 'No', attachments: [{ name: '../escape', base64: 'aGk=' }] })).status, 400);
   assert.equal((await json('/api/projects/ibird-react/tasks', 'POST', { title: '' })).status, 400);
   assert.equal((await json(`/api/tasks/${id}/actions/start`, 'POST', {})).status, 400);
+  assert.deepEqual((await json('/api/projects/ibird-react/chat')).data, { messages: [], changes: false });
+  const chat = await json('/api/projects/ibird-react/chat', 'POST', { text: 'Fix the heading.' });
+  assert.equal(chat.data.message.state, 'sent');
+  assert.equal((await json('/api/projects/ibird-react/chat/task', 'POST', {})).status, 409);
+  await store.saveChat('project', 'ibird-react', { ...chat.data.message, state: 'answered' });
+  assert.equal((await json('/api/projects/ibird-react/chat/task', 'POST', {})).data.task.state, 'inbox');
+  const chatTree = join(dir, 'chat-tree');
+  await git('worktree', 'add', '-b', 'foreman/chat-1', chatTree, 'main');
+  await writeFile(join(chatTree, 'screen.txt'), 'Chat edit\n');
+  await writeFile(join(chatTree, 'new.txt'), 'New chat file\n');
+  await store.writeChatSession('ibird-react', { worktree: chatTree, branch: 'foreman/chat-1', base: 'main', title: 'Fix heading', request: 'Fix the heading.' });
+  assert.equal((await json('/api/projects/ibird-react/chat')).data.changes, true);
+  const chatDiff = (await json('/api/projects/ibird-react/chat/diff?full=1')).data;
+  assert.match(chatDiff.diff, /Chat edit/); assert.match(chatDiff.diff, /New chat file/); assert.match(chatDiff.head, /^[a-f0-9]{40}$/);
+  const adopted = (await json('/api/projects/ibird-react/chat/task', 'POST', { title: 'Adopt the chat' })).data.task;
+  assert.equal(adopted.state, 'checking'); assert.equal(adopted.branch, 'foreman/chat-1');
+  assert.equal((await json('/api/projects/ibird-react/chat')).data.messages.length, 0);
+  assert.equal((await json('/api/projects/ibird-react/chat', 'DELETE')).status, 200);
   const forbidden = await fetch(base + '/api/overview', { headers: { Host: 'evil.example' } });
   assert.equal(forbidden.status, 403); await forbidden.text();
 });
@@ -108,6 +131,12 @@ test('SSE delivers full task changes, external file changes and owner-readable a
   await store.activity(task.id, 'Reading answer.js');
   assert.equal((await until('activity', value => value.id === task.id)).text, 'Reading answer.js');
   assert.ok(!(await store.readEvents(task.id)).some(event => event.text === 'Reading answer.js'));
+  const message = (await json(`/api/tasks/${task.id}/chat`, 'POST', { text: 'Owner note' })).data.message;
+  const chatEvent = await until('chat', value => value.message.id === message.id);
+  assert.equal(chatEvent.scope, 'task'); assert.equal(chatEvent.id, task.id);
+  assert.equal(chatEvent.message.state, 'answered');
+  await store.saveChat('task', task.id, { ...message, state: 'failed' });
+  assert.equal((await until('chat', value => value.message.id === message.id && value.message.state === 'failed')).message.text, 'Owner note');
   abort.abort();
 });
 
@@ -141,4 +170,52 @@ test('context API returns indices, proposals, decisions and skill settings with 
   assert.equal((await json('/api/projects/ibird-react/skills/check-build/enabled', 'POST', { enabled: 'false' })).status, 400);
   assert.equal((await json('/api/projects/ibird-react/skills/check-build', 'PUT', { content: 'invalid' })).status, 400);
   assert.equal((await json('/api/projects/ibird-react/rules', 'PUT', { managed: Array(59).fill('x').join('\n') })).status, 400);
+});
+
+test('owner rule edits save directly without a proposal', async t => {
+  const { store, dir, json } = await fixture(t), repo = join(dir, 'owner-repo');
+  await mkdir(repo); await promisify(execFile)('git', ['init', '-q', '-b', 'main', repo]);
+  await promisify(execFile)('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Initial']);
+  await store.writeProject({ ...await store.getProject('ibird-react'), repo, base: 'main' });
+  const saved = await json('/api/projects/ibird-react', 'PUT', { rules: 'Run the project checks.' });
+  assert.equal(saved.status, 200); assert.equal(saved.data.project.rules, 'Run the project checks.');
+  assert.equal((await store.getProject('ibird-react')).rules, 'Run the project checks.');
+  assert.deepEqual((await json('/api/projects/ibird-react/proposals')).data.proposals, []);
+});
+
+test('manual improve runs before the automatic threshold and reports its result', async t => {
+  const { store, dir, json } = await fixture(t), repo = join(dir, 'improve-repo');
+  await mkdir(repo);
+  const git = (...args: string[]) => promisify(execFile)('git', ['-C', repo, ...args]);
+  await git('init', '-q', '-b', 'main');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Initial');
+  await store.writeProject({ ...await store.getProject('ibird-react'), repo, base: 'main' });
+  const settings = await store.readSettings();
+  await store.writeSettings({ ...settings, worker: { executables: { claude: { command: process.execPath, args: [join(import.meta.dirname, 'fixtures', 'agent.mjs')] } } } });
+  assert.equal((await json('/api/projects/ibird-react/context')).data.next_pass_reason, null);
+  assert.equal((await json('/api/projects/ibird-react/improve', 'POST', {})).data.started, true);
+  const duplicate = await json('/api/projects/ibird-react/improve', 'POST', {});
+  assert.equal(duplicate.status, 409); assert.match(duplicate.data.error, /already/);
+  const { ImprovementRunner } = await import('../src/worker/improvement.ts');
+  const runner = new ImprovementRunner(store); t.after(() => runner.stop());
+  await runner.pump(1);
+  await Promise.all([...runner.active.values()].map(job => job.promise));
+  const status = await json('/api/projects/ibird-react/improve');
+  assert.equal(status.status, 200); assert.equal(status.data.running, false);
+  assert.ok(status.data.last_started); assert.ok(status.data.last_finished >= status.data.last_started);
+  assert.match(status.data.last_result, /note/); assert.equal(status.data.tasks_since, 0);
+  assert.equal((await json('/api/projects/ibird-react/improve', 'POST', {})).data.started, true);
+});
+
+test('improve GET reports the next automatic review and queued state', async t => {
+  const { store, dir, json } = await fixture(t), repo = join(dir, 'status-repo'); await mkdir(repo);
+  await store.writeProject({ ...await store.getProject('ibird-react'), repo });
+  const before = await json('/api/projects/ibird-react/improve');
+  assert.equal(before.status, 200);
+  assert.deepEqual({ ...before.data, next_automatic: undefined }, { running: false, last_started: null, last_finished: null, last_result: null, tasks_since: 0, next_automatic: undefined });
+  assert.equal(before.data.next_automatic.tasks_remaining, 10); assert.equal(before.data.next_automatic.due, false);
+  assert.ok(Date.parse(before.data.next_automatic.at) > Date.now());
+  await json('/api/projects/ibird-react/improve', 'POST', {});
+  assert.equal((await json('/api/projects/ibird-react/improve')).data.running, true);
+  assert.equal((await json('/api/projects/missing/improve')).status, 404);
 });

@@ -12,3 +12,31 @@ Claude tool events are assistant content blocks `type:"tool_use", name:"Read"|"E
 No subscription limit was triggered. Recognize explicit rate/usage limit codes or error text, and authentication failures, only in error/final error contexts (never arbitrary tool output). Honor parseable reset timestamps; otherwise retry in 15 minutes. Network requests to the public docs were blocked; connector documentation fetches required unavailable approval. Reference URLs for outside verification: https://developers.openai.com/codex/noninteractive/ and https://platform.claude.com/docs/en/agent-sdk/streaming-output . Successful tool/final shapes still require the outside-sandbox trial.
 
 Implementation additionally tolerates rejected Claude `rate_limit_event.rate_limit_info`, epoch reset fields, ISO reset times and `resets 5pm (America/New_York)` clock text. These are compatibility paths, not quota events observed in the probe. Fixed runner permissions use safe/restricted Claude mode and explicit subscription login; see README. The Codex sandbox receives shared worktree git metadata as an additional writable directory; the worker can save a final local commit if the CLI leaves changed work uncommitted.
+
+## Brief 6 — installed help checked 2026-11-15
+
+Ran `claude --help`, `codex exec --help`, `codex exec resume --help` in the side checkout.
+Claude: `claude -p --resume SESSION --output-format stream-json --verbose …` reads the
+new prompt from stdin. Read-only uses `--permission-mode plan --permission-prompts none
+--tools Read,Glob,Grep --allowedTools Read,Glob,Grep --safe-mode --restricted
+--strict-mcp-config --setting-sources ''`; no shell or write tools are available.
+Codex: `codex exec resume SESSION - --json --ignore-user-config -m MODEL
+-c sandbox_mode="read-only" -c approval_policy="never"`. `resume` has no `--sandbox`
+option; config overrides are supported. Writable resume uses `sandbox_mode="workspace-write"`.
+Fresh turns keep `exec --sandbox …`; neither path uses `--ephemeral`, so session IDs can resume.
+Only explicit missing/unsupported-session errors fall back to fresh execution primed with history;
+authentication/subscription and other failures must retain their normal handling.
+Isolated real probes used temporary `/tmp/foreman-chat-cli-*` and `/tmp/foreman-chat-resume-*`
+repositories, subscription-only environment filtering, no owner project, and read-only tools.
+Claude fresh read-only turns succeeded (including `haiku`) with the requested marker and no file edits.
+An initial probe exposed a pre-existing argument trap: the variadic `--allowedTools` consumed a trailing
+positional prompt. Both CLIs now receive prompts on stdin (Codex has the explicit `-` argument).
+Claude resume then reported `No conversation found with session ID: …` in this sandbox. A real
+resume attempt followed by a fresh turn primed with the earlier messages succeeded and recalled the
+marker; its session ID changed, as expected for fallback. A first unprimed resume trial timed out
+at 15 seconds; the later history-primed fallback completed within 30 seconds.
+Codex exited 1 before events: `failed to initialize in-process app-server client` (the earlier
+runner probe reported `Operation not permitted`). Successful native resume and writable resume
+still need the exact outside-sandbox trials in `.build/brief-6-done.md`.
+The runner waits for session initialization before interrupting an early turn, interrupts between
+completed tool events (tracking concurrent tools), and forces termination within 20 seconds.

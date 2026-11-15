@@ -1,23 +1,26 @@
 import { listProposals } from './proposals.ts';
 import { appendLesson, eventLesson } from './context.ts';
+import { randomUUID } from 'node:crypto';
+import { sharedEntries } from './shared.ts';
 import { validateRepo } from './repositories.ts';
 import { object } from './validation.ts';
 import { EventEmitter } from 'node:events';
 import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
 import { mkdir, readdir, readFile, stat, realpath, rm } from 'node:fs/promises';
+import { stripVTControlCharacters } from 'node:util';
 import { resolve, join, relative } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicWrite, withLock, safePath, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
 import { ForemanError, states } from './types.ts';
-import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview } from './types.ts';
-import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, required, string } from './validation.ts';
+import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
+import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, required, string } from './validation.ts';
 
 const run = promisify(execFile);
 const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, limits: { max_parallel: 3 }, budget: { minutes: 45, tokens: 2000000 } };
-const seedProject: Project = { id: 'ibird-react', name: 'iBird React', repo: '/Users/anthonyspinelli/Development/MWG/ibird-react', subdir: '', base: 'develop', setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], agent: 'codex', rules: '' };
+const seedProject: Project = { id: 'ibird-react', name: 'iBird React', repo: '/Users/anthonyspinelli/Development/MWG/ibird-react', subdir: '', base: 'Develop', setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], agent: 'codex', rules: '' };
 const slug = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'task';
 const projectId = (value: string) => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new ForemanError('Choose a project name using lowercase letters, numbers and hyphens.'); return value; };
 async function entries(path: string) { try { return await readdir(path, { withFileTypes: true }); } catch (error) { if (missing(error)) return []; throw error; } }
@@ -30,6 +33,7 @@ export class ForemanStore {
   #pollTimer?: ReturnType<typeof setInterval>;
   #polling = false;
   #fileStats = new Map<string, string>();
+  #lastActivity = new Map<string, string>();
   constructor(root: string) { this.root = resolve(root); }
 
   static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean } = {}): Promise<ForemanStore> {
@@ -132,13 +136,17 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates', 'share', 'try', 'release']) if (input[key] !== undefined) candidate[key] = input[key];
       required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
       if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');
+      if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Gates must contain commands and an optional list of sensitive words.');
+      if (candidate.share !== undefined && (!Array.isArray(candidate.share) || candidate.share.some((path: any) => typeof path !== 'string'))) throw new ForemanError('Shared paths must be a list of paths.');
+      if (candidate.try !== undefined && !tryTargets(candidate.try)) throw new ForemanError('Each Try-it target needs a unique name and a full command.');
       if (!['codex', 'claude'].includes(candidate.agent)) throw new ForemanError('Choose Claude or Codex.');
       if (candidate.jira !== undefined && (!object(candidate.jira) || typeof candidate.jira.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(candidate.jira.project) || ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].some(key => candidate.jira[key] !== undefined && typeof candidate.jira[key] !== 'string'))) throw new ForemanError('Enter a Jira project key.');
       Object.assign(candidate, await validateRepo(candidate.repo, candidate.subdir, candidate.base));
+      await sharedEntries(candidate);
       if (!id) {
         const ids = new Set((await this.listProjects()).map(p => p.id));
         const initial = slug(candidate.name); id = initial; let suffix = 2;
@@ -181,7 +189,7 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string }): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string }, prepare?: (task: Task) => Task): Promise<Task> {
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
     const attachments = this.#attachments(input.attachments ?? []);
@@ -192,10 +200,11 @@ export class ForemanStore {
       const counter = Math.max(0, ...all.filter(task => task.id.startsWith(short + '-')).map(task => Number(task.id.split('-').at(-1)))) + 1;
       if (counter > 9999) throw new ForemanError('This project has used all four-digit task numbers.', 409, 'COUNTER_FULL');
       const id = `${short}-${String(counter).padStart(4, '0')}`; const now = new Date().toISOString();
-      const task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
+      let task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
       if (input.proposal_id) { task.state = 'landing'; task.proposal_id = input.proposal_id; task.landing = { checks_pending: false }; task.plan = 'Apply the owner-approved file change and land it.'; }
+      if (prepare) task = prepare(task);
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
       return withLock(join(this.root, id), async () => {
         for (const attachment of attachments) await this.#write(await this.path(relative(this.root, dir), 'attachments', attachment.name), attachment.bytes);
@@ -224,6 +233,12 @@ export class ForemanStore {
     const path = await this.#insideTask(id, 'attachments', component(name, 'attachment name'));
     try { return await readFile(path); } catch (error) { if (missing(error)) throw new ForemanError('That attachment could not be found.', 404, 'NOT_FOUND'); throw error; }
   }
+  /** The saved output of one check run, e.g. "3/gate-tests-0.log"; the last 400 lines. */
+  async readRunLog(id: string, file: string): Promise<string> {
+    if (!/^\d+\/[A-Za-z0-9._-]+\.log$/.test(file)) throw new ForemanError('That output could not be found.', 404, 'NOT_FOUND');
+    try { return stripVTControlCharacters(await readFile(await this.#insideTask(id, 'runs', ...file.split('/')), 'utf8')).replace(/\r\n?/g, '\n').trimEnd().split('\n').slice(-400).join('\n'); }
+    catch (error) { if (missing(error)) throw new ForemanError('That output is no longer on disk.', 404, 'NOT_FOUND'); throw error; }
+  }
   async writeAttachment(id: string, attachment: AttachmentInput, maxBytes = 10 * 1024 * 1024): Promise<Task> {
     const [file] = this.#attachments([attachment], maxBytes);
     return withLock(join(this.root, id), async () => { await this.#write(await this.#insideTask(id, 'attachments', file.name), file.bytes); return this.getTask(id); });
@@ -238,6 +253,7 @@ export class ForemanStore {
   async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string }, input: { build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
+    for (const listener of this.changes.listeners('before-transition')) await (listener as any)(id, action);
     return withLock(join(this.root, id), async () => {
       const task = await this.getTask(id);
       if (guard && (guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
@@ -254,7 +270,7 @@ export class ForemanStore {
       }
       const result = transition(task, action, note);
       if (!result.ok) return result;
-      if (action === 'accept') {
+      if (action === 'accept' || action === 'accept-anyway') {
         result.task.build = input.build?.trim() || undefined;
         if (result.task.build) await withLock(join(this.root, 'project-input'), async () => {
           await this.writeProject({ ...await this.getProject(task.project), last_build: result.task.build });
@@ -267,6 +283,73 @@ export class ForemanStore {
       this.changes.emit('transition', saved, result.event);
       return { ...result, task: saved };
     });
+  }
+  async chatPath(scope: 'task' | 'project', id: string, ...parts: string[]): Promise<string> {
+    if (scope === 'task') return this.#insideTask(id, ...parts);
+    await this.getProject(id); return this.path('projects', projectId(id), ...parts);
+  }
+  async readChat(scope: 'task' | 'project', id: string): Promise<ChatMessage[]> {
+    const lines = jsonLines<ChatMessage>(await textFile(await this.chatPath(scope, id, 'chat.jsonl'), ''));
+    // Append-only updates retain the file contract while readers see each message's latest version.
+    return [...new Map(lines.map(message => [message.id, message])).values()];
+  }
+  async saveChat(scope: 'task' | 'project', id: string, message: ChatMessage): Promise<ChatMessage> {
+    const path = await this.chatPath(scope, id, 'chat.jsonl');
+    await withLock(path, async () => { await this.#write(path, await textFile(path, '') + JSON.stringify(message) + '\n', { chat: { scope, id, message } }); });
+    return message;
+  }
+  async sendChat(scope: 'task' | 'project', id: string, text: string): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
+    if (scope === 'project') return withLock(await this.chatPath(scope, id, 'chat-control'), () => this.#sendChat(scope, id, text));
+    return this.#sendChat(scope, id, text);
+  }
+  async #sendChat(scope: 'task' | 'project', id: string, text: string): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
+    required(text, 'a message');
+    if (text.length > 30000) throw new ForemanError('Keep the message under 30000 characters.');
+    const task = scope === 'task' ? await this.getTask(id) : undefined;
+    if (task && ['done', 'cancelled', 'landing'].includes(task.state)) throw new ForemanError('This task has ended. Create a new task to continue.', 409);
+    const suggest_action = task && ['plan-ready', 'questions', 'ready', 'stuck'].includes(task.state) && /^(?:(?:please|(?:can|could|would) you(?: please)?|I (?:want|need) (?:you )?to)\s+)?(?:change|fix|update|add|remove|replace|implement|rewrite|retry|try|use|make|do|switch|run|rename|delete|create|move|set|ensure|stop|revert|apply|enable|disable)\b/i.test(text.trim())
+      ? task.state === 'plan-ready' || task.state === 'questions' ? 'change-plan' : task.state === 'ready' ? 'request-changes' : 'retry' : undefined;
+    const note = task && ['inbox', 'queued'].includes(task.state);
+    if (note || task && ['planning', 'running', 'checking'].includes(task.state)) await this.updateTask(id, latest => ({ ...latest, owner_notes: [latest.owner_notes, text.trim()].filter(Boolean).join('\n\n') }));
+    const message = await this.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'you', text: text.trim(), state: note ? 'answered' : 'sent', ...(suggest_action ? { suggest_action } : {}) });
+    if (task) await this.appendEvent(id, { t: message.t, type: 'owner-chat', text: `You: ${text.trim()}`, data: {} });
+    return { message, ...(suggest_action ? { suggest_action } : {}) };
+  }
+  async chatPauses(): Promise<Partial<Record<'claude' | 'codex', { agent: 'claude' | 'codex'; kind: 'auth' | 'limit'; until: number }>>> {
+    return json(await textFile(await this.path('chat-pauses.json'), '{}'), 'chat pauses');
+  }
+  async pauseChat(agent: 'claude' | 'codex', pause: { kind: 'auth' | 'limit'; until: number }): Promise<void> {
+    const path = await this.path('chat-pauses.json');
+    await withLock(path, async () => { await this.#write(path, JSON.stringify({ ...await this.chatPauses(), [agent]: { ...pause, agent } }) + '\n'); });
+  }
+  async readChatSession(id: string): Promise<ChatSession | undefined> {
+    const text = await textFile(await this.chatPath('project', id, 'chat-session.json'), '');
+    return text ? json<ChatSession>(text, 'chat session') : undefined;
+  }
+  async writeChatSession(id: string, session: ChatSession): Promise<void> {
+    await this.#write(await this.chatPath('project', id, 'chat-session.json'), JSON.stringify(session) + '\n');
+  }
+  async removeChatUsage(id: string): Promise<void> {
+    const dir = await this.chatPath('project', id, 'chat-runs');
+    const starts = new Set<string>();
+    for (const number of await readdir(dir).catch(() => [])) {
+      if (/^[1-9]\d*$/.test(number)) starts.add(json<RunReceipt>(await textFile(join(dir, number, 'receipt.json')), 'chat receipt').started);
+    }
+    await withLock(join(this.root, 'usage'), async () => {
+      const usage = (await this.readUsage()).filter(u => u.task !== `chat:${id}` || !starts.has(u.started));
+      await this.#write(await this.path('usage.jsonl'), usage.map(u => JSON.stringify(u) + '\n').join(''));
+    });
+  }
+  async writeChatRun(scope: 'task' | 'project', id: string, receipt: RunReceipt, prompt?: string, record = false): Promise<string> {
+    if (scope === 'task') {
+      if (record) await this.recordRun(id, receipt); else await this.writeRun(id, receipt, prompt === undefined ? undefined : { prompt, transcript: '' });
+      return this.#insideTask(id, 'runs', String(receipt.run), 'transcript.jsonl');
+    }
+    const dir = await this.chatPath(scope, id, 'chat-runs', String(receipt.run));
+    if (prompt !== undefined) { await this.#write(join(dir, 'prompt.md'), prompt); await this.#write(join(dir, 'transcript.jsonl'), ''); }
+    await this.#write(join(dir, 'receipt.json'), JSON.stringify(receipt) + '\n');
+    if (record) await this.appendUsage({ ...receipt, project: id, task: `chat:${id}` });
+    return join(dir, 'transcript.jsonl');
   }
   async readEvents(id: string): Promise<TaskEvent[]> {
     const events = jsonLines<TaskEvent>(await textFile(await this.#insideTask(id, 'events.jsonl'), ''));
@@ -281,8 +364,13 @@ export class ForemanStore {
   async appendEvent(id: string, event: TaskEvent): Promise<void> { await withLock(join(this.root, id), () => this.#appendEvent(id, event)); }
   /** Read activity is live only; edits and commands also belong in task history. */
   async activity(id: string, text: string, meaningful = false): Promise<void> {
-    if (meaningful) await this.appendEvent(id, { t: new Date().toISOString(), type: 'activity', text, data: {} });
-    else this.#notify(await this.taskFile(id), { activity: { id, text } });
+    await withLock(join(this.root, id), async () => {
+      const previous = this.#lastActivity.get(id) ?? (await this.readEvents(id)).findLast(event => event.type === 'activity')?.text;
+      if (previous === text) return;
+      this.#lastActivity.set(id, text);
+      if (meaningful) await this.#appendEvent(id, { t: new Date().toISOString(), type: 'activity', text, data: {} });
+      else this.#notify(await this.taskFile(id), { activity: { id, text } });
+    });
   }
   #runNumber(n: number) { if (!Number.isInteger(n) || n < 1) throw new ForemanError('Choose a positive run number.'); return String(n); }
   async readRunReceipt(id: string, n: number): Promise<RunReceipt> {
@@ -346,6 +434,6 @@ export class ForemanStore {
   async overview(): Promise<Overview> {
     const projects = await this.listProjects(); const tasks = await this.listTasks();
     return { proposals: (await Promise.all(projects.map(p => listProposals(this, p.id)))).flat().filter(p => p.status === 'open').map(({ id, project, title, kind }) => ({ id, project, title, kind })), needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state)).slice(0, 20),
-      projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
+      projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, release: Boolean(project.release?.trim()), counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
   }
 }

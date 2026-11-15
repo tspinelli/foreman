@@ -35,7 +35,7 @@ export class ImprovementRunner {
         const path = await this.store.path('projects', project.id, 'improvement.json');
         await withLock(path, async () => {
           const latest = await passState(this.store, project.id);
-          await atomicWrite(path, JSON.stringify({ ...latest, pending: true, retry_after: Date.now() + 3600000, error: String(error.message).slice(0, 300) }, null, 2));
+          await atomicWrite(path, JSON.stringify({ ...latest, pending: true, running: false, last_finished: new Date().toISOString(), last_result: `Review stopped: ${String(error.message).slice(0, 300)}`, retry_after: Date.now() + 3600000, error: String(error.message).slice(0, 300) }, null, 2));
         });
         this.store.changes.emit('warning', `Improvement for ${project.name} will retry: ${String(error.message).slice(0, 200)}`);
       }).finally(() => { this.active.delete(project.id); });
@@ -44,8 +44,8 @@ export class ImprovementRunner {
   async #run(project: Project, parentSignal: AbortSignal) {
     const store = this.store, settings = await store.readSettings(), rule = modelRule(settings, project, 'plan');
     const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(Math.min(settings.budget.minutes, 10) * 60000)]);
-    const path = await store.path('projects', project.id, 'improvement.json'), state = await passState(store, project.id);
-    await withLock(path, async () => { await atomicWrite(path, JSON.stringify({ ...state, pending: true }, null, 2)); });
+    const path = await store.path('projects', project.id, 'improvement.json'), state = await passState(store, project.id), started = new Date().toISOString();
+    await withLock(path, async () => { await atomicWrite(path, JSON.stringify({ ...state, pending: true, running: true, last_started: started, error: undefined, retry_after: undefined }, null, 2)); });
     const lessons = jsonLines<any>(await textFile(await store.path('projects', project.id, 'lessons.jsonl'), ''));
     const since = lessons.slice(state.lesson_count ?? 0);
     const notes = await store.listNotes(project.id), skills = await listSkills(store, project);
@@ -54,7 +54,6 @@ export class ImprovementRunner {
     const tree = join(runDir, 'tree');
     // A clean, detached tree also protects against agents accidentally changing the owner's checkout.
     await git(project.repo, ['worktree', 'add', '--detach', tree, await baseHead(project.repo, signal, project.base)], signal);
-    const started = new Date().toISOString();
     try {
       await prepareSkills(store, project, tree);
       const prompt = `FOREMAN_STEP: improve
@@ -81,7 +80,7 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
       let value: any;
       try { value = JSON.parse(result.parser.final.replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch { throw new Error('The improvement agent did not return JSON.'); }
       if (!Array.isArray(value.notes) || !Array.isArray(value.proposals)) throw new Error('The improvement agent did not return notes and proposals.');
-      let count = 0;
+      let count = 0, proposed = 0, changedNotes = 0;
       for (const item of value.proposals) {
         if (count >= 5) break;
         if (!item || typeof item.kind !== 'string' || !Array.isArray(item.tasks) || typeof item.title !== 'string' || typeof item.why !== 'string' || !item.why.trim()) continue;
@@ -97,15 +96,17 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
           for (const other of await store.listProjects()) if (other.id !== project.id && (await listSkills(store, other)).some(s => s.name === item.name)) second = true;
           if (!second) continue;
         }
-        try { await propose(store, project.id, item); count++; } catch (e) { if ((e as any).status !== 400 && (e as any).status !== 409) throw e; }
+        try { const proposal = await propose(store, project.id, item); count++; if (proposal.status === 'open' && !prior.some(p => p.id === proposal.id)) proposed++; } catch (e) { if ((e as any).status !== 400 && (e as any).status !== 409) throw e; }
       }
       for (const note of value.notes) {
         if (!note || typeof note.file !== 'string' || note.content !== null && typeof note.content !== 'string') continue;
         const original = notes.find(n => n.file === note.file)?.content ?? '';
+        if (note.content !== original && (note.content !== null || original)) changedNotes++;
         if (note.content === null) await store.deleteNote(project.id, note.file, original);
         else await store.writeNote(project.id, note.file, note.content, original);
       }
-      await withLock(path, async () => { await atomicWrite(path, JSON.stringify({ last_pass: new Date().toISOString(), lesson_count: lessons.length, pending: false }, null, 2)); });
+      const finished = new Date().toISOString();
+      await withLock(path, async () => { await atomicWrite(path, JSON.stringify({ last_started: started, last_finished: finished, last_result: `${changedNotes} ${changedNotes === 1 ? 'note updated' : 'notes updated'}. ${proposed} ${proposed === 1 ? 'change waiting' : 'changes waiting'} for your approval.`, last_pass: finished, lesson_count: lessons.length, pending: false, running: false }, null, 2)); });
       store.changes.emit('change', { path, project: project.id });
     } finally { await git(project.repo, ['worktree', 'remove', '--force', tree], AbortSignal.timeout(20000)).catch(() => {}); }
   }

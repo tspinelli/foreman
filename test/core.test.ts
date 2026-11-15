@@ -14,7 +14,7 @@ test('state table permits exactly the contracted actions and always permits retr
     updated: '2026-11-14T19:00:00.000Z', needs_you: false, needs_you_reason: '',
     request: 'Fix scrolling.', plan: '', result: '', owner_notes: '', attachments: [] };
   const edges: Record<string, Record<string, string>> = {
-    inbox: { 'start-planning': 'planning' }, planning: { 'plan-ready': 'plan-ready', ask: 'questions' }, questions: { answer: 'planning' },
+    inbox: { 'start-planning': 'planning' }, planning: { 'plan-ready': 'plan-ready', ask: 'questions' }, questions: { answer: 'planning', 'change-plan': 'planning' },
     'plan-ready': { approve: 'queued', 'change-plan': 'planning' }, queued: { start: 'running', 'start-planning': 'planning' },
     running: { check: 'checking' }, checking: { ready: 'ready' },
     ready: { accept: 'landing', 'request-changes': 'queued' },
@@ -55,7 +55,7 @@ test('atomic writes and task locks preserve concurrent file updates', async t =>
   const store = await ForemanStore.open(dir);
   t.after(() => store.close());
   assert.equal((await store.listTasks()).length, 0);
-  assert.equal((await store.getProject('ibird-react')).base, 'develop');
+  assert.equal((await store.getProject('ibird-react')).base, 'Develop');
   const request = '## Request\nA quoted heading.\n\n## Plan \t\nStill request text.\n\n\\## Result\nAlso quoted.';
   const tasks = await Promise.all(Array.from({ length: 8 }, (_, i) => store.createTask('ibird-react', {
     title: `Fix scrolling ${i}`, request,
@@ -75,6 +75,11 @@ test('atomic writes and task locks preserve concurrent file updates', async t =>
   assert.equal(saved.owner_notes.trim().split('\n').length, 20);
   assert.equal(saved.request, tasks[0].request);
   assert.equal((await store.readEvents(task.id)).length, 21);
+  await Promise.all([store.activity(task.id, 'Running the tests', true), store.activity(task.id, 'Running the tests', true)]);
+  await store.activity(task.id, 'Reading answer.js');
+  await store.activity(task.id, 'Reading answer.js');
+  await store.activity(task.id, 'Running the tests', true);
+  assert.equal((await store.readEvents(task.id)).filter(e => e.text === 'Running the tests').length, 2);
   const target = join(dir, 'atomic.json');
   await atomicWrite(target, JSON.stringify({ value: -1 }));
   let writing = true;

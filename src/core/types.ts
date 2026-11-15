@@ -1,10 +1,10 @@
 export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'landing', 'stuck', 'done', 'cancelled'] as const;
 export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
-export type Step = 'research' | 'plan' | 'code' | 'check' | 'review';
+export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
 export type Action = 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'change-plan' | 'start' |
-  'check' | 'ready' | 'landed' | 'accept' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
-export const ownerActions = ['answer', 'approve', 'change-plan', 'retry', 'accept', 'request-changes', 'cancel', 'more-budget'] as const;
+  'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
+export const ownerActions = ['answer', 'approve', 'change-plan', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
 export interface ModelRule { agent: Agent; model: string }
 export type ModelRules = Partial<Record<'plan' | 'execute' | 'review', ModelRule>>;
@@ -20,20 +20,30 @@ export interface Settings {
   concurrency?: number;
   worker?: WorkerSettings;
 }
+export interface GatePolicy { types?: string; lint?: string; tests?: string; sensitive?: string[] }
+export interface Gate {
+  key: string; name: string; why: string;
+  status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'overridden';
+  detail: string; rounds: number; log?: string;
+}
+export interface TryTarget { name: string; full: string; fast?: string; native?: string[] }
 export interface Project {
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }; agent: Agent; rules: string;
+  gates?: GatePolicy;
+  share?: string[]; try?: TryTarget[];
   last_build?: string;
   disabled_skills?: string[];
+  release?: string; // command that builds and uploads a release; run in Foreman's own copy of the base branch
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
 }
-export interface CodeResult { summary: string; how_to_test: string; learned: string[] }
+export interface CodeResult { summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
   pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number };
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
-  pending_fix?: { kind: 'check' | 'review'; extra: string };
+  pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string };
   process?: { pid: number; identity?: string };
 }
 export interface Attachment { name: string; url: string }
@@ -47,25 +57,37 @@ export interface Task {
   branch?: string; base?: string; worktree?: string;
   questions?: string[];
   proposal_id?: string; proposal_applied?: boolean;
+  check_steps?: string[]; watch_for?: string[];
+  trying?: { since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; reason: string };
+  gates?: Gate[]; requested_gates?: string[];
   build?: string; landing?: { checks_pending: boolean };
   worker?: WorkerCheckpoint;
 }
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> }
 export interface RunReceipt {
-  run: number; agent: Agent; model: string; step: Step; started: string; ended: string | null;
+  run: number; agent: Agent; model: string; step: Step | 'chat'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; output: number };
   commits: string[]; session_id: string;
   process_pid?: number; process_identity?: string;
-  budget_epoch?: string;
+  budget_epoch?: string; chat_step?: Step;
 }
 export interface RunFiles { prompt: string; transcript: string }
 export interface Usage extends RunReceipt { project: string; task: string }
 export interface Note { file: string; content: string; updated: string }
-export interface Change { path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
+export interface ChatMessage {
+  id: string; t: string; role: 'you' | 'agent'; text: string;
+  state: 'sent' | 'waiting' | 'answered' | 'failed'; run?: number;
+  suggest_action?: 'change-plan' | 'request-changes' | 'retry'; waiting_reason?: string; reply_to?: string;
+}
+export interface ChatSession {
+  worktree: string; branch: string; base: string; session_id?: string; agent?: Agent; model?: string;
+  title?: string; request?: string; prepared?: boolean; pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number };
+}
+export interface Change { chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
 export interface Overview {
   needs_you: Task[]; running: Task[]; recent: Task[];
   proposals?: { id: string; project: string; title: string; kind: string }[];
-  projects: { id: string; name: string; counts: Record<State, number>; total: number }[];
+  projects: { id: string; name: string; release?: boolean; counts: Record<State, number>; total: number }[];
 }
 export class ForemanError extends Error {
   code: string;

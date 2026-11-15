@@ -1,0 +1,153 @@
+// Diff review: file list, collapsible files, folded unchanged code, unified or side by side,
+// line comments that go back to the agent with "Request changes".
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const comments = new Map(); // task id -> Map("file:line" -> { file, line, text })
+const KEEP = 3;             // unchanged lines kept around each change
+
+export function commentsNote(taskId) {
+  const list = [...(comments.get(taskId)?.values() || [])].filter((c) => c.text.trim());
+  return list.length ? "Line comments:\n" + list.map((c) => `- ${c.file}:${c.line}: ${c.text.trim()}`).join("\n") : "";
+}
+export function clearComments(taskId) { comments.delete(taskId); }
+
+function parse(diff) {
+  const files = []; let f = null, o = 0, n = 0;
+  for (const l of diff.replace(/\n$/, "").split("\n")) {
+    if (l.startsWith("diff --git")) { f = { name: l.replace(/^diff --git a\/(.*?) b\/(.*)$/, "$2"), lines: [], add: 0, del: 0, note: "" }; files.push(f); continue; }
+    if (!f) continue;
+    if (l.startsWith("new file")) f.note = "New file"; else if (l.startsWith("deleted file")) f.note = "Deleted";
+    else if (l.startsWith("rename to ")) f.note = "Renamed"; else if (l.startsWith("Binary files")) f.note = "Binary file";
+    if (l.startsWith("@@")) { const m = /@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l); o = +m[1]; n = +m[2]; continue; }
+    if (/^(index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode|Binary|\\ No newline)/.test(l)) continue;
+    if (l.startsWith("+")) { f.lines.push({ t: "+", n: n++, s: l.slice(1) }); f.add++; }
+    else if (l.startsWith("-")) { f.lines.push({ t: "-", o: o++, s: l.slice(1) }); f.del++; }
+    else if (l.startsWith(" ") || l === "") { f.lines.push({ t: " ", o: o++, n: n++, s: l.slice(1) }); }
+  }
+  return files;
+}
+
+// Split a file's lines into visible chunks and folded runs of unchanged code.
+function chunks(lines) {
+  const out = []; let i = 0;
+  while (i < lines.length) {
+    if (lines[i].t !== " ") { let j = i; while (j < lines.length && lines[j].t !== " ") j++; out.push({ show: lines.slice(i, j) }); i = j; continue; }
+    let j = i; while (j < lines.length && lines[j].t === " ") j++;
+    const run = lines.slice(i, j), first = i === 0, last = j === lines.length;
+    if (run.length <= KEEP * 2 + 2) out.push({ show: run });
+    else {
+      if (!first) out.push({ show: run.slice(0, KEEP) });
+      out.push({ fold: run.slice(first ? 0 : KEEP, last ? run.length : run.length - KEEP) });
+      if (!last) out.push({ show: run.slice(-KEEP) });
+    }
+    i = j;
+  }
+  return out;
+}
+
+const WORDS = new Set("const let var function return if else for while do switch case break continue new class extends import export from default async await try catch finally throw typeof instanceof in of void null undefined true false this super interface type enum implements public private protected readonly static struct func guard self nil def elif pass lambda None True False package".split(" "));
+const CODE = /\.(m?[jt]sx?|json|swift|kt|java|c|h|cpp|cs|go|rs|py|rb|php|css|scss|sh|ya?ml|sql)$/i;
+function color(src, name) {
+  if (!CODE.test(name)) return esc(src);
+  let out = "", i = 0;
+  const re = /(\/\/.*$|#(?![0-9a-fA-F]{3,8}\b).*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|\b(\d[\d_.]*\w*)\b|\b([A-Za-z_$][\w$]*)\b/g;
+  const hash = /\.(py|rb|sh|ya?ml)$/i.test(name);
+  for (let m; (m = re.exec(src)); ) {
+    if (m[1] && m[1][0] === "#" && !hash) continue;
+    const cls = m[1] ? "c" : m[2] ? "s" : m[3] ? "n" : WORDS.has(m[4]) ? "k" : "";
+    if (!cls) continue;
+    out += esc(src.slice(i, m.index)) + `<span class="${cls}">${esc(m[0])}</span>`; i = m.index + m[0].length;
+  }
+  return out + esc(src.slice(i));
+}
+
+export function mountDiff(host, { taskId, api, url }) {
+  const state = { files: null, error: null, view: "unified", closed: new Set(), open: new Set(), since: false, prev: null, head: null, editing: null };
+  const mine = () => { if (!comments.has(taskId)) comments.set(taskId, new Map()); return comments.get(taskId); };
+  const seenKey = "foreman-seen-" + taskId;
+
+  async function load() {
+    try {
+      const seen = JSON.parse(localStorage.getItem(seenKey) || "{}");
+      const q = state.since && seen.prev ? `&since=${seen.prev}` : "";
+      const d = await api(`${url || `/api/tasks/${encodeURIComponent(taskId)}/diff`}?full=1${q}`);
+      state.files = parse(d.diff || ""); state.head = d.head || null; state.error = null;
+      if (d.head && seen.cur !== d.head) localStorage.setItem(seenKey, JSON.stringify({ prev: seen.cur || null, cur: d.head }));
+      state.prev = JSON.parse(localStorage.getItem(seenKey) || "{}").prev || null;
+    } catch (e) { state.error = e.message; }
+    paint();
+  }
+
+  function row(file, fi, l) {
+    const where = l.t === "-" ? `${l.o} (removed line)` : l.n, key = `${file.name}:${where}`, code = color(l.s, file.name) || " ";
+    const cls = l.t === "+" ? "a" : l.t === "-" ? "d" : "";
+    const num = (v, side) => `<td class="ln">${v == null ? "" : `<button type="button" data-comment="${esc(key)}" data-file="${fi}" data-line="${where}" aria-label="Comment on line ${v}">${v}</button>`}</td>`;
+    let html = state.view === "split"
+      ? `<tr class="${cls}">${num(l.t === "+" ? null : l.o)}<td class="code">${l.t === "+" ? "" : code}</td>${num(l.t === "-" ? null : l.n)}<td class="code">${l.t === "-" ? "" : code}</td></tr>`
+      : `<tr class="${cls}">${num(l.o)}${num(l.n)}<td class="sign">${l.t === " " ? "" : l.t}</td><td class="code">${code}</td></tr>`;
+    return html + cmRow(key, fi, where);
+  }
+  function cmRow(key, fi, line) {
+    const c = mine().get(key); let html = "";
+    if (c || state.editing === key) {
+      html += `<tr class="cm"><td colspan="4">${state.editing === key
+        ? `<textarea rows="2" data-cm-text="${esc(key)}" placeholder="What should change on this line?">${esc(c?.text || "")}</textarea><div class="actions" style="margin-top:.4rem"><button class="primary" type="button" data-cm-save="${esc(key)}">Save comment</button><button class="quiet" type="button" data-cm-remove="${esc(key)}">${c ? "Remove" : "Never mind"}</button></div>`
+        : `<button type="button" class="cm-chip" data-comment="${esc(key)}" data-file="${fi}" data-line="${line}">${esc(c.text)}</button>`}</td></tr>`;
+    }
+    return html;
+  }
+  // In side-by-side, pair removed lines with the added lines that replace them.
+  function pair(lines) {
+    if (state.view !== "split") return lines;
+    const out = []; let i = 0;
+    while (i < lines.length) {
+      if (lines[i].t !== "-") { out.push(lines[i++]); continue; }
+      const dels = []; while (i < lines.length && lines[i].t === "-") dels.push(lines[i++]);
+      const adds = []; while (i < lines.length && lines[i].t === "+") adds.push(lines[i++]);
+      for (let k = 0; k < Math.max(dels.length, adds.length); k++) out.push(dels[k] && adds[k] ? { t: "~", del: dels[k], add: adds[k] } : dels[k] || adds[k]);
+    }
+    return out;
+  }
+  function rows(file, fi, lines) {
+    return pair(lines).map((l) => l.t !== "~" ? row(file, fi, l) : (() => {
+      const k = `${file.name}:${l.add.n}`, kd = `${file.name}:${l.del.o} (removed line)`, btn = (v, line) => `<td class="ln"><button type="button" data-comment="${esc(`${file.name}:${line}`)}" data-file="${fi}" data-line="${line}" aria-label="Comment on line ${v}">${v}</button></td>`;
+      return `<tr>${btn(l.del.o, `${l.del.o} (removed line)`)}<td class="code d">${color(l.del.s, file.name) || " "}</td>${btn(l.add.n, l.add.n)}<td class="code a">${color(l.add.s, file.name) || " "}</td></tr>` +
+        cmRow(kd, fi, `${l.del.o} (removed line)`) + cmRow(k, fi, l.add.n);
+    })()).join("");
+  }
+
+  function paint() {
+    if (state.error) { host.innerHTML = `<section><div class="sec-head"><h2>Code changes</h2></div><p class="inline-error" role="alert">${esc(state.error)}</p></section>`; return; }
+    if (!state.files) { host.innerHTML = ""; return; }
+    const files = state.files, add = files.reduce((a, f) => a + f.add, 0), del = files.reduce((a, f) => a + f.del, 0), nc = [...mine().values()].filter((c) => c.text.trim()).length;
+    if (!files.length && !state.since) { host.innerHTML = ""; return; }
+    const keepY = scrollY;
+    host.innerHTML = `<section class="dv"><div class="sec-head"><h2>Code changes</h2><span class="n">${files.length} file${files.length === 1 ? "" : "s"}, +${add} −${del}</span></div>
+      <div class="dv-bar"><div class="theme" role="group" aria-label="Layout"><button type="button" data-view="unified" aria-pressed="${state.view === "unified"}">Unified</button><button type="button" class="wide-only" data-view="split" aria-pressed="${state.view === "split"}">Side by side</button></div>
+        ${state.prev || state.since ? `<label class="dv-check"><input type="checkbox" data-since ${state.since ? "checked" : ""}> Only what changed since I last looked</label>` : ""}
+        <button type="button" class="quiet" data-all="${state.closed.size ? "open" : "close"}">${state.closed.size ? "Expand all files" : "Collapse all files"}</button>
+        ${nc ? `<span class="dv-count">${nc} line comment${nc === 1 ? "" : "s"}, sent with Request changes</span>` : ""}</div>
+      ${files.length ? `<ol class="dv-files">${files.map((f, i) => { const cut = f.name.lastIndexOf("/") + 1; return `<li><a href="#dv-${i}" data-jump="${i}"><span class="soft">${esc(f.name.slice(0, cut))}</span>${esc(f.name.slice(cut))}</a><span class="dv-stat"><b class="p">+${f.add}</b> <b class="m">−${f.del}</b></span></li>`; }).join("")}</ol>` : `<p class="empty">Nothing has changed since you last looked.</p>`}
+      ${files.map((f, i) => `<div class="dv-file" id="dv-${i}"><div class="dv-head"><button type="button" class="dv-toggle" data-toggle="${i}" aria-expanded="${!state.closed.has(i)}">${state.closed.has(i) ? "▸" : "▾"} <code>${esc(f.name)}</code></button><span class="dv-stat">${f.note ? `<span class="soft">${f.note}</span> ` : ""}<b class="p">+${f.add}</b> <b class="m">−${f.del}</b></span></div>
+        ${state.closed.has(i) ? "" : `<div class="dv-scroll"><table class="${state.view}"><tbody>${chunks(f.lines).map((c, ci) => c.show ? rows(f, i, c.show) : state.open.has(`${i}:${ci}`) ? rows(f, i, c.fold) : `<tr class="fold"><td colspan="4"><button type="button" data-open="${i}:${ci}">Show ${c.fold.length} unchanged lines</button></td></tr>`).join("")}</tbody></table></div>`}</div>`).join("")}</section>`;
+    scrollTo(0, keepY);
+    host.querySelector("[data-cm-text]")?.focus();
+  }
+
+  host.addEventListener("click", (e) => {
+    const t = e.target.closest("button, a, input"); if (!t || !host.contains(t)) return;
+    const d = t.dataset;
+    if (d.view) { state.view = d.view; paint(); }
+    else if (d.all) { state.closed = d.all === "close" ? new Set(state.files.map((_, i) => i)) : new Set(); paint(); }
+    else if (d.toggle != null) { const i = +d.toggle; state.closed.has(i) ? state.closed.delete(i) : state.closed.add(i); paint(); }
+    else if (d.open) { state.open.add(d.open); paint(); }
+    else if (d.jump != null) { e.preventDefault(); e.stopPropagation(); state.closed.delete(+d.jump); paint(); document.getElementById("dv-" + d.jump)?.scrollIntoView({ block: "start" }); }
+    else if (d.comment) { state.editing = d.comment; if (!mine().has(d.comment)) state.pendingMeta = { file: state.files[+d.file].name, line: d.line }; paint(); }
+    else if (d.cmSave) { const text = host.querySelector("[data-cm-text]").value; const prev = mine().get(d.cmSave) || state.pendingMeta; if (text.trim()) mine().set(d.cmSave, { ...prev, text }); else mine().delete(d.cmSave); state.editing = null; paint(); }
+    else if (d.cmRemove) { mine().delete(d.cmRemove); state.editing = null; paint(); }
+  });
+  host.addEventListener("change", (e) => { if (e.target.matches("[data-since]")) { state.since = e.target.checked; load(); } });
+
+  load();
+  return { reload: load };
+}

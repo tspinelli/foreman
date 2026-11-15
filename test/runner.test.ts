@@ -28,6 +28,27 @@ test('exec events produce final JSON, session, tokens and readable tool activity
   assert.equal(parser.pause?.until, Date.parse('2026-11-15T12:00:00Z'));
 });
 
+test('tool activity hides shell syntax and paths outside the project', () => {
+  const parser = new EventParser('codex', '/tmp/task');
+  for (const [command, text] of [
+    [`/bin/zsh -lc "sed -n '1860,1898p' /tmp/task/src/answer.ts"`, 'Reading src/answer.ts'],
+    [`/bin/zsh -lc "rg answer /tmp/task/src"`, 'Looking through the code'],
+    ['git status --short', 'Looking through the code'],
+    ['npx tsc --noEmit', 'Running the type check'],
+    ['npm run lint', 'Running the linter'],
+    ['npx jest answer.test.ts', 'Running the tests'],
+    ['node /tmp/scratch.js', 'Working in the terminal'],
+    [`python /tmp/edit.py`, 'Working in the terminal'],
+  ]) assert.equal(parser.push({ type: 'item.started', item: { type: 'command_execution', command } })!.text, text);
+  for (const [path, text] of [['/tmp/task/src/answer.ts', 'Editing src/answer.ts'], ['/tmp/scratch.ts', 'Preparing an edit']]) {
+    assert.equal(parser.push({ type: 'item.completed', item: { type: 'file_change', changes: [{ path }] } })!.text, text);
+  }
+  const claude = new EventParser('claude', '/tmp/task');
+  assert.equal(claude.push({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: '/tmp/task/src/answer.ts' } }] } })!.text, 'Reading src/answer.ts');
+  const subproject = new EventParser('codex', '/tmp/task/app', '/tmp/task');
+  assert.equal(subproject.push({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: '../shared.ts' }] } })!.text, 'Editing ../shared.ts');
+});
+
 test('child environment strips credential and alternate billing selectors without changing the parent', () => {
   const env = { PATH: '/bin', HOME: '/tmp/test-home', ANTHROPIC_API_KEY: 'test', ANTHROPIC_AUTH_TOKEN: 'test', OPENAI_API_KEY: 'test', CODEX_API_KEY: 'test', CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'test', OPENAI_BASE_URL: 'test', CLAUDECODE: '1' };
   assert.deepEqual(subscriptionEnvironment(env), { PATH: '/bin', HOME: '/tmp/test-home' });

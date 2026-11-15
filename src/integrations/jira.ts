@@ -104,7 +104,34 @@ export class Jira {
     }
     const tasks = await this.store.listTasks(projectId);
     return cached.issues.map(issue => ({ key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '', priority: issue.fields.priority?.name ?? '', reporter: issue.fields.reporter?.displayName ?? '', updated: issue.fields.updated ?? '', url: credentials.site + '/browse/' + encodeURIComponent(issue.key),
-      ...(tasks.find(task => task.jira_key === issue.key) ? { task_id: tasks.find(task => task.jira_key === issue.key)!.id } : {}) }));
+      ...(tasks.find(task => task.jira_key === issue.key) ? { task_id: tasks.find(task => task.jira_key === issue.key)!.id, task_state: tasks.find(task => task.jira_key === issue.key)!.state } : {}) }));
+  }
+  /** Read one ticket for viewing inside Foreman: description, customer-visible comments, image list. */
+  async ticket(projectId: string, key: string) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
+    const { credentials, project } = await this.#context(projectId);
+    if (!key.toUpperCase().startsWith(project.jira!.project.toUpperCase() + '-')) throw new ForemanError('Choose a ticket from this project.');
+    const path = '/rest/api/3/issue/' + encodeURIComponent(key.toUpperCase());
+    const issue = await this.#request(credentials, path);
+    const page = await this.#request(credentials, path + '/comment?expand=properties&maxResults=50');
+    const visible = (page.comments ?? []).filter((c: any) => c.jsdPublic === true || c.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === false));
+    return {
+      key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '',
+      reporter: issue.fields.reporter?.displayName ?? '', created: issue.fields.created, url: `${credentials.site}/browse/${issue.key}`,
+      body: adfMarkdown(issue.fields.description),
+      comments: visible.map((c: any) => ({ author: c.author?.displayName ?? 'Customer', t: c.created, body: adfMarkdown(c.body) })),
+      images: (issue.fields.attachment ?? []).filter((a: any) => a.mimeType?.startsWith('image/')).slice(0, 10).map((a: any) => ({ id: String(a.id), name: a.filename })),
+    };
+  }
+  /** Proxy one ticket image; the browser has no Jira sign-in. */
+  async image(projectId: string, id: string): Promise<{ bytes: Buffer; type: string }> {
+    if (!/^\d+$/.test(id)) throw new ForemanError('Choose a valid attachment.');
+    const { credentials } = await this.#context(projectId);
+    const response = await this.#fetch(`${credentials.site}/rest/api/3/attachment/content/${id}`, { headers: { Authorization: 'Basic ' + Buffer.from(`${credentials.email}:${credentials.token}`).toString('base64') }, redirect: 'follow', signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new ForemanError('That image is not available from Jira.', 404);
+    const type = response.headers.get('content-type') ?? '';
+    if (!type.startsWith('image/')) throw new ForemanError('That attachment is not an image.', 400);
+    return { bytes: await limitedBytes(response, 15 * 1024 * 1024), type };
   }
   async importTicket(projectId: string, key: string): Promise<Task> {
     if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
@@ -138,6 +165,42 @@ export class Jira {
       return this.store.getTask(task.id);
     });
   }
+  /** Owner marks a ticket as already implemented: the same "complete" changes, without a task. */
+  async markDone(projectId: string, key: string, build?: string) {
+    const { project, credentials } = await this.#owner(projectId);
+    const jira = project.jira!;
+    if (!key.startsWith(jira.project + '-')) throw new ForemanError('That ticket is not in this project.', 404);
+    if (!jira.done_status && !jira.done_assignee) throw new ForemanError('Choose what Foreman changes on a finished ticket in Project settings first.', 409);
+    const path = '/rest/api/3/issue/' + encodeURIComponent(key), failed: string[] = [];
+    if (jira.done_status) try {
+      const response = await this.#request(credentials, path + '/transitions');
+      const next = response.transitions?.find((item: any) => item.to?.name === jira.done_status);
+      if (next) await this.#request(credentials, path + '/transitions', 'POST', { transition: { id: next.id } });
+      else if ((await this.#request(credentials, path + '?fields=status')).fields?.status?.name !== jira.done_status) throw new Error('Status unavailable');
+    } catch { failed.push(`move it to ${jira.done_status}`); }
+    if (jira.done_assignee) try { await this.#request(credentials, path + '/assignee', 'PUT', { accountId: jira.done_assignee }); } catch { failed.push('assign it'); }
+    if (build?.trim()) try { await this.#request(credentials, path + '/comment', 'POST', { body: adfText(`Resolved in build ${build.trim()}.`), properties: [{ key: 'sd.public.comment', value: { internal: true } }] }); } catch { failed.push('add the build note'); }
+    this.#cache.clear();
+    if (failed.length) throw new ForemanError(`Jira did not let Foreman ${failed.join(', or ')} on ${key}.`, 502);
+    return { key };
+  }
+  async #owner(projectId: string) {
+    const credentials = (await readSecrets(this.store)).jira;
+    if (!credentials) throw new ForemanError('Connect Jira in Settings first.', 409);
+    const project = await this.store.getProject(projectId);
+    if (!project.jira?.project) throw new ForemanError('Link this project to a Jira project first.', 409);
+    return { project, credentials };
+  }
+  /** Owner asks to apply the "complete" Jira changes to a finished task now (e.g. it finished before Jira was linked). */
+  async syncDone(taskId: string, build?: string): Promise<Task> {
+    let task = await this.store.getTask(taskId);
+    if (task.state !== 'done' || !task.jira_key) throw new ForemanError('Only a finished task that is linked to a Jira ticket can update Jira.', 409);
+    await this.#context(task.project);
+    if (build?.trim()) task = await this.store.updateTask(taskId, t => ({ ...t, build: build.trim() }));
+    await this.#sync(task, { t: new Date().toISOString(), type: 'done', text: '', data: { from: 'landing' } } as TaskEvent);
+    await this.store.appendEvent(taskId, { t: new Date().toISOString(), type: 'jira-updated', text: `Updated ${task.jira_key} in Jira.`, data: {} });
+    return this.store.getTask(taskId);
+  }
   start() { if (this.#started) return; this.#started = true; this.store.changes.on('transition', this.#changed); }
   stop() { this.#started = false; this.store.changes.off('transition', this.#changed); }
   idle() { return this.#pending; }
@@ -154,6 +217,7 @@ export class Jira {
     }
     const project = await this.store.getProject(task.project), credentials = (await readSecrets(this.store)).jira;
     if (!credentials || !project.jira?.project) return;
+    if (task.state === 'done' && project.release?.trim() && !task.build) return; // updated when its release is cut
     const path = '/rest/api/3/issue/' + encodeURIComponent(task.jira_key);
     const attempt = async (write: () => Promise<unknown>) => {
       try { await write(); }

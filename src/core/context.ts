@@ -122,6 +122,16 @@ export async function eventLesson(store: ForemanStore, project: string, task: st
 export async function passState(store: ForemanStore, project: string) {
   return JSON.parse(await textFile(await store.path('projects', project, 'improvement.json'), '{}'));
 }
+export async function improvementStatus(store: ForemanStore, id: string) {
+  await store.getProject(id);
+  const state = await passState(store, id), tasks = (await store.listTasks(id)).filter(t => !t.proposal_id);
+  const tasksSince = tasks.filter(t => t.state === 'done' && (!state.last_pass || t.updated > state.last_pass)).length;
+  const created = tasks.map(t => t.created).sort()[0] ?? (await stat(await store.path('projects', id, 'project.md'))).birthtime.toISOString();
+  const at = new Date(Date.parse(state.last_pass ?? created) + 7 * 86400000).toISOString();
+  return { running: Boolean(state.running || state.pending && !state.error), last_started: state.last_started ?? null,
+    last_finished: state.last_finished ?? state.last_pass ?? null, last_result: state.last_result ?? state.error ?? null,
+    tasks_since: tasksSince, next_automatic: { at, tasks_remaining: Math.max(0, 10 - tasksSince), due: tasksSince >= 10 || Date.now() >= Date.parse(at) } };
+}
 export async function projectContext(store: ForemanStore, id: string) {
   const project = await store.getProject(id), tasks = (await store.listTasks(id)).filter(t => !t.proposal_id);
   const state = await passState(store, id);

@@ -1,17 +1,18 @@
 import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
+import { randomUUID } from 'node:crypto';
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
   ask: { planning: 'questions' }, answer: { questions: 'planning' },
-  approve: { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning' },
+  approve: { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning', questions: 'planning' },
   start: { queued: 'running' }, check: { running: 'checking' }, ready: { checking: 'ready' },
-  accept: { ready: 'landing' }, landed: { landing: 'done' }, 'request-changes': { ready: 'queued' }, retry: { stuck: 'queued' },
+  'accept-anyway': { stuck: 'landing' }, accept: { ready: 'landing' }, landed: { landing: 'done' }, 'request-changes': { ready: 'queued' }, retry: { stuck: 'queued' },
   'more-budget': { stuck: 'queued' },
 };
 const eventTypes: Record<Action, string> = {
   ask: 'questions', answer: 'plan-started', 'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved',
   'change-plan': 'plan-started', start: 'run-started', check: 'check-started', ready: 'ready',
-  landed: 'done', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
+  landed: 'done', 'accept-anyway': 'landing', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
 };
 const copy: Record<Action, string> = {
   ask: 'Foreman has questions before it can plan this.', answer: 'Saved your answers and resumed planning.',
@@ -20,6 +21,7 @@ const copy: Record<Action, string> = {
   'change-plan': 'Sent your feedback back for a new plan.', start: 'Started working on the task.',
   check: 'Started checking the work.', ready: 'Finished. Review the result and accept it or send it back.',
   landed: 'Landed the accepted work and marked the task done.',
+  'accept-anyway': 'Accepted the work with failing gates; landing it now.',
   accept: 'Accepted the work; landing it now.', 'request-changes': 'Queued the task with your requested changes.',
   retry: 'Queued the task for another try.', 'more-budget': 'Added more time and tokens and queued another try.',
   stuck: 'The task stopped; retry to continue or cancel it.', cancel: 'Cancelled the task. Kept the worktree and branch.',
@@ -28,8 +30,10 @@ const copy: Record<Action, string> = {
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
 export function transition(task: Task, action: Action, note?: string): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
-  if (action === 'queue' && task.state === 'planning' && task.size === 'small') state = 'queued';
-  if (action === 'plan-ready' && task.state === 'planning' && task.size === 'small') state = 'queued';
+  if (action === 'queue' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued';
+  if (action === 'plan-ready' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued'; // Jira tickets always wait for the owner to read the plan
+  if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail))) state = undefined;
+  if (action === 'ready' && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing) state = 'landing';
   const now = new Date().toISOString();
@@ -39,12 +43,15 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
     owner_notes: ownerNote ? [task.owner_notes, ownerNote].filter(Boolean).join('\n\n') : task.owner_notes,
     budget: action === 'more-budget' ? { minutes: task.budget.minutes + 45, tokens: task.budget.tokens + 2000000 } : { ...task.budget },
-    ...(action === 'answer' ? { questions: undefined } : {}),
-    ...(action === 'accept' ? { landing: { checks_pending: false } } : {}),
-    ...(['answer', 'accept', 'approve', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
+    ...(['answer', 'change-plan'].includes(action) ? { questions: undefined } : {}),
+    ...(['accept', 'accept-anyway'].includes(action) ? { landing: { checks_pending: false } } : {}),
+    ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
+    ...(['answer', 'accept', 'accept-anyway', 'approve', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
+    // A broken project command needs setup and checks again, not another no-op coding run.
+    ...(action === 'retry' && task.needs_you_reason.startsWith("The check itself couldn't run:") && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   const eventType = action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
-  const text = action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? 'The small task is planned and queued for work.' : copy[action];
+  const text = action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? 'The small task is planned and queued for work.' : copy[action];
   return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { from: task.state, to: state, ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 

@@ -1,4 +1,4 @@
-import { stat, realpath, readFile } from 'node:fs/promises';
+import { stat, lstat, realpath, readFile, readdir } from 'node:fs/promises';
 import { resolve, relative, basename, join, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -7,7 +7,10 @@ import { ForemanError } from './types.ts';
 const run = promisify(execFile);
 export const expandHome = (path: string) => path === '~' ? homedir() : path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 export async function git(repo: string, ...args: string[]) {
-  return (await run('git', ['-C', repo, ...args], { timeout: 5000, maxBuffer: 1024 * 1024 })).stdout.trim();
+  return (await run('git', ['-C', repo, ...args], { timeout: 20000, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
+}
+export async function ignored(folder: string, path: string) {
+  try { await git(folder, 'check-ignore', '-q', '--', path); return true; } catch (error: any) { if (error.code === 1) return false; throw error; }
 }
 export async function repoCheck(path: unknown): Promise<any> {
   if (typeof path !== 'string' || !path.trim()) return { ok: false, error: 'Enter a folder path.' };
@@ -22,14 +25,58 @@ export async function repoCheck(path: unknown): Promise<any> {
   const exists = async (name: string) => { try { return (await stat(join(folder, name))).isFile(); } catch { return false; } };
   const setup = await exists('package-lock.json') ? 'npm ci --ignore-scripts' : await exists('pnpm-lock.yaml') ? 'pnpm install --frozen-lockfile' : await exists('yarn.lock') ? 'yarn install --frozen-lockfile' : '';
   const checks: string[] = [];
-  if (await exists('tsconfig.json')) checks.push('npx tsc --noEmit');
+  const gates: Record<string, string> = {};
+  let pkg: any = {};
+  const targets = new Map<string, { name: string; full: string; fast?: string }>();
+  const targetName = (name: string) => /^(?:sim-[\w:.-]+|ios[\w:.-]*|start)$/.test(name);
+  if (await exists('tsconfig.json')) { checks.push('npx tsc --noEmit'); gates.types = 'npx tsc --noEmit'; }
+  if ((await readdir(folder)).some(name => /^(?:eslint\.config\.(?:[cm]?[jt]s)|\.eslintrc(?:\.(?:[cm]?js|json|ya?ml))?)$/.test(name))) gates.lint = 'npx eslint {files}';
   try {
-    const script = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8')).scripts?.test;
+    pkg = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8'));
+    const script = pkg.scripts?.test;
+    if (pkg.eslintConfig && typeof pkg.eslintConfig === 'object') gates.lint ??= 'npx eslint {files}';
+    if (typeof pkg.scripts?.lint === 'string' && pkg.scripts.lint.trim()) gates.lint ??= /\beslint\b/.test(pkg.scripts.lint) ? 'npx eslint {files}' : 'npm run lint -- {files}';
+    const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
+    if (dependencies.jest) gates.tests = 'npx jest --findRelatedTests {files} --passWithNoTests';
+    else if (dependencies.vitest) gates.tests = 'npx vitest related --run {files} --passWithNoTests';
     // Bare vitest/jest and CRA select interactive/watch modes; explicit run/CI modes are safe.
     if (typeof script === 'string' && !/(?:--watch|--interactive|--ui|\bwatch\b|\binquirer\b|\bprompt\b|react-scripts\s+test|no test specified)/i.test(script) &&
       !(/\bvitest\b/.test(script) && !/\brun\b|--run\b/.test(script))) checks.push('npm test');
   } catch { /* A missing/invalid package does not prevent inspecting the repo. */ }
-  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks } };
+  for (const name of Object.keys(pkg.scripts ?? {})) if (targetName(name) && typeof pkg.scripts[name] === 'string' && pkg.scripts[name].trim()) targets.set(name, { name, full: `npm run ${name}` });
+  for (const file of ['justfile', 'Justfile', '.justfile']) {
+    try {
+      const source = await readFile(join(folder, file), 'utf8');
+      for (const match of source.matchAll(/^([\w-]+)(?:[ \t]+[^:\n]+)?:[^=\n]*(?:$|\n)/gm)) if (targetName(match[1])) targets.set(match[1], { name: match[1], full: `just ${match[1]}` });
+      break;
+    } catch { /* No justfile. */ }
+  }
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  if (deps['expo-dev-client']) for (const target of targets.values()) target.fast = 'npx expo start --dev-client';
+  const names = await readdir(folder);
+  const appConfig = names.some(name => /^(?:app.json|app.config\.[\w.]+)$/.test(name)) && Boolean(deps.expo || deps['react-native']);
+  const share: string[] = [];
+  const inputs = async (path: string, root = false): Promise<boolean> => {
+    const info = await stat(join(folder, path));
+    if (info.isFile()) return await ignored(folder, path);
+    if (!info.isDirectory()) return false;
+    if (!root && await ignored(folder, path)) { share.push(path); return true; }
+    let found = false;
+    for (const entry of await readdir(join(folder, path), { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || /^(?:node_modules|build|dist|out|target|web-build|docs?|coverage|ios|android)$/i.test(entry.name) || entry.isSymbolicLink()) continue;
+      const child = join(path, entry.name);
+      if (entry.isDirectory()) found = await inputs(child) || found;
+      else if (entry.isFile() && !/\.(?:md|mdx|rst|pdf)$/i.test(entry.name) && await ignored(folder, child)) { share.push(child); found = true; }
+    }
+    return found;
+  };
+  for (const name of names) {
+    if ((await lstat(join(folder, name))).isSymbolicLink()) continue;
+    if (/^\.env/.test(name) && (await stat(join(folder, name))).isFile() && await ignored(folder, name)) share.push(name);
+    if (['assets', 'data', 'config'].includes(name)) await inputs(name, true);
+    if (appConfig && ['ios', 'android'].includes(name) && await ignored(folder, name)) share.push(name);
+  }
+  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, share, try: [...targets.values()] } };
 }
 export async function validateRepo(repo: unknown, subdir: unknown, base: unknown) {
   const inspected = await repoCheck(repo);

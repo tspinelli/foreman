@@ -7,10 +7,28 @@ import { runProcess, subscriptionEnvironment } from './runner.ts';
 
 export async function git(repo: string, args: string[], signal: AbortSignal): Promise<string> {
   let stdout = '';
-  const result = await runProcess('git', ['-C', repo, ...args], { cwd: repo, signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]), env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false' }, stdout: chunk => { stdout = (stdout + chunk).slice(-262144); } });
+  const result = await runProcess('git', ['-C', repo, ...args], { cwd: repo, signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]), env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false' }, stdout: chunk => { stdout = args.includes('-z') ? stdout + chunk : (stdout + chunk).slice(-262144); } });
   if (result.exit) throw new Error(result.output.trim() || `git ${args[0]} failed`);
-  return stdout.trim();
+  return args.includes('-z') ? stdout : stdout.trim();
 }
+// The build after the one recorded on the base branch (iOS projects); undefined when there is none.
+export async function nextBuild(repo: string, base = ''): Promise<string | undefined> {
+  const signal = AbortSignal.timeout(5000);
+  try {
+    let ref: string;
+    try { ref = await git(repo, ['rev-parse', '--verify', `refs/remotes/origin/${base}^{commit}`], signal); } catch { ref = await baseHead(repo, signal, base); }
+    const current = await buildNumber(repo, ref, signal);
+    return current === undefined ? undefined : String(current + 1);
+  } catch { return undefined; }
+}
+/** The build number recorded in the Xcode project at a commit. */
+export async function buildNumber(repo: string, ref: string, signal: AbortSignal): Promise<number | undefined> {
+  let found = '';
+  try { found = await git(repo, ['grep', '-h', '-o', '-E', 'CURRENT_PROJECT_VERSION = [0-9]+', ref, '--', '*.pbxproj'], signal); } catch { return undefined; }
+  const current = Math.max(...[...found.matchAll(/\d+/g)].map(m => Number(m[0])));
+  return Number.isFinite(current) ? current : undefined;
+}
+
 export async function baseHead(repo: string, signal: AbortSignal, preferred = ''): Promise<string> {
   if (preferred) {
     try { return await git(repo, ['rev-parse', '--verify', `refs/heads/${preferred}^{commit}`], signal); }
@@ -64,5 +82,13 @@ export async function snapshot(task: Task, signal: AbortSignal): Promise<string>
   return hash.digest('hex');
 }
 export async function diff(task: Task, signal: AbortSignal): Promise<string> {
-  return await git(task.worktree!, ['diff', task.base!, '--'], signal) + '\n' + await git(task.worktree!, ['status', '--short'], signal);
+  let output = '';
+  const result = await runProcess('git', ['diff', task.base!, '--'], { cwd: task.worktree!, signal, stdout: chunk => { output += chunk; } });
+  if (result.exit) throw new Error(result.output);
+  return output;
+}
+
+export async function changedFiles(task: Task, subdir: string, signal: AbortSignal): Promise<string[]> {
+  const files = await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', task.base!, '--'], signal);
+  return files.split('\0').filter(Boolean).map(file => relative(subdir || '.', file));
 }

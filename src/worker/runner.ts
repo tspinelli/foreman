@@ -2,6 +2,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createWriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
+import { basename, relative, resolve, isAbsolute } from 'node:path';
 import type { Agent, RunReceipt } from '../core/index.ts';
 
 type Tokens = RunReceipt['tokens'];
@@ -52,22 +53,49 @@ export function classifyFailure(value: unknown): Pause | undefined {
   if (!Number.isFinite(until)) until = resetClock(text);
   return { kind, ...(Number.isFinite(until) ? { until } : {}) };
 }
-function commandActivity(command: string): Activity {
-  if (/\b(test|pytest|jest|vitest|check|lint|tsc)\b/.test(command)) return { text: 'Running the tests', meaningful: true };
-  const read = command.match(/^(?:cat|sed|head|tail|rg)\s+(.+)/);
-  return read ? { text: `Reading ${oneLine(read[1])}`, meaningful: false } : { text: `Running ${oneLine(command)}`, meaningful: true };
+function projectPath(path: string, cwd: string, root: string): string | undefined {
+  const absolute = resolve(cwd, path);
+  const inside = relative(resolve(root), absolute);
+  if (!inside || inside === '..' || inside.startsWith('../') || isAbsolute(inside)) return;
+  return oneLine(relative(resolve(cwd), absolute));
+}
+function fileActivity(path: string, cwd: string, root: string, edit = false): Activity {
+  const local = projectPath(path, cwd, root);
+  return { text: local ? `${edit ? 'Editing' : 'Reading'} ${local}` : edit ? 'Preparing an edit' : 'Looking through the code', meaningful: edit };
+}
+function commandActivity(command: string, cwd: string, root: string): Activity {
+  // Both CLIs may wrap commands in the login shell. Never expose that shell text.
+  command = command.trim().replace(/^(?:\S*\/)?(?:bash|zsh|sh)\s+-[lc]+\s+(['"])([\s\S]*)\1$/, '$2');
+  const words = [...command.matchAll(/"([^"]*)"|'([^']*)'|([^\s]+)/g)].map(m => m[1] ?? m[2] ?? m[3]);
+  const tool = basename(words[0] ?? '');
+  const edit = command.match(/\*\*\* (?:Update|Add|Delete) File: ([^\n]+)/)?.[1] ?? command.match(/(?:^|\s)(?:>>?|tee)\s*([^\s;&|]+)/)?.[1];
+  if (edit) return fileActivity(edit.replace(/^['"]|['"]$/g, ''), cwd, root, true);
+  if (['cat', 'head', 'tail', 'sed'].includes(tool) && !/[;&|\n]/.test(command)) {
+    if (tool === 'sed' && words.includes('-i')) return fileActivity(words.at(-1)!, cwd, root, true);
+    const candidates = words.slice(1).filter((word, i) => !word.startsWith('-') && !/^\d+$/.test(word) && !(tool === 'sed' && i === words.indexOf('-n')));
+    if (candidates.length === 1) return fileActivity(candidates[0], cwd, root);
+    return { text: 'Looking through the code', meaningful: false };
+  }
+  if (['rg', 'grep', 'find', 'ls'].includes(tool) || tool === 'git' && /\b(status|diff|log)\b/.test(command)) return { text: 'Looking through the code', meaningful: false };
+  if (/\b(tsc|typecheck|type-check)\b/.test(command)) return { text: 'Running the type check', meaningful: true };
+  if (/\b(eslint|lint)\b/.test(command)) return { text: 'Running the linter', meaningful: true };
+  if (/\b(test|pytest|jest|vitest)\b/.test(command)) return { text: 'Running the tests', meaningful: true };
+  return { text: 'Working in the terminal', meaningful: true };
 }
 
 /** Unknown messages are deliberately ignored; raw lines are always retained by runAgent. */
 export class EventParser {
   agent: Agent;
+  cwd: string;
+  root: string;
   sessionId = '';
   final = '';
+  firstText = '';
   tokens: Tokens = { input: 0, cached: 0, output: 0 };
   pause?: Pause;
   error = '';
   #messages = new Map<string, Tokens>();
-  constructor(agent: Agent) { this.agent = agent; }
+  constructor(agent: Agent, cwd = process.cwd(), root = cwd) { this.agent = agent; this.cwd = cwd; this.root = root; }
   push(event: any): Activity | undefined {
     if (!event || typeof event !== 'object') return;
     this.sessionId = event.session_id ?? event.thread_id ?? this.sessionId;
@@ -90,12 +118,12 @@ export class EventParser {
         if (event.is_error) this.pause = classifyFailure(event.result ?? event) ?? this.pause;
       }
       for (const block of event.message?.content ?? []) {
-        if (block.type === 'text' && event.type === 'assistant') this.final = block.text;
+        if (block.type === 'text' && event.type === 'assistant') { this.firstText ||= block.text; this.final = block.text; }
         if (block.type === 'tool_use') {
           const name = block.name; const input = block.input ?? {};
-          if (/Read|Glob|Grep/.test(name)) return { text: `Reading ${oneLine(input.file_path ?? input.path ?? input.pattern ?? 'project files')}`, meaningful: false };
-          if (/Edit|Write|NotebookEdit/.test(name)) return { text: `Editing ${oneLine(input.file_path ?? input.notebook_path ?? 'project files')}`, meaningful: true };
-          if (name === 'Bash') return commandActivity(input.command ?? 'a command');
+          if (/Read|Glob|Grep/.test(name)) return name === 'Read' && input.file_path ? fileActivity(input.file_path, this.cwd, this.root) : { text: 'Looking through the code', meaningful: false };
+          if (/Edit|Write|NotebookEdit/.test(name)) return fileActivity(input.file_path ?? input.notebook_path ?? '.', this.cwd, this.root, true);
+          if (name === 'Bash') return commandActivity(input.command ?? '', this.cwd, this.root);
         }
       }
     } else {
@@ -104,9 +132,9 @@ export class EventParser {
       }
       const item = event.item;
       if (!item) return;
-      if (['agent_message', 'agentMessage'].includes(item.type) && event.type === 'item.completed') this.final = item.text ?? this.final;
-      if (['command_execution', 'commandExecution'].includes(item.type) && event.type === 'item.started') return commandActivity(item.command ?? 'a command');
-      if (['file_change', 'fileChange'].includes(item.type)) return { text: `Editing ${oneLine(item.changes?.map((c: any) => c.path).join(', ') ?? 'project files')}`, meaningful: true };
+      if (['agent_message', 'agentMessage'].includes(item.type) && event.type === 'item.completed') { this.firstText ||= item.text ?? ''; this.final = item.text ?? this.final; }
+      if (['command_execution', 'commandExecution'].includes(item.type) && event.type === 'item.started') return commandActivity(item.command ?? '', this.cwd, this.root);
+      if (['file_change', 'fileChange'].includes(item.type)) return fileActivity(item.changes?.[0]?.path ?? '.', this.cwd, this.root, true);
       if (item.type === 'reasoning') return { text: 'Thinking about the plan', meaningful: false };
     }
   }
@@ -147,27 +175,46 @@ export async function runAgent(options: {
   prompt: string; transcript: string; signal: AbortSignal;
   onEvent: (parser: EventParser, activity?: Activity) => void;
   onSpawn?: (pid: number) => Promise<void>;
-  gitDir?: string;
+  gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
 }): Promise<{ parser: EventParser; exit: number }> {
-  const parser = new EventParser(options.agent);
-  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: [] }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash'] :
-    ['-a', 'never', 'exec', '--json', '--ephemeral', '--ignore-user-config', '-s', options.readonly ? 'read-only' : 'workspace-write', '-c', 'forced_login_method="chatgpt"'];
+  const parser = new EventParser(options.agent, options.cwd, options.worktree); parser.sessionId = options.sessionId ?? '';
+  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: [] }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? 'Read,Glob,Grep' : 'Read,Glob,Grep,Edit,Write,Bash'] :
+    ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), '--json', '--ignore-user-config', '-c', `sandbox_mode="${options.readonly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
+  if (options.agent === 'claude' && options.sessionId) args.push('--resume', options.sessionId);
   if (options.model) args.push('--model', options.model);
-  if (options.agent === 'codex' && !options.readonly && options.gitDir) args.push('--add-dir', options.gitDir);
-  args.push(options.agent === 'claude' ? options.prompt : '-');
+  if (options.agent === 'codex' && !options.readonly && options.gitDir) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify([options.gitDir])}`);
+  if (options.agent === 'codex') args.push('-');
   const writer = createWriteStream(options.transcript, { flags: 'a' });
   const writerDone = finished(writer); writerDone.catch(() => {});
+  const interrupted = new AbortController();
+  const toolsInFlight = new Set<string>(); let interruptTimer: ReturnType<typeof setTimeout> | undefined;
+  const requestInterrupt = () => {
+    if (parser.sessionId && !toolsInFlight.size) interrupted.abort();
+    else interruptTimer ??= setTimeout(() => interrupted.abort(), 19000);
+  };
+  options.interrupt?.addEventListener('abort', requestInterrupt, { once: true });
+  if (options.interrupt?.aborted) requestInterrupt();
   let pending = ''; let stderr = '';
-  const line = (text: string) => { try { const event = JSON.parse(text); const activity = parser.push(event); options.onEvent(parser, activity); } catch { /* A CLI diagnostic is retained even when it isn't JSON. */ } };
+  const line = (text: string) => { try { const event = JSON.parse(text); const activity = parser.push(event); options.onEvent(parser, activity);
+    if (event.type === 'item.started' && !['agent_message', 'reasoning'].includes(event.item?.type)) toolsInFlight.add(event.item?.id ?? event.item?.type);
+    if (event.type === 'item.completed') toolsInFlight.delete(event.item?.id ?? event.item?.type);
+    for (const block of event.message?.content ?? []) {
+      if (block.type === 'tool_use') toolsInFlight.add(block.id ?? block.name);
+      if (block.type === 'tool_result') toolsInFlight.delete(block.tool_use_id);
+    }
+    if (options.interrupt?.aborted && parser.sessionId && !toolsInFlight.size) interrupted.abort(); } catch { /* A CLI diagnostic is retained even when it isn't JSON. */ } };
   let result;
   try {
     result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
-      cwd: options.cwd, signal: options.signal, input: options.agent === 'codex' ? options.prompt : undefined, onSpawn: options.onSpawn,
+      cwd: options.cwd, signal: AbortSignal.any([options.signal, interrupted.signal]), input: options.prompt, onSpawn: options.onSpawn,
       stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });
     if (pending.trim()) { writer.write(pending + '\n'); line(pending); }
-  } finally { writer.end(); await writerDone; }
+  } finally { clearTimeout(interruptTimer); options.interrupt?.removeEventListener('abort', requestInterrupt); writer.end(); await writerDone; }
   if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }
+  if (options.sessionId && !options.signal.aborted && !options.interrupt?.aborted && !parser.pause && result.exit && /no (?:session|thread|conversation) found|(?:session|thread|conversation).*(?:not found|does not exist|unknown|cannot (?:find|resume))|unknown (?:subcommand|argument).*resume|unexpected argument.*resume/i.test(parser.error + stderr)) {
+    return runAgent({ ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt });
+  }
   return { parser, exit: result.exit };
 }
