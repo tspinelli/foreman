@@ -294,6 +294,11 @@ document.addEventListener("click", (e) => {
   if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
   const nextB = e.target.closest("[data-next-build]");
   if (nextB) { document.getElementById("jira-build").value = nextB.dataset.nextBuild; return; }
+  if (e.target.closest("[data-release-ask]")) {
+    const v = views.release, out = (v.data?.state?.output || "").split("\n").slice(-60).join("\n");
+    try { sessionStorage.setItem("foreman-chat-draft-project-" + v.p, `The release for this project failed. Work out why from the output below, look at the code if you need to, and tell me exactly what to change: a file in the project, the release command, or the git-ignored files Foreman copies into its working copies. Do not change anything yet.\n\nLast output of the release command:\n${out}`); } catch {}
+    go(`/p/${v.p}/chat`); return;
+  }
   const relStart = e.target.closest("[data-release-start]"), relStop = e.target.closest("[data-release-stop]");
   if (relStart || relStop) { views.release.act(Boolean(relStop)); return; }
   const sync = e.target.closest("[data-sync]");
@@ -429,9 +434,26 @@ const views = {
       else if (!this.tickets.length) body = `<p class="empty">No open tickets in ${esc(key)}.</p>`;
       else body = `<ul class="rows">${[...this.tickets].sort((a, b) => (a.task_state === "done") - (b.task_state === "done")).map((k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><strong>${esc(k.key)}</strong> &nbsp;${esc(k.title)}</button>
         ${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
-        <span class="sub">${esc([k.task_state === "done" ? "Finished in Foreman; Jira is updated when its build is cut" : "", k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))} &nbsp;·&nbsp; <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
+        <span class="sub">${k.task_id ? "" : `<label class="pick" style="display:inline"><input type="checkbox" data-pick="${esc(k.key)}" ${this.picked?.has(k.key) ? "checked" : ""}> Add to queue</label> &nbsp;·&nbsp; `}${esc([k.task_state === "done" ? "Finished in Foreman; Jira is updated when its build is cut" : "", k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))} &nbsp;·&nbsp; <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
         ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}</li>`).join("")}</ul>`;
-      el.innerHTML = `<section><div class="sec-head"><h2>Open tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${body}</section>`;
+      el.innerHTML = `<section><div class="sec-head"><h2>Open tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${this.picked?.size ? `<div class="card form" id="q-bar"><p><strong>${this.picked.size} ticket${this.picked.size === 1 ? "" : "s"} in the queue:</strong> ${esc([...this.picked].join(", "))}</p>
+        <label class="pick"><input type="checkbox" id="q-auto" ${this.queueAuto ? "checked" : ""}> Don't stop for me to approve each plan</label>
+        <div class="actions"><button class="primary" id="q-go" ${this.queueing ? "disabled" : ""}>${this.queueing ? "Starting…" : `Work on ${this.picked.size === 1 ? "this ticket" : "these " + this.picked.size + " tickets"}`}</button><button class="quiet" id="q-clear">Clear</button></div>
+        <p class="hint">Foreman works on a few at a time and the rest wait their turn. Each one stops when it is ready for you to try and accept; nothing is merged without you. If the planner has a question, that ticket waits for your answer.</p>
+        ${this.queueError ? `<p class="inline-error" role="alert">${esc(this.queueError)}</p>` : ""}</div>` : ""}${body}</section>`;
+      el.querySelectorAll("[data-pick]").forEach((c) => c.addEventListener("change", () => { this.picked ||= new Set(); c.checked ? this.picked.add(c.dataset.pick) : this.picked.delete(c.dataset.pick); this.paintTickets(); }));
+      document.getElementById("q-auto")?.addEventListener("change", (e) => { this.queueAuto = e.target.checked; });
+      document.getElementById("q-clear")?.addEventListener("click", () => { this.picked.clear(); this.paintTickets(); });
+      document.getElementById("q-go")?.addEventListener("click", async () => {
+        this.queueing = true; this.queueError = null; this.paintTickets();
+        for (const key of [...this.picked]) {
+          try { await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets/${encodeURIComponent(key)}/import`, { method: "POST", body: { auto_plan: Boolean(this.queueAuto) } }); this.picked.delete(key); }
+          catch (e) { this.queueError = `${key}: ${e.message}`; break; }
+        }
+        this.queueing = false;
+        if (!this.queueError) return go(`/p/${this.p}`);
+        this.paintTickets();
+      });
       el.querySelectorAll("[data-ticket]").forEach((b) => b.addEventListener("click", async () => {
         const key = b.dataset.ticket; this.openTicket = this.openTicket === key ? null : key; this.paintTickets();
         if (this.openTicket && !(this.ticketData ||= {})[key]) {
@@ -740,7 +762,7 @@ const views = {
         <div><label>Folder</label><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
         ${projectFields(project)}
         <div class="actions"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></form>`;
-      paintJiraOptions(p, project.jira); paintJiraPicker(); wireRuleHelp(p);
+      paintJiraOptions(p, project.jira); paintJiraPicker(p); wireRuleHelp(p); await paintProjectConnections(p);
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
         try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: readProjectFields() }); await loadOverview(); ok.textContent = "Saved"; }
@@ -748,7 +770,7 @@ const views = {
         btn.disabled = false; btn.textContent = "Save project settings";
       });
     },
-    async refresh() {}, paint() {},
+    async refresh() { await paintProjectConnections(this.p); }, paint() {},
   },
 
   settings: {
@@ -769,7 +791,7 @@ const views = {
     paint() {
       const el = document.getElementById("set"); if (!el) return;
       if (this.error) { el.innerHTML = `<p class="inline-error" role="alert">${esc(this.error)}</p>`; return; }
-      const d = this.data, j = d.connections?.jira || {}, tg = d.connections?.telegram || {}, mr = d.model_rules || {};
+      const d = this.data, mr = d.model_rules || {};
       const rule = (k, label, hint) => `<div class="two"><div><label for="mr-${k}-a">${label}</label><select id="mr-${k}-a"><option value="claude" ${mr[k]?.agent === "claude" ? "selected" : ""}>Claude</option><option value="codex" ${mr[k]?.agent === "codex" ? "selected" : ""}>Codex</option></select><p class="hint">${hint}</p></div>
         <div><label for="mr-${k}-m">Model</label><span id="mr-${k}-slot">${modelPicker(k, mr[k]?.agent || "claude", mr[k]?.model || "")}</span></div></div>`;
       el.innerHTML = `
@@ -779,17 +801,7 @@ const views = {
           ${(d.model_warnings || []).map((w) => `<p class="inline-error">${esc(w)}</p>`).join("")}
           ${this.models ? `<p class="hint">Model lists checked ${esc(when(this.models.checked))}${this.models.stale ? " (couldn't reach a CLI; showing the last list)" : ""}. <button type="button" class="quiet" id="models-refresh">Check for new models</button></p>` : ""}
           <div class="actions"><button class="primary" id="work-save">Save</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
-        <section><div class="sec-head"><h2>Jira</h2></div><div class="card form">${j.configured
-          ? `<p>Connected to <strong>${esc(j.site)}</strong> as ${esc(j.email)}.</p><div class="actions" style="margin:0"><button id="jira-off">Disconnect Jira</button></div>`
-          : `<form class="form" id="jira"><div class="two"><div><label for="j-site">Site</label><input id="j-site" type="text" placeholder="yourname.atlassian.net" required></div><div><label for="j-email">Email</label><input id="j-email" type="text" required></div></div>
-             <div><label for="j-token">API token</label><input id="j-token" type="password" required autocomplete="off"><p class="hint">Create one at id.atlassian.com under Security, API tokens. It is stored only in a private file on this Mac.</p></div>
-             <div class="actions" style="margin:0"><button class="primary" id="jira-save">Connect Jira</button></div></form>`}<p class="inline-error" id="jira-err" role="alert" hidden></p>
-          <p class="hint">Then set a project's Jira key in its Project settings to see its tickets.</p></div></section>
-        <section><div class="sec-head"><h2>Telegram</h2></div><div class="card form">${tg.configured
-          ? `<p>Connected as <strong>@${esc(tg.bot_username)}</strong>${tg.chat_title ? " in " + esc(tg.chat_title) : ""}.</p><div class="actions" style="margin:0"><button id="tg-off">Disconnect Telegram</button></div>`
-          : this.pairing ? `<p>Now open Telegram and send this to <strong>@${esc(this.pairing.bot_username)}</strong>, in a private chat or in your group:</p><div class="prose"><pre><code>/pair ${esc(this.pairing.pairing_code)}</code></pre></div><div class="actions" style="margin:0"><button id="tg-done">I sent it</button><button class="quiet" id="tg-off">Start over</button></div>`
-          : `<form class="form" id="tg"><div><label for="tg-token">Bot token</label><input id="tg-token" type="password" required autocomplete="off"><p class="hint">In Telegram, message @BotFather, send /newbot, and paste the token it gives you. For a topic per project, add the bot to a group with Topics turned on and make it an admin.</p></div>
-             <div class="actions" style="margin:0"><button class="primary" id="tg-save">Connect Telegram</button></div></form>`}<p class="inline-error" id="tg-err" role="alert" hidden></p></div></section>
+        <p class="hint">Jira and Telegram are set up per project, in Project settings.</p>
         <section><div class="sec-head"><h2>Start when you log in</h2></div><div class="card form">${d.login_item
           ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>
              <div class="actions" style="margin:0"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
@@ -814,19 +826,6 @@ const views = {
         try { this.data = await api("/api/settings", { method: "PUT", body: { concurrency: Number(document.getElementById("conc").value) || 3, model_rules: { plan: pick("plan"), execute: pick("execute"), review: pick("review") } } }); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save"; }
       });
-      document.getElementById("jira")?.addEventListener("submit", async (e) => {
-        e.preventDefault(); const b = document.getElementById("jira-save"); busy(b, "Checking with Jira…");
-        try { await api("/api/settings/jira", { method: "PUT", body: { site: "https://" + document.getElementById("j-site").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, ""), email: document.getElementById("j-email").value.trim(), token: document.getElementById("j-token").value } }); await this.fetch(); }
-        catch (ex) { fail("jira-err", ex); b.disabled = false; b.textContent = "Connect Jira"; }
-      });
-      document.getElementById("jira-off")?.addEventListener("click", async () => { try { await api("/api/settings/jira", { method: "DELETE" }); await this.fetch(); } catch (ex) { fail("jira-err", ex); } });
-      document.getElementById("tg")?.addEventListener("submit", async (e) => {
-        e.preventDefault(); const b = document.getElementById("tg-save"); busy(b, "Checking with Telegram…");
-        try { this.pairing = await api("/api/settings/telegram", { method: "PUT", body: { token: document.getElementById("tg-token").value } }); this.paint(); }
-        catch (ex) { fail("tg-err", ex); b.disabled = false; b.textContent = "Connect Telegram"; }
-      });
-      document.getElementById("tg-done")?.addEventListener("click", async () => { await this.fetch(); if (this.data?.connections?.telegram?.configured) this.pairing = null, this.paint(); else fail("tg-err", new Error("Foreman hasn't seen the pairing message yet. Send it, then try again.")); });
-      document.getElementById("tg-off")?.addEventListener("click", async () => { try { await api("/api/settings/telegram", { method: "DELETE" }); this.pairing = null; await this.fetch(); } catch (ex) { fail("tg-err", ex); } });
       paintTheme();
     },
   },
@@ -879,8 +878,8 @@ const views = {
       const log = s?.output ? `<div class="prose" style="margin-top:.75rem"><pre class="log" data-log="release"><code>${esc(s.output)}</code></pre></div>` : "";
       let body;
       if (s?.running) body = `<div class="card"><p><strong>Cutting ${esc(s.build ? "build " + s.build : "the release")}.</strong> A full build and upload takes a while. You can leave this page.</p><div class="actions"><button data-release-stop ${this.busy ? "disabled" : ""}>Stop</button></div>${log}</div>`;
-      else body = `${s?.result ? `<div class="card"><p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : log}</div>` : ""}
-          <div class="card form"><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="${Math.max(3, waiting.length + 1)}">${esc(this.notes ?? waiting.map((t) => "- " + t.title).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
+      else body = `${s?.result ? `<div class="card"><p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : `${log}<div class="actions"><button data-release-ask>Ask an agent what went wrong</button></div><p class="hint">Opens this project's chat with the failure filled in. The agent reads the code and the output and tells you what to change. Nothing is sent until you press Send.</p>`}</div>` : ""}
+          <div class="card form"><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="${Math.max(3, waiting.length + 1)}">${esc(this.notes ?? waiting.map((t) => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
           <div class="actions"><button class="primary" data-release-start ${this.busy ? "disabled" : ""}>${this.busy ? "Starting…" : "Cut " + esc(build)}</button></div>
           <p class="hint">Runs this project's release command in Foreman's own copy of the code; your checkout isn't touched. When it finishes, each task above is marked with the build, and its Jira ticket gets the done status, the assignee and the build note.</p></div>`;
       patch(el, `${section("Going out in " + build, waiting.length || null, list)}${body}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
@@ -958,8 +957,10 @@ function projectFields(pr, branches) {
         <p class="hint">An agent looks at the project (read only) and writes the rule. It may ask you a question first. Nothing is kept until you add the rule and save these settings.</p>
         <div id="pf-rule-out"></div></div>` : ""}</div>
     <div class="form-sec"><h3>Jira</h3><p class="hint">Link this project to a Jira project and choose what Foreman changes on a ticket.</p></div>
+    ${pr.id ? '<div id="pf-jira-connection"></div>' : '<p class="hint">After adding this project, connect Jira in Project settings.</p>'}
     <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below; save after adding a key to set them.</p><div id="pf-jira-pick"></div></div>
-    <div id="pf-jira-opts"></div>`;
+    <div id="pf-jira-opts"></div>
+    ${pr.id ? '<div class="form-sec"><h3>Telegram</h3><p class="hint">Choose a bot and pair this project with a chat.</p></div><div id="pf-tg-connection"></div>' : ''}`;
 }
 // A Jira ticket shown in place: what the reporter wrote, their comments and screenshots.
 // For a ticket whose work is already done elsewhere: apply the project's "finished" Jira choices without a task.
@@ -1008,17 +1009,87 @@ function wireRuleHelp(p) {
   ask.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send(); } });
 }
 
+// Each connection saves separately, so editing a bot never submits the project fields.
+async function paintProjectConnections(p) {
+  const jiraEl = document.getElementById("pf-jira-connection"), tgEl = document.getElementById("pf-tg-connection");
+  if (!jiraEl || !tgEl) return;
+  const base = `/api/projects/${encodeURIComponent(p)}`;
+  let connections, others;
+  try {
+    connections = await api(base + "/connections");
+    const projects = (await api("/api/projects")).projects.filter((pr) => pr.id !== p);
+    others = await Promise.all(projects.map(async (pr) => ({ ...pr, connections: await api(`/api/projects/${encodeURIComponent(pr.id)}/connections`) })));
+  } catch (ex) {
+    if (!jiraEl.dataset.state) patch(jiraEl, `<p class="inline-error" role="alert">${esc(ex.message)}</p>`);
+    return;
+  }
+  // Ignore responses for a page that has been left while requests were in flight.
+  if (document.getElementById("pf-jira-connection") !== jiraEl) return;
+  const draw = (el, state, html, wire) => {
+    const key = JSON.stringify(state);
+    if (el.dataset.state === key) return;
+    el.dataset.state = key; patch(el, html); wire();
+  };
+  const fail = (id, ex) => { const el = document.getElementById(id); if (el) { el.textContent = ex.message; el.hidden = false; } };
+  const save = async (button, path, body, error, after) => {
+    const label = button.textContent; button.disabled = true; button.textContent = "Saving…";
+    document.getElementById(error).hidden = true;
+    try {
+      await api(base + path, { method: body === null ? "DELETE" : "PUT", ...(body === null ? {} : { body }) });
+      await paintProjectConnections(p);
+      if (after) await after();
+    } catch (ex) { fail(error, ex); button.disabled = false; button.textContent = label; }
+  };
+  const select = (id, label, list) => list.length ? `<div><label for="${id}">${label}</label><div class="field-row"><select id="${id}">${list.map((pr) => `<option value="${esc(pr.id)}">${esc(pr.name)}</option>`).join("")}</select><button type="button" id="${id}-use">${label}</button></div></div>` : "";
+  const j = connections.jira, jiraPeers = others.filter((pr) => pr.connections.jira.configured);
+  draw(jiraEl, [j, jiraPeers.map((pr) => [pr.id, pr.name])], `<div class="form">
+    ${j.configured ? `<p>Connected to <strong>${esc(j.site)}</strong> as ${esc(j.email)}.</p><div class="actions" style="margin:0"><button type="button" id="j-off">Disconnect Jira</button></div>` : `
+      <div class="two"><div><label for="j-site">Site</label><input id="j-site" type="text" placeholder="yourname.atlassian.net" data-keep="j-site"></div><div><label for="j-email">Email</label><input id="j-email" type="text" data-keep="j-email"></div></div>
+      <div><label for="j-token">API token</label><input id="j-token" type="password" autocomplete="off" data-keep="j-token"><p class="hint">Create one at id.atlassian.com under Security, API tokens. It is stored only in a private file on this Mac.</p></div>
+      <div class="actions" style="margin:0"><button type="button" class="primary" id="j-save">Connect Jira</button></div>
+      ${select("j-same", "Use the same Jira connection as", jiraPeers)}`}
+    <p class="inline-error" id="j-err" role="alert" hidden></p></div>`, () => {
+    const after = async () => { document.getElementById("pf-jira-pick").innerHTML = ""; await paintJiraPicker(p); const pr = (await api(base)).project; await paintJiraOptions(p, pr.jira); };
+    document.getElementById("j-save")?.addEventListener("click", (e) => save(e.target, "/jira/connection", { site: "https://" + document.getElementById("j-site").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, ""), email: document.getElementById("j-email").value.trim(), token: document.getElementById("j-token").value }, "j-err", after));
+    document.getElementById("j-same-use")?.addEventListener("click", (e) => save(e.target, "/jira/connection", { same_as: document.getElementById("j-same").value }, "j-err", after));
+    document.getElementById("j-off")?.addEventListener("click", (e) => save(e.target, "/jira/connection", null, "j-err", after));
+  });
+  const tg = connections.telegram, botPeers = others.filter((pr) => pr.connections.telegram.configured);
+  draw(tgEl, [tg, botPeers.map((pr) => [pr.id, pr.name])], `<div class="form">
+    ${tg.configured ? tg.paired ? `<p>Connected as <strong>@${esc(tg.bot_username)}</strong> in ${esc(tg.chat_title)}.</p>` : `
+      <p>In Telegram, send this to <strong>@${esc(tg.bot_username)}</strong> in the chat for this project:</p><div class="prose"><pre><code>/pair ${esc(tg.pairing_code)}</code></pre></div>
+      <div class="actions" style="margin:0"><button type="button" id="tg-done">Check pairing</button></div>` : `
+      <div><label for="tg-token">Bot token</label><input id="tg-token" type="password" autocomplete="off" data-keep="tg-token"><p class="hint">Message @BotFather in Telegram and send /newbot to create a bot. For a topic per project, add it to a group with Topics turned on and make it an admin.</p></div>
+      <div class="actions" style="margin:0"><button type="button" class="primary" id="tg-save">Connect this bot</button></div>
+      ${select("tg-same", "Use the same bot as", botPeers)}`}
+    ${tg.shares_bot_with?.length ? `<p class="hint">Shares a bot with ${tg.shares_bot_with.map((id) => esc(projectName(id))).join(", ")}.</p>` : ""}
+    ${tg.configured ? '<div class="actions" style="margin:0"><button type="button" id="tg-off">Disconnect Telegram</button></div>' : ""}
+    <p class="inline-error" id="tg-err" role="alert" hidden></p></div>`, () => {
+    document.getElementById("tg-save")?.addEventListener("click", (e) => save(e.target, "/telegram", { token: document.getElementById("tg-token").value }, "tg-err"));
+    document.getElementById("tg-same-use")?.addEventListener("click", (e) => save(e.target, "/telegram", { same_as: document.getElementById("tg-same").value }, "tg-err"));
+    document.getElementById("tg-off")?.addEventListener("click", (e) => save(e.target, "/telegram", null, "tg-err"));
+    document.getElementById("tg-done")?.addEventListener("click", async (e) => {
+      const button = e.target; button.disabled = true; button.textContent = "Checking…";
+      try {
+        const result = await api(base + "/connections");
+        if (!result.telegram.paired) throw new Error("Foreman hasn't seen the pairing message yet. Send it, then check again.");
+        await paintProjectConnections(p);
+      } catch (ex) { fail("tg-err", ex); button.disabled = false; button.textContent = "Check pairing"; }
+    });
+  });
+}
+
 // Jira workflow choices for a linked project: the only things Foreman ever writes to a ticket.
 // The Jira projects the connected account can see, as tick boxes that fill the keys box.
-async function paintJiraPicker() {
+async function paintJiraPicker(p) {
   const el = document.getElementById("pf-jira-pick"), box = document.getElementById("pf-jira"); if (!el || !box) return;
-  let list; try { list = (await api("/api/jira/projects")).projects; } catch { return; }
+  let list; try { list = (await api(`/api/projects/${encodeURIComponent(p)}/jira/projects`)).projects; } catch { return; }
   if (!list.length) return;
   const chosen = () => box.value.toUpperCase().split(/[\s,]+/).filter(Boolean);
   const draw = () => { const on = chosen(); el.innerHTML = `<p class="hint">Or pick from your Jira projects:</p>${list.map((j) => `<label class="pick"><input type="checkbox" value="${esc(j.key)}" ${on.includes(j.key.toUpperCase()) ? "checked" : ""}> <strong>${esc(j.key)}</strong> ${esc(j.name)}</label>`).join("")}`; };
   draw();
-  el.addEventListener("change", (e) => { const k = e.target.value.toUpperCase(), on = chosen().filter((x) => x !== k); if (e.target.checked) on.push(k); box.value = on.join(", "); });
-  box.addEventListener("input", draw);
+  el.onchange = (e) => { const k = e.target.value.toUpperCase(), on = chosen().filter((x) => x !== k); if (e.target.checked) on.push(k); box.value = on.join(", "); };
+  box.oninput = draw;
 }
 const jiraKeys = (jira) => (jira?.project ? [jira.project, ...(jira.also || []).map((f) => f.project)] : []);
 let savedJiraFlows = {}; // what is stored, so a key whose choices could not be shown keeps them on save

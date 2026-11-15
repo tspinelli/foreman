@@ -31,7 +31,7 @@ const copy: Record<Action, string> = {
 export function transition(task: Task, action: Action, note?: string): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
   if (action === 'queue' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued';
-  if (action === 'plan-ready' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued'; // Jira tickets always wait for the owner to read the plan
+  if (action === 'plan-ready' && task.state === 'planning' && (task.size === 'small' && !task.jira_key || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
   if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail))) state = undefined;
   if (action === 'ready' && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
@@ -51,7 +51,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     ...(action === 'retry' && task.needs_you_reason.startsWith("The check itself couldn't run:") && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   const eventType = action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
-  const text = action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? 'The small task is planned and queued for work.' : copy[action];
+  const text = action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? (task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
   return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { from: task.state, to: state, ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 

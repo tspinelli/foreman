@@ -2,11 +2,11 @@ import { basename } from 'node:path';
 import { ForemanError, withLock } from '../core/index.ts';
 import type { ForemanStore, Project, Task, TaskEvent } from '../core/index.ts';
 import { readSecrets, updateSecrets } from '../core/settings.ts';
-import type { Secrets } from '../core/settings.ts';
+import type { JiraConnection } from '../core/settings.ts';
 import { limitedBytes, httpReason } from './http.ts';
 import type { Transport } from './http.ts';
 
-type Credentials = NonNullable<Secrets['jira']>;
+type Credentials = JiraConnection;
 export function adfMarkdown(node: any): string {
   if (!node) return ''; if (typeof node === 'string') return node;
   const children = () => (node.content ?? []).map(adfMarkdown).join('');
@@ -65,7 +65,15 @@ export class Jira {
     if (response.status === 204) return {};
     try { return await response.json(); } catch { throw new ForemanError('Jira returned an unreadable response.'); }
   }
-  async connect(input: any) {
+  async connect(projectId: string, input: any) {
+    await this.store.getProject(projectId);
+    if (typeof input?.same_as === 'string') {
+      await this.store.getProject(input.same_as);
+      const source = (await readSecrets(this.store)).projects?.[input.same_as]?.jira;
+      if (!source) throw new ForemanError('That project has no Jira connection.', 409);
+      await updateSecrets(this.store, secrets => { ((secrets.projects ??= {})[projectId] ??= {}).jira = { ...source }; });
+      this.#cache.clear(); return { configured: true, site: source.site, email: source.email };
+    }
     let site: URL;
     try { site = new URL(input?.site); if (site.protocol !== 'https:' || site.username || site.password || site.pathname !== '/' || site.search || site.hash) throw new Error(); }
     catch { throw new ForemanError("Jira didn't accept that: enter the HTTPS address of your Jira site."); }
@@ -73,21 +81,22 @@ export class Jira {
     const credentials = { site: site.origin, email: input.email.trim(), token: input.token };
     try { await this.#request(credentials, '/rest/api/3/myself'); }
     catch (error) { throw new ForemanError("Jira didn't accept that: " + (error as Error).message); }
-    await updateSecrets(this.store, secrets => { secrets.jira = credentials; }); this.#cache.clear();
+    await updateSecrets(this.store, secrets => { ((secrets.projects ??= {})[projectId] ??= {}).jira = credentials; }); this.#cache.clear();
     return { configured: true, site: credentials.site, email: credentials.email };
   }
-  async disconnect() { await updateSecrets(this.store, secrets => { delete secrets.jira; }); this.#cache.clear(); return { configured: false }; }
+  async disconnect(projectId: string) { await this.store.getProject(projectId); await updateSecrets(this.store, secrets => { if (secrets.projects?.[projectId]) delete secrets.projects[projectId].jira; }); this.#cache.clear(); return { configured: false }; }
   async #context(projectId: string) {
-    const credentials = (await readSecrets(this.store)).jira;
-    if (!credentials) throw new ForemanError('Connect Jira in Settings first.', 409);
+    const credentials = (await readSecrets(this.store)).projects?.[projectId]?.jira;
+    if (!credentials) throw new ForemanError('Connect Jira in Project settings first.', 409);
     const project = await this.store.getProject(projectId);
     if (!project.jira?.project) throw new ForemanError('Link this project to a Jira project first.', 409);
     return { credentials, project };
   }
   /** The Jira projects this account can see, for choosing keys in Project settings. */
-  async projects(): Promise<{ key: string; name: string }[]> {
-    const credentials = (await readSecrets(this.store)).jira;
-    if (!credentials) throw new ForemanError('Connect Jira in Settings first.', 409);
+  async projects(projectId: string): Promise<{ key: string; name: string }[]> {
+    const credentials = (await readSecrets(this.store)).projects?.[projectId]?.jira;
+    if (!credentials) throw new ForemanError('Connect Jira in Project settings first.', 409);
+    await this.store.getProject(projectId);
     const response = await this.#request(credentials, '/rest/api/3/project/search?maxResults=100&orderBy=key');
     return (response.values ?? []).map((item: any) => ({ key: String(item.key), name: String(item.name ?? '') }));
   }
@@ -145,7 +154,7 @@ export class Jira {
     if (!type.startsWith('image/')) throw new ForemanError('That attachment is not an image.', 400);
     return { bytes: await limitedBytes(response, 15 * 1024 * 1024), type };
   }
-  async importTicket(projectId: string, key: string): Promise<Task> {
+  async importTicket(projectId: string, key: string, autoPlan = false): Promise<Task> {
     if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
     key = key.toUpperCase();
     return withLock(`${this.store.root}/jira-import/${projectId}/${key}`, async () => {
@@ -162,7 +171,7 @@ export class Jira {
       }
       const visible = comments.filter(c => c.jsdPublic === true || c.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === false));
       const request = [adfMarkdown(issue.fields.description), visible.length ? '## Comments\n\n' + visible.map(c => `${c.author?.displayName ?? 'Customer'}: ${adfMarkdown(c.body)}`).join('\n\n') : ''].filter(Boolean).join('\n\n');
-      const task = await this.store.createTask(projectId, { title: issue.fields.summary, request, source: 'jira', jira_key: key });
+      const task = await this.store.createTask(projectId, { title: issue.fields.summary, request, source: 'jira', jira_key: key }, autoPlan ? task => ({ ...task, auto_plan: true }) : undefined);
       for (const image of (issue.fields.attachment ?? []).filter((a: any) => a.mimeType?.startsWith('image/')).slice(0, 10)) {
         try {
           if (image.size > 15 * 1024 * 1024) throw new Error();
@@ -197,8 +206,8 @@ export class Jira {
     return { key };
   }
   async #owner(projectId: string) {
-    const credentials = (await readSecrets(this.store)).jira;
-    if (!credentials) throw new ForemanError('Connect Jira in Settings first.', 409);
+    const credentials = (await readSecrets(this.store)).projects?.[projectId]?.jira;
+    if (!credentials) throw new ForemanError('Connect Jira in Project settings first.', 409);
     const project = await this.store.getProject(projectId);
     if (!project.jira?.project) throw new ForemanError('Link this project to a Jira project first.', 409);
     return { project, credentials };
@@ -227,7 +236,7 @@ export class Jira {
       if ((await this.store.readEvents(task.id)).some(e => e.type === 'jira-started')) return;
       await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-started', text: 'Recorded the first start for Jira.', data: {} });
     }
-    const project = await this.store.getProject(task.project), credentials = (await readSecrets(this.store)).jira;
+    const project = await this.store.getProject(task.project), credentials = (await readSecrets(this.store)).projects?.[task.project]?.jira;
     const flow = flowFor(project, task.jira_key);
     if (!credentials || !flow) return;
     if (task.state === 'done' && project.release?.trim() && !task.build) return; // updated when its release is cut

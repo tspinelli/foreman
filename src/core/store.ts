@@ -1,3 +1,4 @@
+import { migrateSecrets } from './settings.ts';
 import { listProposals } from './proposals.ts';
 import { appendLesson, eventLesson } from './context.ts';
 import { randomUUID } from 'node:crypto';
@@ -53,6 +54,7 @@ export class ForemanStore {
         await this.#write(await this.path('foreman.json'), JSON.stringify(defaultSettings, null, 2) + '\n');
         await this.writeProject(seedProject);
       } else { await this.readSettings(); }
+      await migrateSecrets(this);
     });
   }
   async path(...parts: string[]): Promise<string> { return safePath(this.root, ...parts); }

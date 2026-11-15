@@ -747,15 +747,15 @@ Partial body `{"checks":["npm test"],"jira":{"project":"HELP","sync":false}}` re
 ```
 
 ## GET /api/settings
-Only public connection metadata is returned, never tokens/owner ids/pairing codes:
+Global execution settings only. Connections are read from each project (Brief 14); no Jira or Telegram fields:
 ```json
-{"concurrency":3,"model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":"gpt-6.1-sol"},"review":{"agent":"claude","model":"opus"}},"connections":{"jira":{"configured":false},"telegram":{"configured":false}}}
+{"concurrency":3,"model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":"gpt-6.1-sol"},"review":{"agent":"claude","model":"opus"}}}
 ```
 
 ## PUT /api/settings
 Partial body `{"concurrency":2,"model_rules":{"execute":{"agent":"codex","model":""}}}` returns:
 ```json
-{"concurrency":2,"model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":""},"review":{"agent":"claude","model":"opus"}},"connections":{"jira":{"configured":false},"telegram":{"configured":false}}}
+{"concurrency":2,"model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":""},"review":{"agent":"claude","model":"opus"}}}
 ```
 
 ## POST /api/projects/:p/tasks (extended)
@@ -803,7 +803,7 @@ The uninstall script removes that plist and prints the bootout command; neither 
 
 # Brief 3 — Part C (Jira)
 
-## PUT /api/settings/jira
+## PUT /api/projects/:p/jira/connection
 Body `{"site":"https://example.atlassian.net","email":"owner@example.com","token":"<API token>"}`.
 Verifies `/rest/api/3/myself` before replacing credentials; returns:
 ```json
@@ -812,7 +812,7 @@ Verifies `/rest/api/3/myself` before replacing credentials; returns:
 Failure (400, nothing saved): `{"error":"Jira didn't accept that: check the site, email and API token."}`.
 Tokens are never returned. Stored secrets have mode 600 and are ignored by the data repository.
 
-## DELETE /api/settings/jira
+## DELETE /api/projects/:p/jira/connection
 Example response: `{"configured":false}`. Removes only Jira secrets.
 
 ## GET /api/projects/:p/jira/tickets?q=&refresh=1
@@ -821,7 +821,7 @@ Cached for 60 seconds; `refresh=1` bypasses. `task_id` is included when imported
 ```json
 {"tickets":[{"key":"HELP-57","title":"Fix scrolling","status":"Waiting for support","type":"Bug","priority":"Medium","reporter":"Customer","updated":"2026-11-14T19:00:00Z","url":"https://example.atlassian.net/browse/HELP-57","task_id":"example-0001"}]}
 ```
-Without credentials: 409 `{"error":"Connect Jira in Settings first."}`.
+Without credentials: 409 `{"error":"Connect Jira in Project settings first."}`.
 Without a project link: 409 `{"error":"Link this project to a Jira project first."}`.
 
 ## POST /api/projects/:p/jira/tickets/:key/import
@@ -872,21 +872,21 @@ Sync failures append “Couldn't update Jira: …” and do not affect the saved
 
 # Brief 3 — Part D (Telegram)
 
-## PUT /api/settings/telegram
+## PUT /api/projects/:p/telegram
 Body `{"token":"<BotFather bot token>"}` verifies `getMe`, saves private connection details and resets
 pairing. Returns (code illustrative):
 ```json
-{"configured":false,"bot_username":"foreman_bot","pairing_code":"482901"}
+{"configured":true,"paired":false,"bot_username":"foreman_bot","pairing_code":"482901"}
 ```
 The owner sends `/pair 482901` to this bot in the intended private chat or forum group. First match
 wins; the bot replies `Paired.`. Only that Telegram user and paired chat are then obeyed.
-`GET /api/settings` reports `{"connections":{"telegram":{"configured":true,"bot_username":"foreman_bot","chat_title":"Engineering"},"jira":{"configured":false}},"concurrency":3,"model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":"gpt-6.1-sol"},"review":{"agent":"claude","model":"opus"}}}`.
-No GET returns tokens, pairing codes or owner/chat ids. Verification failures return 400
+`GET /api/projects/:p/connections` reports public connection state; pairing codes appear only while
+unpaired. No API returns tokens or owner/chat ids. Verification failures return 400
 `{"error":"Telegram didn't accept that: check the bot token."}` without replacing the old connection.
 
-## DELETE /api/settings/telegram
-Example response: `{"configured":false}`. Stops using the bot and forgets its private connection and
-message routing. No webhook endpoints exist; the app long-polls `getUpdates` with bounded backoff.
+## DELETE /api/projects/:p/telegram
+Example response: `{"configured":false,"paired":false}`. Disconnects this project and forgets its message routing.
+The bot is removed and its poller stops only when no projects use it. No webhook endpoints exist; the app long-polls `getUpdates` with bounded backoff.
 
 Telegram uses the existing task create and core action contracts. Needs-you messages offer:
 plan-ready → Approve plan / Change the plan; ready → Accept / Request changes;
@@ -911,7 +911,7 @@ GET `/api/projects` and `/api/projects/:p` return these same optional Jira setti
 
 ## GET /api/projects/:p/jira/options
 Example response: `{"statuses":[{"name":"In Progress"},{"name":"Resolved"}],"assignees":[{"accountId":"owner-id","name":"Owner"}]}`.
-Without credentials: 409 `{"error":"Connect Jira in Settings first."}`; without a link: 409 `{"error":"Link this project to a Jira project first."}`.
+Without credentials: 409 `{"error":"Connect Jira in Project settings first."}`; without a link: 409 `{"error":"Link this project to a Jira project first."}`.
 
 Jira writes occur only on first running (configured start status) and after landing reaches done
 (configured done status/assignee, plus one internal `Resolved in build <n>.` note if Accept supplied a
@@ -1303,3 +1303,91 @@ measured evidence; no suggestion changes settings. Rules (also documented in `sr
 - At least 3 chat/rule-helper runs used more than 30% of all new tokens: suggest reviewing helper use.
 
 No usage returns zero totals, empty breakdowns/tasks/suggestions, and zero rework/first-pass shares.
+
+# Brief 14 — project connections
+
+These contracts replace the global connection setup from Brief 3. Secrets remain in `secrets.json`,
+written atomically with mode 600, and are never logged or served. Startup migrates old global Jira
+credentials to all existing projects and splits the old Telegram connection into one shared bot and
+per-project owner/chat/topic settings. Old top-level `jira` and `telegram` keys are removed. Projects
+added after migration have no connections. An unpaired legacy bot gets a distinct code per project.
+
+## GET /api/projects/:p/connections
+
+Example `GET /api/projects/example/connections`, response 200:
+```json
+{"jira":{"configured":true,"site":"https://example.atlassian.net","email":"owner@example.com"},"telegram":{"configured":true,"paired":false,"bot_username":"foreman_bot","pairing_code":"482901","shares_bot_with":["other-project"]}}
+```
+After pairing, the Telegram example becomes
+`{"configured":true,"paired":true,"bot_username":"foreman_bot","chat_title":"Engineering","shares_bot_with":["other-project"]}`.
+`pairing_code` is omitted when paired; `shares_bot_with` is omitted without peers. A disconnected project
+returns `{"jira":{"configured":false},"telegram":{"configured":false,"paired":false}}`.
+Unknown projects return 404. No tokens, owner ids, chat ids or private bot ids are returned.
+
+## PUT /api/projects/:p/jira/connection
+
+Example body `{"site":"https://example.atlassian.net","email":"owner@example.com","token":"<API token>"}`.
+Verifies `/rest/api/3/myself` before saving this project's credentials. Response 200:
+`{"configured":true,"site":"https://example.atlassian.net","email":"owner@example.com"}`.
+Alternatively, body `{"same_as":"other-project"}` copies that project's credentials and returns the
+same public response. The source must have a Jira connection (otherwise 409); copying is a snapshot.
+Failed verification returns 400 and preserves the previous connection.
+All ticket reads, imports, options, image proxying and synchronization use this project's credentials.
+The ticket cache includes site and email along with Jira keys and query.
+
+## DELETE /api/projects/:p/jira/connection
+
+Example `DELETE /api/projects/example/jira/connection` (no body), response 200:
+`{"configured":false}`. Removes only that project's Jira connection.
+
+## GET /api/projects/:p/jira/projects
+
+Example `GET /api/projects/example/jira/projects`, response 200:
+`{"projects":[{"key":"HELP","name":"Help desk"}]}`.
+Uses this project's account, without requiring saved Jira keys. Missing connection returns 409:
+`{"error":"Connect Jira in Project settings first."}`.
+
+## PUT /api/projects/:p/telegram
+
+Example body `{"token":"<BotFather token>"}` verifies `getMe`, creates or reuses the bot for that token,
+and issues a unique pairing code for this project. Response 200:
+`{"configured":true,"paired":false,"bot_username":"foreman_bot","pairing_code":"482901"}`.
+Alternatively body `{"same_as":"other-project"}` reuses that project's bot and returns, for example:
+`{"configured":true,"paired":false,"bot_username":"foreman_bot","pairing_code":"617203","shares_bot_with":["other-project"]}`.
+A source without a bot returns 409. Reconnecting resets only this project's pairing/routes.
+Failed `getMe` verification returns 400 without replacing the saved connection.
+
+The owner sends `/pair <code>` in the intended chat. The code selects the project; other projects on
+the bot retain their pairings. Only that project's paired owner can act. Forum topics are created per
+project when needed. Incoming bot, chat and topic (or a saved reply/button route) select the project.
+Commands `/new`, `/status`, `/tickets` and `/task` need no project name when the route is unique. In a
+shared plain chat, ambiguous commands ask which project; `/new project: title`, `/status project`,
+`/tickets project` and `/task project` select it. Outgoing messages in shared plain chats carry the
+project name. Needs-you, ready check steps, proposal buttons, action notes, photos and chat replies
+keep their existing core behavior. Saved button routes survive restart and the legacy migration.
+
+Each distinct bot token has exactly one long-poll loop and a saved offset. Reusing a token does not
+drain updates or reset its offset; the loop stops when its last project disconnects.
+
+## DELETE /api/projects/:p/telegram
+
+Example `DELETE /api/projects/example/telegram` (no body), response 200:
+`{"configured":false,"paired":false}`. Clears only this project's connection and saved routes.
+A bot with no remaining projects is removed; other projects retain their pairings and routing.
+
+## Removed global routes and GET /api/settings
+
+`PUT/DELETE /api/settings/jira`, `PUT/DELETE /api/settings/telegram` and `GET /api/jira/projects` now return
+404 with `{"error":"That API endpoint could not be found."}`. Removed-route examples:
+
+| Request | Body | Status |
+| --- | --- | --- |
+| `PUT /api/settings/jira` | `{}` | 404 |
+| `DELETE /api/settings/jira` | none | 404 |
+| `PUT /api/settings/telegram` | `{}` | 404 |
+| `DELETE /api/settings/telegram` | none | 404 |
+| `GET /api/jira/projects` | none | 404 |
+
+`GET /api/settings` (and its PUT response) has no `connections`, `jira` or `telegram` field. Example:
+`{"concurrency":3,"model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":"gpt-6.1-sol"},"review":{"agent":"claude","model":"opus"}},"model_warnings":[],"login_item":{"installed":false,"active":false}}`.
+The existing login-item and model-warning fields keep their prior contracts.

@@ -44,10 +44,11 @@ test('repo inspection, unique projects, partial updates and redacted settings', 
   assert.equal((await json('/api/projects/my-app', 'DELETE')).status, 405);
   const task = await json('/api/projects/my-app/tasks', 'POST', { title: 'Fix', jira_key: 'HELP-57' });
   assert.equal(task.data.task.jira_key, 'HELP-57');
-  await writeFile(join(dir, 'secrets.json'), JSON.stringify({ jira: { site: 'https://test.atlassian.net', email: 'test@example.com', token: 'fixture-secret' }, telegram: { token: 'fixture-secret', owner_id: 1, chat_id: 2, bot_username: 'testbot', chat_title: 'Test' } }));
+  await writeFile(join(dir, 'secrets.json'), JSON.stringify({ projects: { 'my-app': { jira: { site: 'https://test.atlassian.net', email: 'test@example.com', token: 'fixture-secret' } } } }));
   const settings = await json('/api/settings', 'PUT', { concurrency: 2, model_rules: { execute: { agent: 'codex', model: '' } } });
   assert.equal(settings.data.concurrency, 2); assert.equal(settings.data.model_rules.plan.agent, 'claude');
-  assert.equal(settings.data.connections.jira.configured, true);
+  assert.equal(settings.data.connections, undefined);
+  assert.equal((await json('/api/projects/my-app/connections')).data.jira.configured, true);
   assert.ok(!JSON.stringify(settings.data).includes('fixture-secret'));
   assert.ok(!JSON.stringify((await json('/api/settings')).data).includes('token'));
   assert.equal((await store.readSettings()).limits.max_parallel, 2);

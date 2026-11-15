@@ -8,7 +8,7 @@ import { ReleaseManager } from '../worker/release.ts';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck } from '../core/repositories.ts';
-import { publicSettings, updatePublicSettings } from '../core/settings.ts';
+import { publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
 import { Models } from '../core/models.ts';
 import type { ModelOptions } from '../core/models.ts';
 import { createServer as httpServer } from 'node:http';
@@ -84,13 +84,18 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       }
     }
     if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));
-    if (path === '/api/settings/telegram' && method === 'PUT') return send(res, await telegram.connect(await body(req)));
-    if (path === '/api/settings/telegram' && method === 'DELETE') return send(res, await telegram.disconnect());
-    if (path === '/api/settings/jira' && method === 'PUT') return send(res, await jira.connect(await body(req)));
-    if (path === '/api/settings/jira' && method === 'DELETE') return send(res, await jira.disconnect());
     if (path === '/api/insights') { if (method !== 'GET') throw new ForemanError('Use GET to read insights.', 405); return send(res, await usageInsights(store, { project: url.searchParams.get('project') || undefined, days: url.searchParams.get('days') })); }
     let match: RegExpMatchArray | null;
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/graph$/))) { if (method !== 'GET') throw new ForemanError('Use GET to read the graph.', 405); return send(res, await projectGraph(store, match[1])); }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/connections$/)) && method === 'GET') return send(res, await projectConnections(store, match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/connection$/))) {
+      if (method === 'PUT') return send(res, await jira.connect(match[1], await body(req)));
+      if (method === 'DELETE') return send(res, await jira.disconnect(match[1]));
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/telegram$/))) {
+      if (method === 'PUT') return send(res, await telegram.connect(match[1], await body(req)));
+      if (method === 'DELETE') return send(res, await telegram.disconnect(match[1]));
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context$/)) && method === 'GET') return send(res, await projectContext(store, match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/skills\/([^/]+)$/))) {
       if (method === 'GET') return send(res, await readSkill(store, await store.getProject(match[1]), match[2]));
@@ -117,7 +122,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       throw new ForemanError('That request method is not supported here.', 405);
     }
 
-    if (path === '/api/jira/projects' && method === 'GET') return send(res, { projects: await jira.projects() });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/projects$/)) && method === 'GET') return send(res, { projects: await jira.projects(match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/options$/)) && method === 'GET') return send(res, await jira.options(match[1], url.searchParams.get('key') ?? undefined));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets$/)) && method === 'GET') return send(res, { tickets: await jira.tickets(match[1], url.searchParams.get('q') ?? '', url.searchParams.get('refresh') === '1') });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules\/draft$/)) && method === 'POST') return send(res, await draftRule(store, match[1], await body(req)));
@@ -131,7 +136,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       res.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.bytes.length, 'Cache-Control': 'private, max-age=300' }); res.end(image.bytes); return;
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/done$/)) && method === 'POST') return send(res, await jira.markDone(match[1], match[2], (await body(req)).build));
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2]) }, 201);
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req).catch(() => ({} as any))).auto_plan === true) }, 201);
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
       const project = await store.getProject(match[1]); return send(res, { project, tasks: await store.listTasks(project.id), next_build: await nextBuild(project.repo, project.base) });
