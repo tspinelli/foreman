@@ -319,6 +319,8 @@ function ticket(t, { where = true } = {}) {
     ${actionsHtml(t, { showCancelOnly: false })}
   </article>`;
 }
+// Running work keeps its place (oldest first) instead of jumping each time a task reports progress.
+const steady = (list) => [...list].sort((a, b) => String(a.created).localeCompare(String(b.created)));
 function row(t, { where = true, sub } = {}) {
   const live = LIVE.has(t.state);
   const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : "");
@@ -351,7 +353,7 @@ const views = {
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${(o.notices || []).map((x) => `<p class="card" style="padding:.7rem 1.1rem"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a></p>`).join("")}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
-        ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${o.running.map((t) => row(t)).join("")}</ul>` : `<p class="empty">Nothing is running.</p>`)}
+        ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Nothing is running.</p>`)}
         ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
           return `<a class="proj" href="/p/${esc(p.id)}"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`)}
         ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Finished tasks show up here.</p>`)}`);
@@ -418,7 +420,7 @@ const views = {
     },
     paintTickets() {
       const el = document.getElementById("p-jira"); if (!el || !this.data?.project?.jira?.project) return;
-      const key = this.data.project.jira.project;
+      const key = jiraKeys(this.data.project.jira).join(", ");
       let body;
       if (this.ticketError) body = `<p class="empty">${esc(this.ticketError)} <a href="/settings">Open Settings</a></p>`;
       else if (!this.tickets) body = `<p class="empty">Loading tickets…</p>`;
@@ -457,14 +459,14 @@ const views = {
       const { project, tasks } = this.data; remember(tasks);
       document.getElementById("p-name").textContent = project.name; document.title = project.name + " — Foreman";
       const tool = (href, name, about) => `<a class="proj" href="${href}"><strong>${name}</strong><span class="soft">${about}</span></a>`;
-      document.getElementById("p-tools").innerHTML = `<div class="grid">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(project.jira.project)} ticket to work on`) : ""}
+      document.getElementById("p-tools").innerHTML = `<div class="grid">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(jiraKeys(project.jira).join(" or "))} ticket to work on`) : ""}
         ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one") : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
       const by = (f) => tasks.filter(f).sort((a, b) => b.updated.localeCompare(a.updated));
       const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking", "landing"].includes(t.state));
       const waiting = by((t) => t.state === "inbox"), finished = by((t) => ["done", "cancelled"].includes(t.state));
       patch(body, `
         ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false })).join("")) : ""}
-        ${section("Working now", working.length || null, working.length ? `<ul class="rows">${working.map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Nothing is running in this project.</p>`)}
+        ${section("Working now", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Nothing is running in this project.</p>`)}
         ${waiting.length ? section("Waiting to start", waiting.length, `<ul class="rows">${waiting.map((t) => row(t, { where: false, sub: "" })).join("")}</ul>`) : ""}
         ${finished.length ? section("Finished", finished.length, `<ul class="rows">${finished.map((t) => finishedRow(t, { where: false })).join("")}</ul>`) : ""}`);
     },
@@ -725,7 +727,7 @@ const views = {
         <div><label>Folder</label><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
         ${projectFields(project)}
         <div class="actions"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></form>`;
-      paintJiraOptions(p, project.jira); wireRuleHelp(p);
+      paintJiraOptions(p, project.jira); paintJiraPicker(); wireRuleHelp(p);
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
         try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: readProjectFields() }); await loadOverview(); ok.textContent = "Saved"; }
@@ -943,7 +945,7 @@ function projectFields(pr, branches) {
         <p class="hint">An agent looks at the project (read only) and writes the rule. It may ask you a question first. Nothing is kept until you add the rule and save these settings.</p>
         <div id="pf-rule-out"></div></div>` : ""}</div>
     <div class="form-sec"><h3>Jira</h3><p class="hint">Link this project to a Jira project and choose what Foreman changes on a ticket.</p></div>
-    <div><label for="pf-jira">Jira project key</label><input id="pf-jira" class="path" type="text" value="${esc(pr.jira?.project || "")}" placeholder="Optional, for example HELP"></div>
+    <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below; save after adding a key to set them.</p><div id="pf-jira-pick"></div></div>
     <div id="pf-jira-opts"></div>`;
 }
 // A Jira ticket shown in place: what the reporter wrote, their comments and screenshots.
@@ -994,22 +996,44 @@ function wireRuleHelp(p) {
 }
 
 // Jira workflow choices for a linked project: the only things Foreman ever writes to a ticket.
+// The Jira projects the connected account can see, as tick boxes that fill the keys box.
+async function paintJiraPicker() {
+  const el = document.getElementById("pf-jira-pick"), box = document.getElementById("pf-jira"); if (!el || !box) return;
+  let list; try { list = (await api("/api/jira/projects")).projects; } catch { return; }
+  if (!list.length) return;
+  const chosen = () => box.value.toUpperCase().split(/[\s,]+/).filter(Boolean);
+  const draw = () => { const on = chosen(); el.innerHTML = `<p class="hint">Or pick from your Jira projects:</p>${list.map((j) => `<label class="pick"><input type="checkbox" value="${esc(j.key)}" ${on.includes(j.key.toUpperCase()) ? "checked" : ""}> <strong>${esc(j.key)}</strong> ${esc(j.name)}</label>`).join("")}`; };
+  draw();
+  el.addEventListener("change", (e) => { const k = e.target.value.toUpperCase(), on = chosen().filter((x) => x !== k); if (e.target.checked) on.push(k); box.value = on.join(", "); });
+  box.addEventListener("input", draw);
+}
+const jiraKeys = (jira) => (jira?.project ? [jira.project, ...(jira.also || []).map((f) => f.project)] : []);
+let savedJiraFlows = {}; // what is stored, so a key whose choices could not be shown keeps them on save
 async function paintJiraOptions(p, jira) {
   const el = document.getElementById("pf-jira-opts"); if (!el || !jira?.project) return;
+  const all = [jira, ...(jira.also || [])];
+  savedJiraFlows = Object.fromEntries(all.map((f) => [f.project.toUpperCase(), { start_status: f.start_status, done_status: f.done_status, done_assignee: f.done_assignee, done_assignee_name: f.done_assignee_name }]));
+  el.innerHTML = all.map((f) => `<div class="form-sec"><h3>${esc(f.project)} tickets</h3></div><div id="pf-jira-opts-${esc(f.project.toUpperCase())}"><p class="hint">Loading the choices for ${esc(f.project)}…</p></div>`).join("");
+  await Promise.all(all.map((f) => paintJiraFlow(p, f)));
+}
+async function paintJiraFlow(p, jira) {
+  const K = jira.project.toUpperCase(), el = document.getElementById("pf-jira-opts-" + K); if (!el) return;
   try {
-    const o = await api(`/api/projects/${encodeURIComponent(p)}/jira/options`);
+    const o = await api(`/api/projects/${encodeURIComponent(p)}/jira/options?key=${encodeURIComponent(jira.project)}`);
     const sel = (id, label, hint, items, cur, none) => `<div><label for="${id}">${label}</label><select id="${id}"><option value="">${none}</option>${items.map((i) => `<option value="${esc(i.value)}" ${i.value === cur ? "selected" : ""}>${esc(i.name)}</option>`).join("")}</select><p class="hint">${hint}</p></div>`;
     const st = o.statuses.map((x) => ({ value: x.name, name: x.name })), people = o.assignees.map((x) => ({ value: x.accountId, name: x.name }));
-    el.innerHTML = `<div class="two">${sel("pf-jstart", "When work starts, move the ticket to", "Leave unset to not touch the ticket at the start.", st, jira.start_status, "Leave it alone")}
-      ${sel("pf-jdone", "When you accept, move the ticket to", "Applied after the merge and push succeed, or when the release is cut if this project has a release command.", st, jira.done_status, "Leave it alone")}</div>
-      ${sel("pf-jdone-who", "And assign it to", "Foreman also adds one internal note with the build number you give at Accept. Nothing else is written to Jira.", people, jira.done_assignee, "Leave the assignee")}`;
+    el.innerHTML = `<div class="two">${sel("pf-jstart-" + K, "When work starts, move the ticket to", "Leave unset to not touch the ticket at the start.", st, jira.start_status, "Leave it alone")}
+      ${sel("pf-jdone-" + K, "When you accept, move the ticket to", "Applied after the merge and push succeed, or when the release is cut if this project has a release command.", st, jira.done_status, "Leave it alone")}</div>
+      ${sel("pf-jdone-who-" + K, "And assign it to", "Foreman also adds one internal note with the build number you give at Accept. Nothing else is written to Jira.", people, jira.done_assignee, "Leave the assignee")}`;
   } catch (e) { el.innerHTML = `<p class="hint">Ticket workflow choices appear here once Jira is connected. ${esc(e.message)}</p>`; }
 }
 function readProjectFields() {
   const v = (id) => document.getElementById(id).value.trim(), jira = v("pf-jira").toUpperCase();
-  const pick = (id) => document.getElementById(id)?.value || undefined, who = document.getElementById("pf-jdone-who");
-  const flow = jira ? { start_status: pick("pf-jstart"), done_status: pick("pf-jdone"), done_assignee: who?.value || undefined, done_assignee_name: who?.value ? who.selectedOptions[0].textContent : undefined } : {};
-  return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(jira ? { jira: { project: jira, ...flow } } : {}),
+  const pick = (id) => document.getElementById(id)?.value || undefined;
+  const keys = [...new Set(jira.split(/[\s,]+/).filter(Boolean))];
+  const flowOf = (K) => { const who = document.getElementById("pf-jdone-who-" + K); return who ? { start_status: pick("pf-jstart-" + K), done_status: pick("pf-jdone-" + K), done_assignee: who.value || undefined, done_assignee_name: who.value ? who.selectedOptions[0].textContent : undefined } : (savedJiraFlows[K] || {}); };
+  const flow = keys.length ? { ...flowOf(keys[0]), ...(keys.length > 1 ? { also: keys.slice(1).map((K) => ({ project: K, ...flowOf(K) })) } : {}) } : {};
+  return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
     share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
     release: v("pf-release"),
     try: v("pf-try").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1]).map(([name, full, fast]) => ({ name, full, ...(fast ? { fast } : {}) })),
