@@ -100,6 +100,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       throw new ForemanError('That request method is not supported here.', 405);
     }
 
+    if (path === '/api/jira/projects' && method === 'GET') return send(res, { projects: await jira.projects() });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/options$/)) && method === 'GET') return send(res, await jira.options(match[1], url.searchParams.get('key') ?? undefined));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets$/)) && method === 'GET') return send(res, { tickets: await jira.tickets(match[1], url.searchParams.get('q') ?? '', url.searchParams.get('refresh') === '1') });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules\/draft$/)) && method === 'POST') return send(res, await draftRule(store, match[1], await body(req)));

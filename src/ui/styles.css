@@ -192,6 +192,7 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--mono); }
 .prose code.file { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--accent); font-weight: 600; }
 .prose pre { background: var(--code-bg); border: 1px solid var(--code-line); padding: var(--s3) var(--s4); overflow-x: auto; border-radius: var(--r-md); margin: 0; }
 .rule-help { margin-top: var(--s3); padding: var(--s3) var(--s4); border: 1px dashed var(--code-line); border-radius: var(--r-md); }
+label.pick { display: block; font-weight: 400; margin: 0.15rem 0; cursor: pointer; }
 label.attach { cursor: pointer; color: var(--accent); }
 .chip { display: inline-flex; align-items: center; gap: 0.15rem; padding: 0 0.15rem 0 0.55rem; border: 1px solid var(--code-line); border-radius: 999px; background: var(--code-bg); }
 .chip button.quiet { padding: 0 0.35rem; min-height: 0; line-height: 1.4; }

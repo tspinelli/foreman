@@ -662,7 +662,7 @@ const views = {
         <div><label>Folder</label><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
         ${projectFields(project)}
         <div class="actions"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></form>`;
-      paintJiraOptions(p, project.jira); wireRuleHelp(p);
+      paintJiraOptions(p, project.jira); paintJiraPicker(); wireRuleHelp(p);
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
         try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: readProjectFields() }); await loadOverview(); ok.textContent = "Saved"; }
@@ -880,7 +880,7 @@ function projectFields(pr, branches) {
         <p class="hint">An agent looks at the project (read only) and writes the rule. It may ask you a question first. Nothing is kept until you add the rule and save these settings.</p>
         <div id="pf-rule-out"></div></div>` : ""}</div>
     <div class="form-sec"><h3>Jira</h3><p class="hint">Link this project to a Jira project and choose what Foreman changes on a ticket.</p></div>
-    <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below; save after adding a key to set them.</p></div>
+    <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below; save after adding a key to set them.</p><div id="pf-jira-pick"></div></div>
     <div id="pf-jira-opts"></div>`;
 }
 // A Jira ticket shown in place: what the reporter wrote, their comments and screenshots.
@@ -931,6 +931,17 @@ function wireRuleHelp(p) {
 }
 
 // Jira workflow choices for a linked project: the only things Foreman ever writes to a ticket.
+// The Jira projects the connected account can see, as tick boxes that fill the keys box.
+async function paintJiraPicker() {
+  const el = document.getElementById("pf-jira-pick"), box = document.getElementById("pf-jira"); if (!el || !box) return;
+  let list; try { list = (await api("/api/jira/projects")).projects; } catch { return; }
+  if (!list.length) return;
+  const chosen = () => box.value.toUpperCase().split(/[\s,]+/).filter(Boolean);
+  const draw = () => { const on = chosen(); el.innerHTML = `<p class="hint">Or pick from your Jira projects:</p>${list.map((j) => `<label class="pick"><input type="checkbox" value="${esc(j.key)}" ${on.includes(j.key.toUpperCase()) ? "checked" : ""}> <strong>${esc(j.key)}</strong> ${esc(j.name)}</label>`).join("")}`; };
+  draw();
+  el.addEventListener("change", (e) => { const k = e.target.value.toUpperCase(), on = chosen().filter((x) => x !== k); if (e.target.checked) on.push(k); box.value = on.join(", "); });
+  box.addEventListener("input", draw);
+}
 const jiraKeys = (jira) => (jira?.project ? [jira.project, ...(jira.also || []).map((f) => f.project)] : []);
 let savedJiraFlows = {}; // what is stored, so a key whose choices could not be shown keeps them on save
 async function paintJiraOptions(p, jira) {

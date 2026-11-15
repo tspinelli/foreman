@@ -84,6 +84,13 @@ export class Jira {
     if (!project.jira?.project) throw new ForemanError('Link this project to a Jira project first.', 409);
     return { credentials, project };
   }
+  /** The Jira projects this account can see, for choosing keys in Project settings. */
+  async projects(): Promise<{ key: string; name: string }[]> {
+    const credentials = (await readSecrets(this.store)).jira;
+    if (!credentials) throw new ForemanError('Connect Jira in Settings first.', 409);
+    const response = await this.#request(credentials, '/rest/api/3/project/search?maxResults=100&orderBy=key');
+    return (response.values ?? []).map((item: any) => ({ key: String(item.key), name: String(item.name ?? '') }));
+  }
   async options(projectId: string, jiraProject?: string) {
     const { credentials, project } = await this.#context(projectId);
     if (jiraProject !== undefined && !/^[A-Za-z][A-Za-z0-9_]*$/.test(jiraProject)) throw new ForemanError('Enter a Jira project key.');
