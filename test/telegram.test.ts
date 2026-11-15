@@ -15,7 +15,7 @@ async function until(check: () => Promise<any>) {
   throw new Error('Timed out waiting for fake Telegram.');
 }
 async function telegramFixture(t: test.TestContext, forum = false) {
-  const calls: { method: string; body: any }[] = []; const updates: any[] = []; let nextId = 100; let fail = false;
+  const calls: { method: string; body: any }[] = []; const updates: any[] = []; let nextId = 100; let nextThread = 77; let fail = false;
   const remote = await fakeHTTP(t, (path, body, req, res) => {
     if (path.startsWith('/rest/api/3/search/jql')) return { issues: [{ key: 'HELP-57', fields: { summary: 'Ticket to import', status: { name: 'Open' } } }] };
     if (path === '/rest/api/3/issue/HELP-57') return { fields: { summary: 'Ticket to import', description: { type: 'doc', content: [] }, attachment: [] } };
@@ -25,33 +25,42 @@ async function telegramFixture(t: test.TestContext, forum = false) {
     if (method === 'getMe') return { ok: true, result: { id: 8, username: 'foreman_test_bot' } };
     if (method === 'getUpdates') return { ok: true, result: updates.splice(0) };
     if (method === 'getChat') return { ok: true, result: { id: 10, title: 'Team', is_forum: forum } };
-    if (method === 'createForumTopic') return { ok: true, result: { message_thread_id: 77 } };
+    if (method === 'createForumTopic') return { ok: true, result: { message_thread_id: nextThread++ } };
     if (method === 'getFile') return { ok: true, result: { file_path: 'photos/photo.jpg', file_size: 3 } };
     if (path.includes('/file/')) { res.end('jpg'); return; }
     return { ok: true, result: { message_id: nextId++, chat: { id: 10 } } };
   });
+  let activePolls = 0, peakPolls = 0;
+  const transport = async (url: string, init?: RequestInit) => {
+    const poll = url.endsWith('/getUpdates') && JSON.parse(String(init?.body)).timeout === 30;
+    if (poll) { activePolls++; peakPolls = Math.max(peakPolls, activePolls); }
+    try {
+      if (poll) await new Promise(resolve => setTimeout(resolve, 25));
+      return await remote.fetch(url, init);
+    } finally { if (poll) activePolls--; }
+  };
   let telegram!: Telegram; let jira!: Jira;
   const { store, json, beforeClose } = await fixture(t, store => {
     jira = new Jira(store, { fetch: remote.fetch });
-    telegram = new Telegram(store, jira, { fetch: remote.fetch }); return { telegram };
+    telegram = new Telegram(store, jira, { fetch: transport }); return { telegram };
   });
   t.after(() => telegram.stop());
-  const connection = (await json('/api/settings/telegram', 'PUT', { token: 'fixture-private' })).data;
-  assert.equal(connection.configured, false); assert.match(connection.pairing_code, /^\d{6}$/);
+  const connection = (await json('/api/projects/ibird-react/telegram', 'PUT', { token: 'fixture-private' })).data;
+  assert.equal(connection.configured, true); assert.equal(connection.paired, false); assert.match(connection.pairing_code, /^\d{6}$/);
   const message = (text: string, extra = {}, owner = 1) => ({ message_id: nextId++, from: { id: owner }, chat: { id: 10, type: forum ? 'supergroup' : 'private', is_forum: forum, title: 'Team' }, text, ...extra });
   let updateId = 1;
   const push = (message: any) => updates.push({ update_id: updateId++, message });
   telegram.start();
   push(message('/pair 000000', {}, 2)); push(message('/pair ' + connection.pairing_code));
-  await until(async () => (await readSecrets(store)).telegram?.owner_id === 1);
+  await until(async () => (await readSecrets(store)).projects?.['ibird-react']?.telegram?.owner_id === 1);
   await until(async () => calls.some(c => c.method === 'sendMessage' && c.body.text === 'Paired.'));
   const callback = (data: string, message_id: number, owner = 1) => updates.push({ update_id: updateId++, callback_query: { id: 'cb-' + updateId, from: { id: owner }, data, message: message('', { message_id }) } });
-  return { store, json, beforeClose, telegram, jira, transport: remote.fetch, calls, push, message, callback, setFailed: (value: boolean) => { fail = value; } };
+  return { store, json, beforeClose, telegram, jira, transport, peakPolls: () => peakPolls, calls, push, message, callback, setForum: (value: boolean) => { forum = value; }, setFailed: (value: boolean) => { fail = value; } };
 }
 
 test('Telegram pairs once, ignores non-owner, sends needs-you once and applies board buttons', async t => {
   const f = await telegramFixture(t, true);
-  const configured = (await f.json('/api/settings')).data.connections.telegram;
+  const configured = (await f.json('/api/projects/ibird-react/connections')).data.telegram;
   assert.equal(configured.configured, true); assert.equal(configured.bot_username, 'foreman_test_bot');
   assert.ok(!JSON.stringify(configured).includes('fixture-private'));
   const task = await f.store.createTask('ibird-react', { title: 'Scroll', request: 'Fix' });
@@ -86,7 +95,7 @@ test('Telegram pairs once, ignores non-owner, sends needs-you once and applies b
   assert.ok(f.calls.some(c => c.method === 'editMessageText' && c.body.reply_markup.inline_keyboard.length === 0));
   f.push(f.message('/new Unauthorized', { message_thread_id: 77 }, 2));
   await new Promise(resolve => setTimeout(resolve, 80)); assert.equal((await f.store.listTasks()).length, 1);
-  assert.equal((await f.json('/api/settings/telegram', 'DELETE')).data.configured, false);
+  assert.equal((await f.json('/api/projects/ibird-react/telegram', 'DELETE')).data.configured, false);
 });
 
 test('Telegram note prompts/replies, stale actions, private /new photos and done messages', async t => {
@@ -134,13 +143,13 @@ test('Telegram note prompts/replies, stale actions, private /new photos and done
   await f.telegram.idle(); await f.store.transition(task.id, 'accept'); await f.store.transition(task.id, 'landed'); await f.telegram.idle();
   assert.ok(f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Done: Photo bug')));
   f.push(f.message('/status')); await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Needs you')));
-  f.setFailed(true); await assert.rejects(f.telegram.connect({ token: 'bad' }), /Telegram didn't accept/);
-  assert.equal((await readSecrets(f.store)).telegram?.owner_id, 1);
+  f.setFailed(true); await assert.rejects(f.telegram.connect('ibird-react', { token: 'bad' }), /Telegram didn't accept/);
+  assert.equal((await readSecrets(f.store)).projects?.['ibird-react']?.telegram?.owner_id, 1);
 });
 
 test('Telegram persisted routes survive restart and ticket imports use Jira core tasks', async t => {
   const f = await telegramFixture(t, true);
-  await f.jira.connect({ site: 'https://jira.example', email: 'test@example.com', token: 'jira-fixture' });
+  await f.jira.connect('ibird-react', { site: 'https://jira.example', email: 'test@example.com', token: 'jira-fixture' });
   await f.store.writeProject({ ...await f.store.getProject('ibird-react'), jira: { project: 'HELP' } });
   const task = await f.store.createTask('ibird-react', { title: 'Persisted task', request: 'Fix' });
   await f.store.transition(task.id, 'stuck', 'The check failed.'); await f.telegram.idle();
@@ -182,7 +191,7 @@ test('Telegram reconnects after polling failure and ignores another pairing atte
   f.push(f.message('/pair 123456', {}, 2));
   f.push(f.message('/status'));
   await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Needs you')));
-  assert.equal((await readSecrets(f.store)).telegram?.owner_id, 1);
+  assert.equal((await readSecrets(f.store)).projects?.['ibird-react']?.telegram?.owner_id, 1);
 });
 
 test('Telegram sends proposal buttons in the project topic and remembers owner rejection', async t => {
@@ -199,4 +208,67 @@ test('Telegram sends proposal buttons in the project topic and remembers owner r
   await until(async () => (await getProposal(f.store, p.id)).status === 'rejected');
   const repeated = await propose(f.store, 'ibird-react', { kind: 'rule-add', title: 'Same suggestion', why: 'Again.', after: 'Use project checks.' });
   assert.equal(repeated.id, p.id); assert.equal(repeated.status, 'rejected');
+});
+
+
+test('projects sharing a bot poll once and pairing codes bind the correct chat and topic', async t => {
+  const f = await telegramFixture(t, true);
+  await f.store.writeProject({ ...await f.store.getProject('ibird-react'), id: 'second', name: 'Second' });
+  await f.json('/api/projects/second/telegram', 'PUT', { token: 'fixture-private' });
+  const { data: second } = await f.json('/api/projects/second/telegram', 'PUT', { same_as: 'ibird-react' });
+  assert.equal(second.configured, true); assert.equal(second.paired, false);
+  assert.deepEqual(second.shares_bot_with, ['ibird-react']);
+  assert.equal(Object.keys((await readSecrets(f.store)).bots ?? {}).length, 1);
+  assert.equal(f.calls.filter(c => c.method === 'getMe').length, 2);
+  const before = f.calls.filter(c => c.method === 'getUpdates' && c.body.timeout === 30).length;
+  await new Promise(resolve => setTimeout(resolve, 450));
+  const polls = f.calls.filter(c => c.method === 'getUpdates' && c.body.timeout === 30).length - before;
+  assert.ok(polls >= 1 && polls <= 3, 'one poll loop for the shared token');
+  assert.equal(f.peakPolls(), 1, 'shared projects must not overlap long polls');
+  assert.equal(f.calls.filter(c => c.method === 'getUpdates' && c.body.timeout === 0).length, 1);
+  f.push(f.message('/pair ' + second.pairing_code, { chat: { id: 20, title: 'Second chat', is_forum: true } }, 2));
+  await until(async () => (await readSecrets(f.store)).projects?.second?.telegram?.owner_id === 2);
+  const secrets = await readSecrets(f.store);
+  assert.equal(secrets.projects?.['ibird-react']?.telegram?.owner_id, 1);
+  assert.equal(secrets.projects?.['ibird-react']?.telegram?.chat_id, 10);
+  assert.equal(secrets.projects?.second?.telegram?.chat_id, 20);
+  for (const project of ['ibird-react', 'second']) {
+    const task = await f.store.createTask(project, { title: project + ' needs you', request: '' });
+    await f.store.transition(task.id, 'stuck', 'Check failed.');
+  }
+  await f.telegram.idle();
+  assert.equal(f.calls.filter(c => c.method === 'createForumTopic').length, 2);
+  f.push(f.message('/new First project', { message_thread_id: 77 }));
+  f.push(f.message('/new Wrong topic', { chat: { id: 20 }, message_thread_id: 77 }, 2));
+  f.push(f.message('/new Second project', { chat: { id: 20 }, message_thread_id: 78 }, 2));
+  f.push(f.message('/new Wrong owner', { chat: { id: 20 }, message_thread_id: 78 }, 1));
+  await until(async () => (await f.store.listTasks()).some(task => task.title === 'Second project'));
+  const tasks = await f.store.listTasks();
+  assert.equal(tasks.find(task => task.title === 'First project')?.project, 'ibird-react');
+  assert.equal(tasks.find(task => task.title === 'Second project')?.project, 'second');
+  assert.ok(!tasks.some(task => task.title === 'Wrong owner' || task.title === 'Wrong topic'));
+  // The same chat still separates projects by topic, even when they have the same owner.
+  const sameChat = (await f.json('/api/projects/second/telegram', 'PUT', { same_as: 'ibird-react' })).data;
+  f.push(f.message('/pair ' + sameChat.pairing_code));
+  await until(async () => (await readSecrets(f.store)).projects?.second?.telegram?.thread === 79);
+  f.push(f.message('/new Shared topic', { message_thread_id: 79 }));
+  await until(async () => (await f.store.listTasks()).some(task => task.title === 'Shared topic' && task.project === 'second'));
+  // Plain chats need a project only when more than one connection matches.
+  f.setForum(false);
+  const firstPlain = (await f.json('/api/projects/ibird-react/telegram', 'PUT', { same_as: 'second' })).data;
+  const secondPlain = (await f.json('/api/projects/second/telegram', 'PUT', { same_as: 'ibird-react' })).data;
+  f.push(f.message('/pair ' + firstPlain.pairing_code));
+  f.push(f.message('/pair ' + secondPlain.pairing_code));
+  await until(async () => (await readSecrets(f.store)).projects?.second?.telegram?.owner_id === 1);
+  assert.equal((await f.json('/api/projects/second/connections')).data.telegram.pairing_code, undefined);
+  f.push(f.message('/new Ambiguous'));
+  await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Which project do you mean?')));
+  f.push(f.message('/new second: Plain task'));
+  await until(async () => (await f.store.listTasks()).some(task => task.title === 'Plain task' && task.project === 'second'));
+  assert.ok(f.calls.some(c => c.method === 'sendMessage' && c.body.text === 'Second\nCreated: Plain task'));
+  assert.ok(!(await f.store.listTasks()).some(task => task.title === 'Ambiguous'));
+  await f.json('/api/projects/second/telegram', 'DELETE');
+  assert.equal(Object.keys((await readSecrets(f.store)).bots ?? {}).length, 1);
+  await f.json('/api/projects/ibird-react/telegram', 'DELETE');
+  assert.equal(Object.keys((await readSecrets(f.store)).bots ?? {}).length, 0);
 });

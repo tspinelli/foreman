@@ -1,14 +1,19 @@
 import { readFile, mkdir, writeFile, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomInt } from 'node:crypto';
 import type { ForemanStore } from './store.ts';
 import { withLock, missing, textFile, atomicWrite } from './files.ts';
 import { ForemanError } from './types.ts';
 import { modelRule } from '../worker/config.ts';
 import { object } from './validation.ts';
+export interface JiraConnection { site: string; email: string; token: string }
+export interface TelegramBot { token: string; bot_username?: string; offset?: number }
+export interface TelegramConnection {
+  bot: string; owner_id?: number; chat_id?: number; chat_title?: string; is_forum?: boolean; thread?: number; pairing_code?: string;
+}
 export interface Secrets {
-  jira?: { site: string; email: string; token: string };
-  telegram?: { token: string; owner_id?: number; chat_id?: number; bot_username?: string; chat_title?: string; is_forum?: boolean; topics: Record<string, number>; pairing_code?: string; offset?: number };
+  bots?: Record<string, TelegramBot>;
+  projects?: Record<string, { jira?: JiraConnection; telegram?: TelegramConnection }>;
 }
 export const secretTemporaryPath = (path: string) => join(dirname(path), '.' + randomUUID() + '.tmp');
 export async function readSecrets(store: ForemanStore): Promise<Secrets> {
@@ -29,13 +34,56 @@ export async function updateSecrets(store: ForemanStore, update: (secrets: Secre
     return secrets;
   });
 }
+/** Called by store initialization, before integrations or API handlers can read secrets. */
+export async function migrateSecrets(store: ForemanStore) {
+  type Legacy = Secrets & { jira?: JiraConnection; telegram?: TelegramBot & Omit<TelegramConnection, 'bot'> & { topics?: Record<string, number> } };
+  const old = await readSecrets(store) as Legacy;
+  if (!old.jira && !old.telegram) return;
+  const projects = await store.listProjects();
+  await updateSecrets(store, saved => {
+    const secrets = saved as Legacy;
+    secrets.projects ??= {};
+    if (secrets.jira) {
+      for (const project of projects) (secrets.projects[project.id] ??= {}).jira ??= { ...secrets.jira };
+      delete secrets.jira;
+    }
+    if (secrets.telegram) {
+      const old = secrets.telegram, bot = randomUUID();
+      secrets.bots ??= {};
+      if (projects.length) secrets.bots[bot] = { token: old.token, bot_username: old.bot_username, offset: old.offset };
+      const codes = new Set(Object.values(secrets.projects).map(p => p.telegram?.pairing_code));
+      for (const project of projects) {
+        let pairing_code: string | undefined;
+        if (!old.owner_id || !old.chat_id) {
+          do { pairing_code = String(randomInt(100000, 1000000)); } while (codes.has(pairing_code));
+          codes.add(pairing_code);
+        }
+        (secrets.projects[project.id] ??= {}).telegram ??= {
+          bot, owner_id: old.owner_id, chat_id: old.chat_id, chat_title: old.chat_title, is_forum: old.is_forum,
+          thread: old.topics?.[project.id], ...(pairing_code ? { pairing_code } : {}),
+        };
+      }
+      delete secrets.telegram;
+    }
+  });
+}
+export async function projectConnections(store: ForemanStore, projectId: string) {
+  await store.getProject(projectId);
+  const secrets = await readSecrets(store), connections = secrets.projects?.[projectId];
+  const jira = connections?.jira, telegram = connections?.telegram, bot = telegram && secrets.bots?.[telegram.bot];
+  const paired = Boolean(telegram?.owner_id && telegram.chat_id);
+  const shared = telegram ? Object.entries(secrets.projects ?? {}).filter(([id, p]) => id !== projectId && p.telegram?.bot === telegram.bot).map(([id]) => id) : [];
+  return {
+    jira: { configured: Boolean(jira), ...(jira ? { site: jira.site, email: jira.email } : {}) },
+    telegram: { configured: Boolean(bot), paired, ...(bot?.bot_username ? { bot_username: bot.bot_username } : {}),
+      ...(telegram?.chat_title ? { chat_title: telegram.chat_title } : {}),
+      ...(!paired && telegram?.pairing_code ? { pairing_code: telegram.pairing_code } : {}), ...(shared.length ? { shares_bot_with: shared } : {}) },
+  };
+}
 export async function publicSettings(store: ForemanStore) {
-  const settings = await store.readSettings(), secrets = await readSecrets(store);
-  const jira = secrets.jira, telegram = secrets.telegram;
+  const settings = await store.readSettings();
   return { concurrency: settings.concurrency ?? settings.limits.max_parallel,
-    model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])),
-    connections: { jira: { configured: Boolean(jira), ...(jira ? { site: jira.site, email: jira.email } : {}) },
-      telegram: { configured: Boolean(telegram?.owner_id && telegram.chat_id), ...(telegram?.bot_username ? { bot_username: telegram.bot_username } : {}), ...(telegram?.chat_title ? { chat_title: telegram.chat_title } : {}) } } };
+    model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
 }
 export async function updatePublicSettings(store: ForemanStore, input: any) {
   if (!object(input)) throw new ForemanError('Send settings as an object.');

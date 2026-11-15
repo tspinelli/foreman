@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stat, readFile } from 'node:fs/promises';
+import { stat, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fixture } from './server-fixture.ts';
 import { fakeHTTP } from './integration-fixture.ts';
@@ -43,13 +43,13 @@ test('Jira verifies privately, caches tickets, imports once and syncs without af
   const jira = new Jira(store, { fetch: remote.fetch }); jira.start(); t.after(() => jira.stop());
   await store.writeProject({ ...await store.getProject('ibird-react'), jira: { project: 'HELP', start_status: 'In Progress', done_status: 'Resolved', done_assignee: 'owner-id', done_assignee_name: 'Owner' } });
   await assert.rejects(jira.tickets('ibird-react'), /Connect Jira/);
-  await jira.connect({ site: 'https://jira.example', email: 'test@example.com', token: 'fixture-private' });
+  await jira.connect('ibird-react', { site: 'https://jira.example', email: 'test@example.com', token: 'fixture-private' });
   assert.equal((await stat(join(dir, 'secrets.json'))).mode & 0o777, 0o600);
   assert.ok((await readFile(join(dir, '.gitignore'), 'utf8')).includes('secrets.json'));
   const old = await readFile(join(dir, 'secrets.json'), 'utf8');
   failed = true;
-  await assert.rejects(jira.connect({ site: 'https://jira.example', email: 'other@example.com', token: 'bad' }), /Jira didn't accept that/);
-  assert.equal(await readFile(join(dir, 'secrets.json'), 'utf8'), old); failed = false;
+  await assert.rejects(jira.connect('ibird-react', { site: 'https://jira.example', email: 'other@example.com', token: 'bad' }), /Jira didn't accept that/);
+  assert.ok(await readFile(join(dir, 'secrets.json'), 'utf8') === old); failed = false;
   assert.deepEqual(await jira.options('ibird-react'), { statuses: [{ name: 'In Progress' }, { name: 'Resolved' }], assignees: [{ accountId: 'owner-id', name: 'Owner' }] });
   await jira.tickets('ibird-react'); await jira.tickets('ibird-react'); assert.equal(searches, 1);
   await jira.tickets('ibird-react', '', true); assert.equal(searches, 2);
@@ -78,7 +78,7 @@ test('Jira verifies privately, caches tickets, imports once and syncs without af
   assert.equal((await store.getTask(failing.id)).state, 'running');
   assert.ok((await store.readEvents(failing.id)).some(e => e.text.startsWith("Couldn't update Jira: ")));
   assert.ok(!JSON.stringify((await json('/api/settings')).data).includes('fixture-private'));
-  await jira.disconnect(); assert.equal((await json('/api/settings')).data.connections.jira.configured, false);
+  await jira.disconnect('ibird-react'); assert.equal((await json('/api/projects/ibird-react/connections')).data.jira.configured, false);
 });
 
 test('Jira HTTP endpoints and unset write settings preserve core task behavior', async t => {
@@ -93,7 +93,7 @@ test('Jira HTTP endpoints and unset write settings preserve core task behavior',
   jira.start(); t.after(() => jira.stop());
   assert.equal((await json('/api/projects/ibird-react/jira/options')).status, 409);
   assert.equal((await json('/api/projects/ibird-react/jira/tickets')).status, 409);
-  assert.equal((await json('/api/settings/jira', 'PUT', { site: 'https://jira.example', email: 'test@example.com', token: 'fixture-only' })).data.configured, true);
+  assert.equal((await json('/api/projects/ibird-react/jira/connection', 'PUT', { site: 'https://jira.example', email: 'test@example.com', token: 'fixture-only' })).data.configured, true);
   await store.writeProject({ ...await store.getProject('ibird-react'), jira: { project: 'HELP' } });
   assert.deepEqual((await json('/api/projects/ibird-react/jira/tickets?q=scroll&refresh=1')).data, { tickets: [] });
   assert.equal((await json('/api/projects/ibird-react/jira/tickets/OTHER-1/import', 'POST', {})).status, 400);
@@ -104,5 +104,51 @@ test('Jira HTTP endpoints and unset write settings preserve core task behavior',
   const cancelled = await store.createTask('ibird-react', { title: 'Cancel without comment', request: '', jira_key: 'HELP-58' });
   await store.transition(cancelled.id, 'cancel'); await jira.idle();
   assert.ok(calls.every(call => call.startsWith('GET ')));
-  assert.equal((await json('/api/settings/jira', 'DELETE')).data.configured, false);
+  assert.equal((await json('/api/projects/ibird-react/jira/connection', 'DELETE')).data.configured, false);
+});
+
+
+test('startup migrates global connections once and later projects start disconnected', async t => {
+  const { store, dir, json } = await fixture(t);
+  await store.writeProject({ ...await store.getProject('ibird-react'), id: 'second', name: 'Second' });
+  await writeFile(join(dir, 'secrets.json'), JSON.stringify({ jira: { site: 'https://old.example', email: 'owner@example.com', token: 'migration-jira' }, telegram: { token: 'migration-bot', bot_username: 'old_bot', offset: 19, owner_id: 7, chat_id: 8, chat_title: 'Old chat', is_forum: true, topics: { 'ibird-react': 21, second: 22 } } }));
+  await store.init();
+  const { readSecrets } = await import('../src/core/settings.ts');
+  const secrets = await readSecrets(store);
+  assert.ok(!Object.hasOwn(secrets, 'jira') && !Object.hasOwn(secrets, 'telegram'));
+  assert.equal(Object.keys(secrets.bots ?? {}).length, 1);
+  for (const [id, thread] of [['ibird-react', 21], ['second', 22]] as const) {
+    const connection = secrets.projects?.[id];
+    assert.equal(connection?.jira?.site, 'https://old.example');
+    assert.ok(connection?.jira?.token === 'migration-jira');
+    assert.equal(connection?.telegram?.thread, thread);
+    assert.equal(connection?.telegram?.owner_id, 7);
+    assert.equal(secrets.bots?.[connection!.telegram!.bot]?.offset, 19);
+  }
+  assert.equal((await stat(join(dir, 'secrets.json'))).mode & 0o777, 0o600);
+  const before = await readFile(join(dir, 'secrets.json'), 'utf8');
+  await store.init(); assert.ok(await readFile(join(dir, 'secrets.json'), 'utf8') === before);
+  await store.writeProject({ ...await store.getProject('second'), id: 'later' });
+  assert.deepEqual((await json('/api/projects/later/connections')).data, { jira: { configured: false }, telegram: { configured: false, paired: false } });
+});
+
+test('projects use their own Jira credentials and cache, and can copy a connection', async t => {
+  const seen: string[] = [];
+  const { store, json } = await fixture(t, store => ({ jira: new Jira(store, { fetch: async (url, init) => {
+    if (url.includes('/search/jql')) seen.push(new URL(url).origin + ':' + Buffer.from(String((init?.headers as any).Authorization).slice(6), 'base64').toString().split(':')[0]);
+    return Response.json(url.includes('/search/jql') ? { issues: [] } : { values: [{ key: 'HELP', name: 'Help' }] });
+  } }) }));
+  for (const id of ['ibird-react', 'second']) await store.writeProject({ ...await store.getProject('ibird-react'), id, jira: { project: 'HELP' } });
+  for (const [id, site, email] of [['ibird-react', 'https://one.example', 'one@example.com'], ['second', 'https://two.example', 'two@example.com']]) {
+    assert.equal((await json(`/api/projects/${id}/jira/connection`, 'PUT', { site, email, token: 'fake-private' })).status, 200);
+    assert.equal((await json(`/api/projects/${id}/jira/projects`)).status, 200);
+    await json(`/api/projects/${id}/jira/tickets`); await json(`/api/projects/${id}/jira/tickets`);
+  }
+  assert.deepEqual(seen, ['https://one.example:one@example.com', 'https://two.example:two@example.com']);
+  assert.equal((await json('/api/projects/second/jira/connection', 'PUT', { same_as: 'ibird-react' })).status, 200);
+  assert.equal((await json('/api/projects/second/connections')).data.jira.site, 'https://one.example');
+  assert.equal((await json('/api/settings')).data.connections, undefined);
+  assert.equal((await json('/api/settings/jira', 'PUT', {})).status, 404);
+  assert.equal((await json('/api/settings/telegram', 'DELETE')).status, 404);
+  assert.equal((await json('/api/jira/projects')).status, 404);
 });
