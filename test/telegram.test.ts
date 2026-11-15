@@ -11,7 +11,7 @@ const routing = async (store: any) => JSON.parse(await readFile(await store.path
 
 async function until(check: () => Promise<any>) {
   const end = Date.now() + 4000;
-  while (Date.now() < end) { const value = await check(); if (value) return value; await new Promise(resolve => setTimeout(resolve, 15)); }
+  while (Date.now() < end) { const value = await check().catch(error => { if (error.code === 'NOT_FOUND') return undefined; throw error; }); if (value) return value; await new Promise(resolve => setTimeout(resolve, 15)); }
   throw new Error('Timed out waiting for fake Telegram.');
 }
 async function telegramFixture(t: test.TestContext, forum = false) {
@@ -101,10 +101,10 @@ test('Telegram note prompts/replies, stale actions, private /new photos and done
   await until(async () => (await f.store.getTask(task.id)).attachments.length === 2);
   await f.store.transition(task.id, 'start-planning'); await f.store.transition(task.id, 'plan-ready'); await f.store.transition(task.id, 'approve');
   await f.store.transition(task.id, 'start'); await f.store.transition(task.id, 'check');
-  await f.store.updateTask(task.id, task => ({ ...task, result: 'Fixed.\nHow to test: Open it.' }));
+  await f.store.updateTask(task.id, task => ({ ...task, result: 'Fixed.\nHow to test: Open it.', check_steps: ['Open the species screen and tap Description.'] }));
   await f.store.transition(task.id, 'ready'); await f.telegram.idle();
   const sent = f.calls.filter(c => c.method === 'sendMessage' && c.body.reply_markup?.inline_keyboard?.flat().some((b: any) => b.text === 'Request changes')).at(-1)!;
-  assert.match(sent.body.text, /iBird React/); assert.match(sent.body.text, /How to test/);
+  assert.match(sent.body.text, /iBird React/); assert.match(sent.body.text, /How to test/); assert.match(sent.body.text, /Open the species screen and tap Description/);
   const ref = (await routing(f.store)).messages.filter((r: any) => r.task === task.id && r.state === 'ready').at(-1)!;
   f.callback(sent.body.reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Request changes').callback_data, ref.message);
   await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text === 'Send your note as a reply to this message.'));

@@ -155,7 +155,8 @@ export class Telegram {
     const project = await this.store.getProject(task.project), thread = await this.#topic(connection, project.id);
     const id = randomBytes(5).toString('hex');
     const prefix = connection.is_forum ? '' : project.name + '\n';
-    const text = task.state === 'done' ? `${prefix}Done: ${task.title}` : `${prefix}${task.title}\n${task.needs_you_reason}\n\n${task.state === 'questions' ? (task.questions ?? []).map((question, i) => `${i + 1}. ${question}`).join('\n') + '\n\nTap Answer questions, then reply with your answers.' : task.state === 'plan-ready' ? 'Plan:\n' + (task.plan || 'Open Foreman to review the plan.').slice(0, 3000) : task.state === 'ready' ? task.result.slice(0, 3000) : ''}`.trimEnd();
+    const readyText = task.check_steps?.length ? `${task.result.split('\n\nHow to check it:')[0].slice(0, 1000)}\n\nHow to check it:\n${task.check_steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}`.slice(0, 3500) : task.result.slice(0, 3000);
+    const text = task.state === 'done' ? `${prefix}Done: ${task.title}` : `${prefix}${task.title}\n${task.needs_you_reason}\n\n${task.state === 'questions' ? (task.questions ?? []).map((question, i) => `${i + 1}. ${question}`).join('\n') + '\n\nTap Answer questions, then reply with your answers.' : task.state === 'plan-ready' ? 'Plan:\n' + (task.plan || 'Open Foreman to review the plan.').slice(0, 3000) : task.state === 'ready' ? readyText : ''}`.trimEnd();
     const keys = telegramActions(task);
     const result = await this.#send(connection, text, thread, keys.length ? { reply_markup: { inline_keyboard: keys.map(key => [{ text: labels[key], callback_data: `f:${id}:${key}` }]) } } : {});
     await this.#updateRouting(state => { state.notified[task.id] = version; state.messages.push({ id, chat: connection.chat_id!, message: result.message_id, thread, project: task.project, task: task.id, state: task.state, version, active: keys.length > 0 }); });

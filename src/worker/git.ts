@@ -11,6 +11,24 @@ export async function git(repo: string, args: string[], signal: AbortSignal): Pr
   if (result.exit) throw new Error(result.output.trim() || `git ${args[0]} failed`);
   return args.includes('-z') ? stdout : stdout.trim();
 }
+// The build after the one recorded on the base branch (iOS projects); undefined when there is none.
+export async function nextBuild(repo: string, base = ''): Promise<string | undefined> {
+  const signal = AbortSignal.timeout(5000);
+  try {
+    let ref: string;
+    try { ref = await git(repo, ['rev-parse', '--verify', `refs/remotes/origin/${base}^{commit}`], signal); } catch { ref = await baseHead(repo, signal, base); }
+    const current = await buildNumber(repo, ref, signal);
+    return current === undefined ? undefined : String(current + 1);
+  } catch { return undefined; }
+}
+/** The build number recorded in the Xcode project at a commit. */
+export async function buildNumber(repo: string, ref: string, signal: AbortSignal): Promise<number | undefined> {
+  let found = '';
+  try { found = await git(repo, ['grep', '-h', '-o', '-E', 'CURRENT_PROJECT_VERSION = [0-9]+', ref, '--', '*.pbxproj'], signal); } catch { return undefined; }
+  const current = Math.max(...[...found.matchAll(/\d+/g)].map(m => Number(m[0])));
+  return Number.isFinite(current) ? current : undefined;
+}
+
 export async function baseHead(repo: string, signal: AbortSignal, preferred = ''): Promise<string> {
   if (preferred) {
     try { return await git(repo, ['rev-parse', '--verify', `refs/heads/${preferred}^{commit}`], signal); }

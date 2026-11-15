@@ -26,15 +26,18 @@ export interface Gate {
   status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'overridden';
   detail: string; rounds: number; log?: string;
 }
+export interface TryTarget { name: string; full: string; fast?: string; native?: string[] }
 export interface Project {
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }; agent: Agent; rules: string;
   gates?: GatePolicy;
+  share?: string[]; try?: TryTarget[];
   last_build?: string;
+  release?: string; // command that builds and uploads a release; run in Foreman's own copy of the base branch
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
 }
-export interface CodeResult { summary: string; how_to_test: string; learned: string[] }
+export interface CodeResult { summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
   pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number };
@@ -52,6 +55,8 @@ export interface Task {
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; worktree?: string;
   questions?: string[];
+  check_steps?: string[]; watch_for?: string[];
+  trying?: { since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; reason: string };
   gates?: Gate[]; requested_gates?: string[];
   build?: string; landing?: { checks_pending: boolean };
   worker?: WorkerCheckpoint;
@@ -79,7 +84,7 @@ export interface ChatSession {
 export interface Change { chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
 export interface Overview {
   needs_you: Task[]; running: Task[]; recent: Task[];
-  projects: { id: string; name: string; counts: Record<State, number>; total: number }[];
+  projects: { id: string; name: string; release?: boolean; counts: Record<State, number>; total: number }[];
 }
 export class ForemanError extends Error {
   code: string;

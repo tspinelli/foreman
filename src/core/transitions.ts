@@ -1,4 +1,5 @@
 import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
+import { randomUUID } from 'node:crypto';
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
@@ -29,9 +30,9 @@ const copy: Record<Action, string> = {
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
 export function transition(task: Task, action: Action, note?: string): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
-  if (action === 'queue' && task.state === 'planning' && task.size === 'small') state = 'queued';
-  if (action === 'plan-ready' && task.state === 'planning' && task.size === 'small') state = 'queued';
-  if (action === 'accept-anyway' && (!task.gates?.some(g => g.status === 'failed' && g.rounds === 2) || !task.gates.some(g => g.status === 'failed' && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`)))) state = undefined;
+  if (action === 'queue' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued';
+  if (action === 'plan-ready' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued'; // Jira tickets always wait for the owner to read the plan
+  if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail))) state = undefined;
   if (action === 'ready' && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing) state = 'landing';
@@ -46,6 +47,8 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     ...(['accept', 'accept-anyway'].includes(action) ? { landing: { checks_pending: false } } : {}),
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
     ...(['answer', 'accept', 'accept-anyway', 'approve', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
+    // A broken project command needs setup and checks again, not another no-op coding run.
+    ...(action === 'retry' && task.needs_you_reason.startsWith("The check itself couldn't run:") && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   const eventType = action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? 'The small task is planned and queued for work.' : copy[action];

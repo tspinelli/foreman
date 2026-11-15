@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { sharedEntries } from './shared.ts';
 import { validateRepo } from './repositories.ts';
 import { object } from './validation.ts';
 import { EventEmitter } from 'node:events';
 import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
 import { mkdir, readdir, readFile, stat, realpath } from 'node:fs/promises';
+import { stripVTControlCharacters } from 'node:util';
 import { resolve, join, relative } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -12,7 +14,7 @@ import { atomicWrite, withLock, safePath, component, textFile, missing, json, js
 import { transition, transitionStamp } from './transitions.ts';
 import { ForemanError, states } from './types.ts';
 import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
-import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, required, string } from './validation.ts';
+import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, required, string } from './validation.ts';
 
 const run = promisify(execFile);
 const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, limits: { max_parallel: 3 }, budget: { minutes: 45, tokens: 2000000 } };
@@ -29,6 +31,7 @@ export class ForemanStore {
   #pollTimer?: ReturnType<typeof setInterval>;
   #polling = false;
   #fileStats = new Map<string, string>();
+  #lastActivity = new Map<string, string>();
   constructor(root: string) { this.root = resolve(root); }
 
   static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean } = {}): Promise<ForemanStore> {
@@ -131,14 +134,17 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates', 'share', 'try', 'release']) if (input[key] !== undefined) candidate[key] = input[key];
       required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
       if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');
       if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Gates must contain commands and an optional list of sensitive words.');
+      if (candidate.share !== undefined && (!Array.isArray(candidate.share) || candidate.share.some((path: any) => typeof path !== 'string'))) throw new ForemanError('Shared paths must be a list of paths.');
+      if (candidate.try !== undefined && !tryTargets(candidate.try)) throw new ForemanError('Each Try-it target needs a unique name and a full command.');
       if (!['codex', 'claude'].includes(candidate.agent)) throw new ForemanError('Choose Claude or Codex.');
       if (candidate.jira !== undefined && (!object(candidate.jira) || typeof candidate.jira.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(candidate.jira.project) || ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].some(key => candidate.jira[key] !== undefined && typeof candidate.jira[key] !== 'string'))) throw new ForemanError('Enter a Jira project key.');
       Object.assign(candidate, await validateRepo(candidate.repo, candidate.subdir, candidate.base));
+      await sharedEntries(candidate);
       if (!id) {
         const ids = new Set((await this.listProjects()).map(p => p.id));
         const initial = slug(candidate.name); id = initial; let suffix = 2;
@@ -224,6 +230,12 @@ export class ForemanStore {
     const path = await this.#insideTask(id, 'attachments', component(name, 'attachment name'));
     try { return await readFile(path); } catch (error) { if (missing(error)) throw new ForemanError('That attachment could not be found.', 404, 'NOT_FOUND'); throw error; }
   }
+  /** The saved output of one check run, e.g. "3/gate-tests-0.log"; the last 400 lines. */
+  async readRunLog(id: string, file: string): Promise<string> {
+    if (!/^\d+\/[A-Za-z0-9._-]+\.log$/.test(file)) throw new ForemanError('That output could not be found.', 404, 'NOT_FOUND');
+    try { return stripVTControlCharacters(await readFile(await this.#insideTask(id, 'runs', ...file.split('/')), 'utf8')).replace(/\r\n?/g, '\n').trimEnd().split('\n').slice(-400).join('\n'); }
+    catch (error) { if (missing(error)) throw new ForemanError('That output is no longer on disk.', 404, 'NOT_FOUND'); throw error; }
+  }
   async writeAttachment(id: string, attachment: AttachmentInput, maxBytes = 10 * 1024 * 1024): Promise<Task> {
     const [file] = this.#attachments([attachment], maxBytes);
     return withLock(join(this.root, id), async () => { await this.#write(await this.#insideTask(id, 'attachments', file.name), file.bytes); return this.getTask(id); });
@@ -238,6 +250,7 @@ export class ForemanStore {
   async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string }, input: { build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
+    for (const listener of this.changes.listeners('before-transition')) await (listener as any)(id, action);
     return withLock(join(this.root, id), async () => {
       const task = await this.getTask(id);
       if (guard && (guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
@@ -347,8 +360,13 @@ export class ForemanStore {
   async appendEvent(id: string, event: TaskEvent): Promise<void> { await withLock(join(this.root, id), () => this.#appendEvent(id, event)); }
   /** Read activity is live only; edits and commands also belong in task history. */
   async activity(id: string, text: string, meaningful = false): Promise<void> {
-    if (meaningful) await this.appendEvent(id, { t: new Date().toISOString(), type: 'activity', text, data: {} });
-    else this.#notify(await this.taskFile(id), { activity: { id, text } });
+    await withLock(join(this.root, id), async () => {
+      const previous = this.#lastActivity.get(id) ?? (await this.readEvents(id)).findLast(event => event.type === 'activity')?.text;
+      if (previous === text) return;
+      this.#lastActivity.set(id, text);
+      if (meaningful) await this.#appendEvent(id, { t: new Date().toISOString(), type: 'activity', text, data: {} });
+      else this.#notify(await this.taskFile(id), { activity: { id, text } });
+    });
   }
   #runNumber(n: number) { if (!Number.isInteger(n) || n < 1) throw new ForemanError('Choose a positive run number.'); return String(n); }
   async readRunReceipt(id: string, n: number): Promise<RunReceipt> {
@@ -408,6 +426,6 @@ export class ForemanStore {
   async overview(): Promise<Overview> {
     const projects = await this.listProjects(); const tasks = await this.listTasks();
     return { needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state)).slice(0, 20),
-      projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
+      projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, release: Boolean(project.release?.trim()), counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
   }
 }

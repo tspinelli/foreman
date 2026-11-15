@@ -30,7 +30,7 @@
 
   --r-lg: 16px; --r-md: 10px; --r-sm: 6px;
   --s1: 0.25rem; --s2: 0.5rem; --s3: 0.75rem; --s4: 1rem; --s5: 1.5rem; --s6: 2.25rem; --s7: 3.5rem;
-  --measure: 50rem;
+  --measure: 60rem;
 }
 /* Dark: follows the system unless the owner picked a theme. Keep the two blocks identical. */
 @media (prefers-color-scheme: dark) {
@@ -191,6 +191,10 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--mono); }
   padding: 0.1em 0.4em; border-radius: var(--r-sm); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .prose code.file { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--accent); font-weight: 600; }
 .prose pre { background: var(--code-bg); border: 1px solid var(--code-line); padding: var(--s3) var(--s4); overflow-x: auto; border-radius: var(--r-md); margin: 0; }
+label.attach { cursor: pointer; color: var(--accent); }
+.chip { display: inline-flex; align-items: center; gap: 0.15rem; padding: 0 0.15rem 0 0.55rem; border: 1px solid var(--code-line); border-radius: 999px; background: var(--code-bg); }
+.chip button.quiet { padding: 0 0.35rem; min-height: 0; line-height: 1.4; }
+.prose pre.log { max-height: 24rem; overflow: auto; }
 .prose pre code { background: none; border: 0; padding: 0; white-space: pre; font-weight: 400; font-size: 0.86rem; line-height: 1.55; }
 .attachments { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s3); }
 .attachments img { max-height: 9rem; max-width: 100%; border: 1px solid var(--line); border-radius: var(--r-md); display: block; }
@@ -294,3 +298,45 @@ main:has(.dv table.split) { max-width: 84rem; }
 .chat-log .who { font-size: 0.82rem; font-weight: 600; color: var(--soft); margin-bottom: 0.15rem; }
 .chat-log .who time { font-weight: 400; }
 .chat-form textarea { min-height: 3.4rem; }
+
+/* Long commands and paths wrap instead of running off the sheet */
+.log span, .rows .sub, .ticket .why, .panel p { overflow-wrap: anywhere; min-width: 0; }
+/* Wide screens get wide sheets, but sentences keep a readable length */
+.prose > p, .prose > ul, .prose > ol, .lede { max-width: 52rem; }
+
+/* Long gate findings fold to a couple of lines */
+details.more { background: transparent; border: 0; border-radius: 0; padding: 0; display: inline; }
+details.more > summary { font-weight: 400; padding: 0; display: inline; cursor: pointer; }
+details.more[open] > summary { display: block; color: var(--accent); margin-bottom: 0.3rem; }
+details.more[open] { padding: 0; display: block; }
+
+/* Jira ticket rows open in place */
+.rows .tk { border: 0; background: transparent; padding: 0; border-radius: var(--r-sm); text-align: left; font: inherit; font-weight: 500; color: var(--ink); cursor: pointer; }
+.rows .tk:hover { color: var(--accent); }
+.rows .tk-view { margin-top: var(--s3); padding: var(--s4); background: var(--code-bg); border-radius: var(--r-md); color: var(--ink); font-size: 1rem; }
+
+/* Named groups inside a settings form */
+.form-sec { border-top: 1px solid var(--line); padding-top: var(--s4); margin-top: var(--s2); }
+.form-sec:first-child, #pf-rest > .form-sec:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.form-sec h3 { font-size: 1.15rem; }
+#pf-jira-opts { display: grid; gap: var(--s4); }
+#pf-jira-opts:empty { display: none; }
+
+/* Trail of sheets: where you are */
+.trail { display: flex; flex-wrap: wrap; gap: 0.3rem; font-size: 0.9rem; }
+.trail a { background: var(--sheet); border: 1px solid var(--line); border-radius: 999px; padding: 0.2rem 0.75rem; color: var(--soft); }
+.trail a:hover { color: var(--ink); border-color: var(--soft); text-decoration: none; }
+.trail { align-items: center; } .trail span { color: var(--soft); }
+
+/* Task tabs */
+.tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; border-bottom: 1px solid var(--line); padding-bottom: 0; margin-bottom: calc(-1 * var(--s3)); }
+.tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: transparent; padding: 0.65rem 0.9rem; color: var(--soft); font-weight: 600; }
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.count.bad { background: var(--bad-line); color: #4a0f08; }
+#task-rest:empty { display: none; }
+
+/* Advanced fold in settings forms */
+details.adv { box-shadow: none; background: transparent; }
+details.adv > summary { color: var(--accent); }
+details.adv[open] > summary { margin-bottom: var(--s3); }

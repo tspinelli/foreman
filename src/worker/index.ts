@@ -1,6 +1,8 @@
+import { shareFiles } from '../core/shared.ts';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, open, stat, readdir, readFile, mkdir } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { mkdtemp, rm, open, stat, readFile, readdir, symlink, realpath, mkdir } from 'node:fs/promises';
+import { dirname, join, resolve, relative, basename } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { homedir, tmpdir } from 'node:os';
 import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ChatMessage, ChatSession, Settings } from '../core/index.ts';
@@ -18,15 +20,37 @@ class Paused extends Error {}
 class NoChanges extends Error { constructor() { super('The agent finished without changing anything.'); } }
 interface Context {
   id: string; epoch: string; controller: AbortController; started: number;
-  spent: number; tokens: number; lastActivity: number; lastSave: number;
+  spent: number; tokens: number; lastSave: number;
   promise: Promise<void>; turnInterrupt?: AbortController; chatId?: string;
 }
-interface Check { command: string; exit: number; output: string; baseline?: boolean }
+interface Check { command: string; exit: number; output: string }
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
 const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
-const codeResult = (value: any): CodeResult => {
+const gateOutcomes = (task: Task) => task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n');
+function problemLines(output: string, roots: string[]): string[] {
+  let clean = stripVTControlCharacters(output);
+  for (const root of [...roots].sort((a, b) => b.length - a.length)) clean = clean.replaceAll(root + '/', '');
+  const lines = clean.split(/\r?\n/).map(line => line.trim()
+    .replace(/^\s*\d+:\d+\s*/, '')
+    .replace(/^(?:>\s*)?\d+\s*[|│]\s*/, '')
+    .replace(/\(\d+,\s*\d+\)|:\d+(?::\d+)?/g, '')
+    .replace(/(?<![\w./-])(?:[A-Za-z]:[\\/]|\/)[^\s'"<>()[\]]+/g, path => basename(path))
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds?)?|minutes?)\b/gi, '').replace(/\(\s*\)/g, '')
+    .replace(/^\s*not ok \d+\s*-?\s*/, 'FAIL ')
+    .replace(/^\s*[×✖❯]\s*/, 'FAIL ').replace(/\s+/g, ' ').trim())
+    .filter(line => line && !/^(?:PASS |at |ℹ |TAP version |ok \d+|1\.\.\d+|Found \d+ errors?|Test (?:Suites|Files):?|Tests\s|Tests:|Snapshots:|Time:|Duration|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration)|\d+ (?:failed|passed|errors?|warnings?|problems?)\b|FAIL (?:failing tests:|\d+ problems?)|npm (?:ERR!|error) (?:code|path|command|A complete log))/i.test(line));
+  // Keep diagnostic continuation lines (including assertion diffs), not just error headings.
+  return [...new Set(lines)];
+}
+function cannotRun(output: string): boolean {
+  return /(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output));
+}
+const hasCheckSteps = (value: any) => Array.isArray(value?.check_steps) && value.check_steps.length > 0 && value.check_steps.every((step: any) => typeof step === 'string' && step.trim()) && Array.isArray(value.watch_for) && value.watch_for.every((step: any) => typeof step === 'string' && step.trim());
+const ownerChecks = (result: CodeResult) => `How to check it:\n${result.check_steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}\n\nAlso watch for:\n${result.watch_for.length ? result.watch_for.map(step => `- ${step}`).join('\n') : 'No nearby behaviour identified.'}`;
+const codeResult = (value: any, requireSteps = true): CodeResult => {
   if (!value || typeof value.summary !== 'string' || !value.summary.trim() || typeof value.how_to_test !== 'string' || !Array.isArray(value.learned) || !value.learned.every((s: unknown) => typeof s === 'string')) throw new Error('The agent did not return the required result JSON.');
-  return { summary: value.summary, how_to_test: value.how_to_test, learned: value.learned };
+  if (requireSteps && !hasCheckSteps(value)) throw new Error('The agent did not supply steps for checking the app.');
+  return { summary: value.summary, how_to_test: value.how_to_test, learned: value.learned, check_steps: value.check_steps, watch_for: value.watch_for };
 };
 
 /** The server owns this worker and store. No HTTP request waits on its work. */
@@ -39,12 +63,20 @@ export class Worker {
   #timer?: ReturnType<typeof setInterval>;
   #closed = true;
   #pumping = false;
+  #paused = false;
   #nextStart = 0;
   #cleaned = new Set<string>();
   #recovering = new Set<string>();
   #orphanStops = new Map<number, number>();
   #waiting = new Set<string>();
   constructor(store: ForemanStore) { this.store = store; }
+  async pauseWhenIdle(): Promise<boolean> {
+    this.#paused = true;
+    while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
+    if (!this.#active.size && !this.#chats.size) return true;
+    this.resume(); return false;
+  }
+  resume() { this.#paused = false; void this.#pump(); }
   async start(): Promise<void> {
     if (!this.#closed) return;
     this.#closed = false;
@@ -70,7 +102,7 @@ export class Worker {
     await this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data });
   }
   async #pump(): Promise<void> {
-    if (this.#closed || this.#pumping) return;
+    if (this.#closed || this.#paused || this.#pumping) return;
     this.#pumping = true;
     try {
       const [tasks, settings] = await Promise.all([this.store.listTasks(), this.store.readSettings()]);
@@ -95,7 +127,12 @@ export class Worker {
             const project = await this.store.getProject(task.project);
             // No force: unexpected untracked work is kept and reported.
             await git(project.repo, ['worktree', 'remove', task.worktree], AbortSignal.timeout(20000));
-            await this.#event(task.id, 'worktree-removed', 'Removed the accepted worktree and kept the branch.');
+            // The branch goes too once its work is on a remote branch; otherwise it is the only copy and stays.
+            let gone = false;
+            if (task.branch) try {
+              if (await git(project.repo, ['branch', '-r', '--contains', task.branch], AbortSignal.timeout(20000))) { await git(project.repo, ['branch', '-D', task.branch], AbortSignal.timeout(20000)); gone = true; }
+            } catch {}
+            await this.#event(task.id, 'worktree-removed', gone ? "Removed the task's working copy and branch." : 'Removed the accepted worktree and kept the branch.');
           } catch (error) { await this.#event(task.id, 'cleanup-failed', `Kept the worktree: ${firstLine(error)}.`); }
         }
       }
@@ -106,13 +143,13 @@ export class Worker {
       const capacity = settings.concurrency ?? settings.limits.max_parallel ?? 3;
       // Oldest first; a paused CLI never occupies a slot needed by the other CLI.
       for (const task of [...tasks].reverse()) {
-        if (this.#closed || this.#active.size >= capacity || Date.now() < this.#nextStart) break;
+        if (this.#closed || this.#paused || this.#active.size >= capacity || Date.now() < this.#nextStart) break;
         if (!activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
         if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
         const project = await this.store.getProject(task.project);
         const agent = modelRule(settings, project, task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code').agent;
         if (!['checking', 'landing'].includes(task.state) && blocked.has(agent)) continue;
-        if (this.#closed) break;
+        if (this.#closed || this.#paused) break;
         await this.#launch(task);
         this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
       }
@@ -204,6 +241,7 @@ export class Worker {
         const result = await runProcess('/bin/sh', ['-c', project.setup], { cwd: await workdir(session.worktree, project.subdir), signal: AbortSignal.any([signal, AbortSignal.timeout(settings.budget.minutes * 60000)]) });
         if (result.exit) throw new Error(`Couldn't get the project ready: ${firstLine(result.output)}`);
       }
+      await shareFiles(project, session.worktree);
       session.prepared = true; await this.store.writeChatSession(id, session);
     }
     let temporary: string | undefined;
@@ -227,11 +265,11 @@ export class Worker {
     let outcome: Awaited<ReturnType<typeof runAgent>>;
     try {
       const gitDir = resolve(root, await git(root, ['rev-parse', '--git-common-dir'], signal));
-      outcome = await runAgent({ ...rule, cwd, readonly: Boolean(task), gitDir, sessionId: relevant?.session_id || (session?.agent === rule.agent ? session.session_id : undefined), historyPrompt: prompt, prompt, transcript, executable: settings.worker?.executables?.[rule.agent], signal: AbortSignal.any([signal, turn.signal]),
+      outcome = await runAgent({ ...rule, cwd, worktree: await realpath(root), readonly: Boolean(task), gitDir, sessionId: relevant?.session_id || (session?.agent === rule.agent ? session.session_id : undefined), historyPrompt: prompt, prompt, transcript, executable: settings.worker?.executables?.[rule.agent], signal: AbortSignal.any([signal, turn.signal]),
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeChatRun(scope, id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
-          if (parser.tokens.input + parser.tokens.output >= (task?.budget ?? settings.budget).tokens) turn.abort(new Error('The chat turn ran out of its token budget.'));
+          if (parser.tokens.input - parser.tokens.cached + parser.tokens.output >= (task?.budget ?? settings.budget).tokens) turn.abort(new Error('The chat turn ran out of its token budget.'));
           if (activity) writes = writes.then(async () => { this.store.changes.emit('change', { path: transcript, activity: { id, text: activity.text } }); });
         },
       });
@@ -293,7 +331,7 @@ export class Worker {
       await this.store.recordRun(task.id, receipt);
     }
     if (task.worker) {
-      const tokens = runs.filter(run => run.budget_epoch === task.worker!.epoch).reduce((total, run) => total + run.tokens.input + run.tokens.output, 0);
+      const tokens = runs.filter(run => run.budget_epoch === task.worker!.epoch).reduce((total, run) => total + run.tokens.input - run.tokens.cached + run.tokens.output, 0); // cached input is re-read context, not new work
       await this.store.updateTask(task.id, latest => { if (latest.worker?.epoch === task.worker!.epoch) { latest.worker.tokens = Math.max(latest.worker.tokens, tokens); delete latest.worker.process; } return latest; });
     }
     if (['planning', 'running', 'checking', 'landing'].includes(task.state)) await this.#event(task.id, 'recovered', 'Foreman restarted and picked this back up.');
@@ -331,7 +369,7 @@ export class Worker {
     });
     const checkpoint = current.worker!;
     if (this.#closed) return;
-    const ctx: Context = { id: task.id, epoch: checkpoint.epoch, controller: new AbortController(), started: Date.now(), spent: checkpoint.spent_ms, tokens: checkpoint.tokens, lastActivity: 0, lastSave: Date.now(), promise: Promise.resolve() };
+    const ctx: Context = { id: task.id, epoch: checkpoint.epoch, controller: new AbortController(), started: Date.now(), spent: checkpoint.spent_ms, tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
     this.#active.set(task.id, ctx);
     ctx.promise = this.#flow(ctx).catch(async error => {
       if (error instanceof Paused || error instanceof Interrupted) return;
@@ -395,6 +433,7 @@ export class Worker {
           const setup = await this.#shell(ctx, project.setup, cwd);
           if (setup.exit) throw new Error(setup.output.trim() || `Setup exited with status ${setup.exit}`);
         }
+        await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
       } catch (error) {
         if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
         await this.#event(ctx.id, 'setup-failed', `Couldn't get the project ready: ${firstLine(error)}.`);
@@ -402,8 +441,8 @@ export class Worker {
       }
       const cwd = await workdir(task.worktree!, project.subdir);
       if (!task.worker!.result) {
-        const result = codeResult(await this.#agent(ctx, project, 'code', cwd));
-        task = await this.#save(ctx, task => { task.worker!.result = result; return task; });
+        const result = await this.#codingResult(ctx, project, 'code', cwd);
+        task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
       }
       const files = await changedFiles(task, project.subdir, ctx.controller.signal);
       await this.#save(ctx, task => ({ ...task, gates: requiredGates(project, task, files) }));
@@ -416,13 +455,18 @@ export class Worker {
       await git(task.worktree!, ['commit', '-m', task.title], ctx.controller.signal);
       await this.#event(ctx.id, 'committed', 'Saved the conversation changes in a local commit.');
     }
+    await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
+    if (task.worker!.result && !hasCheckSteps(task.worker!.result)) {
+      const result = await this.#codingResult(ctx, project, 'code', cwd, '', task.worker!.result);
+      task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
+    }
     await this.#verify(ctx, project, cwd);
     task = await this.#task(ctx);
     if (!await hasChanges(task, ctx.controller.signal)) { await this.#move(ctx, 'stuck', 'The agent finished without changing anything.'); return; }
     const result = task.worker!.result;
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
-    const outcomes = task.gates!.map(gate => `${gate.name}: ${gate.status}. ${gate.detail}`).join('\n');
-    await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\nHow to test:\n${result.how_to_test}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
+    const outcomes = gateOutcomes(task);
+    await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     await this.#learnings(project.id, result.learned);
     await this.#task(ctx);
     await this.#move(ctx, 'ready');
@@ -433,6 +477,7 @@ export class Worker {
     const stop = async (reason: string) => { await this.#move(ctx, 'stuck', reason); };
     try {
       await ensureWorktree(project, task, signal);
+      await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
       if (!base) {
         try { base = (await git(task.worktree!, ['symbolic-ref', 'refs/remotes/origin/HEAD'], signal)).replace('refs/remotes/origin/', ''); } catch {}
         if (!base) for (const name of ['main', 'master']) {
@@ -468,6 +513,11 @@ export class Worker {
           await this.#save(ctx, task => ({ ...task, landing: { checks_pending: false } }));
         }
         await this.#task(ctx);
+        // One commit per task on the base branch: collapse the task's working commits onto the latest base.
+        await git(task.worktree!, ['reset', '--soft', 'FETCH_HEAD'], signal);
+        let staged = true;
+        try { await git(task.worktree!, ['diff', '--cached', '--quiet'], signal); staged = false; } catch {}
+        if (staged) await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`, '-m', `Foreman task ${task.id}`], signal);
         try { await git(task.worktree!, ['push', remote, `HEAD:refs/heads/${base}`], signal); }
         catch (error) { await stop(`The push was rejected: ${firstLine(error)}.`); return; }
         await this.#event(ctx.id, 'landing-pushed', `Pushed to ${base}.`);
@@ -489,20 +539,20 @@ export class Worker {
       result = await runProcess('/bin/sh', ['-c', command], { cwd, signal: ctx.controller.signal, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' }, onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); } });
     } finally { await writes.finally(() => file?.close()); await this.#save(ctx, task => { delete task.worker!.process; return task; }).catch(() => {}); }
     await this.#task(ctx);
-    return result;
+    return log ? { ...result, output: await readFile(log, 'utf8') } : result;
   }
-  async #agent(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = ''): Promise<any> {
+  async #agent(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
     let previous: RunReceipt | undefined;
     const latestRuns = await this.store.readRuns(ctx.id);
     previous = [...latestRuns].reverse().find(r => r.step === (step === 'fix' ? 'code' : step) || r.step === 'chat' && r.chat_step === (step === 'fix' ? 'code' : step));
     for (;;) {
       const message = (await this.store.readChat('task', ctx.id)).find(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
       if (message && (step === 'review' || step === 'security')) throw new Recheck();
-      try { return await this.#agentTurn(ctx, project, step, cwd, extra, message ? { message, previous } : undefined); }
+      try { return await this.#agentTurn(ctx, project, step, cwd, extra, message ? { message, previous } : undefined, instructionsOnly); }
       catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security') throw new Recheck(); previous = error.receipt; }
     }
   }
-  async #agentTurn(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }): Promise<any> {
+  async #agentTurn(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false): Promise<any> {
     const task = await this.#task(ctx);
     const settings = await this.store.readSettings();
     let rule = modelRule(settings, project, step === 'fix' ? 'code' : step);
@@ -528,16 +578,15 @@ export class Worker {
     let initialSnapshot = '';
     try {
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
-      if (step === 'code') initialSnapshot = await snapshot(task, ctx.controller.signal);
+      if (step === 'code' && !instructionsOnly) initialSnapshot = await snapshot(task, ctx.controller.signal);
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      outcome = await runAgent({ ...rule, gitDir, sessionId: continuation?.previous?.session_id || undefined, historyPrompt: prompt, interrupt: turnInterrupt.signal, readonly: step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+      outcome = await runAgent({ ...rule, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || undefined, historyPrompt: prompt, interrupt: turnInterrupt.signal, readonly: instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
-          ctx.tokens = startingTokens + parser.tokens.input + parser.tokens.output;
+          ctx.tokens = startingTokens + parser.tokens.input - parser.tokens.cached + parser.tokens.output;
           if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
-          if (activity && Date.now() - ctx.lastActivity >= 1000) {
-            ctx.lastActivity = Date.now();
+          if (activity) {
             activityWrites = activityWrites.then(() => this.store.activity(ctx.id, activity.text, activity.meaningful));
           }
         },
@@ -555,8 +604,8 @@ export class Worker {
         await this.store.saveChat('task', ctx.id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: reply, state: 'answered', run: receipt.run, reply_to: continuation.message.id });
         await this.store.saveChat('task', ctx.id, { ...continuation.message, state: 'answered', run: receipt.run, waiting_reason: undefined });
       }
-      if ((step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        codeResult(JSON.parse(outcome.parser.final));
+      if (!instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
+        codeResult(JSON.parse(outcome.parser.final), false);
         await this.#task(ctx);
         if (step === 'code' && !continuation && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges();
         if (await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
@@ -605,24 +654,40 @@ export class Worker {
       const recorded = task.gates?.some(g => g.key === gate.key);
       if (recorded) await this.#gateSave(ctx, gate.key, { status: 'running' });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()} after merging newer work.`, { gate: gate.key });
-      await this.#event(ctx.id, 'check-started', `Running ${command}.`);
       const result = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
-      results.push({ command, ...result });
-      const status = result.exit ? 'failed' : 'passed';
-      const detail = result.exit ? firstLine(result.output) : `${gate.name} passed.`;
+      // Same rule as the gates: only problems that are not already on the newer base count.
+      let exit = result.exit, output = result.output, known = 0;
+      if (exit && !cannotRun(output)) {
+        const problems = problemLines(output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)]);
+        let newBase = task.base!; try { newBase = await git(task.worktree!, ['rev-parse', 'FETCH_HEAD'], ctx.controller.signal); } catch {}
+        const before = await this.#baselineProblems(ctx, project, task, gate, files, log, newBase);
+        const added = problems.filter(line => !before.includes(line));
+        if (added.length) output = added.join('\n');
+        else if (problems.length) { exit = 0; known = problems.length; }
+      }
+      results.push({ command, ...result, exit, output });
+      const status = exit ? 'failed' : 'passed';
+      const detail = exit ? firstLine(output) : `No new problems (${known} were already there before this change).`;
       if (recorded) await this.#gateSave(ctx, gate.key, { status, detail, log });
-      await this.#event(ctx.id, 'gate-finished', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
-      await this.#event(ctx.id, result.exit ? 'check-failed' : 'check-passed', result.exit ? `${command} failed: ${firstLine(result.output)}.` : `${command} passed.`, { command, exit: result.exit });
+      await this.#event(ctx.id, exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
     }
     return results;
   }
   async #gateSave(ctx: Context, key: string, update: Partial<Gate>) {
     return this.#save(ctx, task => { Object.assign(task.gates!.find(g => g.key === key)!, update); return task; });
   }
+  async #codingResult(ctx: Context, project: Project, step: 'code' | 'fix', cwd: string, extra = '', completed?: CodeResult): Promise<CodeResult> {
+    let value = completed ?? await this.#agent(ctx, project, step, cwd, extra);
+    if (!hasCheckSteps(value)) {
+      const supplied = await this.#agent(ctx, project, 'code', cwd, `FOREMAN_CHECK_STEPS_ONLY: Do not edit files. Supply the missing owner instructions for the completed change. Return STRICT JSON only: {"check_steps":["Open this screen, tap this, expect this"],"watch_for":["Nearby behaviour to check"]}. At least one check step is required.\nCompleted result:\n${JSON.stringify(value)}`, true);
+      value = { ...value, check_steps: supplied?.check_steps, watch_for: supplied?.watch_for };
+    }
+    return codeResult(value);
+  }
   async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> {
     const task = await this.#task(ctx);
     const pending = task.worker!.pending_fix!;
-    const result = codeResult(await this.#agent(ctx, project, 'fix', cwd, pending.extra));
+    const result = await this.#codingResult(ctx, project, 'fix', cwd, pending.extra);
     const changed = pending.before !== await snapshot(task, ctx.controller.signal);
     const files = await changedFiles(task, project.subdir, ctx.controller.signal);
     await this.#save(ctx, task => {
@@ -636,6 +701,7 @@ export class Worker {
         task.gates = required.map(next => task.gates!.find(g => g.key === next.key) ?? next);
       }
       task.worker!.result = result;
+      task.check_steps = result.check_steps; task.watch_for = result.watch_for;
       task.worker![pending.kind === 'check' ? 'check_fix' : 'review_fix'] = true;
       delete task.worker!.pending_fix;
       return task;
@@ -652,9 +718,9 @@ export class Worker {
       task = await this.#task(ctx);
       const pendingChat = (await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
       if (pendingChat) {
-        const result = codeResult(await this.#agent(ctx, project, 'code', cwd));
+        const result = await this.#codingResult(ctx, project, 'code', cwd);
         const files = await changedFiles(task, project.subdir, ctx.controller.signal);
-        task = await this.#save(ctx, task => { task.worker!.result = result; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
+        task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
         await this.#event(ctx.id, 'check-restarted', 'Checking again after your message.');
       }
       const gate = task.gates!.find(g => !['passed', 'skipped'].includes(g.status));
@@ -664,11 +730,15 @@ export class Worker {
       const { command, reason } = model ? {} : gateCommand(project, gate, files);
       await this.#gateSave(ctx, gate.key, { status: 'running' });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, { gate: gate.key });
-      let detail = ''; let failure = ''; let log: string | undefined;
+      let detail = ''; let failure = ''; let log: string | undefined; let projectProblem = false;
       if (model) {
         await this.store.activity(ctx.id, gate.key === 'review' ? 'Looking for bugs and missed requirements.' : 'Checking permissions, data handling and dependencies.', true);
+        // Reviewers must not fight each other: a change made to resolve the other reviewer's finding is in scope.
+        const other = gate.key === 'review' ? 'Security review' : 'Adversarial review';
+        const asked = [...new Set((await this.store.readEvents(ctx.id)).filter(e => e.text.startsWith(`${other} failed`)).map(e => e.text))].slice(-2);
+        const scope = asked.length ? `\n\nThe coder was told to fix these findings from the ${other.toLowerCase()}. Changes that resolve them are in scope; do not report them as unrequested, and do not ask for them to be undone:\n${asked.map(text => `- ${text}`).join('\n')}` : '';
         let review;
-        try { review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}`); }
+        try { review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}${scope}`); }
         catch (error) { if (error instanceof Recheck) continue; throw error; }
         if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) throw new Error('The reviewer did not return the required review JSON.');
         detail = review.blocking.length ? `${review.blocking.length} blocking finding${review.blocking.length === 1 ? '' : 's'}: ${review.blocking.join('; ')}` : ['No blocking findings.', ...review.notes].join(' ');
@@ -678,27 +748,33 @@ export class Worker {
         const runs = await this.store.readRuns(ctx.id);
         log = `${Math.max(0, ...runs.map(run => run.run))}/gate-${gate.key}-${gate.rounds}.log`;
         const output = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
-        // Preserve existing check event consumers; full output lives in the run file.
-        await this.#event(ctx.id, output.exit ? 'check-failed' : 'check-passed', output.exit ? `${gate.name} failed: ${firstLine(output.output)}.` : `${gate.name} passed.`, { command, exit: output.exit });
         if (output.exit) {
-          failure = output.output || `Command exited with status ${output.exit}.`;
-          detail = firstLine(failure);
-          if (gate.rounds > 0 && await this.#baselineFails(ctx, project, task, gate, files, log)) {
-            failure = ''; detail = 'was already failing before this change';
-            await this.#event(ctx.id, 'check-baseline', `${gate.name} was already failing before this change.`, { command });
+          const roots = [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)];
+          if (cannotRun(output.output)) {
+            projectProblem = true;
+            detail = `The check itself couldn't run: ${firstLine(problemLines(output.output, roots).join('\n'))}.`;
+            failure = detail;
+          } else {
+            const problems = problemLines(output.output, roots);
+            const baseline = await this.#baselineProblems(ctx, project, task, gate, files, log);
+            const added = problems.filter(line => !baseline.includes(line));
+            if (added.length || !problems.length) {
+              failure = added.join('\n') || `Command exited with status ${output.exit}.`;
+              detail = `${added.length || 1} new problem${added.length === 1 || !added.length ? '' : 's'}: ${firstLine(failure)}`;
+            } else detail = `No new problems (${problems.length} were already there before this change).`;
           }
-        } else detail = `${gate.name} passed.`;
+        } else detail = 'No new problems (0 were already there before this change).';
       }
       // Command gates finish before steering; discard their stale outcome, including failures.
       if ((await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) continue;
       const status = failure ? 'failed' : !model && !command ? 'skipped' : 'passed';
       await this.#gateSave(ctx, gate.key, { status, detail, ...(log ? { log } : {}) });
-      await this.#event(ctx.id, 'gate-finished', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
+      await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
       if (!failure) continue;
-      if (gate.rounds >= 2) {
+      if (projectProblem || gate.rounds >= 2) {
         const result = (await this.#task(ctx)).worker!.result!;
-        await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\nHow to test:\n${result.how_to_test}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail}`).join('\n')}` }));
-        await this.#move(ctx, 'stuck', `${gate.name} still fails after two fix attempts: ${firstLine(failure)}.`);
+        await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
+        await this.#move(ctx, 'stuck', projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${firstLine(detail)}.`);
         throw new Interrupted('A required gate still fails.');
       }
       // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
@@ -708,22 +784,34 @@ export class Worker {
       await this.#fixGate(ctx, project, cwd);
     }
   }
-  async #baselineFails(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string): Promise<boolean> {
+  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, at = task.base!): Promise<string[]> {
     const baseline = await mkdtemp(join(tmpdir(), 'foreman-baseline-'));
     const path = join(baseline, 'tree');
     try {
-      await git(project.repo, ['worktree', 'add', '--detach', path, task.base!], ctx.controller.signal);
+      await git(project.repo, ['worktree', 'add', '--detach', path, at], ctx.controller.signal);
       const baseCwd = await workdir(path, project.subdir);
-      if (project.setup) {
-        const setup = await this.#shell(ctx, project.setup, baseCwd);
-        if (setup.exit) throw new Error(`Could not prepare baseline checks: ${firstLine(setup.output)}`);
+      await shareFiles(project, path, text => this.#event(ctx.id, 'share', text));
+      const taskCwd = await workdir(task.worktree!, project.subdir);
+      const taskRoot = await realpath(task.worktree!);
+      // Reuse setup's installed state, including workspace-root dependencies in monorepos.
+      for (let folder = taskCwd; ; folder = dirname(folder)) {
+        const ignored = (await git(folder, ['status', '--porcelain', '--ignored', '--untracked-files=normal', '-z', '--', '.'], ctx.controller.signal))
+          .split('\0').filter(entry => entry.startsWith('!! ')).map(entry => entry.slice(3).replace(/\/$/, ''));
+        for (const name of await readdir(folder)) {
+          const source = join(folder, name);
+          if (name !== 'node_modules' && !ignored.includes(relative(taskRoot, source))) continue;
+          const target = join(path, relative(taskRoot, source));
+          try { await symlink(source, target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+        }
+        if (folder === taskRoot) break;
       }
       const baseFiles: string[] = [];
       for (const file of files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
       const { command } = gateCommand(project, gate, baseFiles);
-      if (!command) return false; // Missing new files are not evidence of an existing failure.
+      if (!command) return []; // Missing new files are not evidence of an existing failure.
       const result = await this.#shell(ctx, command, baseCwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')));
-      return result.exit !== 0;
+      // An unusable baseline can never prove the task's problems predate the change.
+      return result.exit && !cannotRun(result.output) ? problemLines(result.output, [baseCwd, path, await realpath(path)]) : [];
     } finally {
       try { await git(project.repo, ['worktree', 'remove', '--force', path], AbortSignal.timeout(10000)); } finally { await rm(baseline, { recursive: true, force: true }); }
     }

@@ -1,8 +1,12 @@
 import { projectChatInfo, projectChatDiff, projectChatTask, endProjectChat } from '../worker/index.ts';
+import { TryManager } from '../worker/try.ts';
+import { ReleaseManager } from '../worker/release.ts';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck } from '../core/repositories.ts';
 import { publicSettings, updatePublicSettings } from '../core/settings.ts';
+import { Models } from '../core/models.ts';
+import type { ModelOptions } from '../core/models.ts';
 import { createServer as httpServer } from 'node:http';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -11,12 +15,21 @@ import type { ForemanStore, Action } from '../core/index.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
 import { taskDiff } from './diff.ts';
+import { nextBuild } from '../worker/git.ts';
+import { LoginItem } from './login-item.ts';
+import type { LoginItemOptions } from './login-item.ts';
+import type { Worker } from '../worker/index.ts';
 
-export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram } = {}): Server {
+export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; loginItem?: LoginItemOptions; models?: ModelOptions } = {}): Server {
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira);
+  const releases = options.releases ?? new ReleaseManager(store, jira);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   const stream = new LiveStream(store);
+  const trying = options.trying ?? new TryManager(store);
+  const loginItem = new LoginItem(options.loginItem);
+  const models = new Models(store, options.models);
+  let changingLoginItem = false;
   async function route(req: IncomingMessage, res: ServerResponse) {
     guardHost(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -24,16 +37,47 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     try { url = new URL(req.url || '/', 'http://127.0.0.1'); path = decodeURIComponent(url.pathname); }
     catch { throw new ForemanError('Use a valid URL.'); }
     const method = req.method || 'GET';
+    if (changingLoginItem && !['GET', 'HEAD'].includes(method)) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
     if (!path.startsWith('/api/') && path !== '/api') {
       if (method !== 'GET' && method !== 'HEAD') throw new ForemanError('Use GET to read this page.', 405);
       return staticFile(res, uiDir, path, method === 'HEAD');
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
-    if (method === 'GET' && path === '/api/overview') return send(res, await store.overview());
+    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), notices: await models.notices() });
+    if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
+    if (method === 'POST' && path === '/api/models/seen') return send(res, await models.seen());
     if (method === 'GET' && path === '/api/projects') return send(res, { projects: await store.listProjects() });
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
-    if (path === '/api/settings' && method === 'GET') return send(res, await publicSettings(store));
+    if (path === '/api/settings' && method === 'GET') {
+      const settings = await publicSettings(store);
+      return send(res, { ...settings, model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
+    }
+    if (path === '/api/settings/login-item' && method === 'POST') {
+      const { enabled } = await body(req);
+      if (typeof enabled !== 'boolean') throw new ForemanError('Choose whether to start Foreman when you log in.');
+      // Reserve the handover across filesystem and launchctl awaits, including queued worker starts.
+      if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
+      changingLoginItem = true;
+      let paused = false;
+      try {
+        if (enabled) {
+          if (trying.alive || releases.alive || (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state))) {
+            throw new ForemanError('Wait until nothing is running, then turn this on.', 409);
+          }
+          if (options.worker) {
+            paused = await options.worker.pauseWhenIdle();
+            if (!paused) throw new ForemanError('Wait until nothing is running, then turn this on.', 409);
+          }
+        }
+        const { stop, ...result } = await loginItem.change(enabled);
+        if (stop) res.once('finish', () => loginItem.afterResponse(enabled));
+        else { changingLoginItem = false; if (paused) options.worker?.resume(); }
+        return send(res, result);
+      } catch (error) {
+        changingLoginItem = false; if (paused) options.worker?.resume(); throw error;
+      }
+    }
     if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));
     if (path === '/api/settings/telegram' && method === 'PUT') return send(res, await telegram.connect(await body(req)));
     if (path === '/api/settings/telegram' && method === 'DELETE') return send(res, await telegram.disconnect());
@@ -57,14 +101,29 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
 
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/options$/)) && method === 'GET') return send(res, await jira.options(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets$/)) && method === 'GET') return send(res, { tickets: await jira.tickets(match[1], url.searchParams.get('q') ?? '', url.searchParams.get('refresh') === '1') });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') return send(res, { state: await releases.start(match[1], (await body(req)).notes) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/stop$/)) && method === 'POST') { await releases.stop(); return send(res, {}); }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/sync$/)) && method === 'POST') return send(res, { task: await jira.syncDone(match[1], (await body(req)).build) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)$/)) && method === 'GET') return send(res, await jira.ticket(match[1], match[2]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/images\/([^/]+)$/)) && method === 'GET') {
+      const image = await jira.image(match[1], match[2]);
+      res.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.bytes.length, 'Cache-Control': 'private, max-age=300' }); res.end(image.bytes); return;
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/done$/)) && method === 'POST') return send(res, await jira.markDone(match[1], match[2], (await body(req)).build));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2]) }, 201);
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
-      const project = await store.getProject(match[1]); return send(res, { project, tasks: await store.listTasks(project.id) });
+      const project = await store.getProject(match[1]); return send(res, { project, tasks: await store.listTasks(project.id), next_build: await nextBuild(project.repo, project.base) });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
       return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key }) }, 201);
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try(\/stop)?$/)) && method === 'POST') {
+      const input = await body(req);
+      if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
+      return send(res, { task: match[2] ? await trying.stop(match[1]) : await trying.start(match[1], input) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'GET') {
       const task = await store.getTask(match[1]); const [events, runs] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id)]);
@@ -78,6 +137,8 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       return send(res, { task: result.task });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/diff$/)) && method === 'GET') return send(res, await taskDiff(store, await store.getTask(match[1]), { full: url.searchParams.get('full') === '1', since: url.searchParams.get('since') || undefined }));
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/log$/)) && method === 'GET') return send(res, { text: await store.readRunLog(match[1], url.searchParams.get('file') ?? '') });
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments$/)) && method === 'POST') return send(res, { task: await store.writeAttachment(match[1], await body(req)) }, 201);
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments\/([^/]+)$/)) && method === 'GET') {
       const bytes = await store.readAttachment(match[1], match[2]);
       res.writeHead(200, { 'Content-Type': contentType(match[2]), 'Content-Length': bytes.length, 'Cache-Control': 'no-cache',
@@ -103,6 +164,6 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('close', () => stream.close());
+  server.on('close', () => { stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

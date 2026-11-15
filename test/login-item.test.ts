@@ -1,24 +1,107 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ForemanStore } from '../src/core/index.ts';
 import { installLoginItem, uninstallLoginItem } from '../scripts/install-login-item.ts';
+import { fixture } from './server-fixture.ts';
 
 test('login item uses this checkout, explicit Node, logs and a temporary home only', async t => {
   const home = await mkdtemp(join(tmpdir(), 'foreman-login-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const path = await installLoginItem({ home, checkout: join(home, 'Example & Project'), node: '/opt/homebrew/bin/node' });
+  const path = await installLoginItem({ home, checkout: join(home, 'Example & Project'), node: '/opt/homebrew/bin/node', loginPath: '/owner/node/bin:/usr/bin' });
   const plist = await readFile(path, 'utf8');
   assert.match(plist, /<key>RunAtLoad<\/key><true\/>/);
   assert.match(plist, /<key>KeepAlive<\/key><true\/>/);
   assert.match(plist, /Example &amp; Project/); assert.match(plist, /\/opt\/homebrew\/bin/);
   assert.match(plist, /data\/logs\/foreman.out.log/);
+  assert.match(plist, /\/owner\/node\/bin/);
   const store = await ForemanStore.open(join(home, 'Example & Project', 'data'), { watch: false });
   t.after(() => store.close());
   assert.equal((await store.readSettings()).limits.max_parallel, 3);
   assert.equal((await store.listProjects()).length, 1);
   await uninstallLoginItem(home);
   await assert.rejects(readFile(path), { code: 'ENOENT' });
+});
+
+async function loginFixture(t: test.TestContext, existingRoot?: string) {
+  const root = existingRoot ?? await mkdtemp(join(tmpdir(), 'foreman-launchctl-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executable = join(root, 'launchctl'), state = join(root, 'state'), calls = join(root, 'calls');
+  await writeFile(executable, `#!${process.execPath}
+import { readFileSync, writeFileSync, appendFileSync, existsSync, unlinkSync } from 'node:fs';
+const args = process.argv.slice(2), root = ${JSON.stringify(root)};
+appendFileSync(root + '/calls', JSON.stringify(args) + '\\n');
+if (args[0] === 'print') {
+  if (!existsSync(root + '/state')) process.exit(113);
+  console.log('pid = ' + readFileSync(root + '/state', 'utf8'));
+} else if (args[0] === 'bootstrap') {
+  if (existsSync(root + '/fail')) process.exit(5);
+  if (!existsSync(args[2])) process.exit(2);
+  writeFileSync(root + '/state', '999999');
+} else if (args[0] === 'bootout') {
+  if (existsSync(root + '/fail')) process.exit(5);
+  if (existsSync(root + '/state')) unlinkSync(root + '/state');
+} else process.exit(2);
+`, { mode: 0o755 });
+  let exits = 0;
+  const f = await fixture(t, () => ({ loginItem: { home: root, checkout: root, launchctl: executable, uid: 501, loginPath: '/owner/node/bin:/usr/bin', exit: () => { exits++; } } }));
+  return { ...f, root, state, calls, exits: () => exits, plist: join(root, 'Library/LaunchAgents/dev.foreman.plist') };
+}
+
+test('settings report plist and loaded job independently; enable hands over after responding, disable removes both', async t => {
+  const f = await loginFixture(t);
+  assert.deepEqual((await f.json('/api/settings')).data.login_item, { installed: false, active: false });
+  await writeFile(f.state, '999999');
+  assert.deepEqual((await f.json('/api/settings')).data.login_item, { installed: false, active: true });
+  await rm(f.state);
+  const enabled = await f.json('/api/settings/login-item', 'POST', { enabled: true });
+  assert.equal(enabled.status, 200);
+  assert.deepEqual(enabled.data, { login_item: { installed: true, active: true } });
+  assert.equal(f.exits(), 0);
+  assert.equal((await f.json('/api/settings/login-item', 'POST', { enabled: true })).status, 409);
+  const plist = await readFile(f.plist, 'utf8');
+  assert.ok(plist.includes(f.root)); assert.match(plist, /\/owner\/node\/bin/);
+  await new Promise(r => setTimeout(r, 1100)); assert.equal(f.exits(), 1);
+  const replacement = await loginFixture(t, f.root);
+  const disabled = await replacement.json('/api/settings/login-item', 'POST', { enabled: false });
+  assert.deepEqual(disabled.data, { login_item: { installed: false, active: false } });
+  await assert.rejects(readFile(f.plist), { code: 'ENOENT' });
+  const calls = (await readFile(f.calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(calls.some(args => JSON.stringify(args) === JSON.stringify(['bootstrap', 'gui/501', f.plist])));
+  assert.ok(calls.some(args => JSON.stringify(args) === JSON.stringify(['bootout', 'gui/501/dev.foreman'])));
+  // A failed bootstrap must not schedule a handover.
+  await writeFile(join(f.root, 'fail'), '');
+  assert.equal((await replacement.json('/api/settings/login-item', 'POST', { enabled: true })).status, 500);
+  await new Promise(r => setTimeout(r, 1100)); assert.equal(replacement.exits(), 0);
+  assert.deepEqual((await replacement.json('/api/settings')).data.login_item, { installed: true, active: false });
+});
+
+test('login item validates the toggle and refuses every busy task state without installing', async t => {
+  const f = await loginFixture(t);
+  for (const enabled of [undefined, 'true', 1, null]) assert.equal((await f.json('/api/settings/login-item', 'POST', { enabled })).status, 400);
+  const project = (await f.store.listProjects())[0];
+  const task = await f.store.createTask(project.id, { title: 'Busy', request: '' });
+  for (const state of ['planning', 'running', 'checking', 'landing'] as const) {
+    await f.store.updateTask(task.id, task => ({ ...task, state }));
+    const result = await f.json('/api/settings/login-item', 'POST', { enabled: true });
+    assert.equal(result.status, 409);
+    assert.equal(result.data.error, 'Wait until nothing is running, then turn this on.');
+  }
+  await assert.rejects(readFile(f.plist), { code: 'ENOENT' });
+  assert.equal(f.exits(), 0);
+});
+
+test('disabling the launchd-owned process responds before bootout can stop it', async t => {
+  const f = await loginFixture(t);
+  await installLoginItem({ home: f.root, checkout: f.root, loginPath: '/usr/bin' });
+  await writeFile(f.state, String(process.pid));
+  const result = await f.json('/api/settings/login-item', 'POST', { enabled: false });
+  assert.equal(result.status, 200);
+  assert.equal(result.data.message, 'Foreman will stop now. Start it again with npm start.');
+  assert.equal(await readFile(f.state, 'utf8'), String(process.pid));
+  await new Promise(r => setTimeout(r, 1200));
+  await assert.rejects(readFile(f.state), { code: 'ENOENT' });
+  assert.equal(f.exits(), 1);
 });

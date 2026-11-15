@@ -1053,3 +1053,104 @@ Body example: `{"title":"Fix the heading"}` (title optional). Example:
 `{"task":{"id":"trial-0001","project":"trial","title":"Fix the heading","state":"checking","needs_you":false,"needs_you_reason":"","source":"direct","size":"medium","steps":["code","check"],"agent":"codex","model":"","budget":{"minutes":45,"tokens":2000000},"created":"2026-11-15T12:00:00Z","updated":"2026-11-15T12:00:00Z","request":"Fix the typo in the heading.","plan":"## Done when\nThe requested change passes the project gates.","result":"","owner_notes":"","attachments":[]}}`.
 Changed conversations adopt the chat worktree/branch and run all required gates; unchanged ones
 create an inbox task. Busy conversations return 409 until their turn finishes.
+
+# Brief 9 — shared inputs, Try it, and owner check steps
+
+## POST /api/projects and PUT /api/projects/:p
+Optional `share: string[]` and `try: [{name, full, fast?, native?: string[]}]` are saved and returned.
+Paths are relative to the project folder. Only git-ignored inputs may be shared; mixed tracked folders
+copy only their ignored entries. Existing destination files are preserved. Invalid paths/targets return
+400 with a plain error. Example POST body (or partial PUT):
+`{"name":"Bird app","repo":"/tmp/bird","share":[".env","assets/db","ios"],"try":[{"name":"sim-iphone","full":"just sim-iphone","fast":"npx expo start --dev-client --port 8090"}]}`.
+Example response (existing project fields retained; POST 201, PUT 200):
+`{"project":{"id":"bird","share":[".env","assets/db","ios"],"try":[{"name":"sim-iphone","full":"just sim-iphone","fast":"npx expo start --dev-client --port 8090"}]}}`.
+
+## GET /api/projects and GET /api/projects/:p
+Both include configured `share` and `try`. Example detail (other fields retained):
+`{"project":{"id":"bird","share":[".env"],"try":[{"name":"sim-iphone","full":"just sim-iphone"}]},"tasks":[]}`.
+Example list: `{"projects":[{"id":"bird","share":[".env"],"try":[{"name":"sim-iphone","full":"just sim-iphone"}]}]}`.
+
+## POST /api/repo-check
+Suggestions include ignored app inputs and named Try-it targets from justfile recipes/package scripts.
+Expo dev-client detection enables a fast suggestion. Ignored ios/android are suggested only for app configs.
+Example response (other fields retained):
+`{"ok":true,"suggestion":{"setup":"npm ci --ignore-scripts","checks":[],"gates":{},"share":[".env","assets/db","ios"],"try":[{"name":"sim-iphone","full":"just sim-iphone","fast":"npx expo start --dev-client"}]}}`.
+
+## POST /api/tasks/:id/try
+Body `{"target":"sim-iphone","mode":"full"}`; mode is optional. Automatic mode prefers fast when set
+and no changed file matches the target's native words/globs; otherwise full. Default native patterns:
+`ios/`, `android/`, `Podfile`, `app.json`, `app.config.*`, `eas.json`, `package.json`,
+`package-lock.json`, `patches/`, `plugins/`, `*.entitlements`, `Info.plist`.
+Returns 200 with the task, preserving its state. Example (other task fields retained):
+`{"task":{"id":"bird-0001","state":"ready","trying":{"since":"2026-11-15T15:00:00.000Z","running":true,"output":"","target":"sim-iphone","mode":"full","reason":"Building the app because you asked for a full build."}}}`.
+Only ready/stuck tasks with a worktree may start (landing failures are stuck tasks with landing metadata).
+Unavailable state/worktree/target returns 409 with a plain sentence. No configured command returns 409:
+`{"error":"Set a Try-it command in Project settings first."}`.
+Starting another stops the previous process group and records:
+`Stopped trying this because you started trying another task.`
+
+## POST /api/tasks/:id/try/stop
+Body `{}`. Returns 200 with the task (other fields retained):
+`{"task":{"id":"bird-0001","state":"ready","trying":{"since":"2026-11-15T15:00:00.000Z","running":false,"output":"Metro ready","target":"sim-iphone","mode":"fast","reason":"Loading this task's code into the app already on the simulator."}}}`.
+TERM stops the process group, with KILL after five seconds. Owner actions and shutdown also stop it.
+
+## GET /api/tasks/:id and all task responses, including task SSE
+Optional `trying` keeps the last 40 ANSI-free output lines, updated at most once a second while running.
+Example changed fields: `{"task":{"id":"bird-0001","check_steps":["Open a species and tap Description. Expect its heading at the top."],"watch_for":["The tab bar stays in place."],"trying":{"since":"2026-11-15T15:00:00.000Z","running":false,"output":"Metro stopped","target":"sim-iphone","mode":"fast","reason":"Loading this task's code into the app already on the simulator."}},"events":[],"runs":[]}`.
+Self-exit records `Try it stopped: <last line>`. Code results require `check_steps` (at least one) and
+`watch_for` arrays; the coder gets one request to supply missing fields, without a gate fix round.
+Result includes “How to check it” and “Also watch for”; Telegram ready messages include check steps.
+
+# Brief 10 — login item settings
+
+`GET /api/settings` additionally returns `login_item: { "installed": false, "active": false }`.
+`installed` means `~/Library/LaunchAgents/dev.foreman.plist` exists; `active` means
+`launchctl print gui/<uid>/dev.foreman` succeeds.
+
+## POST /api/settings/login-item
+
+Body: `{"enabled":true}` or `{"enabled":false}` (boolean required).
+Success (200): `{"login_item":{"installed":true,"active":true}}` when enabled;
+`{"login_item":{"installed":false,"active":false}}` when disabled.
+If disabling the launchd-owned Foreman, the response also includes
+`"message":"Foreman will stop now. Start it again with npm start."` before it stops.
+Enabling writes this checkout's plist and bootstraps the user job; after responding,
+the current process exits approximately one second later to hand over the port.
+Enabling while a task is planning/running/checking/landing or a Try-it process is alive
+returns 409: `{"error":"Wait until nothing is running, then turn this on."}`.
+Invalid bodies return 400; launchctl/write failures return 500 with `{"error":"..."}`.
+During handover, further writes return 409: `{"error":"Foreman is restarting. Try again in a moment."}`.
+
+# Brief 11 — provider model catalogs
+
+## GET /api/models and GET /api/models?refresh=1
+
+Returns 200, with `checked` an ISO timestamp (null before any check):
+```json
+{"checked":"2026-11-15T20:00:00.000Z","agents":{"codex":[{"id":"","name":"Codex's own default","about":"","isNew":false},{"id":"example-model","name":"Example model","about":"Provider description.","isNew":false}],"claude":[{"id":"","name":"Claude's own default","about":"","isNew":false},{"id":"sonnet","name":"sonnet","about":"Faster and lighter on the limit.","isNew":false}]}}
+```
+Checks run at most once per 24 hours, unless refresh=1. `models.json` in the configured data
+folder stores current and previous provider lists, the check timestamp and unseen announcements.
+Codex lists only `visibility: "list"` entries in catalog order from `codex debug models`
+(object with `models` or bare array). Claude aliases come from the `--model` examples in
+`claude --help`; known aliases have built-in descriptions, unknown aliases use
+`"New Claude model tier."`. Defaults are always present. `isNew` compares each successful
+check with the previous successful list; the first successful check has no new entries.
+CLI failures retain that provider's cached list and add top-level `"stale":true`, including
+subsequent cached responses, until both providers check successfully.
+
+## POST /api/models/seen
+
+Body `{}` (optional). Returns 200: `{"ok":true}`. Clears pending model announcements in the cache.
+
+## GET /api/overview (extended)
+
+Adds `notices: []`, or, until seen, for example:
+`{"notices":[{"kind":"models","text":"New models are available: Example model, fable","href":"/settings"}]}`.
+Announcements survive further checks and server restarts until POST /api/models/seen.
+
+## GET /api/settings (extended)
+
+Adds `model_warnings: []`, or, for a configured rule whose non-default model is absent:
+`{"model_warnings":["execute: old-model is no longer offered by codex."]}`.
+Warnings use the last cached catalog; a provider with no successful check produces no warnings.

@@ -9,6 +9,9 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 if (!claude) emit({ type: 'thread.started', thread_id: args.includes('resume') ? args[args.indexOf('resume') + 1] : `codex-${Date.now()}` });
 const usage = { input_tokens: 100, cached_input_tokens: 20, output_tokens: 10 };
 const done = value => {
+  if (step === 'code' || step === 'fix') {
+    if (!request.includes('missing-check-steps') || prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) Object.assign(value, { check_steps: ['Open the answer screen. Expect 42.'], watch_for: ['Other answers still open.'] });
+  }
   if (claude) emit({ type: 'result', session_id: `claude-${Date.now()}`, result: JSON.stringify(value), usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(value) } }); emit({ type: 'turn.completed', usage }); }
 };
@@ -35,8 +38,10 @@ if (step === 'chat') {
     setInterval(() => {}, 1000);
   } else {
     const blocking = request.includes('blocking-review') && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
-    done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: ['Reviewed against the request.'] });
+    done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'] });
   }
+} else if (prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
+  done({});
 } else {
   if (step === 'fix' && request.includes('pause-fix') && !existsSync('.fake-paused-fix')) {
     writeFileSync('.fake-paused-fix', '1');
