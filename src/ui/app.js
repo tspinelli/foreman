@@ -292,6 +292,11 @@ document.addEventListener("click", (e) => {
   if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
   const nextB = e.target.closest("[data-next-build]");
   if (nextB) { document.getElementById("jira-build").value = nextB.dataset.nextBuild; return; }
+  if (e.target.closest("[data-release-ask]")) {
+    const v = views.release, out = (v.data?.state?.output || "").split("\n").slice(-60).join("\n");
+    try { sessionStorage.setItem("foreman-chat-draft-project-" + v.p, `The release for this project failed. Work out why from the output below, look at the code if you need to, and tell me exactly what to change: a file in the project, the release command, or the git-ignored files Foreman copies into its working copies. Do not change anything yet.\n\nLast output of the release command:\n${out}`); } catch {}
+    go(`/p/${v.p}/chat`); return;
+  }
   const relStart = e.target.closest("[data-release-start]"), relStop = e.target.closest("[data-release-stop]");
   if (relStart || relStop) { views.release.act(Boolean(relStop)); return; }
   const sync = e.target.closest("[data-sync]");
@@ -860,8 +865,8 @@ const views = {
       const log = s?.output ? `<div class="prose" style="margin-top:.75rem"><pre class="log" data-log="release"><code>${esc(s.output)}</code></pre></div>` : "";
       let body;
       if (s?.running) body = `<div class="card"><p><strong>Cutting ${esc(s.build ? "build " + s.build : "the release")}.</strong> A full build and upload takes a while. You can leave this page.</p><div class="actions"><button data-release-stop ${this.busy ? "disabled" : ""}>Stop</button></div>${log}</div>`;
-      else body = `${s?.result ? `<div class="card"><p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : log}</div>` : ""}
-          <div class="card form"><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="${Math.max(3, waiting.length + 1)}">${esc(this.notes ?? waiting.map((t) => "- " + t.title).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
+      else body = `${s?.result ? `<div class="card"><p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : `${log}<div class="actions"><button data-release-ask>Ask an agent what went wrong</button></div><p class="hint">Opens this project's chat with the failure filled in. The agent reads the code and the output and tells you what to change. Nothing is sent until you press Send.</p>`}</div>` : ""}
+          <div class="card form"><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="${Math.max(3, waiting.length + 1)}">${esc(this.notes ?? waiting.map((t) => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
           <div class="actions"><button class="primary" data-release-start ${this.busy ? "disabled" : ""}>${this.busy ? "Starting…" : "Cut " + esc(build)}</button></div>
           <p class="hint">Runs this project's release command in Foreman's own copy of the code; your checkout isn't touched. When it finishes, each task above is marked with the build, and its Jira ticket gets the done status, the assignee and the build note.</p></div>`;
       patch(el, `${section("Going out in " + build, waiting.length || null, list)}${body}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);

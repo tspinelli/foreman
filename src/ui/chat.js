@@ -11,7 +11,9 @@ export function chatEvent(data) { for (const m of mounted) if (m.scope === data.
 
 export function mountChat(host, { scope, id, api, title, hint, md, onSuggest, onChange }) {
   const base = scope === "task" ? `/api/tasks/${encodeURIComponent(id)}/chat` : `/api/projects/${encodeURIComponent(id)}/chat`;
-  const state = { messages: null, error: null, sending: false, draft: "" };
+  // Another page may leave a message ready to send here (for example a failed release's output).
+  let handed = ""; try { const k = "foreman-chat-draft-" + scope + "-" + id; handed = sessionStorage.getItem(k) || ""; sessionStorage.removeItem(k); } catch {}
+  const state = { messages: null, error: null, sending: false, draft: handed };
   const self = { scope, id, receive };
 
   function receive(message) {
