@@ -191,6 +191,7 @@ export class Jira {
     }
     const project = await this.store.getProject(task.project), credentials = (await readSecrets(this.store)).jira;
     if (!credentials || !project.jira?.project) return;
+    if (task.state === 'done' && project.release?.trim() && !task.build) return; // updated when its release is cut
     const path = '/rest/api/3/issue/' + encodeURIComponent(task.jira_key);
     const attempt = async (write: () => Promise<unknown>) => {
       try { await write(); }

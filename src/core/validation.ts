@@ -29,7 +29,7 @@ export function projectFile(value: any): asserts value is Project {
   validFile((value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules), 'project');
-  validFile(value.last_build === undefined || typeof value.last_build === 'string', 'project');
+  validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release === undefined || typeof value.release === 'string'), 'project');
 }
 export function taskFile(value: any): asserts value is Task {
   validFile(object(value) && ['id', 'project', 'title', 'model', 'needs_you_reason', 'request', 'plan', 'result', 'owner_notes'].every(key => typeof value[key] === 'string') && /^[a-z0-9]+-\d{4}$/.test(value.id) && Boolean(value.title.trim()) && states.includes(value.state) && typeof value.needs_you === 'boolean' && ['direct', 'jira'].includes(value.source) && ['small', 'medium', 'large'].includes(value.size) && Array.isArray(value.steps) && value.steps.every((step: any) => steps.includes(step)) && agent(value.agent) && budget(value.budget) && date(value.created) && date(value.updated) && ['branch', 'base', 'worktree', 'jira_key', 'build'].every(key => value[key] === undefined || typeof value[key] === 'string'), 'task');

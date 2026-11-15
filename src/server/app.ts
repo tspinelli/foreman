@@ -1,4 +1,5 @@
 import { TryManager } from '../worker/try.ts';
+import { ReleaseManager } from '../worker/release.ts';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck } from '../core/repositories.ts';
@@ -18,9 +19,10 @@ import { LoginItem } from './login-item.ts';
 import type { LoginItemOptions } from './login-item.ts';
 import type { Worker } from '../worker/index.ts';
 
-export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; worker?: Worker; loginItem?: LoginItemOptions; models?: ModelOptions } = {}): Server {
+export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; loginItem?: LoginItemOptions; models?: ModelOptions } = {}): Server {
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira);
+  const releases = options.releases ?? new ReleaseManager(store, jira);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   const stream = new LiveStream(store);
   const trying = options.trying ?? new TryManager(store);
@@ -59,7 +61,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       let paused = false;
       try {
         if (enabled) {
-          if (trying.alive || (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state))) {
+          if (trying.alive || releases.alive || (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state))) {
             throw new ForemanError('Wait until nothing is running, then turn this on.', 409);
           }
           if (options.worker) {
@@ -83,6 +85,9 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     let match: RegExpMatchArray | null;
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/options$/)) && method === 'GET') return send(res, await jira.options(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets$/)) && method === 'GET') return send(res, { tickets: await jira.tickets(match[1], url.searchParams.get('q') ?? '', url.searchParams.get('refresh') === '1') });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') return send(res, { state: await releases.start(match[1], (await body(req)).notes) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/stop$/)) && method === 'POST') { await releases.stop(); return send(res, {}); }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/sync$/)) && method === 'POST') return send(res, { task: await jira.syncDone(match[1], (await body(req)).build) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)$/)) && method === 'GET') return send(res, await jira.ticket(match[1], match[2]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/images\/([^/]+)$/)) && method === 'GET') {
@@ -140,6 +145,6 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('close', () => { stream.close(); void trying.close(); });
+  server.on('close', () => { stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

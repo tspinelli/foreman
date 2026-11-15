@@ -33,6 +33,7 @@ export interface Project {
   gates?: GatePolicy;
   share?: string[]; try?: TryTarget[];
   last_build?: string;
+  release?: string; // command that builds and uploads a release; run in Foreman's own copy of the base branch
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
 }
@@ -74,7 +75,7 @@ export interface Note { file: string; content: string; updated: string }
 export interface Change { path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
 export interface Overview {
   needs_you: Task[]; running: Task[]; recent: Task[];
-  projects: { id: string; name: string; counts: Record<State, number>; total: number }[];
+  projects: { id: string; name: string; release?: boolean; counts: Record<State, number>; total: number }[];
 }
 export class ForemanError extends Error {
   code: string;

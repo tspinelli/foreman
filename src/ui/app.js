@@ -166,7 +166,7 @@ async function tryTask(id, target, mode, stop) {
 }
 
 // Jira tasks ask for the build number at Accept; it is the only thing written to the ticket.
-const buildBox = (t) => (t.jira_key ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept, merge and push", optional: true, field: "build", oneLine: true } : {});
+const buildBox = (t) => (t.jira_key && !store.overview?.projects?.find((p) => p.id === t.project)?.release ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept, merge and push", optional: true, field: "build", oneLine: true } : {});
 
 function questionsHtml(t) {
   const busy = store.pending.get(t.id), answers = store.answers.get(t.id) || [];
@@ -247,6 +247,8 @@ document.addEventListener("click", (e) => {
   if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
   const nextB = e.target.closest("[data-next-build]");
   if (nextB) { document.getElementById("jira-build").value = nextB.dataset.nextBuild; return; }
+  const relStart = e.target.closest("[data-release-start]"), relStop = e.target.closest("[data-release-stop]");
+  if (relStart || relStop) { views.release.act(Boolean(relStop)); return; }
   const sync = e.target.closest("[data-sync]");
   if (sync) { sync.disabled = true; sync.textContent = "Updating Jira…"; api(`/api/tasks/${encodeURIComponent(sync.dataset.sync)}/jira/sync`, { method: "POST", body: { build: document.getElementById("jira-build").value.trim() } }).then(() => refreshAll()).catch((ex) => { const er = document.getElementById("jira-sync-err"); er.textContent = ex.message; er.hidden = false; sync.disabled = false; sync.textContent = "Update the Jira ticket"; }); return; }
   const send = e.target.closest("[data-answer-send]");
@@ -404,7 +406,7 @@ const views = {
       document.getElementById("p-name").textContent = project.name; document.title = project.name + " — Foreman";
       const tool = (href, name, about) => `<a class="proj" href="${href}"><strong>${name}</strong><span class="soft">${about}</span></a>`;
       document.getElementById("p-tools").innerHTML = `<div class="grid">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(project.jira.project)} ticket to work on`) : ""}
-        ${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
+        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one") : ""}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
       const by = (f) => tasks.filter(f).sort((a, b) => b.updated.localeCompare(a.updated));
       const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking", "landing"].includes(t.state));
       const waiting = by((t) => t.state === "inbox"), finished = by((t) => ["done", "cancelled"].includes(t.state));
@@ -447,7 +449,7 @@ const views = {
           <p class="status-line"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span></p>
         </div>
         ${t.needs_you ? `<div class="panel needs ${t.state === "stuck" ? "stuck" : ""}"><p>${esc(statusSentence(t))}</p>${acts}</div>` : `<div><p class="soft">${esc(statusSentence(t))}</p>${acts}</div>`}
-        ${t.state === "done" && t.jira_key ? `<div class="card form"><div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row" style="max-width:26rem"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">Update the Jira ticket</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
+        ${t.state === "done" && this.project?.release && !t.build ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form"><div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row" style="max-width:26rem"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">Update the Jira ticket</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${tryHtml(t, this.project)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
@@ -689,6 +691,40 @@ const views = {
     },
   },
 
+  release: {
+    async load({ p }) {
+      this.p = p; this.data = null; this.notes = null; this.error = null; document.title = "Release — " + projectName(p);
+      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1><p class="lede">Everything accepted since the last build goes out together.</p></div><div id="rel" class="stack"><p class="empty">Loading…</p></div>`;
+      await this.refresh();
+    },
+    async refresh() {
+      try { this.data = await api(`/api/projects/${encodeURIComponent(this.p)}/release`); } catch (e) { this.error = e.message; }
+      this.paint(); clearTimeout(this.timer);
+      if (this.data?.state?.running) this.timer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
+    },
+    async act(stop) {
+      this.error = null; this.busy = true; this.paint();
+      try { await api(`/api/projects/${encodeURIComponent(this.p)}/release${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : { notes: document.getElementById("rel-notes")?.value || "" } }); } catch (e) { this.error = e.message; }
+      this.busy = false; await this.refresh();
+    },
+    paint() {
+      const el = document.getElementById("rel"); if (!el) return;
+      if (!this.data) return patch(el, this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : `<p class="empty">Loading…</p>`);
+      const { command, next_build: n, waiting, state: s } = this.data;
+      if (!command) return patch(el, `<p class="empty">This project has no release command yet. <a href="/p/${esc(this.p)}/settings">Add one in Project settings, under Advanced</a>.</p>`);
+      const build = n ? "build " + n : "the next build";
+      const list = waiting.length ? `<ul class="rows">${waiting.map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Nothing has been accepted since the last build.</p>`;
+      const log = s?.output ? `<div class="prose" style="margin-top:.75rem"><pre><code>${esc(s.output.split("\n").slice(-20).join("\n"))}</code></pre></div>` : "";
+      let body;
+      if (s?.running) body = `<div class="card"><p><strong>Cutting ${esc(s.build ? "build " + s.build : "the release")}.</strong> A full build and upload takes a while. You can leave this page.</p><div class="actions"><button data-release-stop ${this.busy ? "disabled" : ""}>Stop</button></div>${log}</div>`;
+      else body = `${s?.result ? `<div class="card"><p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : log}</div>` : ""}
+          <div class="card form"><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="${Math.max(3, waiting.length + 1)}">${esc(this.notes ?? waiting.map((t) => "- " + t.title).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
+          <div class="actions"><button class="primary" data-release-start ${this.busy ? "disabled" : ""}>${this.busy ? "Starting…" : "Cut " + esc(build)}</button></div>
+          <p class="hint">Runs this project's release command in Foreman's own copy of the code; your checkout isn't touched. When it finishes, each task above is marked with the build, and its Jira ticket gets the done status, the assignee and the build note.</p></div>`;
+      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${body}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
+      const ta = document.getElementById("rel-notes"); if (ta) ta.oninput = () => { this.notes = ta.value; };
+    },
+  },
   tickets: {
     async load({ p }) {
       document.title = "Jira tickets — " + projectName(p);
@@ -749,6 +785,8 @@ function projectFields(pr, branches) {
     <div><label for="pf-checks">Checks</label><textarea id="pf-checks" class="code" rows="3" placeholder="One command per line">${esc((pr.checks || []).join("\n"))}</textarea><p class="hint">Extra commands Foreman runs itself after every change.</p></div>
     <div class="form-sec"><h3>Trying it yourself</h3><p class="hint">The buttons you get on a finished task.</p></div>
     <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast].filter(Boolean).join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed.</p></div>
+    <div class="form-sec"><h3>Releases</h3><p class="hint">Cutting a build from the project's Release page.</p></div>
+    <div><label for="pf-release">Release command</label><input id="pf-release" class="path" type="text" value="${esc(pr.release || "")}" placeholder="cd ios && bundle exec fastlane beta"><p class="hint">Builds and uploads a release. Foreman runs it in its own clean copy of the base branch, pushes the version commit it makes, then updates the Jira tickets that went out. Leave empty to update Jira at Accept instead.</p></div>
     </div></details>
     <div class="form-sec"><h3>Agents</h3></div>
     <div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select></div>
@@ -774,7 +812,7 @@ async function paintJiraOptions(p, jira) {
     const sel = (id, label, hint, items, cur, none) => `<div><label for="${id}">${label}</label><select id="${id}"><option value="">${none}</option>${items.map((i) => `<option value="${esc(i.value)}" ${i.value === cur ? "selected" : ""}>${esc(i.name)}</option>`).join("")}</select><p class="hint">${hint}</p></div>`;
     const st = o.statuses.map((x) => ({ value: x.name, name: x.name })), people = o.assignees.map((x) => ({ value: x.accountId, name: x.name }));
     el.innerHTML = `<div class="two">${sel("pf-jstart", "When work starts, move the ticket to", "Leave unset to not touch the ticket at the start.", st, jira.start_status, "Leave it alone")}
-      ${sel("pf-jdone", "When you accept, move the ticket to", "Applied after the merge and push succeed.", st, jira.done_status, "Leave it alone")}</div>
+      ${sel("pf-jdone", "When you accept, move the ticket to", "Applied after the merge and push succeed, or when the release is cut if this project has a release command.", st, jira.done_status, "Leave it alone")}</div>
       ${sel("pf-jdone-who", "And assign it to", "Foreman also adds one internal note with the build number you give at Accept. Nothing else is written to Jira.", people, jira.done_assignee, "Leave the assignee")}`;
   } catch (e) { el.innerHTML = `<p class="hint">Ticket workflow choices appear here once Jira is connected. ${esc(e.message)}</p>`; }
 }
@@ -784,6 +822,7 @@ function readProjectFields() {
   const flow = jira ? { start_status: pick("pf-jstart"), done_status: pick("pf-jdone"), done_assignee: who?.value || undefined, done_assignee_name: who?.value ? who.selectedOptions[0].textContent : undefined } : {};
   return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(jira ? { jira: { project: jira, ...flow } } : {}),
     share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
+    release: v("pf-release"),
     try: v("pf-try").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1]).map(([name, full, fast]) => ({ name, full, ...(fast ? { fast } : {}) })),
     gates: { ...(v("pf-g-types") ? { types: v("pf-g-types") } : {}), ...(v("pf-g-lint") ? { lint: v("pf-g-lint") } : {}), ...(v("pf-g-tests") ? { tests: v("pf-g-tests") } : {}), sensitive: v("pf-g-sens").split(",").map((x) => x.trim()).filter(Boolean) } };
 }
@@ -792,7 +831,7 @@ function readProjectFields() {
 const routes = [
   [/^\/$/, "home", []], [/^\/p\/([^/]+)$/, "project", ["p"]], [/^\/p\/([^/]+)\/notes(?:\/([^/]+))?$/, "notes", ["p", "file"]],
   [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []],
-  [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []], [/^\/p\/([^/]+)\/tickets$/, "tickets", ["p"]],
+  [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []], [/^\/p\/([^/]+)\/tickets$/, "tickets", ["p"]], [/^\/p\/([^/]+)\/release$/, "release", ["p"]],
 ];
 let current = views.home;
 async function render() {
