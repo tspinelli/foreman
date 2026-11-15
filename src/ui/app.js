@@ -145,7 +145,8 @@ function actionsFor(t) {
 const tryState = { busy: null, error: new Map() };
 function tryHtml(t, project) {
   const can = ["ready", "stuck"].includes(t.state), tr = t.trying, targets = project?.try || [];
-  if (!can && !tr) return "";
+  if (!can && !tr?.running) return "";
+  if (["done", "cancelled"].includes(t.state)) return "";
   const err = tryState.error.get(t.id);
   let body;
   if (tr?.running) body = `<p><strong>${esc(tr.target ? "Trying on " + tr.target : "Trying it")}.</strong> ${esc(tr.reason || "")}</p>
@@ -239,6 +240,8 @@ async function act(taskId, key) {
 document.addEventListener("click", (e) => {
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
+  const tabBtn = e.target.closest("[data-tab]");
+  if (tabBtn && current === views.task) { current.tab = tabBtn.dataset.tab; current.paint(); return; }
   const tryBtn = e.target.closest("[data-try]"), tryStop = e.target.closest("[data-try-stop]");
   if (tryBtn) { tryTask(tryBtn.dataset.try, tryBtn.dataset.target, tryBtn.dataset.mode); return; }
   if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
@@ -279,6 +282,8 @@ function row(t, { where = true, sub } = {}) {
 function finishedRow(t, { where = true } = {}) {
   return `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a><span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${esc(projectName(t.project))}</span>` : ""}</li>`;
 }
+// Where you are, as a trail of sheets you can step back through.
+const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${esc(name)}</a>`).join(`<span aria-hidden="true">›</span>`)}</nav>`;
 const section = (title, n, body) => `<section><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
 
 // ---------- views ----------
@@ -309,7 +314,7 @@ const views = {
     async load({ p }) {
       this.p = p; this.data = null; this.files = [];
       view.innerHTML = `
-        <div class="page-head"><h1 id="p-name">${esc(projectName(p))}</h1><p class="crumb"><a href="/p/${esc(p)}/notes">Notes</a> &nbsp;·&nbsp; <a href="/usage?project=${esc(p)}">Usage</a> &nbsp;·&nbsp; <a href="/p/${esc(p)}/settings">Project settings</a></p></div>
+        <div class="page-head">${trail()}<h1 id="p-name">${esc(projectName(p))}</h1></div><div id="p-tools"></div>
         <form class="composer" id="composer" autocomplete="off">
           <div><label for="c-title" class="soft">New task</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
@@ -320,8 +325,7 @@ const views = {
           </div>
           <p class="inline-error" id="c-err" role="alert" hidden></p>
         </form>
-        <div id="p-body" class="stack"><p class="empty">Loading…</p></div>
-        <div id="p-jira"></div>`;
+        <div id="p-body" class="stack"><p class="empty">Loading…</p></div>`;
       this.tickets = null; this.ticketError = null;
       this.wireComposer();
       await this.refresh();
@@ -357,7 +361,6 @@ const views = {
     async refresh() {
       try { this.data = await api(`/api/projects/${encodeURIComponent(this.p)}`); this.error = null; } catch (e) { this.error = e.message; }
       this.paint();
-      if (this.data?.project?.jira?.project && this.tickets == null && !this.ticketError) this.loadTickets();
     },
     async loadTickets(refresh) {
       try { this.tickets = (await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets${refresh ? "?refresh=1" : ""}`)).tickets; this.ticketError = null; }
@@ -375,7 +378,7 @@ const views = {
         ${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
         <span class="sub">${esc([k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))} &nbsp;·&nbsp; <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
         ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}</div>` : ""}</li>`).join("")}</ul>`;
-      el.innerHTML = `<section><div class="sec-head"><h2>Jira tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${body}</section>`;
+      el.innerHTML = `<section><div class="sec-head"><h2>Open tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${body}</section>`;
       el.querySelectorAll("[data-ticket]").forEach((b) => b.addEventListener("click", async () => {
         const key = b.dataset.ticket; this.openTicket = this.openTicket === key ? null : key; this.paintTickets();
         if (this.openTicket && !(this.ticketData ||= {})[key]) {
@@ -397,6 +400,9 @@ const views = {
       if (!this.data) return;
       const { project, tasks } = this.data; remember(tasks);
       document.getElementById("p-name").textContent = project.name; document.title = project.name + " — Foreman";
+      const tool = (href, name, about) => `<a class="proj" href="${href}"><strong>${name}</strong><span class="soft">${about}</span></a>`;
+      document.getElementById("p-tools").innerHTML = `<div class="grid">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(project.jira.project)} ticket to work on`) : ""}
+        ${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
       const by = (f) => tasks.filter(f).sort((a, b) => b.updated.localeCompare(a.updated));
       const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking", "landing"].includes(t.state));
       const waiting = by((t) => t.state === "inbox"), finished = by((t) => ["done", "cancelled"].includes(t.state));
@@ -409,7 +415,7 @@ const views = {
   },
 
   task: {
-    async load({ id }) { this.id = id; this.data = null; this.project = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); },
+    async load({ id }) { this.id = id; this.data = null; this.project = null; this.tab = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
       if (this.data && !this.project) try { this.project = (await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`)).project; } catch {}
@@ -425,10 +431,17 @@ const views = {
         (live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "");
       const total = runs.reduce((a, r) => ({ i: a.i + (r.tokens?.input || 0), c: a.c + (r.tokens?.cached || 0), o: a.o + (r.tokens?.output || 0) }), { i: 0, c: 0, o: 0 });
       const acts = actionsHtml(t);
+      // One thing at a time: the summary and the action stay on top, everything else is a tab.
+      const failing = (t.gates || []).filter((g) => g.status === "failed").length;
+      const tabList = [["overview", "Overview"], ["changes", "Changes"], ["checks", "Checks"], ["plan", "Plan"], ["history", "History"]]
+        .filter(([k]) => k === "overview" || k === "history" || (k === "changes" && !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state)) || (k === "checks" && t.gates?.length) || (k === "plan" && t.plan?.trim()));
+      if (!this.tab) this.tab = t.state === "plan-ready" && t.plan?.trim() ? "plan" : "overview";
+      const tab = tabList.some(([k]) => k === this.tab) ? this.tab : "overview";
+      const tabBar = `<nav class="tabs" aria-label="Task sections">${tabList.map(([k, name]) => `<button type="button" data-tab="${k}" aria-pressed="${k === tab}">${name}${k === "checks" && failing ? ` <span class="count bad">${failing}</span>` : ""}</button>`).join("")}</nav>`;
       patch(root, `
         <div class="page-head">
-          <p class="crumb"><a href="/p/${esc(t.project)}">${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>
-          <h1>${esc(t.title)}</h1>
+          ${trail([`/p/${t.project}`, projectName(t.project)])}
+          <h1>${esc(t.title)}</h1>${t.jira_key ? `<p class="soft">${esc(t.jira_key)}</p>` : ""}
           <p class="status-line"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span></p>
         </div>
         ${t.needs_you ? `<div class="panel needs ${t.state === "stuck" ? "stuck" : ""}"><p>${esc(statusSentence(t))}</p>${acts}</div>` : `<div><p class="soft">${esc(statusSentence(t))}</p>${acts}</div>`}
@@ -436,22 +449,27 @@ const views = {
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${tryHtml(t, this.project)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
-        ${t.gates?.length ? section("Checks", null, `<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
-          <span class="state ${g.status === "passed" ? "live" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : ""}" style="animation:none">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
-          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}</span></li>`).join("")}</ul>`) : ""}
-        ${t.result?.trim() ? section("Result", null, `<div class="prose">${md(t.result)}</div>`) : ""}`);
-      patch(document.getElementById("task-rest"), `
-        ${t.plan?.trim() ? section("Plan", null, `<div class="prose">${md(t.plan)}</div>`) : ""}
-        ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
+        ${tabBar}`);
+      const hasCode = !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state);
+      const pages = {
+        overview: `${t.result?.trim() ? section("Result", null, `<div class="prose">${md(t.result)}</div>`) : ""}
+          ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp)$/i.test(a.name) ? `<a href="${esc(a.url)}" target="_blank"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>` : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
-        ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}
-        ${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Nothing yet.</p>`)}
+          ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
+        checks: `${t.gates?.length ? section("Checks", null, `<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
+          <span class="state ${g.status === "passed" ? "live" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : ""}" style="animation:none">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
+          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}</span></li>`).join("")}</ul>`) : ""}`,
+        plan: `${t.plan?.trim() ? section("Plan", null, `<div class="prose">${md(t.plan)}</div>`) : ""}`,
+        history: `${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Nothing yet.</p>`)}
         ${runs.length ? `<details id="usage-detail"><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead>
-          <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`);
+          <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`,
+        changes: "",
+      };
+      patch(document.getElementById("task-rest"), pages[tab]);
+      document.getElementById("diff-host").hidden = tab !== "changes";
       // The diff lives outside the repainted region so comments and scroll survive live updates.
-      const hasCode = !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state);
-      if (hasCode && !this.diffView) { this.diffView = mountDiff(document.getElementById("diff-host"), { taskId: t.id, api }); this.diffState = t.state; }
+      if (hasCode && tab === "changes" && !this.diffView) { this.diffView = mountDiff(document.getElementById("diff-host"), { taskId: t.id, api }); this.diffState = t.state; }
       else if (this.diffView && this.diffState !== t.state) { this.diffState = t.state; this.diffView.reload(); }
     },
   },
@@ -459,7 +477,7 @@ const views = {
   notes: {
     async load({ p, file }) {
       this.p = p; this.file = file ? decodeURIComponent(file) : null; this.editing = false; this.saved = false;
-      view.innerHTML = `<div class="page-head"><p class="crumb"><a href="/p/${esc(p)}">${esc(projectName(p))}</a></p><h1>Notes</h1>
+      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Notes</h1>
         <p class="lede">What this project has learned. Agents read these before they start and add to them when they finish.</p></div><div id="notes-body"><p class="empty">Loading…</p></div>`;
       document.title = "Notes — " + projectName(p);
       await this.refresh();
@@ -540,7 +558,7 @@ const views = {
   projectNew: {
     async load() {
       document.title = "Add a project — Foreman"; this.check = null;
-      view.innerHTML = `<div class="page-head"><p class="crumb"><a href="/">Board</a></p><h1>Add a project</h1>
+      view.innerHTML = `<div class="page-head">${trail()}<h1>Add a project</h1>
         <p class="lede">Point Foreman at a folder on this Mac that is a git repository. It works in its own copies and never touches your checkout.</p></div>
         <form class="card form" id="pf" autocomplete="off">
           <div><label for="pf-path">Folder</label><div class="field-row"><input class="path" id="pf-path" type="text" placeholder="~/Development/my-app" required><button type="button" id="pf-check">Check folder</button></div>
@@ -572,7 +590,7 @@ const views = {
   projectEdit: {
     async load({ p }) {
       this.p = p; document.title = "Project settings — Foreman";
-      view.innerHTML = `<div class="page-head"><p class="crumb"><a href="/p/${esc(p)}">${esc(projectName(p))}</a></p><h1>Project settings</h1></div><div id="pe"><p class="empty">Loading…</p></div>`;
+      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1></div><div id="pe"><p class="empty">Loading…</p></div>`;
       let project; try { project = (await api(`/api/projects/${encodeURIComponent(p)}`)).project; } catch (e) { document.getElementById("pe").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
       document.getElementById("pe").innerHTML = `<form class="card form" id="pf" autocomplete="off">
         <div><label>Folder</label><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
@@ -669,6 +687,18 @@ const views = {
     },
   },
 
+  tickets: {
+    async load({ p }) {
+      document.title = "Jira tickets — " + projectName(p);
+      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Jira tickets</h1><p class="lede">Open a ticket to read it, then choose Work on this to turn it into a task.</p></div><div id="p-jira"><p class="empty">Loading…</p></div>`;
+      const pv = views.project; pv.p = p; pv.tickets = null; pv.ticketError = null; pv.openTicket = null;
+      try { pv.data = await api(`/api/projects/${encodeURIComponent(p)}`); } catch (e) { document.getElementById("p-jira").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
+      if (!pv.data.project.jira?.project) { document.getElementById("p-jira").innerHTML = `<p class="empty">This project isn't linked to Jira yet. <a href="/p/${esc(p)}/settings">Set its Jira key in Project settings</a>.</p>`; return; }
+      await pv.loadTickets();
+    },
+    async refresh() {}, paint() {},
+  },
+
   missing: { async load() { view.innerHTML = `<div class="page-head"><h1>That page doesn't exist</h1><p class="lede"><a href="/">Go to the board</a></p></div>`; }, async refresh() {}, paint() {} },
 };
 
@@ -706,6 +736,7 @@ function projectFields(pr, branches) {
     : `<input id="pf-base" class="path" type="text" value="${esc(pr.base || "")}" placeholder="The repository's main branch">`;
   return `<div class="form-sec"><h3>Project</h3></div>
     <div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required></div><div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
+    <details class="adv" id="pf-adv"><summary>Advanced: setup, checks and try-it commands</summary><div class="form">
     <div class="form-sec"><h3>Getting a copy ready</h3><p class="hint">What Foreman does to each fresh copy of the code before any work.</p></div>
     <div><label for="pf-setup">Get it ready</label><input id="pf-setup" class="path" type="text" value="${esc(pr.setup || "")}" placeholder="npm ci"><p class="hint">Runs once in each fresh copy, before any work. Usually the install command.</p></div>
     <div><label for="pf-share">Local files each task needs</label><textarea id="pf-share" class="code" rows="3" placeholder=".env&#10;assets/db">${esc((pr.share || []).join("\n"))}</textarea><p class="hint">Files and folders git ignores that the app needs to run, one per line. Foreman copies them from your checkout into each task's copy. It never changes your originals.</p></div>
@@ -716,6 +747,7 @@ function projectFields(pr, branches) {
     <div><label for="pf-checks">Checks</label><textarea id="pf-checks" class="code" rows="3" placeholder="One command per line">${esc((pr.checks || []).join("\n"))}</textarea><p class="hint">Extra commands Foreman runs itself after every change.</p></div>
     <div class="form-sec"><h3>Trying it yourself</h3><p class="hint">The buttons you get on a finished task.</p></div>
     <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast].filter(Boolean).join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed.</p></div>
+    </div></details>
     <div class="form-sec"><h3>Agents</h3></div>
     <div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select></div>
     <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea></div>
@@ -758,7 +790,7 @@ function readProjectFields() {
 const routes = [
   [/^\/$/, "home", []], [/^\/p\/([^/]+)$/, "project", ["p"]], [/^\/p\/([^/]+)\/notes(?:\/([^/]+))?$/, "notes", ["p", "file"]],
   [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []],
-  [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []],
+  [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []], [/^\/p\/([^/]+)\/tickets$/, "tickets", ["p"]],
 ];
 let current = views.home;
 async function render() {

@@ -30,7 +30,7 @@
 
   --r-lg: 16px; --r-md: 10px; --r-sm: 6px;
   --s1: 0.25rem; --s2: 0.5rem; --s3: 0.75rem; --s4: 1rem; --s5: 1.5rem; --s6: 2.25rem; --s7: 3.5rem;
-  --measure: 68rem;
+  --measure: 60rem;
 }
 /* Dark: follows the system unless the owner picked a theme. Keep the two blocks identical. */
 @media (prefers-color-scheme: dark) {
@@ -307,3 +307,22 @@ details.more[open] { padding: 0; display: block; }
 .form-sec h3 { font-size: 1.15rem; }
 #pf-jira-opts { display: grid; gap: var(--s4); }
 #pf-jira-opts:empty { display: none; }
+
+/* Trail of sheets: where you are */
+.trail { display: flex; flex-wrap: wrap; gap: 0.3rem; font-size: 0.9rem; }
+.trail a { background: var(--sheet); border: 1px solid var(--line); border-radius: 999px; padding: 0.2rem 0.75rem; color: var(--soft); }
+.trail a:hover { color: var(--ink); border-color: var(--soft); text-decoration: none; }
+.trail { align-items: center; } .trail span { color: var(--soft); }
+
+/* Task tabs */
+.tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; border-bottom: 1px solid var(--line); padding-bottom: 0; margin-bottom: calc(-1 * var(--s3)); }
+.tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: transparent; padding: 0.65rem 0.9rem; color: var(--soft); font-weight: 600; }
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.count.bad { background: var(--bad-line); color: #4a0f08; }
+#task-rest:empty { display: none; }
+
+/* Advanced fold in settings forms */
+details.adv { box-shadow: none; background: transparent; }
+details.adv > summary { color: var(--accent); }
+details.adv[open] > summary { margin-bottom: var(--s3); }

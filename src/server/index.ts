@@ -20,6 +20,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     jira = new Jira(store);
     telegram = new Telegram(store, jira);
     trying = new TryManager(store);
+    await trying.recover();
     worker = new Worker(store);
     const server = createServer(store, { jira, telegram, trying, worker, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
     let stopping: Promise<void> | undefined;
