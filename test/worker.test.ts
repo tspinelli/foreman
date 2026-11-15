@@ -330,7 +330,7 @@ test('landing conflict gets stuck and retry lands the resolved work without codi
   await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 42;\n');
   execFileSync('git', ['-C', ready.worktree, 'add', 'answer.js']);
   const project = await f.store.getProject('trial');
-  await f.store.writeProject({ ...project, checks: ["echo 'The merged check failed'; exit 1"] });
+  await f.store.writeProject({ ...project, checks: ["if grep -q 42 answer.js; then echo 'The merged check failed'; exit 1; fi"] }); // fails only with this task's change, not on the newer base
   await f.store.transition(f.task.id, 'retry');
   assert.equal((await f.state('stuck')).needs_you_reason, 'The checks failed after merging newer work: The merged check failed.');
   await f.store.writeProject(project);
