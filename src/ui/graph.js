@@ -447,7 +447,7 @@ export function mountGraph(host, { project, api, go }) {
   listen(canvas, 'pointerdown', e => {
     if (e.button !== 0) return;
     activity(); canvas.focus({ preventScroll: true }); tween = null; glide = { x: 0, y: 0 };
-    const p = point(e); pointers.set(e.pointerId, p); canvas.setPointerCapture(e.pointerId); tooltip.hidden = true;
+    const p = point(e); pointers.set(e.pointerId, p); try { canvas.setPointerCapture(e.pointerId); } catch { /* capture is a nicety; selection must still work without it */ } tooltip.hidden = true;
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       if (drag?.moved && drag.id) { pinsChanged(); details(); }
