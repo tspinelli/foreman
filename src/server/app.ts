@@ -172,7 +172,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       res.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.bytes.length, 'Cache-Control': 'private, max-age=300' }); res.end(image.bytes); return;
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/done$/)) && method === 'POST') return send(res, await jira.markDone(match[1], match[2], (await body(req)).build));
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req).catch(() => ({} as any))).auto_plan === true) }, 201);
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req)).auto_plan === true) }, 201);
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
       const project = await store.getProject(match[1]); return send(res, { project, tasks: await store.listTasks(project.id), next_build: await nextBuild(project.repo, project.base) });

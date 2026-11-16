@@ -101,7 +101,8 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
     // Receipts identify runs; tool-read evidence in those runs identifies actual skill use.
     for (const receipt of await store.readRuns(task.id)) {
       const { transcript } = await store.readRunFiles(task.id, receipt.run);
-      const reads = jsonLines<any>(transcript).flatMap(e => {
+      const reads = transcript.split('\n').flatMap(line => {
+        let e: any; try { e = JSON.parse(line); } catch { return []; } // CLI diagnostics and interrupted lines are retained verbatim.
         const blocks = Array.isArray(e.message?.content) ? e.message.content : [];
         return [...blocks.filter((b: any) => b.type === 'tool_use' && ['Read', 'Bash'].includes(b.name)).map((b: any) => String(b.input?.file_path ?? b.input?.command ?? '')),
           ...(['command_execution', 'commandExecution'].includes(e.item?.type) ? [String(e.item.command ?? '')] : [])];

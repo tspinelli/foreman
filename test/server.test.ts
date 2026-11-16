@@ -5,6 +5,19 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fixture } from './server-fixture.ts';
+import { Jira } from '../src/integrations/jira.ts';
+
+test('a malformed ticket import request cannot create a task', async t => {
+  class StubJira extends Jira {
+    async importTicket(project: string, key: string) {
+      return this.store.createTask(project, { title: 'Imported ticket', request: '', jira_key: key });
+    }
+  }
+  const { store, fetch, base } = await fixture(t, store => ({ jira: new StubJira(store) }));
+  const response = await fetch(base + '/api/projects/ibird-react/jira/tickets/HELP-57/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{' });
+  assert.equal(response.status, 400);
+  assert.equal((await store.listTasks()).length, 0);
+});
 
 // Catches wrong routes/envelopes, non-persisted transitions, unsafe inputs and omitted records.
 test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a task', async t => {

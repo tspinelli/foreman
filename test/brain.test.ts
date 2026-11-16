@@ -91,8 +91,9 @@ test('graph reads a live diff, skill reads, lessons and rules, and caps shared f
   await store.writeNote(p.id, 'learnings.md', '# Learnings\nBirds need care.');
   await writeFile(await store.path('projects', p.id, 'lessons.jsonl'), JSON.stringify({ task: task.id, kind: 'learned', text: 'Birds need care.' }) + '\n');
   const now = new Date().toISOString();
-  await store.recordRun(task.id, { run: 1, agent: 'codex', model: '', step: 'code', started: now, ended: now, exit: 0, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' }, { transcript: JSON.stringify({ item: { type: 'command_execution', command: 'cat .agents/skills/bird-care/SKILL.md' } }) + '\n' });
-  const { data } = await json(`/api/projects/${p.id}/graph`);
+  await store.recordRun(task.id, { run: 1, agent: 'codex', model: '', step: 'code', started: now, ended: now, exit: 0, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' }, { transcript: 'CLI diagnostic retained by runAgent\n' + JSON.stringify({ item: { type: 'command_execution', command: 'cat .agents/skills/bird-care/SKILL.md' } }) + '\n' });
+  const { status, data } = await json(`/api/projects/${p.id}/graph`);
+  assert.equal(status, 200);
   for (const label of ['bird.ts', 'new.ts']) assert.ok(data.nodes.some((n: any) => n.kind === 'file' && n.label === label));
   assert.equal(data.nodes.filter((n: any) => n.kind === 'rules').length, 3);
   assert.ok(data.edges.some((e: any) => e.from === `task:${task.id}` && e.to === 'skill:bird-care' && e.why === 'Used this skill'));

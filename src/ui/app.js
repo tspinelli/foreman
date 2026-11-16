@@ -25,7 +25,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 async function api(path, options) {
   let res;
   try {
-    res = await fetch(path, options && { method: options.method, headers: { "content-type": "application/json" }, body: options.method === "DELETE" ? undefined : JSON.stringify(options.body ?? {}) });
+    res = await fetch(path, options && { method: options.method, headers: { "content-type": "application/json" }, body: JSON.stringify(options.body ?? {}) });
   } catch {
     throw new Error("Foreman isn't answering. Check that it is running on this Mac.");
   }

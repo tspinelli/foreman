@@ -79,6 +79,12 @@ test('setup failure stops before any agent run folder', async t => {
   await assert.rejects(readdir(join(dirname(await f.store.taskFile(task.id)), 'runs')), /ENOENT/);
 });
 
+test('a code result wrapped in a JSON fence still reaches the project checks', async t => {
+  const f = await fixture(t, 'wrapped-code', true); await f.start();
+  const task = await f.state('ready');
+  assert.match(task.result, /Corrected the answer/);
+});
+
 test('stuck retry always executes in the same worktree with a fresh session', async t => {
   const f = await fixture(t, 'no-change', true); await f.start(); const stuck = await f.state('stuck');
   assert.match(stuck.needs_you_reason, /without changing anything/);

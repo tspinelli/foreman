@@ -636,7 +636,7 @@ export class Worker {
         await this.store.saveChat('task', ctx.id, { ...continuation.message, state: 'answered', run: receipt.run, waiting_reason: undefined });
       }
       if (!instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        codeResult(JSON.parse(outcome.parser.final), false);
+        codeResult(lastJson(outcome.parser.final), false);
         await this.#task(ctx);
         if (step === 'code' && !continuation && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges();
         if (await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {

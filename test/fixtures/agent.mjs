@@ -12,8 +12,9 @@ const done = value => {
   if (step === 'code' || step === 'fix') {
     if (!request.includes('missing-check-steps') || prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) Object.assign(value, { check_steps: ['Open the answer screen. Expect 42.'], watch_for: ['Other answers still open.'] });
   }
-  if (claude) emit({ type: 'result', session_id: `claude-${Date.now()}`, result: JSON.stringify(value), usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
-  else { emit({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(value) } }); emit({ type: 'turn.completed', usage }); }
+  const result = request.includes('wrapped-code') && step === 'code' ? '```json\n' + JSON.stringify(value) + '\n```' : JSON.stringify(value);
+  if (claude) emit({ type: 'result', session_id: `claude-${Date.now()}`, result, usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
+  else { emit({ type: 'item.completed', item: { type: 'agent_message', text: result } }); emit({ type: 'turn.completed', usage }); }
 };
 if (step === 'improve') {
   done({ notes: [{ file: 'stale.md', content: '# Current note\nUse project checks.\n' }], proposals: [{ kind: 'rule-add', title: 'Use project checks', why: 'Two corrections asked for the project check.', after: 'Use the project check.', tasks: ['trial-0002', 'trial-0003'] }] });

@@ -1,14 +1,15 @@
 import { spawn } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { readFile, writeFile, stat, rm } from 'node:fs/promises';
+import { join, resolve, relative } from 'node:path';
+import { readFile, stat, rm, realpath } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
+import { atomicWrite, safePath } from '../core/files.ts';
 import { shareFiles } from '../core/shared.ts';
-import { git, workdir, buildNumber, nextBuild } from './git.ts';
+import { git, workdir, buildNumber, nextBuild, ensureWorktree } from './git.ts';
 import { subscriptionEnvironment } from './runner.ts';
 import type { Jira } from '../integrations/jira.ts';
 
@@ -26,8 +27,9 @@ export class ReleaseManager {
   #state = new Map<string, ReleaseState>();
   #made = new Map<string, ReleaseState>(); // the latest "thing to make" per project
   #sizes = new Map<string, { at: number; bytes?: number }>();
-  #filesPath(id: string) { return this.#file(id).replace('release.json', 'made-files.json'); }
-  async #files(id: string): Promise<MadeFile[]> { try { return JSON.parse(await readFile(this.#filesPath(id), 'utf8')); } catch { return []; } }
+  #starting = false;
+  #filesPath(id: string) { return this.#file(id, 'made-files.json'); }
+  async #files(id: string): Promise<MadeFile[]> { try { return JSON.parse(await readFile(await this.#filesPath(id), 'utf8')); } catch { return []; } }
   async #copy(id: string) { const settings = await this.store.readSettings(); return join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), id, '_release'); }
   /** What Foreman is keeping on disk for this project's releases, so nothing is forgotten. */
   async storage(id: string) {
@@ -41,57 +43,67 @@ export class ReleaseManager {
   async deleteFile(id: string, file: string) {
     const files = await this.#files(id), item = files.find(entry => entry.file === file);
     if (!item) throw new ForemanError('Foreman did not make that file.', 404);
-    await rm(item.file, { force: true });
-    await writeFile(this.#filesPath(id), JSON.stringify(files.filter(entry => entry.file !== file), null, 2));
+    const project = await this.store.getProject(id), copy = await this.#copy(id);
+    await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}` } as Task, signal());
+    const root = await realpath(copy);
+    await rm(await safePath(root, relative(root, item.file)), { force: true });
+    await atomicWrite(await this.#filesPath(id), JSON.stringify(files.filter(entry => entry.file !== file), null, 2));
     this.#sizes.delete(id);
     return this.storage(id);
   }
   /** Remove Foreman's release copy (and every file made inside it). It is rebuilt the next time it is needed. */
   async removeCopy(id: string) {
     if (this.alive) throw new ForemanError('Wait for the release or the file being made to finish first.', 409);
+    this.#starting = true;
+    try {
     const project = await this.store.getProject(id), copy = await this.#copy(id);
     try { await stat(copy); } catch { return this.storage(id); }
+    await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}` } as Task, signal());
     if (project.base) {
-      let ahead = '0'; try { ahead = await git(copy, ['rev-list', '--count', `refs/remotes/origin/${project.base}..HEAD`], signal()); } catch {}
+      const ahead = await git(copy, ['rev-list', '--count', `refs/remotes/origin/${project.base}..HEAD`], signal());
       if (ahead !== '0') throw new ForemanError("The release copy holds a version commit that was never pushed (a release stopped part-way). Finish or retry that release first, so the commit isn't lost.", 409);
     }
     try { await git(project.repo, ['worktree', 'remove', '--force', copy], signal()); }
     catch { await rm(copy, { recursive: true, force: true }); await git(project.repo, ['worktree', 'prune'], signal()).catch(() => {}); } // a copy git no longer knows about is still Foreman's to remove
-    await writeFile(this.#filesPath(id), '[]'); this.#sizes.delete(id);
+    await atomicWrite(await this.#filesPath(id), '[]'); this.#sizes.delete(id);
     return this.storage(id);
+    } finally { this.#starting = false; }
   }
   #pid?: number;
   #stopped = false;
   readonly store: ForemanStore; readonly jira: Jira;
   constructor(store: ForemanStore, jira: Jira) { this.store = store; this.jira = jira; }
-  #file(id: string) { return join(this.store.root, 'projects', id, 'release.json'); }
-  get alive() { return [...this.#state.values(), ...this.#made.values()].some(state => state.running); }
+  #file(id: string, name = 'release.json') { return this.store.path('projects', id, name); }
+  get alive() { return this.#starting || [...this.#state.values(), ...this.#made.values()].some(state => state.running); }
   async #waiting(id: string): Promise<Task[]> { return (await this.store.listTasks(id)).filter(task => task.state === 'done' && !task.build); }
   async #last(id: string): Promise<ReleaseState | undefined> {
     if (this.#state.has(id)) return this.#state.get(id);
-    try { const state = JSON.parse(await readFile(this.#file(id), 'utf8')) as ReleaseState; return state.running ? { ...state, running: false, ok: false, result: 'Foreman restarted while this release was running.' } : state; } catch { return undefined; }
+    try { const state = JSON.parse(await readFile(await this.#file(id), 'utf8')) as ReleaseState; return state.running ? { ...state, running: false, ok: false, result: 'Foreman restarted while this release was running.' } : state; } catch { return undefined; }
   }
   async view(id: string) {
     const project = await this.store.getProject(id);
-    let made = this.#made.get(id); if (!made) try { made = JSON.parse(await readFile(this.#file(id).replace('release.json', 'export.json'), 'utf8')); if (made!.running) made = { ...made!, running: false, ok: false, result: 'Foreman restarted while this was being made.' }; } catch {}
+    let made = this.#made.get(id); if (!made) try { made = JSON.parse(await readFile(await this.#file(id, 'export.json'), 'utf8')); if (made!.running) made = { ...made!, running: false, ok: false, result: 'Foreman restarted while this was being made.' }; } catch {}
     return { exports: (project.exports ?? []).map(item => item.name), made, base: project.base, command: Boolean(project.release?.trim()), next_build: await nextBuild(project.repo, project.base), waiting: await this.#waiting(id), state: await this.#last(id) };
   }
   async start(id: string, notes = ''): Promise<ReleaseState> {
     if (this.alive) throw new ForemanError('A release is already being cut.', 409);
+    this.#starting = true;
+    try {
     const project = await this.store.getProject(id);
     if (!project.release?.trim()) throw new ForemanError('Set a release command in Project settings first.', 409);
     if (!project.base) throw new ForemanError('Set the base branch in Project settings first.', 409);
     const state: ReleaseState = { running: true, since: new Date().toISOString(), build: '', tasks: [], output: 'Getting a clean copy of ' + project.base + '…' };
+    await atomicWrite(await this.#file(id), JSON.stringify(state, null, 2)); // reserve durably before running the command
     this.#state.set(id, state); this.#stopped = false;
-    await writeFile(this.#file(id), JSON.stringify(state, null, 2)).catch(() => {}); // so a restart mid-release is reported, not forgotten
-    void this.#run(id, state, notes).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(() => writeFile(this.#file(id), JSON.stringify(state, null, 2)).catch(() => {}));
+    void this.#run(id, state, notes).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(async () => { try { await atomicWrite(await this.#file(id), JSON.stringify(state, null, 2)); } catch {} });
     return state;
+    } finally { this.#starting = false; }
   }
   async #run(id: string, state: ReleaseState, notes: string) {
     const project = await this.store.getProject(id), base = project.base!;
     const settings = await this.store.readSettings();
     const copy = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), id, '_release');
-    try { await stat(copy); } catch { await git(project.repo, ['worktree', 'add', '-B', `foreman/release-${id}`, copy, `refs/remotes/origin/${base}`], signal()); }
+    await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}`, base: `refs/remotes/origin/${base}` } as Task, signal());
     await git(copy, ['fetch', 'origin', base], signal());
     // A release that failed after its version commit is left as it is, so the command can pick up where it stopped.
     const resuming = (await git(copy, ['rev-list', '--count', 'FETCH_HEAD..HEAD'], signal())) !== '0';
@@ -99,8 +111,8 @@ export class ReleaseManager {
     const before = await buildNumber(copy, 'FETCH_HEAD', signal());
     state.build = before === undefined ? '' : String(before + 1);
     state.tasks = (await this.#waiting(id)).map(task => task.id);
-    const notesFile = join(this.store.root, 'projects', id, 'release-notes.md');
-    await writeFile(notesFile, notes.trim() + '\n');
+    const notesFile = await this.#file(id, 'release-notes.md');
+    await atomicWrite(notesFile, notes.trim() + '\n');
     await shareFiles(project, copy);
     state.output = '';
     const child = spawn('/bin/sh', ['-c', project.release!], { cwd: await workdir(copy, project.subdir), env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -131,17 +143,19 @@ export class ReleaseManager {
   /** Make one of the project's shareable files from the base branch as it is now. */
   async make(id: string, name: string): Promise<ReleaseState> {
     if (this.alive) throw new ForemanError('Wait for the release or the file being made to finish first.', 409);
+    this.#starting = true;
+    try {
     const project = await this.store.getProject(id), item = project.exports?.find(entry => entry.name === name);
     if (!item) throw new ForemanError('That is not set up in Project settings.', 404);
     if (!project.base) throw new ForemanError('Set the base branch in Project settings first.', 409);
     const state: ReleaseState = { running: true, since: new Date().toISOString(), build: '', tasks: [], output: 'Getting the code ready…', name };
-    this.#made.set(id, state); this.#stopped = false;
-    const record = () => writeFile(this.#file(id).replace('release.json', 'export.json'), JSON.stringify(state, null, 2)).catch(() => {});
+    const record = async () => atomicWrite(await this.#file(id, 'export.json'), JSON.stringify(state, null, 2));
     await record();
+    this.#made.set(id, state); this.#stopped = false;
     void (async () => {
       const settings = await this.store.readSettings();
       const copy = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), id, '_release');
-      try { await stat(copy); } catch { await git(project.repo, ['worktree', 'add', '-B', `foreman/release-${id}`, copy, `refs/remotes/origin/${project.base}`], signal()); }
+      await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}`, base: `refs/remotes/origin/${project.base}` } as Task, signal());
       // Built from the base branch as it is now; a release that stopped after its version commit is left alone.
       await git(copy, ['fetch', 'origin', project.base!], signal());
       if ((await git(copy, ['rev-list', '--count', 'FETCH_HEAD..HEAD'], signal())) === '0') await git(copy, ['reset', '--hard', 'FETCH_HEAD'], signal());
@@ -159,12 +173,14 @@ export class ReleaseManager {
       if (code !== 0) { state.ok = false; state.result = this.#stopped ? 'You stopped this.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The command failed.'; return; }
       // The file may carry the build number in its name: accept the configured path or the last line the command printed.
       const printed = state.output.split('\n').map(line => line.trim()).filter(Boolean).at(-1) ?? '';
+      const root = await realpath(copy);
       for (const candidate of [resolve(cwd, item.file), resolve(cwd, printed)]) {
-        try { const info = await stat(candidate); if (info.isFile() && candidate.startsWith(copy)) { state.file = candidate; state.ok = true; await writeFile(this.#filesPath(id), JSON.stringify([...(await this.#files(id)).filter(entry => entry.file !== candidate), { name, file: candidate, build: state.build, at: new Date().toISOString() }], null, 2)).catch(() => {}); this.#sizes.delete(id); state.result = `Made ${candidate.split('/').at(-1)} (${Math.max(1, Math.round(info.size / 1048576))} MB) from build ${state.build || 'unknown'}.`; return; } } catch {}
+        try { await safePath(root, relative(root, candidate)); const info = await stat(candidate); if (info.isFile()) { state.file = candidate; state.ok = true; await atomicWrite(await this.#filesPath(id), JSON.stringify([...(await this.#files(id)).filter(entry => entry.file !== candidate), { name, file: candidate, build: state.build, at: new Date().toISOString() }], null, 2)).catch(() => {}); this.#sizes.delete(id); state.result = `Made ${candidate.split('/').at(-1)} (${Math.max(1, Math.round(info.size / 1048576))} MB) from build ${state.build || 'unknown'}.`; return; } } catch {}
       }
       state.ok = false; state.result = `The command finished but ${item.file} was not there.`;
-    })().catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(record);
+    })().catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(() => record().catch(() => {}));
     return state;
+    } finally { this.#starting = false; }
   }
   /** Show the made file in Finder on this Mac. */
   async reveal(id: string, wanted?: string) {
