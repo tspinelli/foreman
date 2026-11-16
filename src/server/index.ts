@@ -1,6 +1,11 @@
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { ForemanStore } from '../core/index.ts';
+import { execFile } from 'node:child_process';
+import { createServer as netServer } from 'node:net';
+import { mkdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { createServer } from './app.ts';
 import { TryManager } from '../worker/try.ts';
 import { Worker } from '../worker/index.ts';
@@ -9,6 +14,10 @@ const port = Number(process.env.FOREMAN_PORT ?? 4317);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   console.error('FOREMAN_PORT must be a port number between 1 and 65535.'); process.exitCode = 1;
 } else {
+  // Only one Foreman may own the data folder. If the port is taken, another copy is already running:
+  // stand down before opening the store, so a second copy (for example the login item retrying) changes nothing.
+  const taken = await new Promise<boolean>(done => { const probe = netServer(); probe.once('error', () => done(true)); probe.listen(port, '127.0.0.1', () => probe.close(() => done(false))); });
+  if (taken) { console.error(`Foreman is already running on port ${port}. This copy is standing down.`); await new Promise(wait => setTimeout(wait, 60000)); process.exit(0); }
   let store: ForemanStore | undefined;
   let worker: Worker | undefined;
   let trying: TryManager | undefined;
@@ -17,6 +26,11 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   let shutdown: (() => Promise<void>) | undefined;
   try {
     store = await ForemanStore.open();
+    // Working copies are disposable and large: keep them out of Time Machine (a per-folder mark; no admin rights needed).
+    if (process.platform === 'darwin') try {
+      const root = resolve((await store.readSettings()).worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees'));
+      await mkdir(root, { recursive: true }); execFile('/usr/bin/tmutil', ['addexclusion', root], () => {});
+    } catch { /* backups are the owner's concern; never block startup on this */ }
     jira = new Jira(store);
     telegram = new Telegram(store, jira);
     trying = new TryManager(store);
