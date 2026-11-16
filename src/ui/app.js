@@ -2,7 +2,7 @@
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
 import { mountDiff, commentsNote, clearComments } from "/diff.js";
-import { mountChat, chatEvent } from "/chat.js";
+import { mountChat, chatEvent, isOpen } from "/chat.js";
 import { mountGraph } from "/graph.js";
 import { setupProject, mountSetup } from "/setup.js";
 import { insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/insights.js";
@@ -373,7 +373,7 @@ document.addEventListener("input", (e) => {
 function ticket(t, { where = true } = {}) {
   return `<article class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
     ${where ? `<p class="where"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>` : t.jira_key ? `<p class="where">${esc(t.jira_key)}</p>` : ""}
-    <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>
+    <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>${replyMarker(t.id)}
     <p class="why">${esc(statusSentence(t))}</p>
     ${actionsHtml(t, { showCancelOnly: false })}
   </article>`;
@@ -390,13 +390,13 @@ function row(t, { where = true, sub } = {}) {
   const live = LIVE.has(t.state);
   const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : "");
   return `<li>
-    <a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>
+    <a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>${replyMarker(t.id)}
     <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>
     <span class="sub">${where ? pdot(t.project) + esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span>
   </li>`;
 }
 function finishedRow(t, { where = true } = {}) {
-  return `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a><span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}</span>` : ""}</li>`;
+  return `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}</span>` : ""}</li>`;
 }
 // Where you are, as a trail of sheets you can step back through.
 const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join(`<span aria-hidden="true">›</span>`)}</nav>`;
@@ -657,7 +657,7 @@ const views = {
       document.getElementById("p-name").textContent = project.name; document.title = project.name + " — Foreman";
       const tool = (href, name, about, count = 0, countWord = "ready") => `<a class="proj tool" href="${href}"><strong>${name}${count ? `<span class="state tone-wait">${count} ${countWord}</span>` : ""}</strong><span class="soft">${about}</span></a>`;
       document.getElementById("p-tools").innerHTML = `<div class="grid tools">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(jiraKeys(project.jira).join(" or "))} ticket to work on`) : ""}
-        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => t.state === "done" && !t.build).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
+        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => t.state === "done" && !t.build).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
       const by = (f) => tasks.filter(f).sort((a, b) => b.updated.localeCompare(a.updated));
       const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking", "landing"].includes(t.state));
       const waiting = by((t) => t.state === "inbox"), finished = by((t) => ["done", "cancelled"].includes(t.state));
@@ -671,7 +671,7 @@ const views = {
   },
 
   task: {
-    async load({ id }) { this.id = id; this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); },
+    async load({ id }) { this.id = id; this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
       if (this.data && !this.project) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = d.project; this.nextBuild = d.next_build; } catch {}
@@ -706,7 +706,7 @@ const views = {
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
         ${tabBar}`);
       // Conversation with the agent: steer it while it works, or ask about a plan or result.
-      if (!["done", "cancelled"].includes(t.state) && !this.chatView) {
+      if (!this.chatView && !["done", "cancelled"].includes(t.state)) {
         const now = () => this.data.task.state;
         this.chatView = openChat(document.getElementById("chat-host"), { scope: "task", id: t.id, api, md,
           title: () => (LIVE.has(now()) ? "Message the agent" : "Ask the agent"),
@@ -1103,6 +1103,7 @@ const views = {
       document.title = "Settings — Foreman";
       view.innerHTML = `<div class="page-head"><h1>Settings</h1></div>
         <section class="card form"><h2>Appearance</h2><div>${themeControl()}<p class="hint">System follows your Mac's light or dark mode.</p></div></section>
+        ${replySettings()}
         <div id="set" class="stack"><p class="empty">Loading…</p></div>`;
       await this.fetch();
     },
@@ -1619,7 +1620,7 @@ function readProjectFields() {
 
 // Chats mounted on the current page; unmounted when the page changes.
 const openChats = [];
-function openChat(host, options) { const c = mountChat(host, options); openChats.push(c); return c; }
+function openChat(host, options) { const c = mountChat(host, { ...options, onSeen: (scope, id, messages) => { if (chatFocused()) markSeen(scope, id, messages); } }); openChats.push(c); return c; }
 
 // ---------- routing ----------
 const routes = [
@@ -1634,7 +1635,7 @@ async function render() {
   for (const [re, v, keys] of routes) { const m = re.exec(path); if (m) { name = v; keys.forEach((k, i) => (params[k] = m[i + 1] && decodeURIComponent(m[i + 1]))); break; } }
   openChats.splice(0).forEach((c) => c.unmount());
   current.unmount?.(); current = views[name]; paintNav();
-  await current.load(params); paintTheme();
+  await current.load(params); seenOpenChats(); paintTheme();
 }
 function go(url) { if (url !== location.pathname + location.search) history.pushState(null, "", url); render().then(() => { view.focus({ preventScroll: true }); if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review")?.scrollIntoView(); else scrollTo(0, 0); }); }
 addEventListener("popstate", render);
@@ -1643,7 +1644,7 @@ function paintNav() {
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
   const n = store.overview.needs_you.length;
-  nav.innerHTML = `<a href="/" ${cur(path === "/" || path.startsWith("/p/") || path.startsWith("/t/") || path.startsWith("/projects"))}>Board${n ? `<span class="count" aria-label="${n} need you">${n}</span>` : ""}</a>
+  nav.innerHTML = `<a href="/" ${cur(path === "/" || path.startsWith("/p/") || path.startsWith("/t/") || path.startsWith("/projects"))}>Board${unreadTotal() ? `<span class="dot-new" role="img" aria-label="${unreadTotal()} new replies"></span>` : ""}${n ? `<span class="count" aria-label="${n} need you">${n}</span>` : ""}</a>
     <a href="/usage" ${cur(path.startsWith("/usage"))}>Usage</a>
     <a href="/settings" ${cur(path.startsWith("/settings"))}>Settings</a>`;
 }
@@ -1658,6 +1659,100 @@ function setTheme(t) {
 function paintTheme() { const t = theme(); document.querySelectorAll("[data-theme-set]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeSet === t))); }
 document.addEventListener("click", (e) => { const b = e.target.closest("[data-theme-set]"); if (b) setTheme(b.dataset.themeSet); });
 const themeControl = () => `<div class="theme" role="group" aria-label="Theme"><button type="button" data-theme-set="system">System</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button></div>`;
+
+// Reply attention stays in this browser, independently of agent progress.
+function readChatStorage(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch { return fallback; } }
+const chatSeen = readChatStorage("foreman-chat-seen", {});
+const chatUnread = readChatStorage("foreman-chat-unread", {});
+const replyIds = new Set();
+const replyToasts = new Map();
+const toastHost = document.createElement("div");
+toastHost.className = "toasts"; toastHost.setAttribute("role", "status"); toastHost.setAttribute("aria-live", "polite"); document.body.append(toastHost);
+const chatFocused = () => document.visibilityState === "visible" && document.hasFocus();
+const unreadFor = (scope, id) => chatUnread[scope + ":" + id]?.n || 0;
+const unreadTotal = () => Object.values(chatUnread).reduce((n, entry) => n + entry.n, 0);
+const replyMarker = (id) => unreadFor("task", id) ? '<span class="state tone-info">New reply</span>' : "";
+function alertsOn() { try { return localStorage.getItem("foreman-chat-alerts") !== "off"; } catch { return true; } }
+function saveChatState() { try { localStorage.setItem("foreman-chat-seen", JSON.stringify(chatSeen)); localStorage.setItem("foreman-chat-unread", JSON.stringify(chatUnread)); } catch {} }
+function replyTitle() {
+  const base = document.title.replace(/^\(\d+\) /, "");
+  const title = (!chatFocused() && unreadTotal() ? `(${unreadTotal()}) ` : "") + base;
+  if (title !== document.title) document.title = title;
+}
+new MutationObserver(replyTitle).observe(document.querySelector("title"), { childList: true, subtree: true, characterData: true });
+function dismissToast(key) {
+  const entry = replyToasts.get(key); if (!entry) return;
+  clearTimeout(entry.timer); entry.el?.remove(); replyToasts.delete(key); paintToasts();
+}
+function paintToasts() {
+  toastHost.querySelector(".toast-more")?.remove();
+  [...replyToasts].forEach(([key, entry], i) => {
+    if (i >= 3) return;
+    if (!entry.el) {
+      const el = document.createElement("div"); el.className = "reply-toast"; entry.el = el;
+      el.addEventListener("pointerenter", () => clearTimeout(entry.timer));
+      el.addEventListener("focusin", () => clearTimeout(entry.timer));
+      const resume = () => { clearTimeout(entry.timer); if (!el.matches(":hover") && !el.contains(document.activeElement)) entry.timer = setTimeout(() => dismissToast(key), 12000); };
+      entry.resume = resume;
+      el.addEventListener("pointerleave", resume); el.addEventListener("focusout", () => setTimeout(resume));
+      el.innerHTML = `<a href="${esc(entry.url)}"><strong>Reply in ${esc(entry.title)}</strong><span>${esc(entry.preview)}</span><span class="hint">${entry.n} new ${entry.n === 1 ? "reply" : "replies"}</span></a><button type="button">Dismiss</button>`;
+      el.querySelector("button").addEventListener("click", () => dismissToast(key));
+      toastHost.append(el); resume();
+    } else {
+      entry.el.querySelector("a > span").textContent = entry.preview;
+      entry.el.querySelector(".hint").textContent = `${entry.n} new ${entry.n === 1 ? "reply" : "replies"}`;
+    }
+  });
+  if (replyToasts.size > 3) { const more = document.createElement("p"); more.className = "toast-more"; more.textContent = `and ${replyToasts.size - 3} more`; toastHost.append(more); }
+}
+function markSeen(scope, id, messages = []) {
+  const key = scope + ":" + id;
+  const hadUnread = !!chatUnread[key];
+  const times = (messages || []).filter((m) => m.role === "agent" && m.state === "answered").map((m) => m.t);
+  chatSeen[key] = [chatSeen[key] || "", chatUnread[key]?.t || "", ...times].sort().at(-1);
+  delete chatUnread[key]; saveChatState(); dismissToast(key); paintNav(); replyTitle();
+  if (hadUnread) current.paint?.();
+}
+function onChatReply({ scope, id, message }) {
+  if (message.role !== "agent" || message.state !== "answered") return;
+  const key = scope + ":" + id, identity = key + ":" + message.id;
+  if (replyIds.has(identity) || message.t <= (chatSeen[key] || "") || (chatUnread[key]?.messageIds || [chatUnread[key]?.messageId]).includes(message.id)) return;
+  replyIds.add(identity);
+  if (isOpen(scope, id) && chatFocused()) { markSeen(scope, id, [message]); return; }
+  const title = scope === "project" ? "Project chat, " + projectName(id) : knownTasks.get(id)?.title || "a task";
+  const preview = message.text.replace(/!?(\[([^\]]*)\])\([^)]*\)/g, "$2").replace(/[`*_#>~]/g, "").replace(/\s+/g, " ").slice(0, 120);
+  const url = scope === "project" ? `/p/${encodeURIComponent(id)}/chat` : `/t/${encodeURIComponent(id)}`;
+  const entry = { t: message.t, scope, id, title, preview, n: unreadFor(scope, id) + 1, messageId: message.id, messageIds: [...(chatUnread[key]?.messageIds || [chatUnread[key]?.messageId].filter(Boolean)), message.id], url };
+  chatUnread[key] = entry; saveChatState(); paintNav(); current.paint?.(); replyTitle();
+  if (!alertsOn()) return;
+  const toast = replyToasts.get(key);
+  if (toast) { Object.assign(toast, entry); toast.resume?.(); } else replyToasts.set(key, { ...entry });
+  paintToasts();
+  if (!chatFocused() && "Notification" in window && Notification.permission === "granted") {
+    try { const notification = new Notification("Foreman: reply in " + title, { body: preview, tag: key }); notification.onclick = () => { window.focus(); go(url); notification.close(); }; } catch {}
+  }
+}
+function seenOpenChats() {
+  if (chatFocused()) for (const entry of Object.values(chatUnread)) if (isOpen(entry.scope, entry.id)) markSeen(entry.scope, entry.id);
+  replyTitle();
+}
+addEventListener("focus", seenOpenChats); document.addEventListener("visibilitychange", seenOpenChats); addEventListener("blur", () => setTimeout(replyTitle));
+function notificationStatus() {
+  return !("Notification" in window) ? "This browser can't show notifications." : Notification.permission === "granted" ? "Notifications are on." : Notification.permission === "denied" ? "Your browser blocked notifications. Allow them for this site in the browser's settings." : "Turn on notifications to see replies while Foreman is in the background.";
+}
+function replySettings() {
+  return `<section class="card form"><h2>Reply alerts</h2><label><input type="checkbox" id="chat-alerts" ${alertsOn() ? "checked" : ""}> Show a pop-up and a notification when an agent replies</label><div class="actions"><button type="button" id="chat-notifications" ${!("Notification" in window) ? "hidden" : ""}>Turn on notifications</button></div><p class="hint" id="chat-notification-status">${notificationStatus()}</p></section>`;
+}
+document.addEventListener("change", (e) => {
+  if (e.target.id !== "chat-alerts") return;
+  try { localStorage.setItem("foreman-chat-alerts", e.target.checked ? "on" : "off"); } catch {}
+  if (!e.target.checked) for (const key of [...replyToasts.keys()]) dismissToast(key);
+});
+document.addEventListener("click", async (e) => {
+  if (!e.target.closest("#chat-notifications") || !("Notification" in window)) return;
+  try { await Notification.requestPermission(); } catch {}
+  const status = document.getElementById("chat-notification-status"); if (status) status.textContent = notificationStatus();
+});
 
 // ---------- live updates ----------
 async function loadOverview() { try { store.overview = await api("/api/overview"); remember([...store.overview.needs_you, ...store.overview.running, ...store.overview.recent]); } catch {} paintNav(); }
@@ -1677,7 +1772,7 @@ function connect() {
       if (nodes.length) nodes.forEach((n) => (n.textContent = text)); else if (current === views.task && current.id === id) current.paint();
     } catch {}
   });
-  es.addEventListener("chat", (e) => { try { chatEvent(JSON.parse(e.data)); } catch {} });
+  es.addEventListener("chat", (e) => { try { const data = JSON.parse(e.data); chatEvent(data); onChatReply(data); } catch {} });
   es.addEventListener("error", () => { linkState.textContent = "Reconnecting to Foreman…"; linkState.classList.add("off"); });
 }
 

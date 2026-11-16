@@ -603,6 +603,19 @@ ul.rows.flat { background: transparent; border: 0; box-shadow: none; padding: 0;
 ul.rows.flat > li { padding-inline: 0; }
 ul.rows.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); column-gap: var(--s6); }
 ul.rows.two-col > li + li { border-top: 0; }
+
+/* Reply attention uses the same surfaces in light and dark mode. */
+.dot-new { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; background: var(--accent); margin-left: .4rem; }
+.toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 50; width: min(23rem, calc(100vw - 2rem)); display: grid; gap: .65rem; }
+.reply-toast, .toast-more { background: var(--sheet); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow); padding: 1rem; margin: 0; }
+.reply-toast a { display: grid; gap: .4rem; color: var(--ink); overflow-wrap: anywhere; }
+.reply-toast button { margin-top: .6rem; }
+.chat-jump { position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%); z-index: 2; background: var(--sheet); box-shadow: var(--shadow); margin-bottom: .75rem; }
+.chat-log li.fresh { animation: reply-fresh 4s ease-out; }
+@keyframes reply-fresh { from { outline: 2px solid var(--accent); background: var(--accent-soft); } to { outline: 2px solid transparent; } }
+@media (prefers-reduced-motion: reduce) {
+  .chat-log li.fresh { animation: none; outline: 2px solid var(--accent); }
+}
 /* Setup comparison: long commands wrap inside their own column. */
 .setup-value { margin: 0; padding: 0.6rem 0.75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-md); font: 0.9rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .two > div { min-width: 0; }
