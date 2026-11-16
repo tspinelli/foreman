@@ -6,16 +6,16 @@ import { processGroupAlive } from './runner.ts';
 /** Keep the group leader stable, and hold the command until its ownership is on disk. */
 export function heldCommand(command: string, cwd: string, env: NodeJS.ProcessEnv) {
   const identity = randomUUID();
-  const child = spawn('/bin/sh', ['-c', 'read -r foreman_start || exit 1; /bin/sh -c "$1"; code=$?; exit "$code"', 'foreman', command], { cwd, env: { ...env, FOREMAN_COMMAND_ID: identity }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn('/bin/sh', ['-c', 'read -r foreman_start || exit 1; /bin/sh -c "$1"; code=$?; exit "$code"', 'foreman-cmd-' + identity, command], { cwd, env: { ...env, FOREMAN_COMMAND_ID: identity }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.on('error', () => {});
   return Object.assign(child, { identity });
 }
 export async function ownsCommand(pid?: number, identity?: string): Promise<boolean | undefined> {
   if (!pid || !identity || !processGroupAlive(pid)) return false;
   try {
-    const { stdout } = await promisify(execFile)('/bin/ps', ['-Eww', '-g', String(pid), '-o', 'command='], { timeout: 1000 });
-    const markers = stdout.split(/\s+/).filter(word => word.startsWith('FOREMAN_COMMAND_ID='));
-    return markers.length ? markers.includes('FOREMAN_COMMAND_ID=' + identity) : undefined;
+    const { stdout } = await promisify(execFile)('/bin/ps', ['-ww', '-p', String(pid), '-o', 'command='], { timeout: 1000 });
+    const markers = stdout.split(/\s+/).filter(word => word.startsWith('foreman-cmd-'));
+    return markers.length ? markers.includes('foreman-cmd-' + identity) : undefined;
   } catch { return processGroupAlive(pid) ? undefined : false; }
 }
 export async function stopCommand(pid: number, grace = 10000): Promise<void> {
