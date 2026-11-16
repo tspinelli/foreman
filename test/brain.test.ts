@@ -23,13 +23,21 @@ test('graph connects a note and a finished task to a changed file, without writi
     }
     return result;
   };
+  for (const [state, needs_you] of [['running', false], ['running', true], ['stuck', true]] as const) {
+    const extra = await store.createTask(project.id, { title: `${state}-${needs_you}`, request: 'State fixture.' });
+    await store.updateTask(extra.id, t => ({ ...t, state, needs_you }));
+  }
   const before = await snapshot(dir);
   const response = await json(`/api/projects/${project.id}/graph`);
   assert.equal(response.status, 200);
   const { nodes, edges } = response.data;
   const file = nodes.find((n: any) => n.kind === 'file' && n.label === 'src/bird.ts');
   const note = nodes.find((n: any) => n.kind === 'note');
-  const item = nodes.find((n: any) => n.kind === 'task');
+  const item = nodes.find((n: any) => n.id === `task:${task.id}`);
+  assert.equal(item.state, 'done');
+  assert.equal(nodes.find((n: any) => n.label === 'running-false').state, 'running');
+  assert.equal(nodes.find((n: any) => n.label === 'running-true').state, 'waiting');
+  assert.equal(nodes.find((n: any) => n.label === 'stuck-true').state, 'stuck');
   assert.ok(file); assert.equal(item.label, 'Fix bird');
   assert.ok(edges.some((e: any) => e.from === item.id && e.to === file.id && e.why === 'Changed this file'));
   assert.ok(edges.some((e: any) => e.from === note.id && e.to === file.id && e.why === 'Mentions this path'));

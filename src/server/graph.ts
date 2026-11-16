@@ -7,7 +7,7 @@ import type { Task } from '../core/types.ts';
 import { listSkills, repoPath } from '../core/context.ts';
 import { jsonLines, textFile } from '../core/files.ts';
 
-interface Item { id: string; kind: 'note' | 'skill' | 'rules' | 'task' | 'file'; label: string; href?: string; detail?: string; weight: number }
+interface Item { id: string; kind: 'note' | 'skill' | 'rules' | 'task' | 'file'; label: string; href?: string; detail?: string; state?: Task['state'] | 'waiting'; weight: number }
 interface Graph { nodes: Item[]; edges: { from: string; to: string; why: string }[] }
 const run = promisify(execFile);
 const cache = new WeakMap<ForemanStore, Map<string, { until: number; value: Promise<Graph> }>>();
@@ -41,7 +41,7 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
     }
   }
   if (project.rules.trim()) add({ id: 'rules:owner', kind: 'rules', label: 'Rules for agents', href: `${home}/context`, detail: 'Rules from the project owner' }, project.rules);
-  for (const task of tasks) add({ id: `task:${task.id}`, kind: 'task', label: task.title, href: `/t/${encodeURIComponent(task.id)}`, detail: `Task · ${task.state}` }, `${task.plan}\n${task.result}`, [task.id, task.jira_key ?? '']);
+  for (const task of tasks) add({ id: `task:${task.id}`, kind: 'task', label: task.title, href: `/t/${encodeURIComponent(task.id)}`, detail: `Task · ${task.state}`, state: task.state === 'stuck' || task.state === 'done' || task.state === 'cancelled' ? task.state : task.needs_you ? 'waiting' : task.state }, `${task.plan}\n${task.result}`, [task.id, task.jira_key ?? '']);
   const pathLinks = new Map<string, Set<string>>(), changed = new Set<string>();
   const cleanPath = (raw: string) => {
     let path = raw.replaceAll('\\', '/').replace(/[.,:;]+$/, '').replace(/^\.\//, '').replace(/\/$/, '');
