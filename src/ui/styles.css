@@ -176,6 +176,7 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--mono); }
 .state { --tone: var(--tone-quiet); font: 600 0.8rem/1.3 var(--body); font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0.3rem 0.6rem; border-radius: 999px; background: color-mix(in srgb, var(--tone) 14%, var(--sheet)); color: var(--ink); border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--sheet)); display: inline-block; }
 .state.live { --tone: var(--tone-info); }
 .state.live::before { content: ""; display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; background: currentColor; margin-right: 0.4em; animation: pulse 1.6s ease-in-out infinite; }
+.state.good { --tone: var(--tone-good); }
 .state.wait { --tone: var(--tone-wait); }
 .state.bad { --tone: var(--tone-bad); }
 @keyframes pulse { 50% { opacity: 0.25; } }
@@ -604,6 +605,24 @@ ul.rows.flat > li { padding-inline: 0; }
 ul.rows.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); column-gap: var(--s6); }
 ul.rows.two-col > li + li { border-top: 0; }
 
+.summary .sum-group + .sum-group { border-top: 1px solid var(--line); padding-top: var(--s5); }
+.summary .sum-group h3 { display: flex; align-items: center; gap: var(--s2); margin-bottom: var(--s3); }
+.summary .sum-list { display: grid; gap: var(--s2); }
+.summary .sum-list.two-col { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
+.summary ul.sum-list > li { padding: var(--s3) var(--s4); border: 1px solid var(--line); border-radius: var(--r-md); background: color-mix(in srgb, var(--tone, var(--soft)) 7%, var(--sheet)); }
+.summary .sum-list > li:not(.sum-item) { padding-inline: var(--s4); }
+.summary .rows.sum-list > li + li { border-top: 1px solid var(--line); }
+.summary .sum-list > .sum-item { display: block; padding: 0; }
+.summary .sum-task { display: block; padding: var(--s3) var(--s4); color: var(--ink); }
+.summary .sum-task:hover { text-decoration: none; }
+.summary .sum-task:hover .t { text-decoration: underline; }
+.summary .sum-list .t { font-weight: 500; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.summary .sum-list .tone-wait, .summary .sum-list .tone-bad { background: color-mix(in srgb, var(--tone) 12%, var(--sheet)); }
+.summary .tone-wait .t, .summary .tone-bad .t { font-weight: 600; color: var(--ink); }
+.summary .sum-landed .t { color: var(--soft); }
+.summary .sum-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); font-size: 0.9rem; color: var(--soft); }
+.summary .sum-meta .state { white-space: normal; }
+.summary .sum-list > .sum-setting { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--s2); }
 /* Reply attention uses the same surfaces in light and dark mode. */
 .dot-new { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; background: var(--accent); margin-left: .4rem; }
 .toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 50; width: min(23rem, calc(100vw - 2rem)); display: grid; gap: .65rem; }

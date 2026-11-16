@@ -91,6 +91,7 @@ test('auto mode applies only rule proposals once, lists them in summaries, and v
   assert.equal(journal.history.length, 1); assert.equal(journal.history[0].by, 'auto');
   assert.equal(journal.history[0].source, 'rules');
   assert.match((await summary(store)).tuning[0], /iBird React: planning on small tasks now uses sonnet \(was opus\)/);
+  assert.deepEqual((await summary(store)).tuning_changes[0], { project: p.id, text: 'planning on small tasks now uses sonnet (was opus)' });
   await new AutoTuning(store).tick(); assert.equal((await tuningJournal(store, p.id)).history.length, 1);
   assert.equal((await json('/api/settings', 'PUT', { model_rules_small: { plan: claude('nonexistent') } })).status, 400);
   assert.equal((await json('/api/settings', 'PUT', { model_rules_small: { nonsense: claude('sonnet') } })).status, 400);

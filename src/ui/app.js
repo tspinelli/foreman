@@ -474,17 +474,17 @@ const views = {
         [s.releases.length, s.releases.length === 1 ? "build cut" : "builds cut", "info"],
         [tokens, `tokens in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}`, "quiet", s.tokens.new || s.tokens.runs],
       ].filter(([n, , , show]) => (show === undefined ? n : show));
-      if (!stats.length && !s.tuning?.length) return "";
+      if (!stats.length && !s.tuning_changes?.length) return "";
       const what = { ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
-      const item = (t, tone) => `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>${tone ? `<span class="state ${tone}" style="animation:none">${esc(what[t.state] || t.reason || "")}</span>` : ""}<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}${t.jira_key ? " · " + esc(t.jira_key) : ""}</span></li>`;
+      const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? "✓ Landed" : esc(what[t.state] || t.reason || "")}</span></span></a></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
       return `<section id="home-summary" class="card summary">
         <div class="sum-head"><div><h2>Since you were last here</h2><p class="soft">${esc(time)}</p></div><button id="summary-got-it">Got it</button></div>
         <div class="stats">${stats.map(([n, label, tone]) => `<div class="stat tone-${tone}"><b>${esc(String(n))}</b><span>${esc(label)}</span></div>`).join("")}</div>
-        ${s.waiting.length || s.stuck.length ? `<div class="sum-group"><h3>Waiting for you</h3><ul class="rows flat">${s.stuck.map((t) => item(t, "bad")).join("")}${s.waiting.map((t) => item(t, "wait")).join("")}</ul></div>` : ""}
-        ${landed.length ? `<div class="sum-group"><h3>Landed</h3><ul class="rows flat two-col">${landed.map((t) => item(t)).join("")}</ul></div>` : ""}
-        ${s.releases.length ? `<div class="sum-group"><h3>Builds</h3><ul class="rows flat">${s.releases.map((r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`).join("")}</ul></div>` : ""}
-        ${(s.tuning || []).map((line) => `<p>${esc(line)}</p>`).join("")}
+        ${s.waiting.length || s.stuck.length ? `<div class="sum-group"><h3>Waiting for you <span class="count">${s.waiting.length + s.stuck.length}</span></h3><ul class="rows flat sum-list">${s.stuck.map((t) => item(t, "bad")).join("")}${s.waiting.map((t) => item(t, "wait")).join("")}</ul></div>` : ""}
+        ${landed.length ? `<div class="sum-group"><h3>Landed <span class="count">${landed.length}</span></h3><ul class="rows flat sum-list two-col sum-landed">${landed.map((t) => item(t, "good")).join("")}</ul></div>` : ""}
+        ${s.releases.length ? `<div class="sum-group"><h3>Builds cut <span class="count">${s.releases.length}</span></h3><ul class="rows flat sum-list">${s.releases.map((r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`).join("")}</ul></div>` : ""}
+        ${s.tuning_changes?.length ? `<div class="sum-group"><h3>Settings Foreman changed <span class="count">${s.tuning_changes.length}</span></h3><ul class="rows flat sum-list">${s.tuning_changes.map((change) => `<li class="sum-setting"><span class="pchip" style="${pc(change.project)}">${pdot(change.project)}${esc(projectName(change.project))}</span><span>${esc(change.text)}</span><a href="/p/${esc(change.project)}/settings">Undo in Project settings</a></li>`).join("")}</ul></div>` : ""}
       </section>`;
     },
     paint() {
