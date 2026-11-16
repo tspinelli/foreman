@@ -42,6 +42,8 @@ function when(iso) {
   const opts = d.getFullYear() === now.getFullYear() ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" };
   return d.toLocaleDateString([], opts);
 }
+// A plain list of times: browsers draw <input type="time"> as a text box with no picker.
+const timeOptions = (value) => { const times = []; for (let m = 5 * 60; m <= 12 * 60; m += 15) times.push(`${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`); if (value && !times.includes(value)) times.push(value); times.sort(); const label = (x) => { const [h, m] = x.split(":").map(Number); return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; }; return `<option value="" ${value ? "" : "selected"}>Off</option>` + times.map((x) => `<option value="${x}" ${x === value ? "selected" : ""}>${label(x)}</option>`).join(""); };
 const dayLabel = (day) => { const d = new Date(day + "T12:00:00"); return sameDay(d, new Date()) ? "Today" : d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }); };
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 function tokens(n) {
@@ -1054,7 +1056,7 @@ const views = {
           <div class="actions"><button class="primary" id="work-save">Save</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
         <p class="hint">Jira and Telegram are set up per project, in Project settings.</p>
         <section><form class="card form" id="morning-summary"><h2>Morning summary</h2>
-          <div><label for="morning-time">Local time</label><input id="morning-time" type="time" value="${esc(d.morning_summary ?? "08:00")}"><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Leave the time empty to turn it off.</p></div>
+          <div><label for="morning-time">Local time</label><select id="morning-time" class="short-field">${timeOptions(d.morning_summary ?? "08:00")}</select><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Choose Off to stop it.</p></div>
           <div class="actions"><button class="primary" id="morning-save">Save time</button><button type="button" id="morning-send">Send it now</button><span id="morning-ok" role="status"></span></div><p class="inline-error" id="morning-err" role="alert" hidden></p></form></section>
         <section class="card form"><h2>Start when you log in</h2><div class="form">${d.login_item
           ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>
