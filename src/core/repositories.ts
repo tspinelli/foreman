@@ -12,6 +12,31 @@ export async function git(repo: string, ...args: string[]) {
 export async function ignored(folder: string, path: string) {
   try { await git(folder, 'check-ignore', '-q', '--', path); return true; } catch (error: any) { if (error.code === 1) return false; throw error; }
 }
+/** The Mac's own folder chooser (it has a New Folder button). Shown on this Mac's screen; resolves when the owner picks or cancels. */
+export async function pickFolder(): Promise<{ path?: string; cancelled?: boolean }> {
+  if (process.platform !== 'darwin') throw new ForemanError('Choosing a folder this way works only on a Mac. Type the path instead.', 501);
+  try {
+    const { stdout } = await run('/usr/bin/osascript', ['-e', 'tell me to activate', '-e', 'POSIX path of (choose folder with prompt "Choose the project folder for Foreman. Use New Folder to create one.")'], { timeout: 10 * 60 * 1000 });
+    return { path: stdout.trim().replace(/\/$/, '') };
+  } catch (error: any) {
+    if (/-128|User canceled/i.test(String(error?.stderr ?? error?.message))) return { cancelled: true };
+    throw new ForemanError('The folder chooser could not be opened on this Mac. Type the path instead.', 500);
+  }
+}
+/** Turn a folder that is not yet a git repository into one, with a first commit so work can branch from it. Never touches an existing repository. */
+export async function repoInit(path: unknown): Promise<{ ok: true }> {
+  if (typeof path !== 'string' || !path.trim()) throw new ForemanError('Enter a folder path.');
+  let folder: string;
+  try { folder = await realpath(resolve(expandHome(path))); if (!(await stat(folder)).isDirectory()) throw new Error(); } catch { throw new ForemanError('That path is not a folder.'); }
+  let inside = true; try { await git(folder, 'rev-parse', '--show-toplevel'); } catch { inside = false; }
+  if (inside) throw new ForemanError('That folder is already inside a git repository.', 409);
+  try {
+    await git(folder, 'init', '-b', 'main');
+    await git(folder, 'add', '-A');
+    await git(folder, 'commit', '--allow-empty', '-m', 'Start the project');
+  } catch (error: any) { throw new ForemanError('Git could not start a repository there: ' + String(error?.stderr || error?.message || '').trim().split('\n').at(-1), 500); }
+  return { ok: true };
+}
 export async function repoCheck(path: unknown): Promise<any> {
   if (typeof path !== 'string' || !path.trim()) return { ok: false, error: 'Enter a folder path.' };
   let folder: string;

@@ -7,7 +7,7 @@ import { TryManager } from '../worker/try.ts';
 import { ReleaseManager } from '../worker/release.ts';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
-import { repoCheck } from '../core/repositories.ts';
+import { repoCheck, pickFolder, repoInit } from '../core/repositories.ts';
 import { publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
 import { Models } from '../core/models.ts';
 import type { ModelOptions } from '../core/models.ts';
@@ -53,6 +53,8 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
     if (method === 'POST' && path === '/api/models/seen') return send(res, await models.seen());
     if (method === 'GET' && path === '/api/projects') return send(res, { projects: await store.listProjects() });
+    if (path === '/api/pick-folder' && method === 'POST') return send(res, await pickFolder());
+    if (path === '/api/repo-init' && method === 'POST') return send(res, await repoInit((await body(req)).path));
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
     if (path === '/api/settings' && method === 'GET') {
