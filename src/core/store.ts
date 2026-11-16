@@ -1,3 +1,4 @@
+import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
 import { listProposals } from './proposals.ts';
 import { appendLesson, eventLesson } from './context.ts';
@@ -140,7 +141,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates', 'share', 'try', 'release', 'exports', 'color']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'try', 'release', 'exports', 'color']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.auto_tune !== undefined) {
         if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
@@ -160,6 +161,11 @@ export class ForemanStore {
       if (candidate.exports !== undefined && (!Array.isArray(candidate.exports) || candidate.exports.some((item: any) => !object(item) || ['name', 'command', 'file'].some(key => typeof item[key] !== 'string' || !item[key].trim()) || isAbsolute(item.file) || item.file.split(/[\\/]/).includes('..')) || new Set(candidate.exports.map((item: any) => item.name)).size !== candidate.exports.length)) throw new ForemanError('Each thing to make needs its own name, a command, and the file it produces (a path inside the project).');
       if (candidate.color !== undefined && candidate.color !== '' && !PROJECT_COLORS.includes(candidate.color)) throw new ForemanError('Choose one of the project colours.');
       if (candidate.color === '') delete candidate.color;
+      if (candidate.shared_rules === null) delete candidate.shared_rules;
+      if (candidate.shared_rules !== undefined) {
+        if (typeof candidate.shared_rules !== 'string') throw new ForemanError('Shared rules need an absolute file path, or an empty string to turn them off.');
+        await sharedRules(candidate);
+      }
       await sharedEntries(candidate);
       if (!id) {
         const ids = new Set((await this.listProjects()).map(p => p.id));
@@ -453,7 +459,7 @@ export class ForemanStore {
     const auto = new Map([...listed].sort((x, y) => x.id.localeCompare(y.id)).map((p, index) => [p.id, PROJECT_COLORS[index % PROJECT_COLORS.length]]));
     const order = (await this.readSettings()).project_order ?? [], place = (id: string) => { const at = order.indexOf(id); return at < 0 ? order.length : at; };
     const projects = [...listed].sort((x, y) => place(x.id) - place(y.id) || x.name.localeCompare(y.name));
-    return { proposals: (await Promise.all(projects.map(p => listProposals(this, p.id)))).flat().filter(p => p.status === 'open').map(({ id, project, title, kind }) => ({ id, project, title, kind })), needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state)).slice(0, 20),
+    return { proposals: (await Promise.all(projects.map(async p => (await listProposals(this, p.id)).map(proposal => ({ ...proposal, project: p.id }))))).flat().filter(p => p.status === 'open').map(({ id, project, title, kind }) => ({ id, project, title, kind })), needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state)).slice(0, 20),
       projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, color: PROJECT_COLORS.includes(project.color ?? '') ? project.color! : auto.get(project.id)!, release: Boolean(project.release?.trim()), counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
   }
 }

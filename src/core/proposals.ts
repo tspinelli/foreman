@@ -1,27 +1,39 @@
 import { randomUUID } from 'node:crypto';
-import { readdir, rm } from 'node:fs/promises';
+import { readdir, rm, open, lstat } from 'node:fs/promises';
 import { join, relative, dirname, resolve } from 'node:path';
 import { ForemanError } from './types.ts';
 import type { ForemanStore } from './store.ts';
 import { atomicWrite, textFile, withLock, missing, component } from './files.ts';
 import { inspectSkill, inspectAgent, listSkills, managedEdit, managedRules, repoPath, skillName, passState, start, end } from './context.ts';
 import { baseFile } from './context-files.ts';
+import { constants } from 'node:fs';
+import { sharedRules, sharedProjects } from './rules.ts';
+import { git } from './repositories.ts';
 
 export interface Proposal {
-  id: string; project: string; kind: 'rule-add' | 'rule-remove' | 'rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
+  id: string; project: string; kind: 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
   title: string; why: string; path: string; before: string | null; after: string | null; created: string;
-  status: 'open' | 'applying' | 'approved' | 'rejected'; task?: string; scope?: 'shared';
+  status: 'open' | 'applying' | 'approved' | 'rejected'; task?: string; scope?: 'shared'; evidence?: string[];
 }
 const proposalPath = (store: ForemanStore, p: Proposal) => store.path('projects', p.project, 'proposals', p.id + '.json');
-export async function listProposals(store: ForemanStore, project: string): Promise<Proposal[]> {
+async function ownProposals(store: ForemanStore, project: string): Promise<Proposal[]> {
   await store.getProject(project); const dir = await store.path('projects', project, 'proposals');
   let names: string[]; try { names = await readdir(dir); } catch (e) { if (missing(e)) return []; throw e; }
   const proposals = await Promise.all(names.filter(n => /^[a-f0-9-]+\.json$/.test(n)).map(async n => JSON.parse(await textFile(await store.path('projects', project, 'proposals', n))) as Proposal));
   return proposals.sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.created.localeCompare(a.created));
 }
+export async function listProposals(store: ForemanStore, project: string): Promise<Proposal[]> {
+  const own = await ownProposals(store, project), p = await store.getProject(project);
+  let shared; try { shared = await sharedRules(p); } catch { return own; }
+  if (!shared) return own;
+  for (const other of await store.listProjects()) if (other.id !== project) {
+    own.push(...(await ownProposals(store, other.id)).filter(p => p.kind === 'shared-rules-file' && p.path === shared.path));
+  }
+  return own.sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.created.localeCompare(a.created));
+}
 export async function getProposal(store: ForemanStore, id: string): Promise<Proposal> {
   if (!/^[a-f0-9-]+$/.test(id)) throw new ForemanError('That proposal could not be found.', 404);
-  for (const project of await store.listProjects()) { const p = (await listProposals(store, project.id)).find(p => p.id === id); if (p) return p; }
+  for (const project of await store.listProjects()) { const p = (await ownProposals(store, project.id)).find(p => p.id === id); if (p) return p; }
   throw new ForemanError('That proposal could not be found.', 404);
 }
 export async function saveProposal(store: ForemanStore, proposal: Proposal) {
@@ -35,11 +47,17 @@ export function protectMarkers(source: string, after: string) {
   // Also refuse duplicates, reversed markers and partial marker text.
   if (after.includes('foreman:') && (markers(after).length !== 2 || markers(after)[0] !== start || markers(after)[1] !== end)) throw new ForemanError('Keep Foreman’s managed markers unchanged.');
 }
-export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean }): Promise<Proposal> {
+export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean; before?: string; evidence?: string[] }): Promise<Proposal> {
   const project = await store.getProject(projectId);
   let path: string, before: string | null, scope: 'shared' | undefined;
   if (typeof input.title !== 'string' || typeof input.why !== 'string' || input.after !== null && typeof input.after !== 'string') throw new ForemanError('Send a title, reason and proposed content.');
-  if (['rule-add', 'rule-remove'].includes(input.kind)) {
+  if (input.kind === 'shared-rules-file') {
+    const shared = await sharedRules(project);
+    if (!shared) throw new ForemanError('This project has no shared rules file.');
+    path = shared.path; before = shared.content;
+    if (typeof input.after !== 'string' || Buffer.byteLength(input.after) > 200 * 1024) throw new ForemanError('Send shared rules as text of at most 200 KB.');
+    protectMarkers(before, input.after);
+  } else if (['rule-add', 'rule-remove'].includes(input.kind)) {
     path = join(project.subdir, 'AGENTS.md');
     const source = await textFile(await repoPath(project, 'AGENTS.md'), ''); before = managedRules(source);
     if (typeof input.after !== 'string') throw new ForemanError('Send managed rules as text.');
@@ -77,12 +95,13 @@ export async function propose(store: ForemanStore, projectId: string, input: { k
     } else if (['skill-new', 'skill-update'].includes(input.kind)) throw new ForemanError('Send skill content.');
   }
   const after = ['skill-remove', 'skill-promote', 'agent-remove'].includes(input.kind) ? null : input.after;
+  if (input.before !== undefined && input.before !== (before ?? '')) throw new ForemanError('The rules changed during the review; run it again.', 409);
   if (before === after) throw new ForemanError('There is no change to propose.', 409);
-  return withLock(store.root + '/propose/' + projectId, async () => {
+  return withLock(input.kind === 'shared-rules-file' ? store.root + '/shared-rules/' + path : store.root + '/propose/' + projectId, async () => {
     // Including approved items avoids duplicates when the owner's local base has not fetched yet.
     const previous = (await listProposals(store, projectId)).find(p => p.kind === input.kind && p.path === path && p.after === after);
     if (previous) return previous;
-    return saveProposal(store, { id: randomUUID(), project: projectId, kind: input.kind, title: input.title, why: input.why, path, before, after, created: new Date().toISOString(), status: 'open', ...(scope ? { scope } : {}) });
+    return saveProposal(store, { id: randomUUID(), project: projectId, kind: input.kind, title: input.title, why: input.why, path, before, after, created: new Date().toISOString(), status: 'open', ...(input.evidence ? { evidence: input.evidence } : {}), ...(scope ? { scope } : {}) });
   });
 }
 export async function editSkill(store: ForemanStore, projectId: string, name: string, content: string, source?: string) {
@@ -118,6 +137,16 @@ export async function decideProposal(store: ForemanStore, id: string, approve: b
     const proposal = await getProposal(store, id);
     if (proposal.status !== 'open') throw new ForemanError('That proposal has already been decided.', 409);
     if (!approve) return saveProposal(store, { ...proposal, status: 'rejected' });
+    if (proposal.kind === 'shared-rules-file') {
+      return withLock(store.root + '/shared-rules/' + proposal.path, async () => {
+        try { await applySharedRules(store, proposal); }
+        catch (error) {
+          if (error instanceof ForemanError) throw error;
+          throw new ForemanError(`Shared rules could not be saved: ${String((error as any).stderr || (error as Error).message).trim()}`, 409);
+        }
+        return saveProposal(store, { ...proposal, status: 'approved' });
+      });
+    }
     if (proposal.scope === 'shared') {
       const name = proposal.path.split('/').at(-2)!; skillName(name);
       const path = await store.path('skills', name, 'SKILL.md');
@@ -139,6 +168,46 @@ export async function decideProposal(store: ForemanStore, id: string, approve: b
     // Born in landing with its proposal metadata, so no coding run can race approval.
     return saveProposal(store, { ...proposal, status: 'applying', task: task.id });
   });
+}
+/** The sole external write: the selected shared file, with no checkout or network commands. */
+async function applySharedRules(store: ForemanStore, proposal: Proposal) {
+  const users = await sharedProjects(await store.listProjects(), proposal.path);
+  if (!users.length) throw new ForemanError('No project uses this shared rules file now.', 409);
+  const shared = await sharedRules(users[0]);
+  if (!shared || shared.path !== proposal.path || shared.content !== proposal.before) throw new ForemanError('The shared rules file changed since this proposal.', 409);
+  if (typeof proposal.after !== 'string' || Buffer.byteLength(proposal.after) > 200 * 1024) throw new ForemanError('Keep shared rules within 200 KB.');
+  protectMarkers(shared.content, proposal.after);
+  const folder = dirname(shared.path);
+  let repo: string | null = null;
+  try { repo = await git(folder, 'rev-parse', '--show-toplevel'); }
+  catch (error) { if (!/not a git repository/i.test(String((error as any).stderr))) throw new ForemanError(`Cannot check the shared rules repository: ${(error as any).stderr || (error as Error).message}`, 409); }
+  const file = repo ? relative(repo, shared.path) : '';
+  if (repo) {
+    if (await git(repo, '--literal-pathspecs', 'status', '--porcelain', '--', file)) throw new ForemanError('The shared rules file has uncommitted changes. Commit or discard them yourself, then try again.', 409);
+    try { await git(repo, '--literal-pathspecs', 'ls-files', '--error-unmatch', '--', file); }
+    catch { throw new ForemanError('The shared rules file is not tracked by git. Add and commit it yourself first.', 409); }
+  }
+  const handle = await open(shared.path, constants.O_RDWR | constants.O_NOFOLLOW);
+  try {
+    const info = await handle.stat(), pathInfo = await lstat(shared.path);
+    const bytes = Buffer.alloc(200 * 1024 + 1), { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    if (info.ino !== pathInfo.ino || info.dev !== pathInfo.dev || bytes.subarray(0, bytesRead).toString('utf8') !== proposal.before) throw new ForemanError('The shared rules file changed since this proposal.', 409);
+    // Positional writes keep this operation confined to the already validated regular file.
+    const replace = async (content: string) => {
+      const bytes = Buffer.from(content); let offset = 0;
+      while (offset < bytes.length) offset += (await handle.write(bytes, offset, bytes.length - offset, offset)).bytesWritten;
+      await handle.truncate(bytes.length); await handle.sync();
+    };
+    await replace(proposal.after);
+    if (repo) {
+      try { await git(repo, '-c', 'core.hooksPath=/dev/null', '--literal-pathspecs', 'commit', '--only', '-m', 'Update shared agent rules (via Foreman)', '--', file); }
+      catch (error) {
+        // Keep the proposal retryable after an identity, signing or index-lock refusal.
+        if (await textFile(shared.path) === proposal.after) await replace(proposal.before!);
+        throw new ForemanError(`Shared rules commit was refused: ${String((error as any).stderr || (error as Error).message).trim()}`, 409);
+      }
+    }
+  } finally { await handle.close(); }
 }
 /** Called by the landing worker after making its isolated branch. No agent edits are involved. */
 export async function applyProposalFile(store: ForemanStore, proposal: Proposal, tree: string) {

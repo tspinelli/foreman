@@ -11,6 +11,7 @@ import { memoryAgent, httpFetch } from './http-fixture.ts';
 export async function fixture(t: test.TestContext, options: (store: ForemanStore) => Parameters<typeof createServer>[1] = () => ({})) {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-http-'));
   const store = await ForemanStore.open(dir);
+  await store.writeProject({ ...await store.getProject('ibird-react'), repo: dir, shared_rules: '' });
   const services = options(store);
   const server = createServer(store, { ...services, models: { codex: '/usr/bin/false', claude: '/usr/bin/false', ...services?.models }, loginItem: { home: dir, checkout: dir, launchctl: '/usr/bin/false', loginPath: '/usr/bin:/bin', exit: () => {}, ...services?.loginItem } });
   const cleanups: (() => void | Promise<void>)[] = [];

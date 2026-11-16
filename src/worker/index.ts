@@ -1,6 +1,7 @@
+import { repositoryRulesPrompt } from '../core/rules.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
-import { prepareSkills, appendLesson } from '../core/context.ts';
+import { prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
 import { shareFiles } from '../core/shared.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, open, stat, readFile, readdir, symlink, realpath, mkdir } from 'node:fs/promises';
@@ -263,7 +264,7 @@ export class Worker {
     const history = (await this.store.readChat(scope, id)).filter(m => m.state === 'answered' || m.id === message.id).map(m => `${m.role}: ${m.text}`).join('\n\n');
     const actionLabel = message.suggest_action === 'change-plan' ? 'Change the plan' : message.suggest_action === 'request-changes' ? 'Request changes' : 'Try again';
     const instruction = task ? `Discuss READ ONLY. Answer only. Do not change files, plans or task state. ${message.suggest_action ? `This is an instruction to change work. Reply that the owner should use the "${actionLabel}" button with this message as its note.` : ''}` : 'Project conversation: answer questions and make SMALL edits when asked. Return STRICT JSON: {"reply":"plain answer","title":"task title from this conversation","request":"what the owner asked for and how to tell it is right, in plain terms; never mention commits, branches or worktrees"}. Do not run git commit; Foreman commits for you.';
-    const prompt = `FOREMAN_STEP: chat\n${instruction}\nSmallest change that works: surgical edits to existing code, no rewrites or refactors, minimum work and fewest related tests. Boundaries: no push, no merge, no deploy. Stay inside this worktree; never touch the owner checkout. No dependency changes without saying so. Never read or print credentials.\nProject rules:\n${project.rules}\n${task ? `Request:\n${task.request}\n\nApproved plan:\n${task.plan}\n\nResult:\n${task.result}` : ''}\n\nConversation:\n${history}\nThe owner says: ${message.text}`;
+    const prompt = `FOREMAN_STEP: chat\n${instruction}\nSmallest change that works: surgical edits to existing code, no rewrites or refactors, minimum work and fewest related tests. Boundaries: no push, no merge, no deploy. Stay inside this worktree; never touch the owner checkout. No dependency changes without saying so. Never read or print credentials.\n${await repositoryRulesPrompt(project, root)}\n\n${await contextIndex(this.store, project, root, false)}\n${task ? `Request:\n${task.request}\n\nApproved plan:\n${task.plan}\n\nResult:\n${task.result}` : ''}\n\nConversation:\n${history}\nThe owner says: ${message.text}`;
     const numbers = task ? runs.map(r => r.run) : (await readdir(await this.store.chatPath(scope, id, 'chat-runs')).catch(() => [])).map(Number).filter(Number.isFinite);
     const receipt: RunReceipt = { ...rule, run: Math.max(0, ...numbers) + 1, step: 'chat', ...(task ? { chat_step: ['plan-ready', 'questions'].includes(task.state) ? 'plan' as const : 'code' as const } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
     const transcript = await this.store.writeChatRun(scope, id, receipt, prompt);
