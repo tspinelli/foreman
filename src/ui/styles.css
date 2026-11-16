@@ -469,3 +469,32 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 @media (prefers-reduced-motion: reduce) {
   .project-graph *, .project-graph *::before, .project-graph *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* ---------- project colours ----------
+   One muted hue per project; the tint is mixed with the sheet so it works in both themes. */
+:root {
+  --pc-blue: #5b7fb4; --pc-sage: #6f9a7e; --pc-clay: #b9775a; --pc-plum: #8e6ba8;
+  --pc-teal: #4e9a9a; --pc-ochre: #b8963e; --pc-rose: #b56a85; --pc-moss: #7e8c4a;
+  --pc-blue-bg: color-mix(in srgb, var(--pc-blue) 11%, var(--sheet));
+  --pc-sage-bg: color-mix(in srgb, var(--pc-sage) 11%, var(--sheet));
+  --pc-clay-bg: color-mix(in srgb, var(--pc-clay) 11%, var(--sheet));
+  --pc-plum-bg: color-mix(in srgb, var(--pc-plum) 11%, var(--sheet));
+  --pc-teal-bg: color-mix(in srgb, var(--pc-teal) 11%, var(--sheet));
+  --pc-ochre-bg: color-mix(in srgb, var(--pc-ochre) 11%, var(--sheet));
+  --pc-rose-bg: color-mix(in srgb, var(--pc-rose) 11%, var(--sheet));
+  --pc-moss-bg: color-mix(in srgb, var(--pc-moss) 11%, var(--sheet));
+}
+.proj[data-proj] { border-left: 6px solid var(--pc); background: var(--pc-bg); cursor: grab; }
+.proj[data-proj]:hover { border-color: var(--pc); }
+.proj.dragging { opacity: 0.45; }
+.proj.drop-here { outline: 2px dashed var(--pc); outline-offset: 3px; }
+.pdot { display: inline-block; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--pc); margin-right: 0.4rem; vertical-align: baseline; }
+article.ticket[style*="--pc"] { border-left: 6px solid var(--pc); }
+.pc-title { border-left: 8px solid var(--pc); padding-left: 0.7rem; border-radius: 3px; }
+.swatches { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.swatches label { cursor: pointer; margin: 0; }
+.swatches input { position: absolute; opacity: 0; }
+.swatches span:not(.sr) { display: block; width: 1.9rem; height: 1.9rem; border-radius: 50%; background: var(--pc); border: 3px solid var(--sheet); box-shadow: 0 0 0 1px var(--line); }
+.swatches input:checked + span { box-shadow: 0 0 0 3px var(--ink); }
+.swatches input:focus-visible + span { box-shadow: 0 0 0 3px var(--accent); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

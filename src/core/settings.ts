@@ -89,6 +89,10 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
   if (!object(input)) throw new ForemanError('Send settings as an object.');
   return withLock(store.root + '/public-settings', async () => {
     const settings = await store.readSettings();
+    if (input.project_order !== undefined) {
+      if (!Array.isArray(input.project_order) || input.project_order.some((id: unknown) => typeof id !== 'string') || input.project_order.length > 500) throw new ForemanError('Send the project order as a list of project ids.');
+      settings.project_order = [...new Set(input.project_order as string[])];
+    }
     if (input.morning_summary !== undefined) {
       if (typeof input.morning_summary !== 'string' || input.morning_summary !== '' && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.morning_summary)) throw new ForemanError('Choose a local time such as 08:00, or leave it empty to turn the morning summary off.');
       settings.morning_summary = input.morning_summary;

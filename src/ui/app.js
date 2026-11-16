@@ -340,7 +340,7 @@ document.addEventListener("input", (e) => {
 
 // ---------- shared pieces ----------
 function ticket(t, { where = true } = {}) {
-  return `<article class="ticket ${t.state === "stuck" ? "stuck" : ""}">
+  return `<article class="ticket ${t.state === "stuck" ? "stuck" : ""}" style="${pc(t.project)}">
     ${where ? `<p class="where"><a href="/p/${esc(t.project)}">${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>` : t.jira_key ? `<p class="where">${esc(t.jira_key)}</p>` : ""}
     <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>
     <p class="why">${esc(statusSentence(t))}</p>
@@ -349,21 +349,50 @@ function ticket(t, { where = true } = {}) {
 }
 // Running work keeps its place (oldest first) instead of jumping each time a task reports progress.
 const steady = (list) => [...list].sort((a, b) => String(a.created).localeCompare(String(b.created)));
+// Each project has its own muted colour, used wherever a task or page belongs to it.
+const PROJECT_COLORS = ["blue", "sage", "clay", "plum", "teal", "ochre", "rose", "moss"];
+const pcOf = (id) => store.overview?.projects?.find((p) => p.id === id)?.color || "blue";
+const pc = (id) => `--pc:var(--pc-${pcOf(id)});--pc-bg:var(--pc-${pcOf(id)}-bg)`;
+const pdot = (id) => `<span class="pdot" style="${pc(id)}" aria-hidden="true"></span>`;
 function row(t, { where = true, sub } = {}) {
   const live = LIVE.has(t.state);
   const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : "");
   return `<li>
     <a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>
     <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>
-    <span class="sub">${where ? esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span>
+    <span class="sub">${where ? pdot(t.project) + esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span>
   </li>`;
 }
 function finishedRow(t, { where = true } = {}) {
   return `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a><span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${esc(projectName(t.project))}</span>` : ""}</li>`;
 }
 // Where you are, as a trail of sheets you can step back through.
-const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${esc(name)}</a>`).join(`<span aria-hidden="true">›</span>`)}</nav>`;
+const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join(`<span aria-hidden="true">›</span>`)}</nav>`;
 const section = (title, n, body) => `<section><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
+
+// Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
+function moveProject(id, beforeId) {
+  const list = store.overview.projects, from = list.findIndex((p) => p.id === id); if (from < 0 || id === beforeId) return;
+  const [item] = list.splice(from, 1); const to = beforeId ? list.findIndex((p) => p.id === beforeId) : list.length;
+  list.splice(to < 0 ? list.length : to, 0, item); current.paint();
+  api("/api/settings", { method: "PUT", body: { project_order: list.map((p) => p.id) } }).catch(() => {});
+}
+let draggedProject = null;
+document.addEventListener("dragstart", (e) => { const c = e.target.closest?.("[data-proj]"); if (!c) return; draggedProject = c.dataset.proj; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", draggedProject); c.classList.add("dragging"); });
+document.addEventListener("dragend", () => { draggedProject = null; document.querySelectorAll(".proj.dragging, .proj.drop-here").forEach((c) => c.classList.remove("dragging", "drop-here")); });
+document.addEventListener("dragover", (e) => { if (!draggedProject) return; const c = e.target.closest?.("[data-proj]"); if (!c) return; e.preventDefault(); document.querySelectorAll(".proj.drop-here").forEach((x) => x !== c && x.classList.remove("drop-here")); c.classList.add("drop-here"); });
+document.addEventListener("drop", (e) => {
+  if (!draggedProject) return; const c = e.target.closest?.("[data-proj]"); if (!c) return; e.preventDefault();
+  const list = store.overview.projects, from = list.findIndex((p) => p.id === draggedProject), to = list.findIndex((p) => p.id === c.dataset.proj);
+  // Dropping on a later card puts it after that card; on an earlier card, before it.
+  moveProject(draggedProject, from < to ? list[to + 1]?.id : c.dataset.proj); draggedProject = null;
+});
+document.addEventListener("keydown", (e) => {
+  const c = e.target.closest?.("[data-proj]"); if (!c || !e.altKey || !["ArrowLeft", "ArrowRight"].includes(e.key)) return; e.preventDefault();
+  const list = store.overview.projects, at = list.findIndex((p) => p.id === c.dataset.proj), id = c.dataset.proj;
+  if (e.key === "ArrowLeft" && at > 0) moveProject(id, list[at - 1].id); else if (e.key === "ArrowRight" && at < list.length - 1) moveProject(id, list[at + 2]?.id);
+  document.querySelector(`[data-proj="${CSS.escape(id)}"]`)?.focus();
+});
 
 // ---------- views ----------
 const views = {
@@ -407,7 +436,7 @@ const views = {
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Nothing is running.</p>`)}
         ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
-          return `<a class="proj" href="/p/${esc(p.id)}"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`)}
+          return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`)}
         ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Finished tasks show up here.</p>`)}`);
       document.getElementById("summary-got-it")?.addEventListener("click", () => {
         this.since = new Date().toISOString(); try { localStorage.setItem("foreman-last-here", this.since); } catch {}
@@ -421,7 +450,7 @@ const views = {
     async load({ p }) {
       this.p = p; this.data = null; this.files = [];
       view.innerHTML = `
-        <div class="page-head">${trail()}<h1 id="p-name">${esc(projectName(p))}</h1></div><div id="p-tools"></div>
+        <div class="page-head">${trail()}<h1 id="p-name" class="pc-title" style="${pc(p)}">${esc(projectName(p))}</h1></div><div id="p-tools"></div>
         <form class="composer" id="composer" autocomplete="off">
           <div><label for="c-title" class="soft">New task</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
@@ -1074,6 +1103,7 @@ function projectFields(pr, branches) {
     ? `<select id="pf-base">${branches.map((b) => `<option ${b === pr.base ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>`
     : `<input id="pf-base" class="path" type="text" value="${esc(pr.base || "")}" placeholder="The repository's main branch">`;
   return `<div class="form-sec"><h3>Project</h3></div>
+    ${pr.id ? `<div><label>Colour</label><div class="swatches" role="radiogroup" aria-label="Project colour">${PROJECT_COLORS.map((c) => `<label title="${c}"><input type="radio" name="pf-color" value="${c}" ${pcOf(pr.id) === c ? "checked" : ""}><span style="--pc:var(--pc-${c})"></span><span class="sr">${c}</span></label>`).join("")}</div><p class="hint">Marks this project's tasks and pages across Foreman.</p></div>` : ""}
     <div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required></div><div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
     <details class="adv" id="pf-adv"><summary>Advanced: setup, checks and try-it commands</summary><div class="form">
     <div class="form-sec"><h3>Getting a copy ready</h3><p class="hint">What Foreman does to each fresh copy of the code before any work.</p></div>
@@ -1261,6 +1291,7 @@ function readProjectFields() {
   return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
     share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
     release: v("pf-release"),
+    ...(document.querySelector('input[name="pf-color"]:checked') ? { color: document.querySelector('input[name="pf-color"]:checked').value } : {}),
     exports: v("pf-exports").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1] && x[2]).map(([name, command, file]) => ({ name, command, file })),
     try: v("pf-try").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1]).map(([name, full, fast]) => ({ name, full, ...(fast ? { fast } : {}) })),
     gates: { ...(v("pf-g-types") ? { types: v("pf-g-types") } : {}), ...(v("pf-g-lint") ? { lint: v("pf-g-lint") } : {}), ...(v("pf-g-tests") ? { tests: v("pf-g-tests") } : {}), sensitive: v("pf-g-sens").split(",").map((x) => x.trim()).filter(Boolean) } };

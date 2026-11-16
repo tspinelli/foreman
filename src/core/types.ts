@@ -19,6 +19,7 @@ export interface Settings {
   budget: Budget;
   concurrency?: number;
   morning_summary?: string;
+  project_order?: string[]; // the owner's order of projects on the board
   worker?: WorkerSettings;
 }
 export interface GatePolicy { types?: string; lint?: string; tests?: string; sensitive?: string[] }
@@ -36,6 +37,7 @@ export interface Project {
   last_build?: string;
   disabled_skills?: string[];
   exports?: { name: string; command: string; file: string }[]; // things to make from the released code, e.g. a simulator build to send to someone
+  color?: string; // one of PROJECT_COLORS; chosen automatically until the owner picks
   release?: string; // command that builds and uploads a release; run in Foreman's own copy of the base branch
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
@@ -90,8 +92,10 @@ export interface Change { chat?: { scope: 'task' | 'project'; id: string; messag
 export interface Overview {
   needs_you: Task[]; running: Task[]; recent: Task[];
   proposals?: { id: string; project: string; title: string; kind: string }[];
-  projects: { id: string; name: string; release?: boolean; counts: Record<State, number>; total: number }[];
+  projects: { id: string; name: string; color: string; release?: boolean; counts: Record<State, number>; total: number }[];
 }
+/** Muted colours that tell projects apart across the app. */
+export const PROJECT_COLORS = ['blue', 'sage', 'clay', 'plum', 'teal', 'ochre', 'rose', 'moss'];
 export class ForemanError extends Error {
   code: string;
   status: number;

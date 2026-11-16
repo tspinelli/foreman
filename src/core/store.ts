@@ -15,7 +15,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicWrite, withLock, safePath, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
-import { ForemanError, states } from './types.ts';
+import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
 import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, required, string } from './validation.ts';
 
@@ -138,7 +138,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates', 'share', 'try', 'release', 'exports']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates', 'share', 'try', 'release', 'exports', 'color']) if (input[key] !== undefined) candidate[key] = input[key];
       required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
       if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');
@@ -151,6 +151,8 @@ export class ForemanStore {
       if (candidate.jira !== undefined && new Set(jiraFlows.map((flow: any) => flow.project.toUpperCase())).size !== jiraFlows.length) throw new ForemanError('Each Jira project key can be listed once.');
       Object.assign(candidate, await validateRepo(candidate.repo, candidate.subdir, candidate.base));
       if (candidate.exports !== undefined && (!Array.isArray(candidate.exports) || candidate.exports.some((item: any) => !object(item) || ['name', 'command', 'file'].some(key => typeof item[key] !== 'string' || !item[key].trim()) || isAbsolute(item.file) || item.file.split(/[\\/]/).includes('..')) || new Set(candidate.exports.map((item: any) => item.name)).size !== candidate.exports.length)) throw new ForemanError('Each thing to make needs its own name, a command, and the file it produces (a path inside the project).');
+      if (candidate.color !== undefined && candidate.color !== '' && !PROJECT_COLORS.includes(candidate.color)) throw new ForemanError('Choose one of the project colours.');
+      if (candidate.color === '') delete candidate.color;
       await sharedEntries(candidate);
       if (!id) {
         const ids = new Set((await this.listProjects()).map(p => p.id));
@@ -437,8 +439,12 @@ export class ForemanStore {
     await withLock(path, async () => { if (await textFile(path, '') !== expected) throw new ForemanError('The note changed during the improvement pass.', 409); await rm(path, { force: true }); this.#notify(path); });
   }
   async overview(): Promise<Overview> {
-    const projects = await this.listProjects(); const tasks = await this.listTasks();
+    const listed = await this.listProjects(); const tasks = await this.listTasks();
+    // Colours are stable (by creation order) unless the owner picked one; the board order is the owner's.
+    const auto = new Map([...listed].sort((x, y) => x.id.localeCompare(y.id)).map((p, index) => [p.id, PROJECT_COLORS[index % PROJECT_COLORS.length]]));
+    const order = (await this.readSettings()).project_order ?? [], place = (id: string) => { const at = order.indexOf(id); return at < 0 ? order.length : at; };
+    const projects = [...listed].sort((x, y) => place(x.id) - place(y.id) || x.name.localeCompare(y.name));
     return { proposals: (await Promise.all(projects.map(p => listProposals(this, p.id)))).flat().filter(p => p.status === 'open').map(({ id, project, title, kind }) => ({ id, project, title, kind })), needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state)).slice(0, 20),
-      projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, release: Boolean(project.release?.trim()), counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
+      projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, color: PROJECT_COLORS.includes(project.color ?? '') ? project.color! : auto.get(project.id)!, release: Boolean(project.release?.trim()), counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
   }
 }

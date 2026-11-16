@@ -19,6 +19,7 @@ const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Da
 const modelRule = (value: any) => object(value) && agent(value.agent) && typeof value.model === 'string';
 const modelRules = (value: any) => object(value) && Object.entries(value).every(([key, rule]) => ['plan', 'execute', 'review'].includes(key) && modelRule(rule));
 export function settingsFile(value: any): asserts value is Settings {
+  validFile(value?.project_order === undefined || strings(value.project_order), 'settings');
   validFile(value?.morning_summary === undefined || typeof value.morning_summary === 'string' && (value.morning_summary === '' || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.morning_summary)), 'settings');
   validFile(object(value) && strings(value.projects) && (Array.isArray(value.model_rules) ? value.model_rules.every((rule: any) => modelRule(rule) && steps.includes(rule.step)) : modelRules(value.model_rules)) && object(value.limits) && Number.isInteger(value.limits.max_parallel) && value.limits.max_parallel > 0 && budget(value.budget) && (value.concurrency === undefined || Number.isInteger(value.concurrency) && value.concurrency > 0), 'settings');
   if (value.worker !== undefined) validFile(object(value.worker) && (value.worker.worktree_root === undefined || typeof value.worker.worktree_root === 'string') && ['stagger_ms', 'poll_ms'].every(key => value.worker[key] === undefined || count(value.worker[key])) && (value.worker.executables === undefined || object(value.worker.executables) && Object.entries(value.worker.executables).every(([key, command]: [string, any]) => agent(key) && object(command) && typeof command.command === 'string' && Boolean(command.command.trim()) && (command.args === undefined || strings(command.args)))), 'settings');
@@ -31,6 +32,7 @@ export function projectFile(value: any): asserts value is Project {
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules), 'project');
   validFile(value.disabled_skills === undefined || strings(value.disabled_skills), 'project');
+  validFile(value.color === undefined || typeof value.color === 'string', 'project');
   validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
 }
 export function taskFile(value: any): asserts value is Task {
