@@ -610,20 +610,42 @@ const views = {
     },
     paintTickets() {
       const el = document.getElementById("p-jira"); if (!el || !this.data?.project?.jira?.project) return;
-      const key = jiraKeys(this.data.project.jira).join(", ");
+      const jira = this.data.project.jira, key = jiraKeys(jira).join(", ");
+      const doneStatuses = new Set([jira, ...(jira.also || [])].map((flow) => flow.done_status?.toLowerCase()).filter(Boolean));
+      this.openGroups ||= new Set();
       let body;
       if (this.ticketError) body = `<p class="empty">${esc(this.ticketError)} <a href="/settings">Open Settings</a></p>`;
       else if (!this.tickets) body = `<p class="empty">Loading tickets…</p>`;
       else if (!this.tickets.length) body = `<p class="empty">Open tickets from ${esc(key)} appear here; create one in Jira, then refresh.</p>`;
-      else body = `<ul class="rows jira-rows">${[...this.tickets].sort((a, b) => (a.task_state === "done") - (b.task_state === "done")).map((k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><span class="jira-key">${esc(k.key)}</span><span>${esc(k.title)}</span></button>
+      else {
+        const waiting = [], finished = new Map();
+        for (const k of this.tickets) {
+          if (k.task_state === "done" || doneStatuses.has(k.status?.toLowerCase())) {
+            const status = k.status || "Finished in Foreman";
+            if (!finished.has(status)) finished.set(status, []);
+            finished.get(status).push(k);
+          } else waiting.push(k);
+        }
+        const row = (k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><span class="jira-key">${esc(k.key)}</span><span>${esc(k.title)}</span></button>
         ${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
         <span class="sub meta-line">${k.task_id ? "" : `<label class="pick"><input type="checkbox" data-pick="${esc(k.key)}" ${this.picked?.has(k.key) ? "checked" : ""}> Add to queue</label>`}<span>${esc([k.task_state === "done" ? "Finished in Foreman; Jira is updated when its build is cut" : "", k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))}</span><a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
-        ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}</li>`).join("")}</ul>`;
+        ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}</li>`;
+        body = (waiting.length ? `<ul class="rows jira-rows">${waiting.map(row).join("")}</ul>` : `<p class="empty">Nothing waiting for development.</p>`) +
+          [...finished].map(([status, tickets]) => `<details class="more" data-tgroup="${esc(status)}" ${this.openGroups.has(status) || tickets.some((k) => k.key === this.openTicket) ? "open" : ""}><summary>${esc(status)} (${tickets.length})</summary><ul class="rows jira-rows">${tickets.map(row).join("")}</ul></details>`).join("");
+      }
       el.innerHTML = `<section class="stack"><div class="sec-head"><h2>Open tickets</h2><span class="n">${esc(key)}</span><button class="quiet push-end" id="jira-refresh">Refresh</button></div>${this.picked?.size ? `<div class="card form tone-card tone-info" id="q-bar"><p><strong>${this.picked.size} ticket${this.picked.size === 1 ? "" : "s"} in the queue:</strong> ${esc([...this.picked].join(", "))}</p>
         <label class="pick"><input type="checkbox" id="q-auto" ${this.queueAuto ? "checked" : ""}> Don't stop for me to approve each plan</label>
         <div class="actions"><button class="primary" id="q-go" ${this.queueing ? "disabled" : ""}>${this.queueing ? "Starting…" : `Work on ${this.picked.size === 1 ? "this ticket" : "these " + this.picked.size + " tickets"}`}</button><button class="quiet" id="q-clear">Clear</button></div>
         <p class="hint">Foreman works on a few at a time and the rest wait their turn. Each one stops when it is ready for you to try and accept; nothing is merged without you. If the planner has a question, that ticket waits for your answer.</p>
         ${this.queueError ? `<p class="inline-error" role="alert">${esc(this.queueError)}</p>` : ""}</div>` : ""}${body}</section>`;
+      el.querySelectorAll("[data-tgroup]").forEach((group) => group.addEventListener("toggle", () => {
+        if (!group.isConnected) return;
+        if (group.open) this.openGroups.add(group.dataset.tgroup);
+        else {
+          this.openGroups.delete(group.dataset.tgroup);
+          if ([...group.querySelectorAll("[data-ticket]")].some((b) => b.dataset.ticket === this.openTicket)) { this.openTicket = null; this.paintTickets(); }
+        }
+      }));
       el.querySelectorAll("[data-pick]").forEach((c) => c.addEventListener("change", () => { this.picked ||= new Set(); c.checked ? this.picked.add(c.dataset.pick) : this.picked.delete(c.dataset.pick); this.paintTickets(); }));
       document.getElementById("q-auto")?.addEventListener("change", (e) => { this.queueAuto = e.target.checked; });
       document.getElementById("q-clear")?.addEventListener("click", () => { this.picked.clear(); this.paintTickets(); });
