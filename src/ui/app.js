@@ -909,7 +909,8 @@ const views = {
       const { usage, totals } = this.data;
       if (!usage.length) return patch(body, `<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
       const group = (keyFn) => { const m = new Map(); for (const u of usage) { const k = keyFn(u); const g = m.get(k) || { k, runs: 0, i: 0, c: 0, o: 0 }; g.runs++; g.i += u.tokens?.input || 0; g.c += u.tokens?.cached || 0; g.o += u.tokens?.output || 0; m.set(k, g); } return [...m.values()]; };
-      const days = group((u) => (u.started || "").slice(0, 10)).sort((a, b) => b.k.localeCompare(a.k));
+      const localDay = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+      const days = group((u) => localDay(u.started)).sort((a, b) => b.k.localeCompare(a.k));
       const models = group((u) => `${u.agent} ${u.model || "default"}`).sort((a, b) => b.i + b.o - (a.i + a.o));
       const tasks = group((u) => u.task).sort((a, b) => b.i + b.o - (a.i + a.o)).slice(0, 15);
       const max = Math.max(...days.map((d) => d.i + d.o), 1);

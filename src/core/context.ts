@@ -84,7 +84,7 @@ export async function rulesInfo(project: Project, root?: string) {
     claude = root ? await textFile(await repoPath(project, 'CLAUDE.md', root), '') : await baseFile(project, 'CLAUDE.md') ?? '';
   } catch { read_error = 'The base branch rules file could not be read.'; }
   return { path, managed: root && source.includes(start) ? managedRules(source) : project.rules, whole: source, whole_lines: lines(source), over_budget: lines(source) > 150, read_error,
-    ...(claude && !/@(?:\.\/)?AGENTS\.md\b/.test(claude) ? { claude_warning: 'Existing CLAUDE.md does not reference AGENTS.md; it was left unchanged.' } : {}) };
+    ...(claude && !/@(?:\.\/)?AGENTS\.md\b/.test(claude) ? { claude_warning: 'CLAUDE.md and AGENTS.md are separate files here. Foreman gives its agents both, so its own runs see the same rules; CLAUDE.md was left unchanged.' } : {}) };
 }
 export function inspectAgent(content: string) {
   const { header } = frontMatter(content);
