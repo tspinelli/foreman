@@ -160,13 +160,13 @@ export function mountGraph(host, { project, api, go }) {
       const i = sample[a], j = sample[b];
       let dx = j.x - i.x, dy = j.y - i.y;
       if (Math.abs(dx) + Math.abs(dy) < .01) { dx = .1 * Math.cos(a + b); dy = .1 * Math.sin(a + b); }
-      const force = 115 * settings.spread * alpha / Math.max(36, dx * dx + dy * dy);
+      const force = 80 * settings.spread * alpha / Math.max(36, dx * dx + dy * dy);
       i.vx -= dx * force; i.vy -= dy * force; j.vx += dx * force; j.vy += dy * force;
     }
     for (let index = 0; index < Math.min(2400, shownLinks.length); index++) {
       const c = shownLinks[(index + ticks * 2400) % shownLinks.length], { a, b } = c;
       const dx = b.x - a.x, dy = b.y - a.y, distance = Math.hypot(dx, dy) || 1;
-      const rest = (72 + 13 * Math.sqrt(Math.max(a.degree, b.degree))) * settings.length;
+      const rest = (58 + 11 * Math.sqrt(Math.max(a.degree, b.degree))) * settings.length;
       const force = (distance - rest) / distance * .065 * alpha;
       const bias = a.degree / Math.max(1, a.degree + b.degree);
       a.vx += dx * force * (1 - bias); a.vy += dy * force * (1 - bias);
@@ -174,8 +174,8 @@ export function mountGraph(host, { project, api, go }) {
     }
     for (const i of shown) {
       if (i.pinned) { i.vx = i.vy = 0; continue; }
-      i.vx = (i.vx - i.x * .0025 * settings.centre * alpha) * .6;
-      i.vy = (i.vy - i.y * .0025 * settings.centre * alpha) * .6;
+      i.vx = (i.vx - i.x * .009 * settings.centre * alpha) * .6;
+      i.vy = (i.vy - i.y * .009 * settings.centre * alpha) * .6;
       i.x += clamp(i.vx, -12, 12); i.y += clamp(i.vy, -12, 12);
     }
     // Two local collision passes, independent of alpha, keep the cooled map readable.
@@ -266,7 +266,7 @@ export function mountGraph(host, { project, api, go }) {
     if (!animating && (idle || !reduced && hasProgress || idleMix > .001) && now - lastFrame < 1000 / 30 && !dirty) { frame = requestAnimationFrame(render); return; }
     const dt = Math.min(64, now - (lastFrame || now - 16)); lastFrame = now;
     if (Math.abs(dpr - Math.min(3, window.devicePixelRatio || 1)) > .01) { resize(); cancelAnimationFrame(frame); frame = 0; }
-    if (!reduced && (alpha > .002 || alphaTarget)) { simulate(); dirty = true; }
+    if (!reduced && (alpha > .002 || alphaTarget)) { simulate(); dirty = true; if (autoFit && alpha <= .002 && !alphaTarget && !tween) fit(); } // once it settles untouched, fill the space
     if (tween) {
       const t = clamp((now - tween.start) / tween.duration, 0, 1), ease = 1 - (1 - t) ** 3;
       for (const key of ['x', 'y', 'k']) view[key] = tween.from[key] + (tween.to[key] - tween.from[key]) * ease;
@@ -291,7 +291,7 @@ export function mountGraph(host, { project, api, go }) {
     hitGrid = grid(64); screenItems = [];
     for (const i of shown) {
       const drift = i.pinned || drag?.id === i.id ? 0 : Math.min(3, view.k * 6) * idleMix;
-      const p = { x: view.x + i.x * view.k + Math.sin(now / 7300 + i.phase) * drift, y: view.y + i.y * view.k + Math.cos(now / 9100 + i.phase * 1.7) * drift, r: i.radius * view.k, item: i };
+      const p = { x: view.x + i.x * view.k + Math.sin(now / 7300 + i.phase) * drift, y: view.y + i.y * view.k + Math.cos(now / 9100 + i.phase * 1.7) * drift, r: Math.max(i.kind === 'file' ? 3.5 : 8, i.radius * Math.max(view.k, .55)), item: i };
       positions.set(i.id, p);
       if (p.x + p.r < -80 || p.y + p.r < -40 || p.x - p.r > width + 80 || p.y - p.r > height + 40) continue;
       screenItems.push(p); const r = Math.max(10, p.r + 5); hitGrid.add({ x: p.x - r, y: p.y - r, w: r * 2, h: r * 2 }, p);
@@ -352,7 +352,7 @@ export function mountGraph(host, { project, api, go }) {
     ctx.font = `500 ${fontSize}px ${colors.font}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
     for (const p of ordered) {
       const i = p.item, important = priority(i) >= 70000;
-      const threshold = i.kind === 'file' ? .95 : .38 + .32 / (1 + i.degree);
+      const threshold = i.kind === 'file' ? .95 : -1;
       const fade = important ? 1 : clamp((view.k - threshold) / .35, 0, 1);
       if (!fade || !bright(i)) continue;
       const text = shortName(i), w = ctx.measureText(text).width + 10, h = fontSize + 8, gap = p.r + 9;
