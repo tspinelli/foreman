@@ -63,3 +63,72 @@ test('reported Claude reset clocks and rejected quota events supply a future res
   parser.push({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 2000000000 } });
   assert.equal(parser.pause?.until, 2000000000000);
 });
+
+test('research CLI tool arguments are read-only and web access stays out of coding runs', async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { runAgent } = await import('../src/worker/runner.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'research-runner-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cli = join(dir, 'cli.mjs');
+  await writeFile(cli, `process.stdout.write(JSON.stringify({type:process.argv.includes('-p')?'result':'item.completed',result:JSON.stringify(process.argv.slice(2)),item:{type:'agent_message',text:JSON.stringify(process.argv.slice(2))}})+'\\n');`);
+  for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
+    const research = mode !== 'code', web = mode === 'web';
+    const outcome = await runAgent({ agent, model: '', readonly: research, web, research, sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
+    const args = JSON.parse(outcome.parser.final);
+    if (agent === 'claude') {
+      const tools = args[args.indexOf('--tools') + 1];
+      assert.equal(tools, research ? (web ? 'WebSearch,WebFetch' : '') : 'Read,Glob,Grep,Edit,Write,Bash');
+      if (research) {
+        const allowed = args[args.indexOf('--allowedTools') + 1].split(',');
+        assert.ok(allowed.includes('mcp__research_files__read_file'));
+        assert.ok(!allowed.some(tool => ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'].includes(tool)));
+        const config = JSON.parse(args[args.indexOf('--mcp-config') + 1]);
+        assert.equal(config.mcpServers.research_files.command, process.execPath);
+        assert.equal(config.mcpServers.research_files.args[1], dir);
+      }
+    } else {
+      assert.ok(!args.includes('--search'));
+      assert.equal(args.includes('web_search="live"'), web);
+      if (web) {
+        const search = args.indexOf('web_search="live"');
+        assert.equal(args[search - 1], '-c');
+        assert.ok(search > args.indexOf('exec'));
+        if (sessionId) {
+          assert.deepEqual(args.slice(args.indexOf('exec') + 1, search - 1), ['resume', sessionId]);
+        }
+      }
+      assert.equal(args.some(a => a.includes('mcp_servers.research_files.command')), research);
+      if (research) { assert.ok(args.includes('shell_tool')); assert.ok(args.includes('sandbox_mode="read-only"')); }
+    }
+  }
+});
+
+test('research file tools read code and notes while refusing env files, credentials, links and writes', async t => {
+  const { mkdtemp, mkdir, writeFile, symlink, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { researchFiles } = await import('../src/worker/research-files.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'research-files-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const code = join(dir, 'code'), notes = join(dir, 'notes');
+  await mkdir(code); await mkdir(notes);
+  await writeFile(join(code, 'answer.ts'), 'answer = 42');
+  await writeFile(join(code, '.env'), 'private fixture');
+  await writeFile(join(code, 'credentials.json'), 'private fixture');
+  await writeFile(join(notes, 'lesson.md'), '# Lesson');
+  // Synthetic store outside both allowed roots; never inspect real credentials.
+  const store = join(dir, 'store');
+  await mkdir(store);
+  await writeFile(join(store, 'secrets.json'), 'private fixture');
+  await writeFile(join(code, 'secrets.json'), 'private fixture');
+  await symlink(join(notes, 'lesson.md'), join(code, 'linked'));
+  assert.equal(await researchFiles([code, notes], 'read_file', { path: 'answer.ts' }), 'answer = 42');
+  assert.equal(await researchFiles([code, notes], 'read_file', { path: join(notes, 'lesson.md') }), '# Lesson');
+  const list = await researchFiles([code, notes], 'list_files', {});
+  assert.doesNotMatch(list, /\.env|credentials|secrets|linked/);
+  assert.match(await researchFiles([code, notes], 'search_files', { query: '42' }), /answer.ts:1/);
+  for (const path of ['.env', 'credentials.json', 'secrets.json', join(store, 'secrets.json'), '../outside', 'linked']) await assert.rejects(researchFiles([code, notes], 'read_file', { path }));
+  await assert.rejects(researchFiles([code], 'write_file', { path: 'answer.ts' }));
+});

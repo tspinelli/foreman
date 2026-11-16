@@ -588,6 +588,35 @@ test('missing check steps get one instruction-only agent reply without a gate fi
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /FOREMAN_CHECK_STEPS_ONLY/);
 });
 
+for (const missing of [false, true]) test(`research stores and indexes a report, flags source gaps=${missing}, and resumes follow-ups`, async t => {
+  const f = await fixture(t);
+  if (missing) await f.store.writeProject({ ...await f.store.getProject('trial'), research_web: false, model_rules: { research: { agent: 'codex', model: '' } } });
+  await f.store.updateTask(f.task.id, task => ({ ...task, kind: 'research', steps: ['research'], request: missing ? 'missing-sources' : 'How does answer.js work?' }));
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.needs_you, true);
+  assert.equal(ready.branch, undefined);
+  assert.equal(f.git('show', 'main:answer.js'), 'export const answer = 0;');
+  assert.match(ready.research.note, /^research\/.*\.md$/);
+  const notes = await f.store.listNotes('trial');
+  assert.ok(notes.some(n => n.file === ready.research.note && n.content.includes('Sources')));
+  const { contextIndex } = await import('../src/core/context.ts');
+  assert.match(await contextIndex(f.store, await f.store.getProject('trial')), /research\/.*How does answer.js work/);
+  assert.equal(ready.attachments[0].name, 'research-report.md');
+  assert.deepEqual(ready.research.report.flags, missing ? ['Finding 1 has no sources'] : []);
+  const runs = await f.store.readRuns(f.task.id);
+  assert.equal(runs[0].step, 'research');
+  assert.equal((await f.store.readUsage())[0].step, 'research');
+  assert.equal((await f.store.transition(f.task.id, 'accept')).ok, false);
+  assert.equal((await f.store.transition(f.task.id, 'follow-up')).ok, false);
+  await f.store.transition(f.task.id, 'follow-up', 'What should change?');
+  const followed = await f.state('ready');
+  assert.equal(followed.research.note, ready.research.note);
+  assert.match((await f.store.readNote('trial', followed.research.note)).content, /## Follow-up: What should change/);
+  assert.equal((await f.store.readRuns(f.task.id)).length, 2);
+  await f.store.transition(f.task.id, 'finish');
+  await f.state('done');
+});
 
 test('a new failure that passes on re-run is flaky and needs no fix round', async t => {
   const f = await fixture(t, 'Fix answer.js', true);

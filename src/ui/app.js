@@ -60,9 +60,11 @@ const STATE_WORDS = {
   running: "Working", checking: "Checking the work", ready: "Ready for you", landing: "Merging and pushing", questions: "Has questions for you", stuck: "Stuck", done: "Done", cancelled: "Cancelled",
 };
 const LIVE = new Set(["planning", "running", "checking", "landing"]);
-const stateWord = (t) => STATE_WORDS[t.state] || t.state;
+const stateWord = (t) => (t.kind === "research" ? { running: "Researching", ready: "Report ready" }[t.state] : "") || STATE_WORDS[t.state] || t.state;
 const stateClass = (t) => (LIVE.has(t.state) ? "live tone-info" : t.state === "stuck" ? "bad tone-bad" : t.needs_you ? "wait tone-wait" : t.state === "done" ? "tone-good" : "tone-quiet");
 function statusSentence(t) {
+  if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
+  if (t.kind === "research" && t.state === "running") return "Investigating the question.";
   if (t.needs_you && t.needs_you_reason) return t.needs_you_reason;
   return {
     inbox: "Waiting to start.", planning: "Working out a plan.", "plan-ready": "The plan is ready for you to approve.",
@@ -144,6 +146,10 @@ function patch(el, html) {
 
 // ---------- actions the owner can take ----------
 function actionsFor(t) {
+  if (t.kind === "research" && t.state === "ready") return [
+    { key: "follow-up", action: "follow-up", label: "Ask a follow-up", busy: "Researching…", note: "What else should it investigate?", send: "Research this" },
+    { key: "finish", action: "finish", label: "Done", busy: "Finishing…", primary: true },
+  ];
   if (t.state === "plan-ready") return [
     { key: "approve", action: "approve", label: "Approve plan", busy: "Approving…", primary: true },
     { key: "change-plan", action: "change-plan", label: "Change the plan", busy: "Sending…", note: "What should change in the plan?", send: "Send changes" },
@@ -169,6 +175,7 @@ function actionsFor(t) {
 // Try it: run the task's code the way the owner normally runs the app. One button per target.
 const tryState = { busy: null, error: new Map() };
 function tryHtml(t, project) {
+  if (t.kind === "research") return "";
   const can = ["ready", "stuck"].includes(t.state), tr = t.trying, targets = project?.try || [];
   if (!can && !tr?.running) return "";
   if (["done", "cancelled"].includes(t.state)) return "";
@@ -205,6 +212,16 @@ async function addNoteFiles(taskId, list) {
   }
   current.paint();
 }
+document.addEventListener("change", (e) => {
+  if (e.target.id === "mr-research-m" && e.target.value === "__inherit") {
+    document.getElementById("mr-research-a").value = "__inherit";
+    e.target.disabled = true;
+  }
+  if (e.target.id === "mr-research-a") {
+    const a = e.target.value;
+    document.getElementById("mr-research-slot").innerHTML = modelPicker("research", a, a === "__inherit" ? "__inherit" : MODELS[a][0].id, "research", "Same as planning");
+  }
+});
 document.addEventListener("change", (e) => { const i = e.target.closest?.("[data-note-files]"); if (i) addNoteFiles(i.dataset.noteFiles, [...i.files]); });
 document.addEventListener("paste", (e) => {
   const box = e.target.closest?.("textarea[data-draft]"), images = [...(e.clipboardData?.items || [])].filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile()).filter(Boolean);
@@ -484,7 +501,7 @@ const views = {
       ].filter(([n, , , show]) => (show === undefined ? n : show));
       if (!stats.length && !s.tuning_changes?.length && !s.updates?.length) return "";
       const what = { ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
-      const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? "✓ Landed" : esc(what[t.state] || t.reason || "")}</span></span></a></li>`;
+      const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? (t.kind === "research" ? "✓ Done" : "✓ Landed") : esc(t.kind === "research" && t.state === "ready" ? "Report ready" : what[t.state] || t.reason || "")}</span></span></a></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
       return `<section id="home-summary" class="card summary">
         <div class="sum-head"><div><h2>Since you were last here</h2><p class="soft">${esc(time)}</p></div><button id="summary-got-it">Got it</button></div>
@@ -557,7 +574,8 @@ const views = {
       view.innerHTML = `
         <div class="page-head">${trail()}<h1 class="pc-title">${pmark(p, "small")}<span id="p-name">${esc(projectName(p))}</span></h1></div><div id="p-tools"></div>
         <form class="composer" id="composer" autocomplete="off">
-          <h2>Start a new task</h2><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
+          <h2>Start a new task</h2><fieldset class="task-kind"><legend>I'd like to</legend><div class="task-kind-options"><label><input type="radio" name="c-kind" value="change" checked> Change something</label><label><input type="radio" name="c-kind" value="research"> Research a question</label></div></fieldset>
+          <p class="hint" id="c-kind-hint">Plan a change, approve it, then try it out.</p><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
           <div class="files" id="c-files"></div>
           <div class="composer-foot">
@@ -573,6 +591,16 @@ const views = {
     },
     wireComposer() {
       const form = document.getElementById("composer"), err = document.getElementById("c-err"), filesEl = document.getElementById("c-files");
+      const researchSelected = () => form.querySelector('input[name="c-kind"]:checked').value === "research";
+      const updateKind = () => {
+        const research = researchSelected();
+        form.querySelector('label[for="c-title"]').textContent = research ? "Question" : "Title";
+        document.getElementById("c-title").placeholder = research ? "What would you like to find out?" : "What needs doing?";
+        document.getElementById("c-req").placeholder = research ? "Add context or anything you'd like investigated. Paste or drop screenshots here." : "What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here.";
+        document.getElementById("c-kind-hint").textContent = research ? "Get a report with sources and suggested next steps. Research never changes code." : "Plan a change, approve it, then try it out.";
+        document.getElementById("c-go").textContent = research ? "Start research" : "Add task";
+      };
+      form.querySelectorAll('input[name="c-kind"]').forEach(input => input.addEventListener("change", updateKind));
       const showFiles = () => { filesEl.innerHTML = this.files.map((f) => `<span>${esc(f.name)}</span>`).join(""); };
       const add = async (list) => {
         for (const f of list) {
@@ -592,11 +620,11 @@ const views = {
         if (!title.value.trim()) return;
         btn.disabled = true; btn.textContent = "Adding…"; err.hidden = true;
         try {
-          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { title: title.value.trim(), request: req.value.trim(), attachments: this.files } });
+          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { title: title.value.trim(), request: req.value.trim(), attachments: this.files, ...(researchSelected() ? { kind: "research" } : {}) } });
           title.value = ""; req.value = ""; this.files = []; showFiles(); title.focus();
           await this.refresh();
         } catch (ex) { err.textContent = ex.message; err.hidden = false; }
-        btn.disabled = false; btn.textContent = "Add task";
+        btn.disabled = false; updateKind();
       });
     },
     async refresh() {
@@ -689,9 +717,9 @@ const views = {
       document.getElementById("p-name").textContent = project.name; document.title = project.name + " — Foreman";
       const tool = (href, name, about, count = 0, countWord = "ready") => `<a class="proj tool" href="${href}"><strong>${name}${count ? `<span class="state tone-wait">${count} ${countWord}</span>` : ""}</strong><span class="soft">${about}</span></a>`;
       document.getElementById("p-tools").innerHTML = `${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(jiraKeys(project.jira).join(" or "))} ticket to work on`) : ""}
-        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => t.state === "done" && !t.build).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
+        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => t.kind !== "research" && t.state === "done" && !t.build).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
       const by = (f) => tasks.filter(f).sort((a, b) => b.updated.localeCompare(a.updated));
-      const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking", "landing"].includes(t.state));
+      const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && (["planning", "queued", "running", "checking", "landing"].includes(t.state) || (t.kind === "research" && t.state === "ready")));
       const waiting = by((t) => t.state === "inbox"), finished = by((t) => ["done", "cancelled"].includes(t.state));
       patch(body, `
         ${!project.checks?.length && !["types", "lint", "tests"].some(key => project.gates?.[key]) ? `<p class="hint">This project has no checks, so tasks land without being tested. <a href="/p/${esc(this.p)}/settings#pf-setup-review">Set them up</a></p>` : ""}
@@ -703,10 +731,14 @@ const views = {
   },
 
   task: {
-    async load({ id }) { this.id = id; this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
+    async load({ id }) { this.id = id; this.researchPicks = new Set(); this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
       if (this.data && !this.project) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = d.project; this.nextBuild = d.next_build; } catch {}
+      if (this.data?.task.kind === "research" && this.data.task.state === "ready" && !this.data.task.research?.seen) {
+        try { this.data.task = (await api(`/api/tasks/${encodeURIComponent(this.id)}/seen`, { method: "POST" })).task; } catch {}
+      }
+      if (this.data?.task.kind === "research") try { this.children = (await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`)).tasks; } catch {}
       this.paint();
     },
     paint() {
@@ -718,6 +750,34 @@ const views = {
       const log = events.slice(-60).map((e) => `<li><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time><span>${esc(e.text)}</span></li>`).join("") +
         (live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "");
       const total = runs.reduce((a, r) => ({ i: a.i + (r.tokens?.input || 0), c: a.c + (r.tokens?.cached || 0), o: a.o + (r.tokens?.output || 0) }), { i: 0, c: 0, o: 0 });
+      const history = `${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Task activity will appear here as work begins.</p>`)}
+        ${runs.length ? `<details id="usage-detail"><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
+          <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead>
+          <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`;
+      if (t.kind === "research") {
+        const r = t.research?.report;
+        patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
+          <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${actionsHtml(t)}</div>
+
+          ${section("Your question and details", null, `<div class="prose"><h3>${esc(t.title)}</h3>${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
+          ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp)$/i.test(a.name) ? `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>` : `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
+          ${r ? `<div class="card prose">${r.flags.map(x => `<p class="inline-error" role="alert">${esc(x)}</p>`).join("")}${md((t.result || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").replace(/^## Sources\r?\n[\s\S]*?(?=^## |$(?![\s\S]))/gm, "")).replaceAll('rel="noopener"', 'rel="noopener noreferrer"')}</div>
+          <section class="card form"><h2>Sources</h2><ul>${r.findings.flatMap(f => f.sources).map(s => `<li>${s.url && /^https?:\/\//.test(s.url) ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a> — accessed ${esc(s.accessed)}` : `<code>${esc(s.path)}</code>`}</li>`).join("")}</ul></section>
+          <section class="card form"><h2>Proposed follow-up tasks</h2>${r.proposals.map((p, i) => `<div class="card"><label class="dv-check"><input type="checkbox" data-research-pick="${i}" ${this.researchPicks?.has(i) ? "checked" : ""}> ${esc(p.title)} (${esc(p.size)}, finding ${p.finding})</label><p>${esc(p.request)}</p></div>`).join("")}<div class="actions"><button class="primary" id="research-create">Create the ticked tasks</button></div><p class="inline-error" id="research-error" role="alert" hidden></p></section>` : ""}
+          ${(t.research?.created || []).length ? `<section class="card"><h2>Tasks from this research</h2><ul>${t.research.created.map(id => { const child = this.children?.find(c => c.id === id); return `<li><a href="/t/${esc(id)}">${esc(child?.title || id)}</a> — ${esc(child ? stateWord(child) : "Loading")}</li>`; }).join("")}</ul></section>` : ""}`);
+        patch(document.getElementById("task-rest"), history);
+        document.getElementById("chat-host").innerHTML = "";
+        document.getElementById("diff-host").hidden = true;
+        root.querySelectorAll("[data-research-pick]").forEach(c => c.addEventListener("change", () => { this.researchPicks ||= new Set(); c.checked ? this.researchPicks.add(Number(c.dataset.researchPick)) : this.researchPicks.delete(Number(c.dataset.researchPick)); }));
+        document.getElementById("research-create")?.addEventListener("click", async e => {
+          const indexes = [...root.querySelectorAll("[data-research-pick]:checked")].map(c => Number(c.dataset.researchPick));
+          if (!indexes.length) return;
+          e.target.disabled = true;
+          try { await api(`/api/tasks/${encodeURIComponent(t.id)}/research-tasks`, { method: "POST", body: { indexes } }); this.researchPicks.clear(); await this.refresh(); }
+          catch (error) { const el = document.getElementById("research-error"); el.textContent = error.message; el.hidden = false; e.target.disabled = false; }
+        });
+        return;
+      }
       const acts = actionsHtml(t);
       // One thing at a time: the summary and the action stay on top, everything else is a tab.
       const failing = (t.gates || []).filter((g) => g.status === "failed").length;
@@ -729,7 +789,7 @@ const views = {
       patch(root, `
         <div class="page-head">
           ${trail([`/p/${t.project}`, projectName(t.project)])}
-          <h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>
+          <h1>${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${esc(this.data.research_title || t.from_research)}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>
         </div>
         <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${acts}</div>
         ${t.state === "done" && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
@@ -755,10 +815,7 @@ const views = {
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : g.status === "running" ? "info" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
           <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span></li>`).join("")}</ul>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
         plan: `${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
-        history: `${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Task activity will appear here as work begins.</p>`)}
-        ${runs.length ? `<details id="usage-detail"><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
-          <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead>
-          <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`,
+        history: history,
         changes: "",
       };
       patch(document.getElementById("task-rest"), pages[tab]);
@@ -972,7 +1029,7 @@ const views = {
       const list = this.list || [];
       const cur = list.find((n) => n.file === this.file) || (this.file ? null : list[0]);
       const href = (f) => `/p/${esc(this.p)}/notes/${encodeURIComponent(f)}`;
-      const side = `<nav class="card note-nav" aria-label="Notes"><h2>Project notes</h2>${list.map((n) => `<a href="${href(n.file)}" ${cur && n.file === cur.file ? 'aria-current="true"' : ""}>${esc(n.file.replace(/\.md$/, ""))}</a>`).join("")}
+      const side = `<nav class="card note-nav" aria-label="Notes"><h2>Project notes</h2>${[...list.filter(n => !n.file.startsWith("research/")), ...(list.some(n => n.file.startsWith("research/")) ? [null] : []), ...list.filter(n => n.file.startsWith("research/"))].map((n) => n === null ? "<h2>Research</h2>" : `<a href="${href(n.file)}" ${cur && n.file === cur.file ? 'aria-current="true"' : ""}>${esc(n.file.replace(/\.md$/, ""))}</a>`).join("")}
         <form id="new-note" class="form inset-top"><label for="nn">New note</label><input id="nn" type="text" placeholder="Name" required><button>Create</button></form></nav>`;
       let main;
       if (!cur) main = `<p class="empty">${list.length ? "That note doesn't exist; choose a note or create one." : "No notes yet. Create the first one, or let a finished task write it."}</p>`;
@@ -1331,15 +1388,15 @@ const MODELS = {
 };
 const RECOMMENDED = { plan: { claude: "opus", codex: "gpt-6.1-sol" }, execute: { claude: "sonnet", codex: "gpt-6.1-sol" }, review: { claude: "opus", codex: "gpt-6.1-sol" } };
 const MODEL_STEPS = ["plan", "execute", "review"];
-const modelStepName = (step) => ({ plan: "Planning", execute: "Coding", review: "Review" })[step];
+const modelStepName = (step) => ({ research: "Research", plan: "Planning", execute: "Coding", review: "Review" })[step];
 const modelLabel = (rule) => `${rule?.agent === "codex" ? "Codex" : "Claude"} ${rule?.model || "default"}`;
 function modelPicker(step, agent, model, prefix = step, inherit = "") {
   const list = MODELS[agent] || [], cur = list.find((m) => m.id === model);
-  return `<select id="mr-${prefix}-m">${inherit ? `<option value="__inherit" ${model === "__inherit" ? "selected" : ""}>${esc(inherit)}</option>` : ""}${!cur && model !== "__inherit" ? `<option value="${esc(model)}" selected>${esc(model)} (not in the current list)</option>` : ""}${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${RECOMMENDED[step][agent] === m.id ? " (recommended)" : ""}${m.isNew ? " (new)" : ""}</option>`).join("")}</select>
+  return `<select id="mr-${prefix}-m" ${step === "research" && model === "__inherit" ? "disabled" : ""}>${inherit ? `<option value="__inherit" ${model === "__inherit" ? "selected" : ""}>${esc(inherit)}</option>` : ""}${!cur && model !== "__inherit" ? `<option value="${esc(model)}" selected>${esc(model)} (not in the current list)</option>` : ""}${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${(RECOMMENDED[step] || RECOMMENDED.plan)[agent] === m.id ? " (recommended)" : ""}${m.isNew ? " (new)" : ""}</option>`).join("")}</select>
     ${cur?.about ? `<p class="hint">${esc(cur.about)}</p>` : ""}`;
 }
 function modelRuleFields(prefix, step, rule, inherited, inheritLabel = "Same as above") {
-  const inherit = inherited ? `${inheritLabel} (currently ${modelLabel(inherited)})` : "";
+  const inherit = inherited ? (step === "research" ? inheritLabel : `${inheritLabel} (currently ${modelLabel(inherited)})`) : "";
   return `<div class="two"><div><label for="mr-${prefix}-a">${modelStepName(step)} agent</label><select id="mr-${prefix}-a">${inherit ? `<option value="__inherit" ${!rule ? "selected" : ""}>${esc(inherit)}</option>` : ""}${["claude", "codex"].map((a) => `<option value="${a}" ${rule?.agent === a ? "selected" : ""}>${a === "claude" ? "Claude" : "Codex"}</option>`).join("")}</select></div>
     <div><label for="mr-${prefix}-m">Model</label><span id="mr-${prefix}-slot">${modelPicker(step, rule?.agent || inherited?.agent || "claude", rule ? rule.model : inherited ? "__inherit" : "", prefix, inherit)}</span></div></div>`;
 }
@@ -1463,6 +1520,10 @@ function projectFields(pr, branches) {
     ${pr.id ? `<div><label>Colour</label><div class="swatches" role="radiogroup" aria-label="Project colour">${PROJECT_COLORS.map((c) => `<label title="${c}"><input type="radio" name="pf-color" value="${c}" ${pcOf(pr.id) === c ? "checked" : ""}><span style="--pc:var(--pc-${c})"></span><span class="sr">${c}</span></label>`).join("")}</div><p class="hint">Marks this project's tasks and pages across Foreman.</p></div>` : ""}
     ${store.overview.self_update?.self_project === pr.id ? "<p>This is the Foreman you are using</p>" : ""}
     <div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required></div><div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
+    </section><section class="card form"><h2>Research</h2>
+    <label><input type="checkbox" id="pf-research-web" ${pr.research_web !== false ? "checked" : ""}> Research may use the web</label>
+    ${modelRuleFields("research", "research", pr.model_rules?.research, pr.model_rules?.plan || store.overview.settings?.model_rules?.plan || { agent: pr.agent || "claude", model: "" }, "Same as planning")}
+    <div class="two"><div><label for="pf-research-minutes">Research time limit (minutes)</label><input type="number" min="1" id="pf-research-minutes" value="${pr.research_budget?.minutes ?? 45}"></div><div><label for="pf-research-tokens">Research token limit</label><input type="number" min="1" id="pf-research-tokens" value="${pr.research_budget?.tokens ?? 2000000}"></div></div>
     </section><details class="adv" id="pf-adv"><summary>Advanced: setup, checks and try-it commands</summary><div class="form">
     <section class="card form"><h2>Getting a copy ready</h2><p class="hint">What Foreman does to each fresh copy of the code before any work.</p>
     <div><label for="pf-setup">Get it ready</label><input id="pf-setup" class="path" type="text" value="${esc(pr.setup || "")}" placeholder="npm ci"><p class="hint">Runs once in each fresh copy, before any work. Usually the install command.</p></div>
@@ -1648,7 +1709,7 @@ function readProjectFields() {
   const keys = [...new Set(jira.split(/[\s,]+/).filter(Boolean))];
   const flowOf = (K) => { const who = document.getElementById("pf-jdone-who-" + K); return who ? { start_status: pick("pf-jstart-" + K), done_status: pick("pf-jdone-" + K), done_assignee: who.value || undefined, done_assignee_name: who.value ? who.selectedOptions[0].textContent : undefined } : (savedJiraFlows[K] || {}); };
   const flow = keys.length ? { ...flowOf(keys[0]), ...(keys.length > 1 ? { also: keys.slice(1).map((K) => ({ project: K, ...flowOf(K) })) } : {}) } : {};
-  return { checks_one_at_a_time: document.getElementById("pf-checks-serial").checked, name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), shared_rules: v("pf-shared-mode") === "off" ? "" : v("pf-shared-mode") === "file" ? v("pf-shared-rules") : null, ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
+  return { checks_one_at_a_time: document.getElementById("pf-checks-serial").checked, research_web: document.getElementById("pf-research-web").checked, research_budget: { minutes: Number(v("pf-research-minutes")), tokens: Number(v("pf-research-tokens")) }, model_rules: { research: readModelRule("research") }, name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), shared_rules: v("pf-shared-mode") === "off" ? "" : v("pf-shared-mode") === "file" ? v("pf-shared-rules") : null, ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
     share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
     release: v("pf-release"),
     ...(document.querySelector('input[name="pf-color"]:checked') ? { color: document.querySelector('input[name="pf-color"]:checked').value } : {}),
@@ -1680,6 +1741,7 @@ function go(url) { if (url !== location.pathname + location.search) history.push
 addEventListener("popstate", render);
 
 function paintNav() {
+  document.getElementById("test-copy-notice").hidden = store.overview.worker_enabled !== false;
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
   const n = store.overview.needs_you.length;
@@ -1803,7 +1865,7 @@ function connect() {
   const es = new EventSource("/api/stream");
   es.addEventListener("open", () => { linkState.textContent = "Live"; linkState.classList.remove("off"); refreshSoon(); });
   es.addEventListener("task", refreshSoon);
-  es.addEventListener("overview", (e) => { try { store.overview = JSON.parse(e.data); paintNav(); } catch {} refreshSoon(); });
+  es.addEventListener("overview", (e) => { try { store.overview = { ...store.overview, ...JSON.parse(e.data) }; paintNav(); } catch {} refreshSoon(); });
   es.addEventListener("activity", (e) => {
     try {
       const { id, text } = JSON.parse(e.data); store.activity.set(id, text);

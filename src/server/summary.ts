@@ -6,7 +6,7 @@ import { projectConnections } from '../core/settings.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import type { Telegram } from '../integrations/telegram.ts';
 
-type Item = Pick<Task, 'id' | 'title' | 'project'>;
+type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
 export interface Summary {
   tuning_changes: { project: string; text: string }[];
@@ -27,9 +27,9 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
   } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
   const tasks = (await store.listTasks(project)).sort((a, b) => a.id.localeCompare(b.id));
   for (const task of tasks) {
-    const item = { id: task.id, title: task.title, project: task.project }, events = await store.readEvents(task.id);
+    const item = { id: task.id, title: task.title, project: task.project, ...(task.kind ? { kind: task.kind } : {}) }, events = await store.readEvents(task.id);
     const completed = events.filter(e => ['ready', 'done'].includes(e.type) || ['ready', 'done'].includes(String(e.data.to)));
-    if (['ready', 'done'].includes(task.state) && (completed.length ? completed.some(e => recent(e.t)) : recent(task.updated))) result.finished.push({ ...item, ...(task.jira_key ? { jira_key: task.jira_key } : {}) });
+    if ((task.kind === 'research' ? task.state === 'done' : ['ready', 'done'].includes(task.state)) && (completed.length ? completed.some(e => recent(e.t)) : recent(task.updated))) result.finished.push({ ...item, ...(task.jira_key ? { jira_key: task.jira_key } : {}) });
     if (task.needs_you || task.state === 'stuck') {
       const reached = events.filter(e => e.data.to === task.state || e.type === task.state);
       if (outstanding || (reached.length ? recent(reached.at(-1)!.t) : recent(task.updated))) (task.state === 'stuck' ? result.stuck : result.waiting).push({ ...item, state: task.state, reason: task.needs_you_reason });

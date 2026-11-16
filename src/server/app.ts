@@ -1,3 +1,4 @@
+import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
 import { projectGraph } from './graph.ts';
 import { tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dismissTuning, AutoTuning } from './tuning.ts';
@@ -19,7 +20,7 @@ import { createServer as httpServer } from 'node:http';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { ForemanError, ownerActions } from '../core/index.ts';
-import type { ForemanStore, Action } from '../core/index.ts';
+import type { ForemanStore, Action, Task } from '../core/index.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
 import { taskDiff } from './diff.ts';
@@ -35,7 +36,7 @@ import { LoginItem } from './login-item.ts';
 import type { LoginItemOptions } from './login-item.ts';
 import type { Worker } from '../worker/index.ts';
 
-export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; loginItem?: LoginItemOptions; models?: ModelOptions; selfUpdate?: SelfUpdate } = {}): Server {
+export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; workerEnabled?: boolean; loginItem?: LoginItemOptions; models?: ModelOptions; selfUpdate?: SelfUpdate } = {}): Server {
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira);
   const releases = options.releases ?? new ReleaseManager(store, jira);
@@ -71,7 +72,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       return staticFile(res, uiDir, path, method === 'HEAD');
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
-    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), notices: await models.notices(), self_update: selfUpdate.view() });
+    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), worker_enabled: options.workerEnabled !== false, notices: await models.notices(), self_update: selfUpdate.view() });
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
     if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
@@ -222,7 +223,27 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
-      return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key }) }, 201);
+      return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key, kind: input.kind }) }, 201);
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/seen$/)) && method === 'POST') {
+      return send(res, { task: await store.updateTask(match[1], task => task.kind === 'research' && task.state === 'ready' ? { ...task, needs_you: false, needs_you_reason: '', research: { ...task.research, seen: true } } : task) });
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/research-tasks$/)) && method === 'POST') {
+      const id = match[1], input = await body(req);
+      return send(res, await withLock(`research-proposals:${id}`, async () => {
+        const task = await store.getTask(id), report = task.research?.report;
+        if (task.kind !== 'research' || !report || !task.research?.note || !['ready', 'done'].includes(task.state)) throw new ForemanError('Open a completed research report first.');
+        if (!Array.isArray(input.indexes) || input.indexes.some((i: any) => !Number.isInteger(i) || i < 0 || i >= report.proposals.length)) throw new ForemanError('Choose proposals from this report.');
+        const content = (await store.readNote(task.project, task.research.note)).content;
+        const created: Task[] = [];
+        for (const i of new Set<number>(input.indexes)) {
+          const p = report.proposals[i];
+          const child = await store.createTask(task.project, { title: p.title, request: `${p.request}\n\nFrom research: ${task.title} (${task.id})`, attachments: [{ name: 'research-report.md', base64: Buffer.from(content).toString('base64') }] }, t => ({ ...t, size: p.size, from_research: id }));
+          created.push(child);
+          await store.updateTask(id, t => ({ ...t, research: { ...t.research, created: [...(t.research?.created ?? []), child.id] } }));
+        }
+        return { tasks: created };
+      }));
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/terminal$/)) && method === 'POST') {
       const task = await store.getTask(match[1]);
@@ -238,7 +259,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'GET') {
       const task = await store.getTask(match[1]); const [events, runs] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id)]);
-      return send(res, { task, events, runs });
+      return send(res, { task, events, runs, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/actions\/([^/]+)$/)) && method === 'POST') {
       if (!(ownerActions as readonly string[]).includes(match[2])) throw new ForemanError('Choose one of the actions offered for this task.');
@@ -257,7 +278,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       return res.end(bytes);
     }
     if ((match = path.match(/^\/api\/notes\/([^/]+)$/)) && method === 'GET') return send(res, { notes: await store.listNotes(match[1]) });
-    if ((match = path.match(/^\/api\/notes\/([^/]+)\/([^/]+)$/))) {
+    if ((match = path.match(/^\/api\/notes\/([^/]+)\/((?:research\/)?[^/]+)$/))) {
       if (method === 'GET') return send(res, await store.readNote(match[1], match[2]));
       if (method === 'PUT') { const input = await body(req); return send(res, await store.writeNote(match[1], match[2], input.content)); }
     }

@@ -1,6 +1,7 @@
 import type { Gate, ModelRule, Project, Settings, Step, Task } from '../core/index.ts';
 
 export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size']): ModelRule {
+  if (step === 'research') return project.model_rules?.research ?? (Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === 'research') : settings.model_rules.research) ?? modelRule(settings, project, 'plan', size);
   const name = step === 'plan' ? 'plan' : step === 'review' || step === 'security' ? 'review' : 'execute';
   const defaults: ModelRule = name === 'execute' ? { agent: 'codex', model: 'gpt-6.1-sol' } : { agent: 'claude', model: 'opus' };
   const configured = Array.isArray(settings.model_rules) ? settings.model_rules.find(rule => rule.step === (name === 'execute' ? 'code' : name)) : settings.model_rules[name];

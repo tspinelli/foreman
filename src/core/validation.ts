@@ -18,7 +18,7 @@ const count = (value: unknown) => typeof value === 'number' && Number.isFinite(v
 const budget = (value: any) => object(value) && count(value.minutes) && count(value.tokens);
 const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
 export const modelRule = (value: any, catalog?: ModelCatalog) => object(value) && agent(value.agent) && typeof value.model === 'string' && (!catalog || catalog[value.agent]?.some(model => model.id === value.model));
-export const modelRules = (value: any, catalog?: ModelCatalog) => object(value) && Object.entries(value).every(([key, rule]) => ['plan', 'execute', 'review'].includes(key) && modelRule(rule, catalog));
+export const modelRules = (value: any, catalog?: ModelCatalog) => object(value) && Object.entries(value).every(([key, rule]) => ['research', 'plan', 'execute', 'review'].includes(key) && modelRule(rule, catalog));
 export function settingsFile(value: any, catalog?: ModelCatalog): asserts value is Settings {
   validFile(value?.folders === undefined || Array.isArray(value.folders) && value.folders.every((f: any) => object(f) && typeof f.name === 'string' && strings(f.projects)), 'settings');
   validFile(value?.project_order === undefined || strings(value.project_order), 'settings');
@@ -30,6 +30,8 @@ export function settingsFile(value: any, catalog?: ModelCatalog): asserts value 
 export const gatePolicy = (value: any) => object(value) && Object.keys(value).every(key => ['types', 'lint', 'tests', 'sensitive'].includes(key)) && ['types', 'lint', 'tests'].every(key => value[key] === undefined || typeof value[key] === 'string') && (value.sensitive === undefined || strings(value.sensitive));
 export const tryTargets = (value: any) => Array.isArray(value) && value.every(target => object(target) && typeof target.name === 'string' && target.name.trim() && typeof target.full === 'string' && target.full.trim() && (target.fast === undefined || typeof target.fast === 'string' && target.fast.trim()) && (target.native === undefined || strings(target.native))) && new Set(value.map(target => target.name)).size === value.length;
 export function projectFile(value: any, catalog?: ModelCatalog): asserts value is Project {
+  validFile(value.research_web === undefined || typeof value.research_web === 'boolean', 'research web setting');
+  validFile(value.research_budget === undefined || budget(value.research_budget) && value.research_budget.minutes > 0 && value.research_budget.tokens > 0, 'research budget');
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && [value.jira, ...(Array.isArray(value.jira.also) ? value.jira.also : value.jira.also === undefined ? [] : [null])].every(flow => object(flow) && typeof flow.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => flow[key] === undefined || typeof flow[key] === 'string'))), 'project');
   validFile((value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
@@ -43,6 +45,10 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
 }
 export function taskFile(value: any): asserts value is Task {
+  validFile(value.kind === undefined || value.kind === 'research', 'task kind');
+  validFile(value.from_research === undefined || typeof value.from_research === 'string', 'task research link');
+  validFile(value.research === undefined || object(value.research) && ['note', 'follow_up'].every(key => value.research[key] === undefined || typeof value.research[key] === 'string') && (value.research.seen === undefined || typeof value.research.seen === 'boolean') && (value.research.created === undefined || strings(value.research.created)), 'task research');
+  if (value.research?.report !== undefined) researchReport(value.research.report);
   validFile(object(value) && ['id', 'project', 'title', 'model', 'needs_you_reason', 'request', 'plan', 'result', 'owner_notes'].every(key => typeof value[key] === 'string') && /^[a-z0-9]+-\d{4}$/.test(value.id) && Boolean(value.title.trim()) && states.includes(value.state) && typeof value.needs_you === 'boolean' && ['direct', 'jira'].includes(value.source) && ['small', 'medium', 'large'].includes(value.size) && Array.isArray(value.steps) && value.steps.every((step: any) => steps.includes(step)) && agent(value.agent) && budget(value.budget) && date(value.created) && date(value.updated) && ['branch', 'base', 'worktree', 'jira_key', 'build'].every(key => value[key] === undefined || typeof value[key] === 'string'), 'task');
   validFile(value.questions === undefined || strings(value.questions) && value.questions.length > 0 && value.questions.length <= 4 && value.questions.every((question: string) => question.trim()), 'task');
   validFile(value.landing === undefined || object(value.landing) && typeof value.landing.checks_pending === 'boolean', 'task');
@@ -68,7 +74,7 @@ export function mergeModelRules(previous: any, input: any, catalog: ModelCatalog
   if (!object(input)) throw new ForemanError('Send model rules as an object.');
   const rules = { ...previous };
   for (const [step, rule] of Object.entries(input)) {
-    if (!['plan', 'execute', 'review'].includes(step)) throw new ForemanError('Choose planning, coding or review.');
+    if (!['research', 'plan', 'execute', 'review'].includes(step)) throw new ForemanError('Choose planning, coding or review.');
     if (rule === null || rule === '') delete rules[step];
     else {
       if (!modelRule(rule, catalog)) throw new ForemanError('Choose an agent and a model from the available models.');
@@ -76,4 +82,18 @@ export function mergeModelRules(previous: any, input: any, catalog: ModelCatalog
     }
   }
   return rules;
+}
+
+/** Reject malformed reports; preserve source gaps as visible warnings. Finding references are one-based. */
+export function researchReport(value: any): import('./types.ts').ResearchReport {
+  const text = (v: any) => typeof v === 'string' && Boolean(v.trim());
+  const list = (v: any, check: (x: any) => boolean) => Array.isArray(v) && v.every(check);
+  if (!object(value) || !['question', 'short_answer', 'recommendation'].every(k => text(value[k])) ||
+      !list(value.findings, f => object(f) && text(f.title) && text(f.detail) && list(f.sources, s => object(s) && text(s.title) && (text(s.path) || text(s.url) && /^https?:\/\//.test(s.url) && text(s.accessed) && Number.isFinite(Date.parse(s.accessed))))) ||
+      !list(value.options, o => object(o) && text(o.name) && text(o.tradeoffs)) || !strings(value.uncertain) || !strings(value.flags) ||
+      !list(value.proposals, p => object(p) && text(p.title) && text(p.request) && ['small', 'medium', 'large'].includes(p.size) && Number.isInteger(p.finding) && p.finding >= 1 && p.finding <= value.findings.length)) throw new ForemanError('The research report has missing or invalid fields.');
+  const report = structuredClone(value);
+  report.findings.forEach((f: any, i: number) => { if (!f.sources.length) report.flags.push(`Finding ${i + 1} has no sources`); });
+  report.flags = [...new Set(report.flags)];
+  return report as import('./types.ts').ResearchReport;
 }

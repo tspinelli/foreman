@@ -232,3 +232,44 @@ test('improve GET reports the next automatic review and queued state', async t =
   assert.equal((await json('/api/projects/ibird-react/improve')).data.running, true);
   assert.equal((await json('/api/projects/missing/improve')).status, 404);
 });
+
+test('research notes can be opened and saved through the Notes API', async t => {
+  const { json } = await fixture(t);
+  const path = '/api/notes/ibird-react/research%2F2026-11-16-answer.md';
+  assert.equal((await json(path, 'PUT', { content: '# Research report' })).status, 200);
+  assert.equal((await json(path)).data.content, '# Research report');
+  assert.equal((await json(path, 'PUT', { content: '# Updated report' })).status, 200);
+  assert.equal((await json(path)).data.content, '# Updated report');
+  assert.ok((await json('/api/notes/ibird-react')).data.notes.some(note => note.file === 'research/2026-11-16-answer.md'));
+  assert.equal((await json('/api/notes/ibird-react/research%2Fnested%2Fanswer.md', 'PUT', { content: 'No' })).status, 404);
+});
+
+test('research proposals create ordinary tasks with reports and links in both directions', async t => {
+  const { store, json } = await fixture(t);
+  const creation = await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Which answer?', request: 'Investigate', kind: 'research' });
+  assert.equal(creation.status, 201);
+  const { task } = creation.data;
+  const report = { question: 'Which answer?', short_answer: '42', findings: [{ title: 'Code', detail: 'Test expects 42', sources: [{ title: 'Test', path: 'answer.test.js' }] }], options: [], recommendation: 'Fix it', uncertain: [], flags: [], proposals: [{ title: 'Fix answer', request: 'Return 42', size: 'small', finding: 1 }, { title: 'Other', request: 'Other work', size: 'medium', finding: 1 }] };
+  await store.writeNote('ibird-react', 'research/2026-11-16-answer.md', '# Research report');
+  await store.updateTask(task.id, t => ({ ...t, state: 'ready', needs_you: true, research: { report, note: 'research/2026-11-16-answer.md' } }));
+  const created = await json(`/api/tasks/${task.id}/research-tasks`, 'POST', { indexes: [0] });
+  assert.equal(created.status, 200);
+  assert.equal(created.data.tasks.length, 1);
+  const child = created.data.tasks[0];
+  assert.equal(child.from_research, task.id);
+  assert.equal(child.kind, undefined);
+  assert.equal(child.state, 'inbox');
+  assert.match(child.request, /From research: Which answer/);
+  await store.transition(child.id, 'start-planning');
+  await store.transition(child.id, 'plan-ready');
+  assert.equal((await store.getTask(child.id)).state, 'plan-ready');
+  assert.equal((await store.readAttachment(child.id, 'research-report.md')).toString(), '# Research report');
+  assert.deepEqual((await store.getTask(task.id)).research.created, [child.id]);
+  await json(`/api/tasks/${task.id}/seen`, 'POST');
+  assert.equal((await store.getTask(task.id)).needs_you, false);
+});
+
+test('overview identifies a copy with agents disabled', async t => {
+  const { json } = await fixture(t, () => ({ workerEnabled: false }));
+  assert.equal((await json('/api/overview')).data.worker_enabled, false);
+});

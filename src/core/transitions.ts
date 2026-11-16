@@ -2,6 +2,7 @@ import type { Task, Action, TransitionResult, State, TaskEvent } from './types.t
 import { randomUUID } from 'node:crypto';
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
+  research: { inbox: 'running', queued: 'running' }, 'report-ready': { running: 'ready' }, 'follow-up': { ready: 'running' }, finish: { ready: 'done' },
   'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
   ask: { planning: 'questions' }, answer: { questions: 'planning' },
   approve: { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning', questions: 'planning' },
@@ -10,11 +11,13 @@ const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'more-budget': { stuck: 'queued' },
 };
 const eventTypes: Record<Action, string> = {
+  research: 'research-started', 'report-ready': 'report-ready', 'follow-up': 'research-started', finish: 'done',
   ask: 'questions', answer: 'plan-started', 'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved',
   'change-plan': 'plan-started', start: 'run-started', check: 'check-started', ready: 'ready',
   landed: 'done', 'accept-anyway': 'landing', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
 };
 const copy: Record<Action, string> = {
+  research: 'Started researching the question.', 'report-ready': 'The research report is ready.', 'follow-up': 'Researching your follow-up.', finish: 'Marked the research done.',
   ask: 'Foreman has questions before it can plan this.', answer: 'Saved your answers and resumed planning.',
   'start-planning': 'Started planning the task.', 'plan-ready': 'The plan is ready for you to approve.',
   queue: 'Queued the task for work.', approve: 'Approved the plan and queued the task.',
@@ -30,17 +33,19 @@ const copy: Record<Action, string> = {
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
 export function transition(task: Task, action: Action, note?: string): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
+  if (task.kind === 'research' && ['accept', 'accept-anyway', 'request-changes', 'approve', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || task.kind !== 'research' && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
   if (action === 'queue' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued';
-  if (action === 'plan-ready' && task.state === 'planning' && (task.size === 'small' && !task.jira_key || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
+  if (action === 'plan-ready' && task.state === 'planning' && (task.size === 'small' && !task.jira_key && !task.from_research || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
   if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || task.landing && task.needs_you_reason.startsWith('The checks failed after merging newer work:')))) state = undefined;
   if (action === 'ready' && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing) state = 'landing';
   const now = new Date().toISOString();
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck'].includes(state);
-  const reason = state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? copy.ready : state === 'stuck' ? (note?.trim() || copy.stuck) : '';
+  const reason = state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (note?.trim() || copy.stuck) : '';
   const ownerNote = note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
+    ...(action === 'follow-up' ? { research: { ...task.research, follow_up: note!.trim(), seen: false }, worker: undefined } : {}),
     owner_notes: ownerNote ? [task.owner_notes, ownerNote].filter(Boolean).join('\n\n') : task.owner_notes,
     budget: action === 'more-budget' ? { minutes: task.budget.minutes + 45, tokens: task.budget.tokens + 2000000 } : { ...task.budget },
     ...(['answer', 'change-plan'].includes(action) ? { questions: undefined } : {}),

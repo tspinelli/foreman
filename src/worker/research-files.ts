@@ -1,0 +1,64 @@
+import { realpath, readdir, readFile, stat } from 'node:fs/promises';
+import { resolve, relative, isAbsolute, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const blocked = (path: string) => path.split(/[\\/]/).some(p => /^(?:\.git|\.ssh|\.aws|node_modules|\.env(?:\..*)?|\.envrc|\.netrc|\.npmrc|\.pypirc|.*\.(?:pem|key|p12|pfx)|.*credentials.*|secrets\.json|auth\.json|hosts\.yml|\.docker|tokens?\.json)$/i.test(p)) || /(?:^|\/)docs\/agent-handoff\.md$/.test(path);
+const inside = (root: string, path: string) => { const rel = relative(root, path); return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel); };
+
+/** The research CLI can inspect only these roots, without a shell, writes, symlinks or network. */
+export async function researchFiles(roots: string[], tool: string, input: { path?: string; query?: string }) {
+  const allowed = await Promise.all(roots.map(r => realpath(r)));
+  const checked = async (name: string) => {
+    const alias = isAbsolute(name) ? roots.findIndex(root => inside(resolve(root), resolve(name))) : -1;
+    const path = alias >= 0 ? resolve(allowed[alias], relative(resolve(roots[alias]), resolve(name))) : resolve(allowed[0], name);
+    if (blocked(path) || !allowed.some(root => inside(root, path))) throw new Error('That path is not available to research.');
+    const canonical = await realpath(path);
+    if (canonical !== path || blocked(canonical) || !allowed.some(root => inside(root, canonical))) throw new Error('Links and private files are not available to research.');
+    return path;
+  };
+  if (tool === 'read_file') {
+    const path = await checked(input.path ?? '');
+    if ((await stat(path)).size > 256000) throw new Error('Choose a file smaller than 256 KB.');
+    const bytes = await readFile(path);
+    if (bytes.includes(0)) throw new Error('Choose a text file.');
+    return bytes.toString('utf8');
+  }
+  if (!['list_files', 'search_files'].includes(tool)) throw new Error('Unknown read-only tool.');
+  if (tool === 'search_files' && (typeof input.query !== 'string' || !input.query)) throw new Error('Supply search text.');
+  const output: string[] = [];
+  let visited = 0;
+  const walk = async (dir: string) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (++visited > 10000 || output.length >= 1000) return;
+      const path = resolve(dir, entry.name);
+      if (blocked(path) || entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile()) {
+        if (tool === 'list_files') output.push(path);
+        else if ((await stat(path)).size <= 256000) {
+          const bytes = await readFile(path);
+          if (!bytes.includes(0)) bytes.toString('utf8').split('\n').forEach((line, i) => { if (output.length < 1000 && line.includes(input.query!)) output.push(`${path}:${i + 1}: ${line.slice(0, 500)}`); });
+        }
+      }
+    }
+  };
+  if (input.path) await walk(await checked(input.path));
+  else for (const root of allowed) await walk(root);
+  return output.join('\n');
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const roots = process.argv.slice(2);
+  const tools = ['read_file', 'list_files', 'search_files'].map(name => ({ name, description: `Read-only project research: ${name}. Paths may be absolute or relative to the code root.`, inputSchema: { type: 'object', properties: { path: { type: 'string' }, ...(name === 'search_files' ? { query: { type: 'string' } } : {}) }, required: name === 'read_file' ? ['path'] : name === 'search_files' ? ['query'] : [], additionalProperties: false } }));
+  for await (const line of createInterface({ input: process.stdin })) {
+    let request: any;
+    try {
+      request = JSON.parse(line);
+      if (request.id === undefined) continue;
+      const result = request.method === 'initialize' ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'foreman-research-files', version: '1' } } : request.method === 'ping' ? {} : request.method === 'tools/list' ? { tools } : request.method === 'tools/call' ? { content: [{ type: 'text', text: await researchFiles(roots, request.params.name, request.params.arguments ?? {}) }] } : undefined;
+      if (!result) throw new Error('Unsupported read-only request.');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+    } catch { if (request?.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'That research file request is unavailable.' } }) + '\n'); }
+  }
+}

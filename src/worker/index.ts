@@ -14,6 +14,10 @@ import { runAgent, runProcess, subscriptionEnvironment, processIdentity, process
 import type { Pause } from './runner.ts';
 import { reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
 import { baseHead, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
+import { researchReport } from '../core/validation.ts';
+import { renderResearch } from '../core/research.ts';
+import { frontMatter } from '../core/files.ts';
+const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
 import { promptFor } from './prompts.ts';
 
 class Interrupted extends Error {}
@@ -162,7 +166,7 @@ export class Worker {
         if (!activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
         if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
         const project = await this.store.getProject(task.project);
-        const agent = modelRule(settings, project, task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code', task.size).agent;
+        const agent = modelRule(settings, project, task.kind === 'research' ? 'research' : task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code', task.size).agent;
         if (!['checking', 'landing'].includes(task.state) && blocked.has(agent)) continue;
         if (this.#closed || this.#paused) break;
         await this.#launch(task);
@@ -404,6 +408,7 @@ export class Worker {
   async #flow(ctx: Context): Promise<void> {
     let task = await this.#task(ctx);
     const project = await this.store.getProject(task.project);
+    if (task.kind === 'research') { await this.#research(ctx, project, task); return; }
     if (task.state === 'landing') {
       if (task.proposal_id && !task.proposal_applied) task = await this.#prepareProposal(ctx, project, task);
       await this.#land(ctx, project, task);
@@ -637,7 +642,36 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#task(ctx);
     return log ? { ...result, output: await readFile(log, 'utf8') } : result;
   }
-  async #agent(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
+  async #research(ctx: Context, project: Project, task: Task): Promise<void> {
+    if (task.worker?.pause) task = await this.#save(ctx, t => { delete t.worker!.pause; return t; });
+    if (task.state === 'inbox' || task.state === 'queued') task = await this.#move(ctx, 'research');
+    if (task.state !== 'running') return;
+    if (!task.worktree) {
+      const settings = await this.store.readSettings();
+      const base = await baseHead(project.repo, ctx.controller.signal, project.base);
+      const tree = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id);
+      await mkdir(dirname(tree), { recursive: true });
+      await git(project.repo, ['worktree', 'add', '--detach', tree, base], ctx.controller.signal);
+      task = await this.#save(ctx, t => ({ ...t, base, worktree: tree }));
+    }
+    await mkdir(join(this.store.root, 'projects', project.id, 'notes'), { recursive: true });
+    const report = researchReport(await this.#agent(ctx, project, 'research', await workdir(task.worktree!, project.subdir)));
+    const date = new Date().toISOString().slice(0, 10);
+    const runs = await this.store.readRuns(task.id);
+    const rendered = renderResearch(report, { date, model: runs.at(-1)?.model || `${runs.at(-1)?.agent ?? 'agent'} default`, task: task.id });
+    let name = task.research?.note ?? `research/${date}-${researchSlug(report.question)}.md`;
+    if (!task.research?.note) {
+      let existing;
+      try { existing = await this.store.readNote(project.id, name); } catch (error) { if (!(error instanceof ForemanError) || error.code !== 'NOT_FOUND') throw error; }
+      if (existing && frontMatter(existing.content).header.task !== task.id) name = `research/${date}-${researchSlug(report.question)}-${task.id}.md`;
+    }
+    const content = task.research?.note ? (await this.store.readNote(project.id, name)).content + `\n## Follow-up: ${task.research.follow_up} (${date})\n` + rendered.replace(/^---\n[\s\S]*?\n---\n/, '') : rendered;
+    await this.store.writeNote(project.id, name, content);
+    await this.store.writeAttachment(task.id, { name: 'research-report.md', base64: Buffer.from(content).toString('base64') });
+    await this.#save(ctx, t => ({ ...t, result: content, research: { ...t.research, report, note: name, follow_up: undefined, seen: false } }));
+    await this.#move(ctx, 'report-ready');
+  }
+  async #agent(ctx: Context, project: Project, step: 'research' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
     let previous: RunReceipt | undefined;
     const latestRuns = await this.store.readRuns(ctx.id);
     previous = [...latestRuns].reverse().find(r => r.step === (step === 'fix' ? 'code' : step) || r.step === 'chat' && r.chat_step === (step === 'fix' ? 'code' : step));
@@ -648,7 +682,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security') throw new Recheck(); previous = error.receipt; }
     }
   }
-  async #agentTurn(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false): Promise<any> {
+  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false): Promise<any> {
     const task = await this.#task(ctx);
     const settings = await this.store.readSettings();
     let rule = modelRule(settings, project, step === 'fix' ? 'code' : step, task.size);
@@ -656,8 +690,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const chatPause = (await this.store.chatPauses())[rule.agent];
     const paused = (chatPause && chatPause.until > Date.now() ? chatPause : undefined) ?? (await this.store.listTasks()).map(t => t.worker?.pause).find(pause => pause?.agent === rule.agent && pause.until > Date.now());
     if (paused) await this.#pause(ctx, rule.agent, paused);
-    if (step === 'code' || step === 'fix') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
-    if (task.worktree) await prepareSkills(this.store, project, task.worktree);
+    if (step === 'research' || step === 'code' || step === 'fix') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
+    if (task.worktree && step !== 'research') await prepareSkills(this.store, project, task.worktree);
     let prompt = await promptFor(this.store, project, task, step, extra);
     if (continuation) {
       prompt += `\nConversation history:\n${(await this.store.readChat('task', ctx.id)).map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
@@ -677,7 +711,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
       if (step === 'code' && !instructionsOnly) initialSnapshot = await snapshot(task, ctx.controller.signal);
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      outcome = await runAgent({ ...rule, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || undefined, historyPrompt: prompt, interrupt: turnInterrupt.signal, readonly: instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+      outcome = await runAgent({ ...rule, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: step === 'research' ? [join(this.store.root, 'projects', project.id, 'notes')] : undefined, research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };

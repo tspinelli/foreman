@@ -3,6 +3,58 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 
+test('task kind updates the composer wording without clearing the owner question', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const listeners = new Map<string, () => void>();
+  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-go', 'c-file'].map(id => [id, { value: '', textContent: '', placeholder: '', addEventListener() {} }]));
+  const titleLabel = { textContent: 'Title' };
+  let kind = 'change';
+  const form = {
+    querySelector: (selector: string) => selector.includes(':checked') ? { value: kind } : titleLabel,
+    querySelectorAll: () => ['change', 'research'].map(value => ({ addEventListener: (_event: string, callback: () => void) => listeners.set(value, callback) })),
+    addEventListener() {},
+  };
+  const wire = runInNewContext('({' + source.slice(source.indexOf('    wireComposer() {'), source.indexOf('    async refresh() {', source.indexOf('    wireComposer() {'))) + '}).wireComposer', {
+    document: { getElementById: (id: string) => id === 'composer' ? form : fields[id] },
+  });
+  wire.call({ files: [] });
+  fields['c-title'].value = 'Which library version should we use?';
+  kind = 'research'; listeners.get(kind)!();
+  assert.equal(titleLabel.textContent, 'Question');
+  assert.equal(fields['c-go'].textContent, 'Start research');
+  assert.match(fields['c-kind-hint'].textContent, /never changes code/);
+  kind = 'change'; listeners.get(kind)!();
+  assert.equal(titleLabel.textContent, 'Title');
+  assert.equal(fields['c-go'].textContent, 'Add task');
+  assert.equal(fields['c-title'].value, 'Which library version should we use?');
+});
+
+test('opened research reports remain reachable on the project page until finished', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const projectSource = source.slice(source.indexOf('\n  project: {'), source.indexOf('\n  task: {'));
+  const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  },')) + '}).paint', {
+    document: { getElementById: () => ({}), title: '' },
+    remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
+    section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
+    ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,
+    finishedRow: (t: { id: string }) => t.id, steady: (tasks: unknown[]) => tasks,
+    patch: (_element: unknown, html: string) => { rendered = html; },
+  });
+  let rendered = '';
+  const task = { id: 'research-report', kind: 'research', state: 'ready', needs_you: true, updated: '2026-11-16' };
+  const page = { p: 'trial', data: { project: { name: 'Trial', checks: ['test'] }, tasks: [task] } };
+  paint.call(page);
+  assert.match(rendered, /Needs you:research-report/);
+  task.needs_you = false;
+  paint.call(page);
+  assert.match(rendered, /Working now:<ul class="rows">research-report<\/ul>/);
+  assert.doesNotMatch(rendered, /Needs you:/);
+  task.state = 'done';
+  paint.call(page);
+  assert.match(rendered, /Finished:<ul class="rows">research-report<\/ul>/);
+  assert.doesNotMatch(rendered, /Working now:<ul/);
+});
+
 test('live refresh leaves selected output in place and local addresses are clickable', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const selected = {};
@@ -46,4 +98,63 @@ test('the UI sends the selected artifact in a DELETE request body', async () => 
   await api('/api/projects/trial/release/storage/file', { method: 'DELETE', body: { file: '/temp/app.zip' } });
   assert.equal(request?.method, 'DELETE');
   assert.equal(request?.body, '{"file":"/temp/app.zip"}');
+});
+
+test('research page uses task styling, live history and usage without note metadata or repeated sources', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('    paint() {', source.indexOf('\n  task: {'));
+  const end = source.indexOf('\n  graph: {', start);
+  const elements = Object.fromEntries(['task', 'task-rest', 'chat-host', 'diff-host', 'research-create'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] }]));
+  const paint = runInNewContext('({' + source.slice(start, source.lastIndexOf('\n  },', end)) + '}).paint', {
+    document: { getElementById: (id: string) => elements[id] },
+    remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
+    LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
+    tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
+    trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
+    stateClass: () => 'tone-info', stateWord: () => 'Researching', statusSentence: () => 'Investigating', actionsHtml: () => '',
+    md: (s: string) => s, patch: (el: { innerHTML: string }, html: string) => { el.innerHTML = html; },
+  });
+  paint.call({ data: { task: { id: 'r', kind: 'research', project: 'trial', title: 'Question', state: 'running', result: '---\ndescription: private metadata\n---\n## Short answer\nAnswer\n## Sources\nDuplicate URL\n\n## Follow-up: More\nMore answer\n## Sources\nOther duplicate', research: { report: { flags: [], findings: [], proposals: [{ title: 'Next', request: 'Do it', size: 'small', finding: 1 }] } } }, events: [{ t: 'today', text: 'Started' }], runs: [{ step: 'research', tokens: { input: 10 } }] } });
+  assert.match(elements.task.innerHTML, /status-panel tone-card tone-info/);
+  assert.match(elements.task.innerHTML, /meta-line/);
+  assert.match(elements.task.innerHTML, /class="primary" id="research-create"/);
+  assert.match(elements.task.innerHTML, /class="dv-check"/);
+  assert.match(elements.task.innerHTML, /id="research-error" role="alert" hidden/);
+  assert.doesNotMatch(elements.task.innerHTML, /private metadata|Duplicate URL|Other duplicate/);
+  assert.match(elements.task.innerHTML, /More answer/);
+  assert.match(elements['task-rest'].innerHTML, /What happened.*Started/);
+  assert.match(elements['task-rest'].innerHTML, /Reading official docs/);
+  assert.match(elements['task-rest'].innerHTML, /id="usage-detail"/);
+});
+
+test('research model picker uses shared labels and disables the inherited model', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const fields = runInNewContext(source.slice(source.indexOf('const MODELS ='), source.indexOf('function readModelRule(')) + '\nmodelRuleFields', { esc: (s: string) => s });
+  const inherited = fields('research', 'research', null, { agent: 'codex', model: 'gpt-6.1-sol' }, 'Same as planning');
+  assert.match(inherited, /Research agent/);
+  assert.match(inherited, />Claude<\/option>/);
+  assert.match(inherited, />Codex<\/option>/);
+  assert.match(inherited, /id="mr-research-m" disabled/);
+  assert.match(inherited, /Same as planning/);
+  const explicit = fields('research', 'research', { agent: 'codex', model: 'gpt-6.1-sol' }, { agent: 'claude', model: 'opus' }, 'Same as planning');
+  assert.doesNotMatch(explicit, /id="mr-research-m" disabled/);
+  assert.match(explicit, /GPT-6.1 Sol/);
+});
+
+test('research pages keep the original question, details and attachments visible before a report', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('      if (t.kind === "research") {');
+  const end = source.indexOf('        patch(document.getElementById("task-rest"), history);', start);
+  let rendered = '';
+  runInNewContext(source.slice(start, end) + '\n}', {
+    t: { kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial', attachments: [{ name: 'context.txt', url: '/attachment' }] },
+    root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
+    stateClass: () => '', stateWord: () => 'Researching', statusSentence: () => '', actionsHtml: () => '',
+    section: (title: string, _count: unknown, body: string) => `${title}:${body}`,
+    patch: (_element: unknown, html: string) => { rendered = html; },
+  });
+  assert.match(rendered, /Your question and details/);
+  assert.match(rendered, /Which version\?/);
+  assert.match(rendered, /Compare support dates\./);
+  assert.match(rendered, /href="\/attachment"/);
 });

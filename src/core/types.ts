@@ -2,12 +2,12 @@ export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued',
 export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
-export type Action = 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'change-plan' | 'start' |
+export type Action = 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'change-plan' | 'start' |
   'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
-export const ownerActions = ['answer', 'approve', 'change-plan', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
+export const ownerActions = ['follow-up', 'finish', 'answer', 'approve', 'change-plan', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
 export interface ModelRule { agent: Agent; model: string }
-export type ModelRules = Partial<Record<'plan' | 'execute' | 'review', ModelRule>>;
+export type ModelRules = Partial<Record<'research' | 'plan' | 'execute' | 'review', ModelRule>>;
 export interface WorkerSettings {
   worktree_root?: string; stagger_ms?: number; poll_ms?: number;
   executables?: Partial<Record<Agent, { command: string; args?: string[] }>>;
@@ -47,6 +47,7 @@ export interface Project {
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
   model_rules_small?: ModelRules;
+  research_web?: boolean; research_budget?: Budget;
   auto_tune?: boolean;
 }
 export interface CodeResult { summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
@@ -59,7 +60,16 @@ export interface WorkerCheckpoint {
 }
 export interface Attachment { name: string; url: string }
 export interface AttachmentInput { name: string; base64: string }
+export interface ResearchReport {
+  question: string; short_answer: string;
+  findings: { title: string; detail: string; sources: { title: string; url?: string; path?: string; accessed?: string }[] }[];
+  options: { name: string; tradeoffs: string }[];
+  recommendation: string; uncertain: string[];
+  proposals: { title: string; request: string; size: Task['size']; finding: number }[]; flags: string[];
+}
 export interface Task {
+  kind?: 'research'; from_research?: string;
+  research?: { report?: ResearchReport; note?: string; created?: string[]; seen?: boolean; follow_up?: string };
   id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string;
   source: 'direct' | 'jira'; jira_key?: string; size: 'small' | 'medium' | 'large'; steps: Step[];
   agent: Agent; model: string; budget: Budget; created: string; updated: string;

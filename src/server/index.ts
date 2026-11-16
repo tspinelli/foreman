@@ -42,7 +42,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     worker = new Worker(store);
     const exit = () => { setTimeout(() => { void stop().finally(() => process.exit(0)); }, 100); };
     selfUpdate = new SelfUpdate(store, { exit, launchd: async () => { try { return (await new LoginItem().inspect()).own; } catch { return false; } } });
-    const server = createServer(store, { jira, telegram, trying, worker, selfUpdate, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
+    const server = createServer(store, { jira, telegram, trying, worker, workerEnabled: process.env.FOREMAN_WORKER !== 'off', selfUpdate, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
     let stopping: Promise<void> | undefined;
     const stop = () => stopping ??= (async () => { selfUpdate?.stop(); server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); })();
     shutdown = stop;

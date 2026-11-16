@@ -87,7 +87,7 @@ export class ReleaseManager {
   constructor(store: ForemanStore, jira: Jira) { this.store = store; this.jira = jira; }
   #file(id: string, name = 'release.json') { return this.store.path('projects', id, name); }
   get alive() { return this.#starting || [...this.#state.values(), ...this.#made.values()].some(state => state.running); }
-  async #waiting(id: string): Promise<Task[]> { return (await this.store.listTasks(id)).filter(task => task.state === 'done' && !task.build); }
+  async #waiting(id: string): Promise<Task[]> { return (await this.store.listTasks(id)).filter(task => task.kind !== 'research' && task.state === 'done' && !task.build); }
   #recover(): Promise<void> {
     return this.#recovering ??= this.#load().finally(() => { this.#recovering = undefined; });
   }
@@ -115,7 +115,7 @@ export class ReleaseManager {
     const project = await this.store.getProject(id);
     await this.#recover();
     const tasks = await this.store.listTasks(id);
-    return { exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()), next_build: await nextBuild(project.repo, project.base), waiting: tasks.filter(task => task.state === 'done' && !task.build), jira_pending: tasks.filter(task => task.jira_pending), state: this.#state.get(id) };
+    return { exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()), next_build: await nextBuild(project.repo, project.base), waiting: tasks.filter(task => task.kind !== 'research' && task.state === 'done' && !task.build), jira_pending: tasks.filter(task => task.jira_pending), state: this.#state.get(id) };
   }
   async start(id: string, notes = ''): Promise<ReleaseState> {
     if (this.alive) throw new ForemanError('A release is already being cut.', 409);

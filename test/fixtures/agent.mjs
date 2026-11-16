@@ -16,7 +16,12 @@ const done = value => {
   if (claude) emit({ type: 'result', session_id: `claude-${Date.now()}`, result, usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: result } }); emit({ type: 'turn.completed', usage }); }
 };
-if (step === 'improve') {
+if (step === 'research') {
+  const web = !prompt.includes('You have no web access');
+  if (prompt.includes('Follow-up question:') && !(args.includes('--resume') || args.includes('resume'))) throw new Error('Follow-up did not resume the research session');
+  if (claude && args[args.indexOf('--tools') + 1] !== (web ? 'WebSearch,WebFetch' : '')) throw new Error('Wrong research tools');
+  done({ question: 'How does answer.js work?', short_answer: 'It returns zero.', findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: prompt.includes('missing-sources') ? [] : [{ title: 'Answer source', path: 'answer.js' }] }], options: [{ name: 'Change it', tradeoffs: 'Would satisfy the test.' }], recommendation: 'Return 42.', uncertain: web ? [] : ['Web access is disabled.'], proposals: [{ title: 'Fix answer', request: 'Return 42 from answer.js.', size: 'small', finding: 1 }], flags: [] });
+} else if (step === 'improve') {
   done({ notes: [{ file: 'stale.md', content: '# Current note\nUse project checks.\n' }], proposals: [{ kind: 'rule-add', title: 'Use project checks', why: 'Two corrections asked for the project check.', after: 'Use the project check.', tasks: ['trial-0002', 'trial-0003'] }] });
 } else if (step === 'chat') {
   if (prompt.includes('pause-chat') && !existsSync('.fake-chat-paused')) {

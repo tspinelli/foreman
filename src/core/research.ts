@@ -1,0 +1,36 @@
+import type { ResearchReport } from './types.ts';
+import { markdown } from './files.ts';
+
+export function renderResearch(report: ResearchReport, meta: { date: string; model: string; task: string }): string {
+  const sources = report.findings.flatMap(f => f.sources);
+  return markdown({ description: report.question.replace(/\s+/g, ' '), ...meta }, `
+# ${report.question}
+
+## Question as understood
+${report.question}
+
+## Short answer
+${report.short_answer}
+
+## Findings
+${report.findings.map((f, i) => `### ${i + 1}. ${f.title}\n${f.detail}\n\n${f.sources.map(s => `- ${s.path ? `File: ${s.path}` : `${s.title}: ${s.url} (accessed ${s.accessed})`}`).join('\n')}`).join('\n\n')}
+
+## Options with trade-offs
+${report.options.map(o => `### ${o.name}\n${o.tradeoffs}`).join('\n\n')}
+
+## Recommendation
+${report.recommendation}
+
+## Uncertain or unverified
+${report.uncertain.map(x => `- ${x}`).join('\n') || 'None reported.'}
+
+## Proposed follow-up tasks
+${report.proposals.map(p => `### ${p.title} (${p.size}; finding ${p.finding})\n${p.request}`).join('\n\n') || 'None.'}
+
+## Flags
+${report.flags.map(x => `- ${x}`).join('\n') || 'None.'}
+
+## Sources
+${sources.map(s => `- ${s.title}: ${s.path ?? s.url}${s.accessed ? ` (accessed ${s.accessed})` : ''}`).join('\n')}
+`);
+}

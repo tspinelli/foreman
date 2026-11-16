@@ -141,7 +141,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'try', 'release', 'exports', 'color']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'try', 'release', 'exports', 'color', 'research_web', 'research_budget']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.auto_tune !== undefined) {
         if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
@@ -210,7 +210,8 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string }, prepare?: (task: Task) => Task): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; kind?: 'research'; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string }, prepare?: (task: Task) => Task): Promise<Task> {
+    if (input.kind !== undefined && input.kind !== 'research') throw new ForemanError('Choose a task kind.');
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
     const attachments = this.#attachments(input.attachments ?? []);
@@ -224,6 +225,7 @@ export class ForemanStore {
       let task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
+      if (input.kind === 'research') task = { ...task, kind: 'research', steps: ['research'], research: {}, budget: { ...(p.research_budget ?? settings.budget) } };
       if (input.proposal_id) { task.state = 'landing'; task.proposal_id = input.proposal_id; task.landing = { checks_pending: false }; task.plan = 'Apply the owner-approved file change and land it.'; }
       if (prepare) task = prepare(task);
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
@@ -437,14 +439,16 @@ export class ForemanStore {
     const usage = jsonLines<Usage>(await textFile(await this.path('usage.jsonl'), '')); usage.forEach(receiptFile);
     return usage.filter(line => (!filters.project || line.project === filters.project) && Date.parse(line.started) >= from && Date.parse(line.started) <= to);
   }
-  #noteName(file: string) { component(file, 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }
+  #noteName(file: string) { component(file.startsWith('research/') ? file.slice(9) : file, 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }
   async readNote(project: string, file: string): Promise<Note> {
     await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
     const content = await textFile(path); return { file, content, updated: (await stat(path)).mtime.toISOString() };
   }
   async listNotes(project: string): Promise<Note[]> {
     await this.getProject(project); const dir = await this.path('projects', project, 'notes');
-    return Promise.all((await entries(dir)).filter(entry => entry.isFile() && !entry.name.startsWith('.') && entry.name.endsWith('.md')).sort((a, b) => a.name.localeCompare(b.name)).map(entry => this.readNote(project, entry.name)));
+    const names = (await entries(dir)).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => e.name);
+    names.push(...(await entries(join(dir, 'research'))).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => `research/${e.name}`));
+    return Promise.all(names.sort().map(name => this.readNote(project, name)));
   }
   async writeNote(project: string, file: string, content: string, expected?: string): Promise<Note> {
     string(content, 'note'); await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
