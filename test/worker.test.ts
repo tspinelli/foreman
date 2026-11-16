@@ -28,7 +28,7 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   const store = await ForemanStore.open(join(root, 'data'), { watch: false });
   await store.writeProject({ id: 'trial', name: 'Trial', repo, subdir: '', setup, checks: [`${process.execPath} --test`], agent: 'codex', rules: 'Keep the change small.' });
   const settings = await store.readSettings();
-  await store.writeSettings({ ...settings, concurrency: 2, model_rules: { plan: { agent: 'claude', model: '' }, execute: { agent: 'codex', model: '' }, review: { agent: 'claude', model: '' } }, worker: { worktree_root: join(root, 'worktrees'), stagger_ms: 0, poll_ms: 25, executables: { claude: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] }, codex: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] } } } });
+  await store.writeSettings({ ...settings, projects: ['trial'], concurrency: 2, model_rules: { plan: { agent: 'claude', model: '' }, execute: { agent: 'codex', model: '' }, review: { agent: 'claude', model: '' } }, worker: { worktree_root: join(root, 'worktrees'), stagger_ms: 0, poll_ms: 25, executables: { claude: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] }, codex: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] } } } });
   let task = await store.createTask('trial', { title: 'Fix the answer', request });
   if (queued) task = await store.updateTask(task.id, task => ({ ...task, state: 'queued', size: 'small', plan: 'Fix the answer.\n\n## Done when\nThe test passes.' }));
   const workers: Worker[] = [];

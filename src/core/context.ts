@@ -7,6 +7,7 @@ import { atomicWrite, component, frontMatter, jsonLines, safePath, textFile, wit
 import { git } from './repositories.ts';
 import { listProposals } from './proposals.ts';
 import { baseFile, baseFiles } from './context-files.ts';
+import { repositoryRules, sharedProjects, importsAgents, ruleLines, rulesReviewPath } from './rules.ts';
 import { skillUsage } from './skill-usage.ts';
 
 export const start = '<!-- foreman:start -->', end = '<!-- foreman:end -->';
@@ -84,7 +85,7 @@ export async function rulesInfo(project: Project, root?: string) {
     claude = root ? await textFile(await repoPath(project, 'CLAUDE.md', root), '') : await baseFile(project, 'CLAUDE.md') ?? '';
   } catch { read_error = 'The base branch rules file could not be read.'; }
   return { path, managed: root && source.includes(start) ? managedRules(source) : project.rules, whole: source, whole_lines: lines(source), over_budget: lines(source) > 150, read_error,
-    ...(claude && !/@(?:\.\/)?AGENTS\.md\b/.test(claude) ? { claude_warning: 'CLAUDE.md and AGENTS.md are separate files here. Foreman gives its agents both, so its own runs see the same rules; CLAUDE.md was left unchanged.' } : {}) };
+    ...(claude && !importsAgents(claude) ? { claude_warning: 'CLAUDE.md and AGENTS.md are separate files here. Foreman gives its agents both, so its own runs see the same rules; CLAUDE.md was left unchanged.' } : {}) };
 }
 export function inspectAgent(content: string) {
   const { header } = frontMatter(content);
@@ -103,13 +104,13 @@ export async function listAgents(project: Project, root?: string) {
   }
   return result;
 }
-export async function contextIndex(store: ForemanStore, project: Project, root = project.repo) {
+export async function contextIndex(store: ForemanStore, project: Project, root = project.repo, includeRules = true) {
   const rules = await rulesInfo(project, root), notes = await store.listNotes(project.id), skills = await listSkills(store, project, root), agents = await listAgents(project, root);
   const description = (content: string, file: string) => {
     try { const { header } = frontMatter(content); if (typeof header.description === 'string') return header.description.replace(/\s+/g, ' ').slice(0, 220); } catch {}
     return content.match(/^# ([^\r\n]+)/m)?.[1] ?? file.replace(/\.md$/, '').replaceAll('-', ' ');
   };
-  return `Project rules (${await repoPath(project, 'AGENTS.md', root)}):\n${rules.managed}\n\nNotes index (read files when relevant):\n${notes.map(n => `${n.file}: ${description(n.content, n.file)} — ${join(store.root, 'projects', project.id, 'notes', n.file)}`).join('\n')}\n\nSkills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}${agents.length ? `\n\nAgents index (files available to read; delegation is not enabled by Foreman's launcher):\n${agents.map(a => `${a.name}: ${a.description} — ${join(root, a.path)}`).join('\n')}` : ''}`;
+  return `${includeRules ? `Project rules (${await repoPath(project, 'AGENTS.md', root)}):\n${rules.managed}\n\n` : ''}Notes index (read files when relevant):\n${notes.map(n => `${n.file}: ${description(n.content, n.file)} — ${join(store.root, 'projects', project.id, 'notes', n.file)}`).join('\n')}\n\nSkills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}${agents.length ? `\n\nAgents index (files available to read; delegation is not enabled by Foreman's launcher):\n${agents.map(a => `${a.name}: ${a.description} — ${join(root, a.path)}`).join('\n')}` : ''}`;
 }
 /** Runtime copies are disposable; never overwrite tracked project skills or owner aliases. */
 export async function prepareSkills(store: ForemanStore, project: Project, tree: string) {
@@ -190,5 +191,15 @@ export async function projectContext(store: ForemanStore, id: string) {
   // Skills agents opened that this page does not manage (installed on this Mac outside the project).
   const known = new Set(skills.map(s => s.name)), recent = (await skillUsage(store, id)).runs.slice(0, 100), other = new Map<string, { name: string; used: number; last_used: string }>();
   for (const run of recent) for (const name of run.names) if (!known.has(name)) { const o = other.get(name) ?? { name, used: 0, last_used: run.started }; o.used++; other.set(name, o); }
-  return { rules: await rulesInfo(project), agents: await listAgents(project), skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
+  const files = await repositoryRules(project), shared = files[0].included ? files[0] : null;
+  const index = await contextIndex(store, project);
+  const notesIndex = index.split('Notes index (read files when relevant):\n')[1]?.split('\n\nSkills index')[0] ?? '';
+  const skillsIndex = index.split('Skills index (read SKILL.md when relevant):\n')[1]?.split('\n\nAgents index')[0] ?? '';
+  const receives = [...files.map(({ label, path, content, note }) => ({ label, path, bytes: Buffer.byteLength(content), lines: ruleLines(content), note })),
+    { label: 'Your Foreman rules', path: join(store.root, 'projects', id, 'project.md'), bytes: Buffer.byteLength(project.rules), lines: ruleLines(project.rules), note: 'Included after repository rules.' },
+    { label: 'Notes index', path: join(store.root, 'projects', id, 'notes'), bytes: Buffer.byteLength(notesIndex), lines: ruleLines(notesIndex), note: 'Names, descriptions and paths; note bodies are read when relevant.' },
+    { label: 'Skills index', path: 'Generated from project and Foreman skill folders', bytes: Buffer.byteLength(skillsIndex), lines: ruleLines(skillsIndex), note: 'Enabled skills: names, descriptions and paths; bodies are read when relevant.' }];
+  const shared_rules = shared ? { path: shared.path, content: shared.content, lines: ruleLines(shared.content), projects: (await sharedProjects(await store.listProjects(), shared.path)).map(({ id, name }) => ({ id, name })) } : null;
+  const rules_review = shared ? JSON.parse(await textFile(await rulesReviewPath(store, shared.path), 'null')) : null;
+  return { receives, shared_rules, rules_review, rules: await rulesInfo(project), agents: await listAgents(project), skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
 }

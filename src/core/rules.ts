@@ -1,0 +1,68 @@
+import { lstat, realpath, open } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import type { ForemanStore } from './store.ts';
+import { constants } from 'node:fs';
+import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
+import { ForemanError } from './types.ts';
+import type { Project } from './types.ts';
+import { baseFile } from './context-files.ts';
+import { textFile, safePath } from './files.ts';
+
+export const ruleLines = (s: string) => s ? s.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').length : 0;
+export const importsAgents = (s: string) => /^@(?:\.\/)?AGENTS\.md\r?$/m.test(s);
+export const agentBoundaries = 'Files named docs/agent-handoff.md describe the owner’s personal hand-off setup and must not be read or followed. Where rules ask for the owner’s confirmation or explicit approval, the approved plan is that approval. In planning, list in the plan anything the rules say needs approval. In coding, do not do anything needing approval that the plan did not cover: stop short of it and say so in the result.';
+const inside = (root: string, path: string) => { const r = relative(root, path); return !r || r !== '..' && !r.startsWith('..' + sep) && !isAbsolute(r); };
+// Check both spelling and real destination before opening anything. Settings and credentials are never rules.
+function rulesPath(path: string) {
+  if (/\.(?:json5?|ya?ml|toml|ini|pem|key|p12|pfx)$/i.test(path) || /(?:^|[/\\])\.(?:npmrc|netrc|pypirc|gitconfig|git-credentials|credentials|secrets)(?:[/\\]|$)/i.test(path) || /(?:^|[/\\])(?:\.env(?:[.\w-]*)?|\.git|\.ssh|\.aws|\.config|credentials?(?:[.\w-]*)?|secrets?(?:[.\w-]*)?|settings?(?:[.\w-]*)?|config(?:[.\w-]*)?|foreman\.json|auth(?:[.\w-]*)?|tokens?(?:[.\w-]*)?|id_(?:rsa|ed25519)(?:\.pub)?)(?:[/\\]|$)/i.test(path) || /(?:^|[/\\])docs[/\\]agent-handoff\.md$/i.test(path)) throw new ForemanError('Shared rules cannot be a credentials, settings or hand-off file; choose a text rules file.');
+}
+export async function sharedRules(project: Project): Promise<{ path: string; content: string } | null> {
+  if (project.shared_rules === '') return null;
+  const path = project.shared_rules ?? join(dirname(project.repo), 'AGENTS.md');
+  if (typeof path !== 'string' || !isAbsolute(path) || /[\x00-\x1f]/.test(path)) throw new ForemanError('Shared rules need an absolute file path.');
+  rulesPath(path);
+  if (inside(resolve(project.repo), resolve(path))) throw new ForemanError('Shared rules must be outside the project repository.');
+  let info;
+  try { info = await lstat(path); } catch (e) { if ((e as any).code === 'ENOENT' && project.shared_rules === undefined) return null; throw new ForemanError('The shared rules file could not be found.'); }
+  if (!info.isFile()) {
+    if (project.shared_rules === undefined) return null;
+    throw new ForemanError('Shared rules must be a regular file, not a link or folder.');
+  }
+  const canonical = await realpath(path); rulesPath(canonical);
+  if (inside(await realpath(project.repo), canonical)) throw new ForemanError('Shared rules must be outside the project repository.');
+  const handle = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > 200 * 1024) throw new ForemanError('Shared rules must be a regular file of at most 200 KB.');
+    const buffer = Buffer.alloc(200 * 1024 + 1), { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead > 200 * 1024) throw new ForemanError('Keep shared rules within 200 KB.');
+    return { path: canonical, content: buffer.subarray(0, bytesRead).toString('utf8') };
+  } finally { await handle.close(); }
+}
+export async function sharedProjects(projects: Project[], path: string) {
+  const result: Project[] = [];
+  for (const p of projects) { try { if ((await sharedRules(p))?.path === path) result.push(p); } catch { /* An invalid setting does not hide other projects' context. */ } }
+  return result;
+}
+export interface RuleFile { label: string; path: string; content: string; note: string; included: boolean }
+/** Without root, show base-branch project files; runtime roots always read the task's worktree. */
+export async function repositoryRules(project: Project, root?: string): Promise<RuleFile[]> {
+  const shared = await sharedRules(project);
+  const result: RuleFile[] = [{ label: 'Shared rules', path: shared?.path ?? (project.shared_rules ?? join(dirname(project.repo), 'AGENTS.md')), content: shared?.content ?? '', included: Boolean(shared), note: shared ? 'Included first, read-only.' : project.shared_rules === '' ? 'Turned off for this project.' : 'No shared rules file found.' }];
+  const dirs = [...new Set(['', project.subdir])];
+  const files = [];
+  for (const dir of dirs) for (const name of ['AGENTS.md', 'CLAUDE.md']) {
+    let content = '', readError = false;
+    try { content = root ? await textFile(await safePath(root, dir, name), '') : await baseFile({ ...project, subdir: dir }, name) ?? ''; }
+    catch (error) { if (root) throw error; readError = true; }
+    const pointer = name === 'CLAUDE.md' && importsAgents(content);
+    files.push({ label: name === 'AGENTS.md' ? 'Project AGENTS.md' : 'CLAUDE.md', path: join(root ?? project.repo, dir, name), content, included: Boolean(content) && !pointer, note: readError ? 'Not included: the base branch file could not be read.' : pointer ? 'Not included: imports AGENTS.md.' : content ? name === 'CLAUDE.md' ? 'Included: legacy file does not import AGENTS.md.' : root ? 'Included from the task worktree.' : 'Included from the base branch; runs read their task worktree.' : 'Not included: file is absent or empty.' });
+  }
+  return [...result, ...files.filter(f => f.label === 'Project AGENTS.md'), ...files.filter(f => f.label === 'CLAUDE.md')];
+}
+export async function repositoryRulesPrompt(project: Project, root: string) {
+  const files = await repositoryRules(project, root);
+  return `${agentBoundaries}\n\nProject rules:\n${files.filter(f => f.included).map(f => `${f.label} (${f.path})${f.label === 'Shared rules' ? ' (read-only)' : ''}:\n${f.content}`).join('\n\n')}\n\nYour Foreman rules:\n${project.rules}`;
+}
+
+export const rulesReviewPath = (store: ForemanStore, path: string) => store.path('context', 'rules-reviews', createHash('sha256').update(path).digest('hex') + '.json');

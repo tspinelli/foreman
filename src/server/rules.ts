@@ -1,3 +1,4 @@
+import { repositoryRulesPrompt } from '../core/rules.ts';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -14,6 +15,8 @@ export async function draftRule(store: ForemanStore, projectId: string, input: a
   const project = await store.getProject(projectId), settings = await store.readSettings();
   const rule = modelRule(settings, project, 'plan');
   const prompt = `You help the owner of a software project write standing rules for AI coding agents that work in this repository. Work READ ONLY: look at files only to get paths and names right; change nothing.
+
+${await repositoryRulesPrompt(project, project.repo)}
 
 What the owner said (most recent last):
 ${ask}

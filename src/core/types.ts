@@ -37,6 +37,7 @@ export interface Project {
   share?: string[]; try?: TryTarget[];
   last_build?: string;
   disabled_skills?: string[];
+  shared_rules?: string; // omitted: detect ../AGENTS.md; empty: off
   exports?: { name: string; command: string; file: string }[]; // things to make from the released code, e.g. a simulator build to send to someone
   color?: string; // one of PROJECT_COLORS; chosen automatically until the owner picks
   release?: string; // command that builds and uploads a release; run in Foreman's own copy of the base branch

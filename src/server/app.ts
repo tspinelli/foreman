@@ -22,6 +22,8 @@ import type { ForemanStore, Action } from '../core/index.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
 import { taskDiff } from './diff.ts';
+import { reviewRules } from './rules-review.ts';
+import { sharedRules } from '../core/rules.ts';
 import { draftRule } from './rules.ts';
 import { fetchSkill } from './skill-link.ts';
 import { evaluateContext, readEvaluation, proposeEvaluated } from './context-evaluation.ts';
@@ -97,6 +99,11 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     }
     if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));
     if (path === '/api/insights') { if (method !== 'GET') throw new ForemanError('Use GET to read insights.', 405); return send(res, await usageInsights(store, { project: url.searchParams.get('project') || undefined, days: url.searchParams.get('days') })); }
+    if (path === '/api/context/rules-review' && method === 'POST') {
+      const input = await body(req);
+      if (typeof input.project !== 'string') throw new ForemanError('Choose a project for the rules review.');
+      return send(res, await reviewRules(store, input.project));
+    }
     let match: RegExpMatchArray | null;
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tuning(?:\/(apply|undo|review|dismiss))?$/))) {
       const id = match[1], action = match[2];
@@ -124,6 +131,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       if (method === 'POST') return send(res, await evaluateContext(store, match[1], await body(req)));
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/propose$/)) && method === 'POST') return send(res, await proposeEvaluated(store, match[1], await body(req)));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/shared-rules-file$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'shared-rules-file', title: 'Edit shared rules', why: 'Owner edit.', after: (await body(req)).content }) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/rules-file$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'rules-file', title: 'Edit the whole rules file', why: 'Owner edit.', after: (await body(req)).content }) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/agents\/([^/]+)$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'agent-update', name: match[2], title: `Edit agent ${match[2]}`, why: 'Owner edit.', after: (await body(req)).content }) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/skills\/([^/]+)$/))) {
@@ -175,7 +183,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req)).auto_plan === true) }, 201);
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
-      const project = await store.getProject(match[1]); return send(res, { project, tasks: await store.listTasks(project.id), next_build: await nextBuild(project.repo, project.base) });
+      const project = await store.getProject(match[1]); return send(res, { project, shared_rules_default: (await sharedRules({ ...project, shared_rules: undefined }).catch(() => null))?.path ?? null, tasks: await store.listTasks(project.id), next_build: await nextBuild(project.repo, project.base) });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);

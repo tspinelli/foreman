@@ -35,6 +35,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules, catalog), 'project');
   if (value.model_rules_small !== undefined) validFile(modelRules(value.model_rules_small, catalog), 'project');
   validFile(value.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'project');
+  validFile(value.shared_rules === undefined || typeof value.shared_rules === 'string', 'project');
   validFile(value.disabled_skills === undefined || strings(value.disabled_skills), 'project');
   validFile(value.color === undefined || typeof value.color === 'string', 'project');
   validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
