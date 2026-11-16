@@ -4,10 +4,11 @@ import { randomUUID } from 'node:crypto';
 import type { ForemanStore } from '../core/store.ts';
 import type { Project, RunReceipt } from '../core/types.ts';
 import { atomicWrite, textFile, jsonLines, withLock } from '../core/files.ts';
-import { contextIndex, listSkills, passState, projectContext, prepareSkills } from '../core/context.ts';
+import { contextIndex, listSkills, listAgents, passState, projectContext, prepareSkills } from '../core/context.ts';
 import { propose, listProposals } from '../core/proposals.ts';
 import { modelRule } from './config.ts';
 import { runAgent } from './runner.ts';
+import { detectSkillsUsed } from '../core/skill-usage.ts';
 import { baseHead, git, workdir } from './git.ts';
 
 /** One ordinary plan-model run per project; the repository is read-only to the agent. */
@@ -48,7 +49,7 @@ export class ImprovementRunner {
     await withLock(path, async () => { await atomicWrite(path, JSON.stringify({ ...state, pending: true, running: true, last_started: started, error: undefined, retry_after: undefined }, null, 2)); });
     const lessons = jsonLines<any>(await textFile(await store.path('projects', project.id, 'lessons.jsonl'), ''));
     const since = lessons.slice(state.lesson_count ?? 0);
-    const notes = await store.listNotes(project.id), skills = await listSkills(store, project);
+    const notes = await store.listNotes(project.id), skills = await listSkills(store, project), agents = await listAgents(project);
     const prior = await listProposals(store, project.id);
     const runDir = await store.path('projects', project.id, 'improvements', randomUUID()); await mkdir(runDir, { recursive: true });
     const tree = join(runDir, 'tree');
@@ -58,12 +59,13 @@ export class ImprovementRunner {
       await prepareSkills(store, project, tree);
       const prompt = `FOREMAN_STEP: improve
 Use the plan model to review project context READ ONLY. Smallest change that works: surgical edits, no rewrites or unrelated work. Never push, merge, deploy, install dependencies, read credentials or edit files. Read relevant notes and skills yourself using the paths in the index. Return STRICT JSON only:
-{"notes":[{"file":"existing-or-new.md","content":"full revised note or null to delete"}],"proposals":[{"kind":"rule-add|rule-remove|skill-new|skill-update|skill-remove|skill-promote","name":"skill-name when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id","other-task-id"],"after":"complete managed rules or SKILL.md; null for skill-remove/promote"}]}
+{"notes":[{"file":"existing-or-new.md","content":"full revised note or null to delete"}],"proposals":[{"kind":"rule-add|rule-remove|skill-new|skill-update|skill-remove|skill-promote|agent-update|agent-remove","name":"skill-name or agent filename without .md when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id","other-task-id"],"after":"complete managed rules, SKILL.md or agent file; null for removal/promote"}]}
 Notes may be deduplicated, corrected, merged or removed. Do not copy note bodies into rules. Propose at most FIVE items. A new skill requires the same MULTI-STEP procedure in at least TWO distinct tasks, not a one-off fact. Rules require a repeated REPO-WIDE owner correction in at least two tasks. Prefer no proposal when evidence is weak. Skill descriptions: third person, what it does + when to use + keywords, at most 1024 chars; body: goal, objective steps, default choice, clearly marked gotchas, verification; at most 200 lines. Managed block including markers at most 60 lines. Skill quality problems may be fixed without recurrence. Propose promotion only when a second project needs the same skill. Rejected proposals must never recur. For rules after is the entire revised managed block content, without markers.
 
 ${await contextIndex(store, project, tree)}
 
 Skill checks: ${JSON.stringify(skills.map(s => ({ name: s.name, scope: s.scope, problems: s.problems })))}
+Agents: ${JSON.stringify(agents.map(({ id, name, description, path }) => ({ id, name, description, path })))}. You may propose editing or removing an agent file when repeated lessons support it. Preserve valid name and description front matter when editing.
 Lessons since last pass:
 ${since.map(l => JSON.stringify(l)).join('\n')}
 Previous proposals (including rejections): ${JSON.stringify(prior.map(({ id, kind, title, why, path, status }) => ({ id, kind, title, why, path, status, file: join(store.root, 'projects', project.id, 'proposals', id + '.json') })))}
@@ -72,7 +74,7 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
       await atomicWrite(join(runDir, 'prompt.md'), prompt);
       const budgetController = new AbortController();
       const result = await runAgent({ ...rule, readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: await workdir(tree, project.subdir), prompt, transcript: join(runDir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budgetController.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budgetController.abort(new Error('Improvement reached its token budget.')); } });
-      const receipt: RunReceipt = { run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId };
+      const receipt: RunReceipt = { run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId, skills_used: detectSkillsUsed(await textFile(join(runDir, 'transcript.jsonl'), '')) };
       await atomicWrite(join(runDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
       await store.appendUsage({ ...receipt, project: project.id, task: 'improvement-' + runDir.split('/').at(-1) });
       if (signal.aborted || budgetController.signal.aborted) throw new Error('Improvement pass reached its budget or was stopped.');

@@ -75,6 +75,7 @@ export interface RunReceipt {
   commits: string[]; session_id: string;
   process_pid?: number; process_identity?: string;
   budget_epoch?: string; chat_step?: Step;
+  skills_used?: string[];
 }
 export interface RunFiles { prompt: string; transcript: string }
 export interface Usage extends RunReceipt { project: string; task: string }

@@ -1,6 +1,7 @@
 import { migrateSecrets } from './settings.ts';
 import { listProposals } from './proposals.ts';
 import { appendLesson, eventLesson } from './context.ts';
+import { detectSkillsUsed } from './skill-usage.ts';
 import { randomUUID } from 'node:crypto';
 import { sharedEntries } from './shared.ts';
 import { validateRepo } from './repositories.ts';
@@ -353,6 +354,7 @@ export class ForemanStore {
       return this.#insideTask(id, 'runs', String(receipt.run), 'transcript.jsonl');
     }
     const dir = await this.chatPath(scope, id, 'chat-runs', String(receipt.run));
+    if (record && receipt.ended && receipt.skills_used === undefined) receipt.skills_used = detectSkillsUsed(await textFile(join(dir, 'transcript.jsonl'), ''));
     if (prompt !== undefined) { await this.#write(join(dir, 'prompt.md'), prompt); await this.#write(join(dir, 'transcript.jsonl'), ''); }
     await this.#write(join(dir, 'receipt.json'), JSON.stringify(receipt) + '\n');
     if (record) await this.appendUsage({ ...receipt, project: id, task: `chat:${id}` });
@@ -401,6 +403,7 @@ export class ForemanStore {
   }
   async writeRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>): Promise<void> { await withLock(join(this.root, id), () => this.#writeRun(id, receipt, files)); }
   async recordRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>): Promise<void> {
+    if (receipt.ended && receipt.skills_used === undefined) receipt.skills_used = detectSkillsUsed(files?.transcript ?? (await this.readRunFiles(id, receipt.run)).transcript);
     await withLock(join(this.root, id), async () => { const task = await this.getTask(id); await this.#writeRun(id, receipt, files); await this.appendUsage({ ...receipt, project: task.project, task: id }); await appendLesson(this, task.project, { key: `run:${id}:${receipt.run}`, task: id, kind: 'run', tokens: receipt.tokens.input + receipt.tokens.output, run: receipt.run, exit: receipt.exit }); });
   }
   async appendUsage(usage: Usage): Promise<void> {

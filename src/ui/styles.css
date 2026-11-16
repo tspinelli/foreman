@@ -203,6 +203,11 @@ label.attach { cursor: pointer; color: var(--accent); }
 .chip { display: inline-flex; align-items: center; gap: 0.15rem; padding: 0 0.15rem 0 0.55rem; border: 1px solid var(--code-line); border-radius: 999px; background: var(--code-bg); }
 .chip button.quiet { padding: 0 0.35rem; min-height: 0; line-height: 1.4; }
 .prose pre.log { max-height: 24rem; overflow: auto; }
+/* Context files stay readable without making the whole page a transcript. */
+#context-body .context-file { max-height: 60vh; overflow: auto; }
+#context-body .context-file.expanded { max-height: none; }
+#context-body .context-file code { white-space: pre-wrap; overflow-wrap: anywhere; }
+#context-body .context-edit { min-height: 22rem; max-height: 60vh; }
 .prose pre code { background: none; border: 0; padding: 0; white-space: pre; font-weight: 400; font-size: 0.86rem; line-height: 1.55; }
 .attachments { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s3); }
 .attachments img { max-height: 9rem; max-width: 100%; border: 1px solid var(--line); border-radius: var(--r-md); display: block; }

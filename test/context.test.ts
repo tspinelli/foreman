@@ -1,24 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { ForemanStore } from '../src/core/index.ts';
+import { fixture, skill } from './context-fixture.ts';
 import { managedEdit, contextIndex, prepareSkills, projectContext } from '../src/core/context.ts';
-
-export const skill = '---\nname: check-build\ndescription: Checks builds when changing code. Keywords build, verify.\n---\n## Goal\nCheck the build.\n## Steps\nUse the default project check.\n## Gotchas\nChoose the correct target.\n## Verify\nThe check passes.\n';
-export async function fixture(t: any) {
-  const root = await mkdtemp(join(tmpdir(), 'foreman-context-')), repo = join(root, 'repo');
-  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
-  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-  git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
-  await writeFile(join(repo, 'base.txt'), 'base\n'); git('add', '.'); git('commit', '-qm', 'Base');
-  const store = await ForemanStore.open(join(root, 'data'), { watch: false });
-  await store.writeProject({ id: 'trial', name: 'Trial', repo, subdir: '', base: 'main', setup: '', checks: [], agent: 'codex', rules: 'Fallback rule.' });
-  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
-  return { root, repo, git, store };
-}
 
 test('managed edits preserve owner bytes and enforce the block budget', () => {
   const before = 'Owner\r\n  \r\n<!-- foreman:start -->\r\nold\r\n<!-- foreman:end -->\r\nEnd\r\n';
@@ -88,11 +74,14 @@ test('cadence is weekly or ten completions; promotions need no repo change and u
   assert.equal((await projectContext(f.store, 'trial')).skills[0].scope, 'shared');
   const { editSkill } = await import('../src/core/proposals.ts');
   assert.ok('skill' in await editSkill(f.store, 'trial', 'check-build', skill + '\nExtra detail.\n'));
+  assert.ok('proposal' in await editSkill(f.store, 'trial', 'check-build', skill + '\nLinked content.\n', 'https://github.com/test/repo'));
+  assert.equal(await readFile(join(f.store.root, 'skills/check-build/SKILL.md'), 'utf8'), skill + '\nExtra detail.\n');
   assert.equal((await projectContext(f.store, 'trial')).skills[0].scope, 'shared');
   assert.equal(f.git('status', '--porcelain'), statusBefore);
   const rules = await propose(f.store, 'trial', { kind: 'rule-add', title: 'Rule', why: 'Owner edit.', after: 'A rule.' });
   await writeFile(join(f.repo, 'AGENTS.md'), 'Owner instructions.\n');
   await writeFile(join(f.repo, 'CLAUDE.md'), 'Owner Claude instructions.\n');
+  f.git('add', 'CLAUDE.md'); f.git('commit', '-qm', 'Owner Claude instructions');
   await assert.rejects(applyProposalFile(f.store, rules, f.repo), /Both files were left alone/);
   assert.equal(await readFile(join(f.repo, 'AGENTS.md'), 'utf8'), 'Owner instructions.\n');
   assert.match((await projectContext(f.store, 'trial')).rules.claude_warning!, /left unchanged/);

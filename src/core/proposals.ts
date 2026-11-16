@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative, dirname, resolve } from 'node:path';
 import { ForemanError } from './types.ts';
 import type { ForemanStore } from './store.ts';
-import { atomicWrite, textFile, withLock, missing } from './files.ts';
-import { inspectSkill, listSkills, managedEdit, managedRules, repoPath, skillName, passState } from './context.ts';
+import { atomicWrite, textFile, withLock, missing, component } from './files.ts';
+import { inspectSkill, inspectAgent, listSkills, managedEdit, managedRules, repoPath, skillName, passState, start, end } from './context.ts';
+import { baseFile } from './context-files.ts';
 
 export interface Proposal {
-  id: string; project: string; kind: 'rule-add' | 'rule-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
+  id: string; project: string; kind: 'rule-add' | 'rule-remove' | 'rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
   title: string; why: string; path: string; before: string | null; after: string | null; created: string;
   status: 'open' | 'applying' | 'approved' | 'rejected'; task?: string; scope?: 'shared';
 }
@@ -28,7 +29,13 @@ export async function saveProposal(store: ForemanStore, proposal: Proposal) {
   store.changes.emit('change', { path, project: proposal.project });
   store.changes.emit('proposal', proposal); return proposal;
 }
-export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean }): Promise<Proposal> {
+export function protectMarkers(source: string, after: string) {
+  const markers = (text: string) => text.match(/<!--\s*foreman:[\s\S]*?-->/g) ?? [];
+  if (JSON.stringify(markers(source)) !== JSON.stringify(markers(after))) throw new ForemanError('Keep Foreman’s managed markers unchanged.');
+  // Also refuse duplicates, reversed markers and partial marker text.
+  if (after.includes('foreman:') && (markers(after).length !== 2 || markers(after)[0] !== start || markers(after)[1] !== end)) throw new ForemanError('Keep Foreman’s managed markers unchanged.');
+}
+export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean }): Promise<Proposal> {
   const project = await store.getProject(projectId);
   let path: string, before: string | null, scope: 'shared' | undefined;
   if (typeof input.title !== 'string' || typeof input.why !== 'string' || input.after !== null && typeof input.after !== 'string') throw new ForemanError('Send a title, reason and proposed content.');
@@ -37,11 +44,30 @@ export async function propose(store: ForemanStore, projectId: string, input: { k
     const source = await textFile(await repoPath(project, 'AGENTS.md'), ''); before = managedRules(source);
     if (typeof input.after !== 'string') throw new ForemanError('Send managed rules as text.');
     managedEdit(source, input.after);
+  } else if (input.kind === 'rules-file' || ['agent-new', 'agent-update', 'agent-remove'].includes(input.kind)) {
+    if (input.kind === 'rules-file') {
+      path = join(project.subdir, 'AGENTS.md'); before = await baseFile(project, 'AGENTS.md');
+      if (typeof input.after !== 'string') throw new ForemanError('Send the whole rules file as text.');
+      protectMarkers(before ?? '', input.after);
+    } else {
+      component(input.name!, 'agent filename');
+      const local = join('.claude/agents', input.name! + '.md'); path = join(project.subdir, local);
+      before = await baseFile(project, local);
+      if (input.kind === 'agent-new' ? before !== null : before === null) throw new ForemanError('The agent file changed; read it again.', 409);
+      if (input.kind !== 'agent-remove') {
+        if (typeof input.after !== 'string') throw new ForemanError('Send the agent file as text.');
+        inspectAgent(input.after);
+      }
+    }
   } else {
     skillName(input.name!); path = join(project.subdir, '.claude/skills', input.name!, 'SKILL.md');
-    const shared = (await listSkills(store, project)).find(s => s.name === input.name && s.scope === 'shared');
+    const skills = await listSkills(store, project);
+    const shared = !input.project_only && skills.find(s => s.name === input.name && s.scope === 'shared');
     if (shared) { scope = 'shared'; path = shared.path; }
-    before = shared ? shared.content : await textFile(await repoPath(project, join('.claude/skills', input.name!, 'SKILL.md')), '\x00');
+    const localSkills = skills.filter(s => s.scope === 'project');
+    const installed = localSkills.find(s => s.name === input.name);
+    if (!shared) path = installed ? relative(project.repo, installed.path) : join(localSkills.length ? dirname(dirname(relative(project.repo, localSkills[0].path))) : join(project.subdir, '.claude/skills'), input.name!, 'SKILL.md');
+    before = shared ? shared.content : await textFile(await repoPath(project, relative(resolve(project.repo, project.subdir), resolve(project.repo, path))), '\x00');
     if (before === '\x00') before = null;
     if (!['skill-new', 'skill-update', 'skill-remove', 'skill-promote'].includes(input.kind)) throw new ForemanError('Choose a valid proposal kind.');
     if (input.kind === 'skill-new' && before !== null || input.kind !== 'skill-new' && before === null) throw new ForemanError('The skill changed; read it again.', 409);
@@ -50,7 +76,7 @@ export async function propose(store: ForemanStore, projectId: string, input: { k
       if (problems.length) throw new ForemanError(problems.join(' '));
     } else if (['skill-new', 'skill-update'].includes(input.kind)) throw new ForemanError('Send skill content.');
   }
-  const after = ['skill-remove', 'skill-promote'].includes(input.kind) ? null : input.after;
+  const after = ['skill-remove', 'skill-promote', 'agent-remove'].includes(input.kind) ? null : input.after;
   if (before === after) throw new ForemanError('There is no change to propose.', 409);
   return withLock(store.root + '/propose/' + projectId, async () => {
     // Including approved items avoids duplicates when the owner's local base has not fetched yet.
@@ -63,7 +89,7 @@ export async function editSkill(store: ForemanStore, projectId: string, name: st
   skillName(name); if (typeof content !== 'string') throw new ForemanError('Send skill content.');
   const problems = inspectSkill(name, content).problems; if (problems.length && !source) throw new ForemanError(problems.join(' '));
   const project = await store.getProject(projectId), skill = (await listSkills(store, project)).find(s => s.name === name);
-  if (skill?.scope === 'shared') {
+  if (skill?.scope === 'shared' && !source) {
     await atomicWrite(await store.path('skills', name, 'SKILL.md'), content);
     store.changes.emit('change', { path: store.root + '/skills/' + name });
     return { skill: { name, scope: 'shared', content } };
@@ -129,7 +155,8 @@ export async function applyProposalFile(store: ForemanStore, proposal: Proposal,
     await atomicWrite(path, managedEdit(current ?? '', proposal.after!));
     if (claudeSource === '\x00') await atomicWrite(claude, '@AGENTS.md\n');
   } else {
-    if (current !== proposal.before && current !== proposal.after) throw new ForemanError('The skill changed since this proposal; review a new proposal.', 409);
+    if (current !== proposal.before && current !== proposal.after) throw new ForemanError('The file changed since this proposal; review a new proposal.', 409);
+    if (proposal.kind === 'rules-file') protectMarkers(current ?? '', proposal.after!);
     if (proposal.after === null) await rm(path, { force: true }); else await atomicWrite(path, proposal.after);
   }
 }

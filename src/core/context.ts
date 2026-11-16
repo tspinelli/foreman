@@ -6,6 +6,8 @@ import type { ForemanStore } from './store.ts';
 import { atomicWrite, component, frontMatter, jsonLines, safePath, textFile, withLock, missing } from './files.ts';
 import { git } from './repositories.ts';
 import { listProposals } from './proposals.ts';
+import { baseFile, baseFiles } from './context-files.ts';
+import { skillUsage } from './skill-usage.ts';
 
 export const start = '<!-- foreman:start -->', end = '<!-- foreman:end -->';
 const lines = (s: string) => s ? s.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').length : 0;
@@ -57,6 +59,16 @@ export async function listSkills(store: ForemanStore, project: Project, root = p
       result.push({ name, ...inspectSkill(name, content), scope, path, enabled: !project.disabled_skills?.includes(name), used: 0, last_used: null, content });
     }
   }
+  const files = await Promise.all(result.map(async s => ({ path: s.path, scope: s.scope, added: (await stat(s.path)).birthtime.toISOString() })));
+  const usage = root === project.repo ? await skillUsage(store, project.id, files) : { runs: [], added: {}, pending: false }, runs = usage.runs;
+  for (const skill of result) {
+    skill.recent_runs = Math.min(100, runs.length);
+    skill.used = runs.slice(0, 100).filter(r => r.names.includes(skill.name)).length;
+    skill.last_used = runs.find(r => r.names.includes(skill.name))?.started ?? null;
+    const added = usage.added[skill.path] ?? files.find(f => f.path === skill.path)!.added;
+    skill.runs_since_added = runs.filter(r => Date.parse(r.started) >= Date.parse(added)).length;
+    skill.history_pending = usage.pending;
+  }
   return result;
 }
 export async function readSkill(store: ForemanStore, project: Project, name: string) {
@@ -64,19 +76,40 @@ export async function readSkill(store: ForemanStore, project: Project, name: str
   if (!skill) throw new ForemanError('That skill could not be found.', 404);
   return { name, scope: skill.scope, content: skill.content };
 }
-export async function rulesInfo(project: Project, root = project.repo) {
-  const path = await repoPath(project, 'AGENTS.md', root), source = await textFile(path, '');
-  const claude = await textFile(await repoPath(project, 'CLAUDE.md', root), '');
-  return { path, managed: source.includes(start) ? managedRules(source) : project.rules, whole_lines: lines(source), over_budget: lines(source) > 150,
+export async function rulesInfo(project: Project, root?: string) {
+  const path = join(project.subdir, 'AGENTS.md');
+  let source = '', claude = '', read_error: string | undefined;
+  try {
+    source = root ? await textFile(await repoPath(project, 'AGENTS.md', root), '') : await baseFile(project, 'AGENTS.md') ?? '';
+    claude = root ? await textFile(await repoPath(project, 'CLAUDE.md', root), '') : await baseFile(project, 'CLAUDE.md') ?? '';
+  } catch { read_error = 'The base branch rules file could not be read.'; }
+  return { path, managed: root && source.includes(start) ? managedRules(source) : project.rules, whole: source, whole_lines: lines(source), over_budget: lines(source) > 150, read_error,
     ...(claude && !/@(?:\.\/)?AGENTS\.md\b/.test(claude) ? { claude_warning: 'Existing CLAUDE.md does not reference AGENTS.md; it was left unchanged.' } : {}) };
 }
+export function inspectAgent(content: string) {
+  const { header } = frontMatter(content);
+  if (typeof header.name !== 'string' || !header.name.trim() || typeof header.description !== 'string' || !header.description.trim()) throw new ForemanError('Agent files need name and description front matter.');
+  return { name: header.name, description: header.description.replace(/\s+/g, ' '), lines: lines(content) };
+}
+export async function listAgents(project: Project, root?: string) {
+  let files: string[];
+  try { files = await baseFiles(project, '.claude/agents', root); } catch { return []; }
+  const result = [];
+  for (const path of files.filter(p => /^\.claude\/agents\/[^/]+\.md$/.test(p))) {
+    const content = await baseFile(project, path, root);
+    if (content === null) continue;
+    try { result.push({ ...inspectAgent(content), id: path.split('/').at(-1)!.slice(0, -3), path: join(project.subdir, path), content }); }
+    catch { result.push({ name: path.split('/').at(-1)!.slice(0, -3), description: 'Missing valid name and description front matter.', id: path.split('/').at(-1)!.slice(0, -3), path: join(project.subdir, path), content, lines: lines(content) }); }
+  }
+  return result;
+}
 export async function contextIndex(store: ForemanStore, project: Project, root = project.repo) {
-  const rules = await rulesInfo(project, root), notes = await store.listNotes(project.id), skills = await listSkills(store, project, root);
+  const rules = await rulesInfo(project, root), notes = await store.listNotes(project.id), skills = await listSkills(store, project, root), agents = await listAgents(project, root);
   const description = (content: string, file: string) => {
     try { const { header } = frontMatter(content); if (typeof header.description === 'string') return header.description.replace(/\s+/g, ' ').slice(0, 220); } catch {}
     return content.match(/^# ([^\r\n]+)/m)?.[1] ?? file.replace(/\.md$/, '').replaceAll('-', ' ');
   };
-  return `Project rules (${rules.path}):\n${rules.managed}\n\nNotes index (read files when relevant):\n${notes.map(n => `${n.file}: ${description(n.content, n.file)} — ${join(store.root, 'projects', project.id, 'notes', n.file)}`).join('\n')}\n\nSkills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}`;
+  return `Project rules (${await repoPath(project, 'AGENTS.md', root)}):\n${rules.managed}\n\nNotes index (read files when relevant):\n${notes.map(n => `${n.file}: ${description(n.content, n.file)} — ${join(store.root, 'projects', project.id, 'notes', n.file)}`).join('\n')}\n\nSkills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}${agents.length ? `\n\nAgents index (files available to read; delegation is not enabled by Foreman's launcher):\n${agents.map(a => `${a.name}: ${a.description} — ${join(root, a.path)}`).join('\n')}` : ''}`;
 }
 /** Runtime copies are disposable; never overwrite tracked project skills or owner aliases. */
 export async function prepareSkills(store: ForemanStore, project: Project, tree: string) {
@@ -143,16 +176,6 @@ export async function projectContext(store: ForemanStore, id: string) {
   const reason = finished.length >= 10 ? '10-tasks' : Date.now() - Date.parse(state.last_pass ?? created) >= 7 * 86400000 ? 'weekly' : null;
   const skills = await listSkills(store, project);
   const usage = await store.readUsage({ project: id });
-  for (const task of tasks) for (const receipt of await store.readRuns(task.id)) {
-    const transcript = jsonLines<any>((await store.readRunFiles(task.id, receipt.run)).transcript);
-    const reads = transcript.flatMap(event => {
-      const blocks = (event.message?.content ?? []).filter((b: any) => b.type === 'tool_use');
-      const tools = blocks.flatMap((b: any) => b.name === 'Read' ? [String(b.input?.file_path ?? '')] : b.name === 'Bash' ? [String(b.input?.command ?? '')] : []);
-      if (['command_execution', 'commandExecution'].includes(event.item?.type)) tools.push(event.item.command ?? '');
-      return tools;
-    }).join('\n').replaceAll('\\', '/');
-    for (const s of skills) if (reads.includes(`/skills/${s.name}/SKILL.md`)) { s.used++; if (!s.last_used || receipt.started > s.last_used) s.last_used = receipt.started; }
-  }
   const week = (date: string) => { const d = new Date(date); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); return d.toISOString().slice(0, 10); };
   const median = (numbers: number[]) => { numbers.sort((a, b) => a - b); const n = numbers.length; return n ? (numbers[Math.floor(n / 2)] + numbers[Math.floor((n - 1) / 2)]) / 2 : 0; };
   const scorecard = [];
@@ -164,5 +187,5 @@ export async function projectContext(store: ForemanStore, id: string) {
       sent_back: own.filter(t => events.get(t.id)!.some(e => e.data.from === 'ready' && e.data.to === 'queued')).length / own.length,
       stuck: own.filter(t => events.get(t.id)!.some(e => e.type === 'stuck')).length / own.length });
   }
-  return { rules: await rulesInfo(project), skills: skills.map(({ content, ...s }) => s), lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
+  return { rules: await rulesInfo(project), agents: await listAgents(project), skills: skills.map(({ content, ...s }) => s), lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
 }

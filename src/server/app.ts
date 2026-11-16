@@ -23,6 +23,7 @@ import { LiveStream } from './stream.ts';
 import { taskDiff } from './diff.ts';
 import { draftRule } from './rules.ts';
 import { fetchSkill } from './skill-link.ts';
+import { evaluateContext, readEvaluation, proposeEvaluated } from './context-evaluation.ts';
 import { nextBuild } from '../worker/git.ts';
 import { LoginItem } from './login-item.ts';
 import type { LoginItemOptions } from './login-item.ts';
@@ -106,6 +107,13 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       if (method === 'DELETE') return send(res, await telegram.disconnect(match[1]));
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context$/)) && method === 'GET') return send(res, await projectContext(store, match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/evaluate$/))) {
+      if (method === 'GET') return send(res, { evaluation: await readEvaluation(store, match[1]) });
+      if (method === 'POST') return send(res, await evaluateContext(store, match[1], await body(req)));
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/propose$/)) && method === 'POST') return send(res, await proposeEvaluated(store, match[1], await body(req)));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/rules-file$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'rules-file', title: 'Edit the whole rules file', why: 'Owner edit.', after: (await body(req)).content }) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/agents\/([^/]+)$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'agent-update', name: match[2], title: `Edit agent ${match[2]}`, why: 'Owner edit.', after: (await body(req)).content }) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/skills\/([^/]+)$/))) {
       if (method === 'GET') return send(res, await readSkill(store, await store.getProject(match[1]), match[2]));
       if (method === 'PUT') { const input = await body(req); return send(res, await editSkill(store, match[1], match[2], input.content, typeof input.source === 'string' && input.source ? input.source.slice(0, 500) : undefined)); }
