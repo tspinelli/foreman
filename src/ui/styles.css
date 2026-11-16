@@ -380,7 +380,10 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 .graph-search { flex: 1; min-width: 13rem; }
 .graph-search label { display: block; font-size: .8rem; font-weight: 650; margin-bottom: .4rem; }
 .graph-search input { width: 100%; background: var(--sheet); }
-.graph-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.graph-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.graph-mode { display: inline-flex; gap: .15rem; padding: .15rem; border: 1px solid var(--line); border-radius: 999px; background: var(--sheet); }
+.graph-mode button { min-width: 2.8rem; padding: .35rem .65rem; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--soft); }
+.graph-mode button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); font-weight: 700; }
 .graph-legend { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .8rem; }
 .graph-task { --graph-color: var(--graph-task); }
 .graph-note { --graph-color: var(--graph-note); }
