@@ -48,7 +48,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
     ...(['answer', 'accept', 'accept-anyway', 'approve', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
     // A broken project command needs setup and checks again, not another no-op coding run.
-    ...(action === 'retry' && task.needs_you_reason.startsWith("The check itself couldn't run:") && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
+    ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   const eventType = action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? (task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];

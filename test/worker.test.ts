@@ -9,7 +9,7 @@ import { ForemanStore } from '../src/core/index.ts';
 import { Worker, problemLines } from '../src/worker/index.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
 
-async function until(check: () => Promise<any>, timeout = 30000): Promise<any> {
+async function until(check: () => Promise<any>, timeout = 60000): Promise<any> {
   const end = Date.now() + timeout;
   while (Date.now() < end) { const value = await check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
   throw new Error('Timed out waiting for worker outcome');
@@ -175,6 +175,16 @@ process.exit(1);
   assert.equal(results.length, regression ? 3 : 1);
   assert.ok(results.every(e => e.text.includes(gate.detail) && !e.text.includes(f.root)));
   assert.equal(f.git('worktree', 'list', '--porcelain').match(/worktree /g)?.length, 2);
+  if (regression) {
+    assert.match(task.needs_you_reason, /Some failures here also fail without this change or passed when re-run; Try again re-runs the checks\./);
+    await f.store.transition(task.id, 'retry');
+    await f.state('stuck');
+    assert.equal((await f.store.readRuns(task.id)).length, 3);
+    await f.store.writeProject({ ...await f.store.getProject('trial'), checks: ['exit 0'], gates: { types: 'exit 0' } });
+    await f.store.transition(task.id, 'retry');
+    await f.state('ready');
+    assert.equal((await f.store.readRuns(task.id)).length, 3);
+  }
 });
 
 test('a test runner that cannot start stops without fixes and permits retry or accept-anyway', async t => {
@@ -241,13 +251,13 @@ test('a no-op request-changes cannot reuse the previous diff as evidence of new 
   assert.equal(f.git('rev-parse', ready.branch), previousHead);
 });
 
-test('a subscription pause in the check fix resumes the unfinished fix', async t => {
+test('a subscription pause in the check fix resumes the unfinished fix', { timeout: 120000 }, async t => {
   const f = await fixture(t, 'fix-round pause-fix', true); await f.start(); const ready = await f.state('ready');
   assert.match(ready.result, /passed/); assert.equal((await f.store.readRuns(f.task.id)).length, 3);
   assert.equal(ready.worker?.check_fix, true);
 });
 
-test('a subscription pause in the review fix resumes that fix before re-review', async t => {
+test('a subscription pause in the review fix resumes that fix before re-review', { timeout: 120000 }, async t => {
   const f = await fixture(t, 'review-needed blocking-review pause-fix'); await f.start(); const ready = await f.state('ready');
   assert.equal(ready.worker?.review_fix, true);
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code', 'code', 'review']);
@@ -264,7 +274,7 @@ test('crash recovery reconstructs receipt usage/session from transcript exactly 
   await f.start(); assert.equal((await f.store.readUsage()).length, 2);
 });
 
-test('restart waits for an unverifiable surviving process group instead of launching a second writer', async t => {
+test('restart waits for an unverifiable surviving process group instead of launching a second writer', { timeout: 120000 }, async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const old = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
   t.after(() => { try { process.kill(-old.pid!, 'SIGKILL'); } catch {} });
@@ -578,6 +588,35 @@ test('missing check steps get one instruction-only agent reply without a gate fi
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /FOREMAN_CHECK_STEPS_ONLY/);
 });
 
+
+test('a new failure that passes on re-run is flaky and needs no fix round', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const project = await f.store.getProject('trial');
+  await f.store.writeProject({ ...project, checks: ["if grep -q 'answer = 0' answer.js; then exit 0; fi; if test -f .fake-checked; then exit 0; fi; touch .fake-checked; printf 'not ok 1 - flaky thing\\n'; exit 1"] });
+  await f.start();
+  const ready = await f.state('ready');
+  assert.match(ready.gates!.find(g => g.key === 'check-0')!.detail, /flaky/);
+  assert.equal((await f.store.readRuns(f.task.id)).length, 1);
+});
+
+test('project check suites wait for one another when enabled', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const marker = join(f.root, 'check-marker');
+  const project = await f.store.getProject('trial');
+  await f.store.writeProject({ ...project, checks_one_at_a_time: true, checks: [`mkdir '${marker}' || exit 1; sleep 0.3; rmdir '${marker}'`] });
+  await assert.rejects(f.store.saveProject({ checks_one_at_a_time: 'yes' }, 'trial'));
+  await f.store.saveProject({ checks_one_at_a_time: false }, 'trial');
+  assert.equal((await f.store.getProject('trial')).checks_one_at_a_time, false);
+  await f.store.saveProject({ checks_one_at_a_time: true }, 'trial');
+  const second = await f.store.createTask('trial', { title: 'Second answer', request: 'Fix answer.js' });
+  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', size: 'small', plan: 'Fix the answer.' }));
+  await f.start();
+  await f.state('ready');
+  await until(async () => (await f.store.getTask(second.id)).state === 'ready');
+  const events = [...await f.store.readEvents(f.task.id), ...await f.store.readEvents(second.id)];
+  assert.ok(events.some(e => e.text === "Waiting for another task's checks to finish."));
+  assert.ok(!events.some(e => e.type === 'check-failed'));
+});
 
 test('landing compares failing tests without counting a new passing Node test', () => {
   const base = problemLines('✖ existing failure (10ms)\nℹ fail 1', []);

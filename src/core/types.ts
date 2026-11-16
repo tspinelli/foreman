@@ -35,6 +35,7 @@ export interface TryTarget { name: string; full: string; fast?: string; native?:
 export interface Project {
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string; also?: { project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }[] }; // also: further Jira projects, each with its own workflow choices agent: Agent; rules: string;
+  checks_one_at_a_time?: boolean; // serialize this project’s check suites
   gates?: GatePolicy;
   share?: string[]; try?: TryTarget[];
   last_build?: string;

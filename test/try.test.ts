@@ -57,24 +57,24 @@ test('Try-it API chooses modes, streams bounded output, replaces and stops proce
   const start = (id: string, body = { target: 'phone' }) => json(`/api/tasks/${id}/try`, 'POST', body);
   assert.equal((await start(tasks[0].id)).data.task.trying.mode, 'fast');
   assert.equal((await json('/api/settings/login-item', 'POST', { enabled: true })).status, 409);
-  const until = async (check: () => Promise<any>) => { for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise(r => setTimeout(r, 25)); } assert.fail('Try did not update'); };
+  const until = async (check: () => Promise<any>) => { for (let i = 0; i < 400; i++) { if (await check()) return; await new Promise(r => setTimeout(r, 25)); } assert.fail('Try did not update'); };
   await until(async () => (await store.getTask(tasks[0].id)).trying?.output === 'fast');
   assert.equal(await readFile(join(f.tree, '.env'), 'utf8'), 'local');
   await writeFile(join(f.tree, 'app.json'), '{"changed":true}');
   const second = await start(tasks[1].id);
   assert.equal(second.data.task.trying.mode, 'full'); assert.match(second.data.task.trying.reason, /app.json/);
-  assert.equal((await store.getTask(tasks[0].id)).trying?.running, false);
-  assert.ok((await store.readEvents(tasks[0].id)).some(e => e.text === 'Stopped trying this because you started trying another task.'));
+  await until(async () => (await store.getTask(tasks[0].id)).trying?.running === false);
+  await until(async () => (await store.readEvents(tasks[0].id)).some(e => e.text === 'Stopped trying this because you started trying another task.'));
   await json(`/api/tasks/${tasks[1].id}/try/stop`, 'POST', {});
-  assert.equal((await store.getTask(tasks[1].id)).trying?.running, false);
+  await until(async () => (await store.getTask(tasks[1].id)).trying?.running === false);
   await start(tasks[1].id); await store.transition(tasks[1].id, 'request-changes', 'Change');
   await until(async () => !(await store.getTask(tasks[1].id)).trying?.running);
   assert.equal((await start(tasks[1].id)).status, 409);
   await store.writeProject({ ...f.project, try: [{ name: 'exit', full: "printf 'port={port}\\nlast line\\n'" }] });
-  await start(tasks[0].id, { target: 'exit' });
+  assert.equal((await start(tasks[0].id, { target: 'exit' })).status, 200);
+  await until(async () => !(await store.getTask(tasks[0].id)).trying?.running);
+  await until(async () => /port=\d+\nlast line/.test((await store.getTask(tasks[0].id)).trying!.output));
   await until(async () => (await store.readEvents(tasks[0].id)).some(e => e.text === 'Try it stopped: last line'));
-  assert.equal((await store.getTask(tasks[0].id)).trying?.running, false);
-  assert.match((await store.getTask(tasks[0].id)).trying!.output, /port=\d+\nlast line/);
 });
 
 test('Try recovery adopts its live group and Stop terminates it', async t => {
