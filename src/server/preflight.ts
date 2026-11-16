@@ -30,7 +30,7 @@ export async function releasePreflight(store: ForemanStore, id: string, refresh 
     };
     const shared = (project.share ?? []).map(path => normalize(path).replace(/\/$/, ''));
     const paths = (await git('ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z')).split('\0').filter(Boolean)
-      .map(path => path.replace(/\/$/, '')).filter(path => !path.split('/').some(part => part.startsWith('.') || generated.has(part)) && !/\.(?:log|ipa|zip|tsbuildinfo|xcarchive)$/.test(path))
+      .map(path => path.replace(/\/$/, '')).filter(path => !path.split('/').some(part => part.startsWith('.') || generated.has(part)) && !/\.(?:log|ipa|zip|tsbuildinfo|xcarchive|md|txt)$/.test(path)) // notes and docs are never build inputs
       .filter(path => !shared.some(share => path === share || path.startsWith(share + '/'))).sort().slice(0, 300);
     for (let i = 0; i < paths.length && !result.partial; i += 4) {
       await Promise.all(paths.slice(i, i + 4).map(async path => {
