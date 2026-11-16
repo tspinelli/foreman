@@ -40,6 +40,7 @@ export function mountGraph(host, { project, api, go }) {
   const motion = matchMedia('(prefers-reduced-motion: reduce)'), systemTheme = matchMedia('(prefers-color-scheme: dark)');
   let reduced = motion.matches, disposed = false, onScreen = true, generation = 0, fingerprint = '';
   let hasProgress = false;
+  let autoFit = true; // until the owner touches the map, it keeps itself fitted to its space
   let items = [], connections = [], links = [], shown = [], shownLinks = [], byId = new Map(), adjacent = new Map();
   let selected = null, hovered = null, localRoot = null, depth = 1, localSet = null, query = '';
   let width = 900, height = 560, dpr = 1, colors = {}, glows = {}, hitGrid = grid(64), screenItems = [];
@@ -78,12 +79,17 @@ export function mountGraph(host, { project, api, go }) {
   const point = e => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
   const world = p => ({ x: (p.x - view.x) / view.k, y: (p.y - view.y) / view.k });
   const running = () => !disposed && host.isConnected && !document.hidden && onScreen;
-  function requestDraw() { dirty = true; if (running() && !frame) frame = requestAnimationFrame(render); }
+  let fallbackDraw = 0;
+  function requestDraw() {
+    dirty = true; if (running() && !frame) frame = requestAnimationFrame(render);
+    // Some embedded or background views never run animation frames: still draw the current state there.
+    if (!fallbackDraw) fallbackDraw = setTimeout(() => { fallbackDraw = 0; if (dirty && frame && running()) { cancelAnimationFrame(frame); render(performance.now()); } }, 400);
+  }
   function armIdle() {
     clearTimeout(idleTimer);
     if (settings.idle && !reduced && running()) idleTimer = setTimeout(requestDraw, Math.max(0, 4000 - (performance.now() - lastActivity)) + 10);
   }
-  function activity() { lastActivity = performance.now(); particles = []; armIdle(); if (idleMix > 0) requestDraw(); }
+  function activity() { autoFit = false; lastActivity = performance.now(); particles = []; armIdle(); if (idleMix > 0) requestDraw(); }
   function reheat(amount = .65) {
     alpha = Math.max(alpha, amount);
     if (reduced) { for (let n = 0; n < 120; n++) simulate(); alpha = 0; }
@@ -232,6 +238,7 @@ export function mountGraph(host, { project, api, go }) {
     const dx = (width - oldW) / 2, dy = (height - oldH) / 2;
     view.x += dx; view.y += dy;
     if (tween) { tween.from.x += dx; tween.to.x += dx; tween.from.y += dy; tween.to.y += dy; }
+    if (autoFit && shown.length && width > 50 && height > 50) fit(false);
     requestDraw();
   }
   function shape(i, x, y, r) {
@@ -507,7 +514,7 @@ export function mountGraph(host, { project, api, go }) {
   function suspend() {
     cancelAnimationFrame(frame); frame = 0; clearTimeout(idleTimer); particles = []; idleMix = 0;
     if (drag?.id && drag.moved) pinsChanged();
-    drag = pinch = null; pointers.clear(); alphaTarget = 0; glide = { x: 0, y: 0 }; tween = null; tooltip.hidden = true; hovered = null;
+    drag = pinch = null; pointers.clear(); alphaTarget = 0; glide = { x: 0, y: 0 }; if (tween) view = tween.to; tween = null; tooltip.hidden = true; hovered = null;
   }
   listen(document, 'visibilitychange', () => { if (document.hidden) suspend(); else { lastFrame = 0; lastActivity = performance.now(); requestDraw(); armIdle(); } });
   listen(motion, 'change', () => {
@@ -521,7 +528,7 @@ export function mountGraph(host, { project, api, go }) {
   const resizeObserver = new ResizeObserver(resize); resizeObserver.observe(canvas);
   const intersectionObserver = new IntersectionObserver(entries => {
     onScreen = entries[0].isIntersecting;
-    if (!onScreen) suspend(); else { lastFrame = 0; lastActivity = performance.now(); requestDraw(); armIdle(); }
+    if (!onScreen) suspend(); else { lastFrame = 0; lastActivity = performance.now(); if (autoFit) { resize(); } requestDraw(); armIdle(); }
   }); intersectionObserver.observe(canvas);
 
   async function reload() {
@@ -558,7 +565,7 @@ export function mountGraph(host, { project, api, go }) {
       // Open on an already settled map; subsequent refreshes retain the current view.
       if (first || reduced) { for (let n = 0; n < 150; n++) simulate(); if (reduced) alpha = 0; }
       if (first) {
-        fit(false);
+        resize(); fit(false);
         if (!reduced) { const fitted = { ...view }; view = { k: fitted.k * .93, x: width / 2 + (fitted.x - width / 2) * .93, y: height / 2 + (fitted.y - height / 2) * .93 }; moveView(fitted, 550); }
       }
       requestDraw(); armIdle();
