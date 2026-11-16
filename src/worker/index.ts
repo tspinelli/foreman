@@ -553,6 +553,8 @@ export class Worker {
         catch (error) { await stop(`The push was rejected: ${firstLine(error)}.`); return; }
         await this.#event(ctx.id, 'landing-pushed', `Pushed to ${base}.`);
       } else await this.#event(ctx.id, 'landing-no-remote', 'This project has no remote, so nothing was pushed.');
+      const landed = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
+      await this.#save(ctx, task => ({ ...task, landed_commit: landed }));
       await this.#move(ctx, 'landed');
     } catch (error) {
       if (signal.aborted) throw signal.reason;

@@ -1,3 +1,4 @@
+import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, symlink } from 'node:fs/promises';
@@ -73,4 +74,22 @@ test('Try-it API chooses modes, streams bounded output, replaces and stops proce
   await start(tasks[0].id, { target: 'exit' });
   await until(async () => !(await store.getTask(tasks[0].id)).trying?.running);
   assert.ok((await store.readEvents(tasks[0].id)).some(e => e.text === 'Try it stopped: last line'));
+});
+
+test('Try recovery adopts its live group and Stop terminates it', async t => {
+  const f = await repoFixture(t), { store } = await fixture(t);
+  const { TryManager } = await import('../src/worker/try.ts');
+  const { processGroupAlive } = await import('../src/worker/runner.ts');
+  await store.writeProject({ ...f.project, try: [{ name: 'phone', full: 'exec sleep 60' }] });
+  const task = await store.createTask('trial', { title: 'Recovered Try', request: '' });
+  await store.updateTask(task.id, t => ({ ...t, state: 'ready', worktree: f.tree }));
+  const first = new TryManager(store), recovered = new TryManager(store);
+  t.after(async () => { await recovered.close(); await first.close(); });
+  const started = await first.start(task.id, { target: 'phone' });
+  await recovered.recover();
+  assert.equal((await store.getTask(task.id)).trying!.running, true);
+  assert.ok(started.trying!.pid && started.trying!.identity); assert.equal(recovered.alive, true);
+  await recovered.stop(task.id);
+  assert.equal(processGroupAlive(started.trying!.pid!), false);
+  assert.equal((await store.getTask(task.id)).trying!.running, false);
 });

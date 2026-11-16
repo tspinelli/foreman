@@ -67,8 +67,10 @@ export interface Task {
   proposal_id?: string; proposal_applied?: boolean;
   auto_plan?: boolean; // the owner queued this without wanting to approve its plan
   check_steps?: string[]; watch_for?: string[];
-  trying?: { since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; reason: string };
+  trying?: { pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; reason: string };
   gates?: Gate[]; requested_gates?: string[];
+  landed_commit?: string;
+  jira_pending?: { build: string; reason: string };
   build?: string; landing?: { checks_pending: boolean };
   worker?: WorkerCheckpoint;
 }
