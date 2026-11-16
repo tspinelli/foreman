@@ -10,6 +10,7 @@ interface Cache {
   agents: Partial<Record<Agent, Model[]>>;
   previous: Partial<Record<Agent, Model[]>>;
   unseen: string[];
+  known?: Partial<Record<Agent, Model[]>>;
   stale?: boolean;
 }
 export interface ModelOptions { codex?: string; claude?: string }
@@ -64,6 +65,8 @@ export class Models {
           if (result.status !== 'fulfilled') continue;
           const previous = cache.agents[agent];
           const models = result.value.map(model => ({ ...model, isNew: previous !== undefined && !previous.some(old => old.id === model.id) }));
+          cache.known ??= {};
+          cache.known[agent] = [...new Map([...(cache.known[agent] ?? []), ...(cache.previous[agent] ?? []), ...(previous ?? []), ...models].map(m => [m.id, m])).values()];
           cache.previous[agent] = previous ?? [];
           cache.agents[agent] = models;
           for (const model of models) if (model.isNew && !cache.unseen.includes(model.name)) cache.unseen.push(model.name);
@@ -94,4 +97,24 @@ export class Models {
     return Object.entries(rules).filter(([, rule]) => rule.model && agents[rule.agent] && !agents[rule.agent]!.some(model => model.id === rule.model))
       .map(([step, rule]) => `${step}: ${rule.model} is no longer offered by ${rule.agent}.`);
   }
+}
+
+export type ModelCatalog = Record<Agent, { id: string; name: string; about: string }[]>;
+const fallback: ModelCatalog = {
+  claude: ['opus', 'sonnet', 'haiku', 'fable'].map(id => ({ id, name: id, about: descriptions[id] })),
+  codex: [
+    { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', about: 'Everyday coding model.' },
+    { id: 'gpt-6-astra', name: 'GPT-6 Astra', about: 'Strong reasoning for the hardest problems.' },
+    { id: 'gpt-6-luna', name: 'GPT-6 Luna', about: 'Lighter and quicker for small work.' },
+  ],
+};
+/** Use the last discovered catalog without spawning a CLI from validation or a checker. */
+export async function modelCatalog(store: ForemanStore, historical = false): Promise<ModelCatalog> {
+  let cache: Partial<Cache>;
+  try { cache = JSON.parse(await textFile(await store.path('models.json'), '{}')); } catch { cache = {}; }
+  return Object.fromEntries(agents.map(agent => {
+    const list = cache.agents?.[agent] ?? fallback[agent];
+    return [agent, [{ id: '', name: "CLI's own default", about: '' }, ...list,
+      ...(historical ? [...fallback[agent], ...(cache.known?.[agent] ?? []), ...(cache.previous?.[agent] ?? [])] : [])]];
+  })) as ModelCatalog;
 }

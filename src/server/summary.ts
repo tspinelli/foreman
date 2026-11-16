@@ -1,3 +1,4 @@
+import { tuningJournal, tuningLines } from './tuning.ts';
 import { readFile, stat } from 'node:fs/promises';
 import { atomicWrite, withLock, ForemanError } from '../core/index.ts';
 import { textFile } from '../core/files.ts';
@@ -8,7 +9,7 @@ import type { Telegram } from '../integrations/telegram.ts';
 type Item = Pick<Task, 'id' | 'title' | 'project'>;
 type Waiting = Item & { state: string; reason: string };
 export interface Summary {
-  since: string; finished: (Item & { jira_key?: string })[]; waiting: Waiting[]; stuck: Waiting[]; running: number;
+  tuning: string[]; since: string; finished: (Item & { jira_key?: string })[]; waiting: Waiting[]; stuck: Waiting[]; running: number;
   releases: { project: string; build: string; at: string }[]; tokens: { new: number; runs: number };
   by_project: { project: string; finished: number; waiting: number; tokens: number }[];
 }
@@ -17,7 +18,7 @@ export interface Summary {
 export async function summary(store: ForemanStore, since?: string | null, now = new Date(), project?: string, outstanding = false): Promise<Summary> {
   const start = since == null ? now.getTime() - 16 * 3600000 : Date.parse(since);
   if (since != null && !/^\d{4}-\d{2}-\d{2}T/.test(since) || !Number.isFinite(start) || start > now.getTime()) throw new ForemanError('Use an ISO time before now for the summary.');
-  const result: Summary = { since: new Date(start).toISOString(), finished: [], waiting: [], stuck: [], running: 0, releases: [], tokens: { new: 0, runs: 0 }, by_project: [] };
+  const result: Summary = { tuning: [], since: new Date(start).toISOString(), finished: [], waiting: [], stuck: [], running: 0, releases: [], tokens: { new: 0, runs: 0 }, by_project: [] };
   const recent = (time: string) => Date.parse(time) >= start && Date.parse(time) <= now.getTime();
   const tasks = (await store.listTasks(project)).sort((a, b) => a.id.localeCompare(b.id));
   for (const task of tasks) {
@@ -33,6 +34,7 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
   const usage = (await store.readUsage({ project })).filter(u => recent(u.ended ?? u.started));
   result.tokens = { new: usage.reduce((n, u) => n + u.tokens.input - u.tokens.cached + u.tokens.output, 0), runs: usage.length };
   for (const p of (await store.listProjects()).filter(p => !project || p.id === project)) {
+    for (const entry of (await tuningJournal(store, p.id)).history.filter(h => !h.undone && recent(h.when))) result.tuning.push(...tuningLines(p.name, entry));
     let release, at = '';
     try { const file = await store.path('projects', p.id, 'release.json'); release = JSON.parse(await readFile(file, 'utf8')); at = (await stat(file)).mtime.toISOString(); } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
     // The release writer persists its final state on completion; `since` is its start time.
@@ -51,6 +53,7 @@ function message(s: Summary): string {
     ...group('Finished', s.finished, t => short(t.title, 140) + (t.jira_key ? ' (' + short(t.jira_key, 30) + ')' : '')),
     ...group('Waiting for you', s.waiting, t => `${short(t.title, 140)}. ${short(t.reason, 180)}`),
     ...group('Stuck', s.stuck, t => `${short(t.title, 140)}. ${short(t.reason, 180)}`),
+    ...s.tuning,
     ...s.releases.map(r => `Build ${r.build || '(number unknown)'} cut.`),
     ...(s.tokens.new || s.tokens.runs ? [`${s.tokens.new.toLocaleString('en-US')} new tokens used in ${s.tokens.runs} ${s.tokens.runs === 1 ? 'run' : 'runs'}.`] : []),
   ];

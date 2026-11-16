@@ -1,4 +1,4 @@
-// Read-only usage interpretation. Every bar also states its value in words.
+// Usage interpretation and project model recommendations. Every bar also states its value in words.
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const number = (n) => Number(n || 0).toLocaleString();
 const share = (n) => `${Math.round((n || 0) * 100)}%`;
@@ -6,10 +6,23 @@ const stepName = (s) => ({ code: 'Coding', plan: 'Planning', check: 'Checks', re
 function bars(rows, steps = false) {
   return `<ul class="ins-bars">${rows.map(r => `<li><div><span>${esc(steps ? stepName(r.label) : r.label)}</span><span>${share(r.share)}, ${number(r.new_tokens)} tokens</span></div><div class="ins-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, r.share * 100))}%"></span></div></li>`).join('')}</ul>`;
 }
-export function insightsHtml(data) {
+export const suggestionKey = (s) => s.apply ? `${s.apply.project}:${s.apply.key}` : '';
+export function changeSentence(c) {
+  const name = ({ plan: 'Planning', execute: 'Coding', review: 'Review' })[c.step] || c.step;
+  const before = c.from || c.was || c.before, after = c.to || c.after;
+  const label = (rule) => rule?.agent !== before?.agent || after?.agent !== before?.agent ? `${rule?.agent === 'codex' ? 'Codex' : 'Claude'} ${rule?.model || 'default'}` : rule?.model || "agent's default";
+  return `${name}${c.scope === 'small' ? ' on small tasks' : ''}: ${before === 'inherited' ? 'inherited setting' : label(before)} to ${label(after)}`;
+}
+export function suggestionHtml(s, index, state = {}, chip = '', allowDismiss = false) {
+  return `<article class="card prose" data-tuning-card="${index}">${chip}<h3>${esc(s.title)}</h3><p>${esc(s.why)}</p>${s.saving_estimate ? `<p class="hint">${esc(s.saving_estimate)}</p>` : ''}
+    ${(s.apply?.changes || []).map(c => `<p>${esc(changeSentence(c))}</p>`).join('')}
+    <div class="actions">${s.apply ? state.appliedId ? `<span class="ok-line" role="status">Applied.</span><button type="button" class="quiet" data-tuning-action="undo" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Undoing…' : 'Undo'}</button>` : `<button type="button" class="primary" data-tuning-action="apply" ${state.busy ? 'disabled' : ''}>${state.busy && state.action !== 'dismiss' ? 'Applying…' : 'Apply'}</button>${allowDismiss ? `<button type="button" class="quiet" data-tuning-action="dismiss" ${state.busy ? 'disabled' : ''}>${state.busy && state.action === 'dismiss' ? 'Dismissing…' : 'Dismiss'}</button>` : ''}${state.undone ? '<span role="status">Undone.</span>' : ''}` : ''}${s.action?.href ? `<a href="${esc(s.action.href)}">Review settings</a>` : ''}</div>
+    ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ''}</article>`;
+}
+export function insightsHtml(data, options = {}) {
   if (!data) return '';
   const r = data.rework;
   return `<section class="stack insights" aria-label="Where the tokens went"><div class="card form"><h2>Where the tokens went</h2><p>${number(data.totals.new_tokens)} new tokens over ${number(data.totals.runs)} runs. ${share(data.totals.cached_share)} of input was cached.</p></div>
     ${data.totals.runs ? `<div class="ins-breakdowns">${[['By step', data.by_step, true], ['By model', data.by_model], ['By project', data.by_project]].map(([title, rows, steps]) => `<div class="card"><h3>${title}</h3>${bars(rows, steps)}</div>`).join('')}</div><div class="card"><h3>First pass and rework</h3>${bars([{ label: 'First pass', share: r.first_pass_share, new_tokens: r.first_pass_tokens }, { label: 'Fixes and owner changes', share: r.share, new_tokens: r.new_tokens }])}<p class="hint">Fixes follow recorded check failures. Owner changes count until the task is ready again. Retries alone do not count as rework.</p></div>` : '<p class="empty">Start a task to see its token breakdowns here.</p>'}
-    <h2>Suggestions</h2>${data.suggestions.length ? `<div class="ins-suggestions">${data.suggestions.map(s => `<article class="card prose"><h3>${esc(s.title)}</h3><p>${esc(s.why)}</p>${s.saving_estimate ? `<p class="hint">${esc(s.saving_estimate)}</p>` : ''}${s.action?.href ? `<a href="${esc(s.action.href)}">Review settings</a>` : ''}</article>`).join('')}</div>` : '<p class="empty">Suggestions appear here once agent runs provide enough evidence.</p>'}</section>`;
+    <h2>Suggestions</h2>${data.suggestions.length ? `<div class="ins-suggestions">${data.suggestions.map((s, i) => suggestionHtml(s, i, options.states?.get(suggestionKey(s)), options.projectChip?.(s) || '', options.allowDismiss)).join('')}</div>` : '<p class="empty">Suggestions appear here once agent runs provide enough evidence.</p>'}</section>`;
 }
