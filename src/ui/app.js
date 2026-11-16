@@ -237,6 +237,14 @@ document.addEventListener("click", (e) => {
 });
 // A check's full output, fetched the first time its fold is opened.
 const gateLogs = new Map();
+const selfUpdateCard = (u) => u?.message ? `<section class="card" role="status"><p>${esc(u.message)}</p>${(u.tasks || []).map(t => `<a href="/t/${esc(t.id)}">${esc(t.title)}</a>`).join(", ")}<div class="actions">${(u.actions || []).map(a => `<button data-self-update="${a}">${esc({ apply: "Update now", restart: "Restart now", "go-back": "Go back to the previous version" }[a])}</button>`).join("")}</div>${u.actions?.includes("go-back") ? `<p class="hint">Going back creates and switches to a branch at ${esc(u.previous?.slice(0, 7))}. Automatic updates pause until you switch back to the base branch.</p>` : ""}</section>` : "";
+document.addEventListener("click", async e => {
+  const button = e.target.closest("[data-self-update]"); if (!button) return;
+  button.disabled = true;
+  try { const result = await api(`/api/self-update/${button.dataset.selfUpdate}`, { method: "POST" }); store.overview.self_update = result; if (current?.fetch) await current.fetch(); else current?.paint?.(); }
+  catch (error) { button.closest("section").insertAdjacentHTML("beforeend", `<p role="alert">${esc(error.message)}</p>`); }
+  finally { button.disabled = false; }
+});
 const gateLogHtml = (taskId, g) => `<details id="gatelog-${esc(g.key)}" class="more" data-task="${esc(taskId)}" data-gate-log="${esc(g.log)}"><summary>Show the output</summary><div class="prose"><pre class="log" data-log="gate-${esc(g.key)}"><code>${esc(gateLogs.get(taskId + ":" + g.log) ?? "Loading…")}</code></pre></div></details>`;
 document.addEventListener("toggle", (e) => {
   const d = e.target; if (!d.open || !d.dataset?.gateLog) return;
@@ -474,7 +482,7 @@ const views = {
         [s.releases.length, s.releases.length === 1 ? "build cut" : "builds cut", "info"],
         [tokens, `tokens in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}`, "quiet", s.tokens.new || s.tokens.runs],
       ].filter(([n, , , show]) => (show === undefined ? n : show));
-      if (!stats.length && !s.tuning_changes?.length) return "";
+      if (!stats.length && !s.tuning_changes?.length && !s.updates?.length) return "";
       const what = { ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
       const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? "✓ Landed" : esc(what[t.state] || t.reason || "")}</span></span></a></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -485,6 +493,7 @@ const views = {
         ${landed.length ? `<div class="sum-group"><h3>Landed <span class="count">${landed.length}</span></h3><ul class="rows flat sum-list two-col sum-landed">${landed.map((t) => item(t, "good")).join("")}</ul></div>` : ""}
         ${s.releases.length ? `<div class="sum-group"><h3>Builds cut <span class="count">${s.releases.length}</span></h3><ul class="rows flat sum-list">${s.releases.map((r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`).join("")}</ul></div>` : ""}
         ${s.tuning_changes?.length ? `<div class="sum-group"><h3>Settings Foreman changed <span class="count">${s.tuning_changes.length}</span></h3><ul class="rows flat sum-list">${s.tuning_changes.map((change) => `<li class="sum-setting"><span class="pchip" style="${pc(change.project)}">${pdot(change.project)}${esc(projectName(change.project))}</span><span>${esc(change.text)}</span><a href="/p/${esc(change.project)}/settings">Undo in Project settings</a></li>`).join("")}</ul></div>` : ""}
+        ${(s.updates || []).map(u => `<p>Foreman updated to ${esc(u.commit.slice(0, 7))}: ${u.tasks.map(t => `<a href="/t/${esc(t.id)}">${esc(t.title)}</a>`).join(", ") || "latest changes"}</p>`).join("")}
       </section>`;
     },
     paint() {
@@ -503,6 +512,7 @@ const views = {
       patch(document.getElementById("home"), `
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${(o.notices || []).map((x) => `<p class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a></p>`).join("")}
+        ${selfUpdateCard(o.self_update)}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${this.summaryCard()}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
@@ -656,7 +666,7 @@ const views = {
       const { project, tasks } = this.data; remember(tasks);
       document.getElementById("p-name").textContent = project.name; document.title = project.name + " — Foreman";
       const tool = (href, name, about, count = 0, countWord = "ready") => `<a class="proj tool" href="${href}"><strong>${name}${count ? `<span class="state tone-wait">${count} ${countWord}</span>` : ""}</strong><span class="soft">${about}</span></a>`;
-      document.getElementById("p-tools").innerHTML = `<div class="grid tools">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(jiraKeys(project.jira).join(" or "))} ticket to work on`) : ""}
+      document.getElementById("p-tools").innerHTML = `${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(jiraKeys(project.jira).join(" or "))} ticket to work on`) : ""}
         ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => t.state === "done" && !t.build).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
       const by = (f) => tasks.filter(f).sort((a, b) => b.updated.localeCompare(a.updated));
       const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking", "landing"].includes(t.state));
@@ -1119,6 +1129,8 @@ const views = {
       if (this.error) { el.innerHTML = `<p class="inline-error" role="alert">${esc(this.error)}</p>`; return; }
       const d = this.data, mr = d.model_rules || {};
       el.innerHTML = `
+        <section class="card form"><h2>Foreman updates</h2><label><input type="checkbox" id="self-update-auto" ${d.self_update_auto !== false ? "checked" : ""}> Update Foreman automatically after its tasks land</label><button type="button" data-self-update="check">Check for updates now</button></section>
+        ${selfUpdateCard(d.self_update)}
         <section><form class="card form" id="work"><h2>How work runs</h2>
           <div class="short-field"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
           <p class="hint">Project settings win over global ones.</p>
@@ -1137,6 +1149,10 @@ const views = {
              <div class="actions flush"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
              <p class="hint">${d.login_item.active ? "Turning it off stops Foreman; start it again from Terminal with npm start." : "Foreman restarts once to hand itself over. It takes a few seconds and this page reconnects by itself."}</p>`
           : `<p class="soft">Not available in this version of Foreman.</p>`}<p class="inline-error" id="login-err" role="alert" hidden></p></div></section>`;
+      document.getElementById("self-update-auto").addEventListener("change", async e => {
+        try { await api("/api/settings", { method: "PUT", body: { self_update_auto: e.target.checked } }); }
+        catch (error) { e.target.checked = !e.target.checked; alert(error.message); }
+      });
       for (const step of MODEL_STEPS) {
         wireModelRule(step, step);
         wireModelRule(`small-${step}`, step, () => readModelRule(step));
@@ -1423,6 +1439,7 @@ function projectFields(pr, branches) {
     : `<input id="pf-base" class="path" type="text" value="${esc(pr.base || "")}" placeholder="The repository's main branch">`;
   return `<section class="card form"><h2>Project</h2>
     ${pr.id ? `<div><label>Colour</label><div class="swatches" role="radiogroup" aria-label="Project colour">${PROJECT_COLORS.map((c) => `<label title="${c}"><input type="radio" name="pf-color" value="${c}" ${pcOf(pr.id) === c ? "checked" : ""}><span style="--pc:var(--pc-${c})"></span><span class="sr">${c}</span></label>`).join("")}</div><p class="hint">Marks this project's tasks and pages across Foreman.</p></div>` : ""}
+    ${store.overview.self_update?.self_project === pr.id ? "<p>This is the Foreman you are using</p>" : ""}
     <div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required></div><div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
     </section><details class="adv" id="pf-adv"><summary>Advanced: setup, checks and try-it commands</summary><div class="form">
     <section class="card form"><h2>Getting a copy ready</h2><p class="hint">What Foreman does to each fresh copy of the code before any work.</p>

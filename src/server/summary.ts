@@ -10,7 +10,7 @@ type Item = Pick<Task, 'id' | 'title' | 'project'>;
 type Waiting = Item & { state: string; reason: string };
 export interface Summary {
   tuning_changes: { project: string; text: string }[];
-  tuning: string[]; since: string; finished: (Item & { jira_key?: string })[]; waiting: Waiting[]; stuck: Waiting[]; running: number;
+  updates: { commit: string; tasks: Item[]; at: string }[]; tuning: string[]; since: string; finished: (Item & { jira_key?: string })[]; waiting: Waiting[]; stuck: Waiting[]; running: number;
   releases: { project: string; build: string; at: string }[]; tokens: { new: number; runs: number };
   by_project: { project: string; finished: number; waiting: number; tokens: number }[];
 }
@@ -19,8 +19,12 @@ export interface Summary {
 export async function summary(store: ForemanStore, since?: string | null, now = new Date(), project?: string, outstanding = false): Promise<Summary> {
   const start = since == null ? now.getTime() - 16 * 3600000 : Date.parse(since);
   if (since != null && !/^\d{4}-\d{2}-\d{2}T/.test(since) || !Number.isFinite(start) || start > now.getTime()) throw new ForemanError('Use an ISO time before now for the summary.');
-  const result: Summary = { tuning_changes: [], tuning: [], since: new Date(start).toISOString(), finished: [], waiting: [], stuck: [], running: 0, releases: [], tokens: { new: 0, runs: 0 }, by_project: [] };
+  const result: Summary = { updates: [], tuning_changes: [], tuning: [], since: new Date(start).toISOString(), finished: [], waiting: [], stuck: [], running: 0, releases: [], tokens: { new: 0, runs: 0 }, by_project: [] };
   const recent = (time: string) => Date.parse(time) >= start && Date.parse(time) <= now.getTime();
+  try {
+    const update = JSON.parse(await readFile(await store.path('self-update.json'), 'utf8'));
+    if (update.state === 'applied' && recent(update.at) && (!project || update.project === project)) result.updates.push({ commit: update.current, tasks: update.tasks.map((t: Item) => ({ ...t, project: update.project })), at: update.at });
+  } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
   const tasks = (await store.listTasks(project)).sort((a, b) => a.id.localeCompare(b.id));
   for (const task of tasks) {
     const item = { id: task.id, title: task.title, project: task.project }, events = await store.readEvents(task.id);
@@ -58,6 +62,7 @@ function message(s: Summary): string {
     ...group('Finished', s.finished, t => short(t.title, 140) + (t.jira_key ? ' (' + short(t.jira_key, 30) + ')' : '')),
     ...group('Waiting for you', s.waiting, t => `${short(t.title, 140)}. ${short(t.reason, 180)}`),
     ...group('Stuck', s.stuck, t => `${short(t.title, 140)}. ${short(t.reason, 180)}`),
+    ...s.updates.map(u => `Foreman updated to ${u.commit.slice(0, 7)}: ${u.tasks.map(t => `${short(t.title, 140)} (http://127.0.0.1:4317/t/${encodeURIComponent(t.id)})`).join(', ') || 'latest changes'}`),
     ...s.tuning,
     ...s.releases.map(r => `Build ${r.build || '(number unknown)'} cut.`),
     ...(s.tokens.new || s.tokens.runs ? [`${s.tokens.new.toLocaleString('en-US')} new tokens used in ${s.tokens.runs} ${s.tokens.runs === 1 ? 'run' : 'runs'}.`] : []),

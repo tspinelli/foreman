@@ -1,3 +1,6 @@
+import { SelfUpdate } from './self-update.ts';
+import { LoginItem } from './login-item.ts';
+import { readFile } from 'node:fs/promises';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { ForemanStore } from '../core/index.ts';
@@ -23,6 +26,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   let trying: TryManager | undefined;
   let jira: Jira | undefined;
   let telegram: Telegram | undefined;
+  let selfUpdate: SelfUpdate | undefined;
   let shutdown: (() => Promise<void>) | undefined;
   try {
     store = await ForemanStore.open();
@@ -36,15 +40,18 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     trying = new TryManager(store);
     await trying.recover();
     worker = new Worker(store);
-    const server = createServer(store, { jira, telegram, trying, worker, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
+    const exit = () => { setTimeout(() => { void stop().finally(() => process.exit(0)); }, 100); };
+    selfUpdate = new SelfUpdate(store, { exit, launchd: async () => { try { return (await new LoginItem().inspect()).own; } catch { return false; } } });
+    const server = createServer(store, { jira, telegram, trying, worker, selfUpdate, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
     let stopping: Promise<void> | undefined;
-    const stop = () => stopping ??= (async () => { server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); })();
+    const stop = () => stopping ??= (async () => { selfUpdate?.stop(); server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); })();
     shutdown = stop;
     server.on('error', () => { console.error('Foreman could not listen on its local port.'); void stop(); process.exitCode = 1; });
     process.once('SIGINT', () => { void stop(); }); process.once('SIGTERM', () => { void stop(); });
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
     if (!stopping) { jira.start(); telegram.start(); }
     if (process.env.FOREMAN_WORKER !== 'off' && !stopping) await worker.start();
+    if (!stopping) await selfUpdate.start();
     if (!stopping) console.log(`Foreman is ready at http://127.0.0.1:${port}`);
-  } catch { if (shutdown) await shutdown(); else { await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); } console.error('Foreman could not start with this data folder and local port.'); process.exitCode = 1; }
+  } catch { if (shutdown) await shutdown(); else { await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); } console.error('Foreman could not start with this data folder and local port.'); try { const saved = JSON.parse(await readFile(resolve(process.env.FOREMAN_DATA || './data', 'self-update.json'), 'utf8')); if (/^[a-f0-9]{40}$/.test(saved.previous)) console.error(`To go back, create a recovery branch in the Foreman folder: git switch -c foreman-previous ${saved.previous}`); } catch {} process.exitCode = 1; }
 }

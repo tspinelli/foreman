@@ -1,3 +1,4 @@
+import { SelfUpdate } from './self-update.ts';
 import { projectGraph } from './graph.ts';
 import { tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dismissTuning, AutoTuning } from './tuning.ts';
 import { usageInsights } from './insights.ts';
@@ -34,7 +35,7 @@ import { LoginItem } from './login-item.ts';
 import type { LoginItemOptions } from './login-item.ts';
 import type { Worker } from '../worker/index.ts';
 
-export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; loginItem?: LoginItemOptions; models?: ModelOptions } = {}): Server {
+export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; loginItem?: LoginItemOptions; models?: ModelOptions; selfUpdate?: SelfUpdate } = {}): Server {
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira);
   const releases = options.releases ?? new ReleaseManager(store, jira);
@@ -45,7 +46,18 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
   const trying = options.trying ?? new TryManager(store);
   const loginItem = new LoginItem(options.loginItem);
   const models = new Models(store, options.models);
+  const selfUpdate = options.selfUpdate ?? new SelfUpdate(store, { enabled: false });
+  async function idle() {
+    if (trying.alive || releases.alive || (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state))) return false;
+    return options.worker ? options.worker.pauseWhenIdle() : true;
+  }
   let changingLoginItem = false;
+  const updateExit = selfUpdate.options.exit;
+  Object.assign(selfUpdate.options, { exit: () => { changingLoginItem = true; updateExit?.(); }, idle: async () => {
+    changingLoginItem = true;
+    try { const ready = await idle(); if (!ready) changingLoginItem = false; return ready; }
+    catch (error) { changingLoginItem = false; throw error; }
+  }, releasing: () => releases.alive, resume: () => { changingLoginItem = false; options.worker?.resume(); } });
   async function route(req: IncomingMessage, res: ServerResponse) {
     guardHost(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -59,7 +71,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       return staticFile(res, uiDir, path, method === 'HEAD');
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
-    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), notices: await models.notices() });
+    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), notices: await models.notices(), self_update: selfUpdate.view() });
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
     if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
@@ -73,7 +85,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
     if (path === '/api/settings' && method === 'GET') {
       const settings = await publicSettings(store);
-      return send(res, { ...settings, model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
+      return send(res, { ...settings, self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
     }
     if (path === '/api/settings/login-item' && method === 'POST') {
       const { enabled } = await body(req);
@@ -84,13 +96,8 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       let paused = false;
       try {
         if (enabled) {
-          if (trying.alive || releases.alive || (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state))) {
-            throw new ForemanError('Wait until nothing is running, then turn this on.', 409);
-          }
-          if (options.worker) {
-            paused = await options.worker.pauseWhenIdle();
-            if (!paused) throw new ForemanError('Wait until nothing is running, then turn this on.', 409);
-          }
+          paused = await idle();
+          if (!paused) throw new ForemanError('Wait until nothing is running, then turn this on.', 409);
         }
         const { stop, ...result } = await loginItem.change(enabled);
         if (stop) res.once('finish', () => loginItem.afterResponse(enabled));
@@ -99,6 +106,13 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       } catch (error) {
         changingLoginItem = false; if (paused) options.worker?.resume(); throw error;
       }
+    }
+    if (method === 'POST' && path.startsWith('/api/self-update/')) {
+      const action = path.slice('/api/self-update/'.length);
+      if (action === 'check') return send(res, await selfUpdate.check('owner'));
+      if (action === 'apply') return send(res, await selfUpdate.check('owner', true));
+      if (action === 'restart') { const result = await selfUpdate.restartNow(); return send(res, result); }
+      if (action === 'go-back') return send(res, await selfUpdate.goBack());
     }
     if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));
     if (path === '/api/insights') { if (method !== 'GET') throw new ForemanError('Use GET to read insights.', 405); return send(res, await usageInsights(store, { project: url.searchParams.get('project') || undefined, days: url.searchParams.get('days') })); }
@@ -262,6 +276,6 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     });
   });
   server.on('listening', () => { tuning.start(); morning.start(); });
-  server.on('close', () => { tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('close', () => { selfUpdate.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

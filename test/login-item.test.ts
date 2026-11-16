@@ -101,7 +101,9 @@ test('disabling the launchd-owned process responds before bootout can stop it', 
   assert.equal(result.status, 200);
   assert.equal(result.data.message, 'Foreman will stop now. Start it again with npm start.');
   assert.equal(await readFile(f.state, 'utf8'), String(process.pid));
-  await new Promise(r => setTimeout(r, 1200));
+  // bootout removes its state before the child exits; wait for the whole handover.
+  const deadline = Date.now() + 5000;
+  while (!f.exits() && Date.now() < deadline) await new Promise(r => setTimeout(r, 20));
   await assert.rejects(readFile(f.state), { code: 'ENOENT' });
   assert.equal(f.exits(), 1);
 });

@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { ForemanStore } from '../src/core/index.ts';
+import { SelfUpdate } from '../src/server/self-update.ts';
+
+const run = promisify(execFile);
+async function fixture(t: test.TestContext, enabled = true) {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-update-'));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.test', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.test' };
+  const git = async (cwd: string, ...args: string[]) => (await run('git', args, { cwd, env })).stdout.trim();
+  await git(dir, 'init', '--bare', 'remote');
+  await git(dir, 'clone', join(dir, 'remote'), 'source');
+  const source = join(dir, 'source'), root = join(dir, 'live');
+  await git(source, 'switch', '-c', 'main');
+  await writeFile(join(source, 'README'), 'initial');
+  await git(source, 'add', '.'); await git(source, 'commit', '-m', 'initial'); await git(source, 'push', 'origin', 'main');
+  await git(dir, 'clone', '-b', 'main', join(dir, 'remote'), 'live');
+  const store = await ForemanStore.open(join(dir, 'data'), { watch: false });
+  await store.writeProject({ ...await store.getProject('ibird-react'), repo: root, base: 'main' });
+  let exits = 0, idle = true, releasing = false;
+  const updater = new SelfUpdate(store, { root, ...(enabled ? { enabled: true } : {}), idle: async () => idle, launchd: async () => true, releasing: () => releasing, exit: () => { exits++; } });
+  t.after(async () => { updater.stop(); store.close(); await rm(dir, { recursive: true, force: true }); });
+  const change = async (file: string, message = 'update') => { await mkdir(join(source, file, '..'), { recursive: true }); await writeFile(join(source, file), 'new'); await git(source, 'add', '.'); await git(source, 'commit', '-m', message); await git(source, 'push', 'origin', 'main'); return git(source, 'rev-parse', 'HEAD'); };
+  return { source, root, store, updater, git, change, exits: () => exits, busy: () => { idle = false; }, free: () => { idle = true; }, release: () => { releasing = true; } };
+}
+test('clean server update fast-forwards and requests one restart', async t => {
+  const f = await fixture(t); await f.change('src/server/example.ts'); await f.updater.check('landed');
+  assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), await f.git(f.root, 'rev-parse', 'FETCH_HEAD'));
+  assert.equal(f.exits(), 1); await f.updater.maybeRestart(); assert.equal(f.exits(), 1);
+});
+test('UI-only update applies without restart and reports refresh', async t => {
+  const f = await fixture(t); await f.change('src/ui/example.js'); await f.updater.check('landed');
+  assert.equal(f.updater.view().state, 'applied'); assert.match(f.updater.view().message!, /refresh the page/); assert.equal(f.exits(), 0);
+});
+for (const mode of ['dirty', 'diverged', 'off-base']) test(`${mode} folder is left alone`, async t => {
+  const f = await fixture(t); await f.change('src/server/example.ts');
+  if (mode === 'dirty') await writeFile(join(f.root, 'local'), 'keep');
+  else if (mode === 'off-base') await f.git(f.root, 'switch', '-c', 'owner-work');
+  else { await writeFile(join(f.root, 'local'), 'keep'); await f.git(f.root, 'add', '.'); await f.git(f.root, 'commit', '-m', 'local'); }
+  const old = await f.git(f.root, 'rev-parse', 'HEAD'); await f.updater.check('owner', true);
+  assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), old); assert.equal(f.updater.view().state, 'blocked');
+  assert.match(f.updater.view().message!, mode === 'dirty' ? /uncommitted/ : mode === 'diverged' ? /diverged/ : /Switch back/); assert.equal(f.exits(), 0);
+});
+test('busy work defers restart and release refuses Restart now', async t => {
+  const f = await fixture(t); f.busy(); await f.change('src/server/example.ts'); await f.updater.check('landed');
+  assert.equal(f.updater.view().state, 'restart-pending'); assert.equal(f.exits(), 0);
+  f.free(); await f.updater.maybeRestart(); assert.equal(f.exits(), 1);
+  const g = await fixture(t); g.release(); await g.change('src/server/example.ts'); await g.updater.check('landed');
+  await assert.rejects(g.updater.restartNow(), /release or make/); assert.equal(g.exits(), 0);
+});
+test('automatic updates off waits for explicit apply', async t => {
+  const f = await fixture(t); await f.store.writeSettings({ ...await f.store.readSettings(), self_update_auto: false });
+  await f.change('src/ui/example.js'); const old = await f.git(f.root, 'rev-parse', 'HEAD');
+  await f.updater.check('owner'); assert.equal(f.updater.view().state, 'available'); assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), old);
+  await f.updater.check('owner', true); assert.equal(f.updater.view().state, 'applied');
+});
+test('test instance never updates', async t => {
+  const f = await fixture(t, false); await f.change('src/server/example.ts'); const old = await f.git(f.root, 'rev-parse', 'HEAD');
+  await f.updater.start(); await f.updater.check('owner', true); await f.updater.restartNow();
+  assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), old); assert.equal(f.updater.view().state, 'disabled'); assert.equal(f.exits(), 0);
+});
+
+test('checking clears an available update after the checkout catches up separately', async t => {
+  const f = await fixture(t);
+  await f.store.writeSettings({ ...await f.store.readSettings(), self_update_auto: false });
+  await f.change('src/ui/example.js'); await f.updater.check('owner');
+  assert.equal(f.updater.view().state, 'available');
+  await f.git(f.root, 'merge', '--ff-only', 'FETCH_HEAD');
+  await f.updater.check('owner');
+  assert.equal(f.updater.view().state, 'current');
+  assert.equal(f.updater.view().current, await f.git(f.root, 'rev-parse', 'HEAD'));
+  assert.deepEqual(f.updater.view().actions, []);
+  assert.equal(f.exits(), 0);
+});
+
+for (const mode of ['dirty', 'off-base']) test(`up-to-date ${mode} folder does not block updates`, async t => {
+  const f = await fixture(t);
+  if (mode === 'dirty') await writeFile(join(f.root, 'local'), 'keep');
+  else await f.git(f.root, 'switch', '-c', 'owner-work');
+  const old = await f.git(f.root, 'rev-parse', 'HEAD');
+  await f.updater.check('owner');
+  assert.equal(f.updater.view().state, 'current');
+  assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), old);
+  assert.equal(f.exits(), 0);
+});
+
+test('checking clears a resolved block and preserves rollback information', async t => {
+  const f = await fixture(t);
+  const previous = await f.git(f.root, 'rev-parse', 'HEAD');
+  await f.change('src/ui/example.js'); await f.updater.check('landed');
+  await f.change('src/ui/another.js');
+  await writeFile(join(f.root, 'local'), 'keep');
+  await f.updater.check('owner');
+  assert.equal(f.updater.view().state, 'blocked');
+  await rm(join(f.root, 'local'));
+  await f.git(f.root, 'merge', '--ff-only', 'FETCH_HEAD');
+  await f.updater.check('owner');
+  assert.equal(f.updater.view().state, 'current');
+  assert.equal(f.updater.view().message, 'Foreman is up to date');
+  assert.equal(f.updater.view().previous, previous);
+  assert.ok(f.updater.view().actions.includes('go-back'));
+  assert.equal(f.exits(), 0);
+});
+
+test('landed self task triggers update and next startup reports its receipt in the summary', async t => {
+  const f = await fixture(t); await f.updater.start();
+  const task = await f.store.createTask('ibird-react', { title: 'Server improvement', request: '' });
+  const commit = await f.change('src/server/example.ts', `Server improvement\n\nForeman task ${task.id}`);
+  await f.store.updateTask(task.id, task => ({ ...task, state: 'done', landed_commit: commit }));
+  const until = Date.now() + 5000;
+  while (!f.exits() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(f.exits(), 1); f.updater.stop();
+  const next = new SelfUpdate(f.store, { root: f.root, enabled: true }); t.after(() => next.stop());
+  await next.start(); assert.equal(next.view().state, 'applied'); assert.match(next.view().message!, /Server improvement/);
+  const { summary } = await import('../src/server/summary.ts');
+  const digest = await summary(f.store); assert.equal(digest.updates[0].commit, commit); assert.equal(digest.updates[0].tasks[0].id, task.id);
+});
+test('manual process stays running and going back creates a recovery branch without moving main', async t => {
+  const f = await fixture(t); f.updater.options.launchd = async () => false;
+  const task = await f.store.createTask('ibird-react', { title: 'Undone improvement', request: '' });
+  const previous = await f.git(f.root, 'rev-parse', 'HEAD'); await f.change('src/server/example.ts', `Foreman task ${task.id}`); await f.updater.check('landed');
+  assert.equal(f.updater.view().tasks[0].id, task.id);
+  const current = await f.git(f.root, 'rev-parse', 'main'); assert.equal(f.exits(), 0); assert.match(f.updater.view().message!, /Restart Foreman to finish updating/);
+  await f.updater.goBack(); assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), previous);
+  assert.equal(await f.git(f.root, 'rev-parse', 'main'), current); assert.match(await f.git(f.root, 'branch', '--show-current'), /^foreman-previous-/);
+  assert.match(f.updater.view().message!, /Updates pause.*git switch main/); assert.equal(f.exits(), 0);
+  // Recovery must remain visible even when the remote cannot be reached after restarting.
+  await f.git(f.root, 'remote', 'set-url', 'origin', join(f.root, 'missing-remote'));
+  f.updater.stop();
+  const next = new SelfUpdate(f.store, { root: f.root, enabled: true }); t.after(() => next.stop());
+  await next.start();
+  assert.equal(next.view().state, 'rolled-back');
+  assert.match(next.view().message!, new RegExp(`Foreman went back to ${previous.slice(0, 7)}`));
+  assert.match(next.view().message!, /Updates pause.*git switch main/);
+  assert.deepEqual(next.view().tasks, []);
+  assert.ok(!next.view().actions.includes('go-back'));
+  const { summary } = await import('../src/server/summary.ts');
+  assert.deepEqual((await summary(f.store)).updates, []);
+});
+test('non-default port or data folder disables updates outside the test runner too', async t => {
+  const f = await fixture(t); await f.change('src/server/example.ts'); const old = await f.git(f.root, 'rev-parse', 'HEAD');
+  const saved = { NODE_TEST_CONTEXT: process.env.NODE_TEST_CONTEXT, FOREMAN_PORT: process.env.FOREMAN_PORT, FOREMAN_DATA: process.env.FOREMAN_DATA };
+  try {
+    delete process.env.NODE_TEST_CONTEXT;
+    for (const mode of ['port', 'data']) {
+      delete process.env.FOREMAN_PORT; delete process.env.FOREMAN_DATA;
+      if (mode === 'port') process.env.FOREMAN_PORT = '9999'; else process.env.FOREMAN_DATA = f.store.root;
+      const updater = new SelfUpdate(f.store, { root: f.root, exit: () => assert.fail('must not exit') });
+      await updater.check('owner', true); await updater.goBack(); assert.equal(updater.view().state, 'disabled');
+    }
+  } finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+  assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), old);
+});
+
+for (const fails of [false, true]) test(`rollback restores lockfile dependencies${fails ? ' and blocks restart on install failure' : ''}`, async t => {
+  const f = await fixture(t);
+  const bin = await mkdtemp(join(tmpdir(), 'foreman-update-npm-'));
+  const record = join(bin, 'installed.json'), failure = join(bin, 'fail');
+  await writeFile(join(bin, 'npm'), `#!${process.execPath}
+const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ lock: fs.readFileSync('package-lock.json', 'utf8'), args: process.argv.slice(2), cache: process.env.npm_config_cache, notifier: process.env.npm_config_update_notifier }));
+process.exit(fs.existsSync(${JSON.stringify(failure)}) ? 1 : 0);
+`);
+  await chmod(join(bin, 'npm'), 0o755);
+  const path = process.env.PATH; process.env.PATH = bin + ':' + path;
+  t.after(async () => { process.env.PATH = path; await rm(bin, { recursive: true, force: true }); });
+  await writeFile(join(f.source, 'package-lock.json'), 'old');
+  await f.git(f.source, 'add', '.'); await f.git(f.source, 'commit', '-m', 'old lock');
+  await f.git(f.source, 'push', 'origin', 'main');
+  await f.git(f.root, 'pull', '--ff-only');
+  f.busy();
+  await f.change('package-lock.json'); await f.updater.check('landed');
+  let exits = 0; f.updater.options.exit = () => { exits++; };
+  f.free();
+  const updater = f.updater;
+  if (fails) await writeFile(failure, 'fail');
+  await updater.goBack();
+  const installed = JSON.parse(await readFile(record, 'utf8'));
+  assert.equal(installed.lock, 'old');
+  assert.deepEqual(installed.args, ['ci', '--ignore-scripts']);
+  assert.equal(installed.cache, await f.store.path('self-update-npm-cache'));
+  assert.equal(installed.notifier, 'false');
+  assert.equal(exits, fails ? 0 : 1);
+  if (fails) { assert.equal(updater.view().state, 'blocked'); assert.match(updater.view().message!, /Dependency installation failed.*npm ci --ignore-scripts.*before restarting/); }
+});

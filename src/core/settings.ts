@@ -83,7 +83,7 @@ export async function projectConnections(store: ForemanStore, projectId: string)
 }
 export async function publicSettings(store: ForemanStore) {
   const settings = await store.readSettings();
-  return { concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
+  return { self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_small: settings.model_rules_small ?? {},
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
 }
@@ -91,6 +91,10 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
   if (!object(input)) throw new ForemanError('Send settings as an object.');
   return withLock(store.root + '/public-settings', async () => {
     const settings = await store.readSettings();
+    if (input.self_update_auto !== undefined) {
+      if (typeof input.self_update_auto !== 'boolean') throw new ForemanError('Choose whether Foreman updates automatically.');
+      settings.self_update_auto = input.self_update_auto;
+    }
     if (input.project_order !== undefined) {
       if (!Array.isArray(input.project_order) || input.project_order.some((id: unknown) => typeof id !== 'string') || input.project_order.length > 500) throw new ForemanError('Send the project order as a list of project ids.');
       settings.project_order = [...new Set(input.project_order as string[])];

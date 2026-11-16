@@ -20,6 +20,7 @@ export interface Settings {
   budget: Budget;
   concurrency?: number;
   morning_summary?: string;
+  self_update_auto?: boolean;
   project_order?: string[]; // the owner's order of projects on the board
   folders?: { name: string; projects: string[] }[]; // board folders, in the owner's order
   worker?: WorkerSettings;
