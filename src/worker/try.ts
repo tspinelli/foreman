@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
 import { matchesGlob, basename } from 'node:path';
 import { ForemanError } from '../core/index.ts';
@@ -6,6 +5,7 @@ import type { ForemanStore, Task, Action } from '../core/index.ts';
 import { shareFiles } from '../core/shared.ts';
 import { changedFiles, workdir, git } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
+import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 const nativeDefaults = ['ios/', 'android/', 'Podfile', 'app.json', 'app.config.*', 'eas.json', 'package.json', 'package-lock.json', 'patches/', 'plugins/', '*.entitlements', 'Info.plist'];
 const nativeMatch = (file: string, pattern: string) => pattern.endsWith('/') ? file.startsWith(pattern) || file.includes('/' + pattern) : matchesGlob(file, pattern) || matchesGlob(basename(file), pattern) || file.includes(pattern);
 interface Trying {
@@ -20,9 +20,27 @@ export class TryManager {
   #starting = 0;
   readonly store: ForemanStore;
   constructor(store: ForemanStore) { this.store = store; store.changes.on('before-transition', this.#action); }
-  /** After a restart no try process is ours any more: clear "running" left behind on tasks. */
+  /** Adopt a surviving command only after checking its persisted ownership. */
   async recover(): Promise<void> {
-    for (const task of await this.store.listTasks()) if (task.trying?.running) await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, running: false, output: t.trying!.output + '\nStopped because Foreman restarted. Press Try again.' } })).catch(() => {});
+    for (const task of await this.store.listTasks()) if (task.trying?.running) {
+      const value = task.trying;
+      const owned = await ownsCommand(value.pid, value.identity);
+      if (owned) {
+        const ctx: Trying = { id: task.id, pid: value.pid, value, buffer: value.output, stopping: false, done: Promise.resolve(), pending: Promise.resolve() };
+        this.#active = ctx;
+        ctx.value.reason = 'Still running from before Foreman restarted';
+        await this.#save(ctx);
+        ctx.done = (async () => {
+          while (ctx.pid && processGroupAlive(ctx.pid)) await new Promise(r => setTimeout(r, 100));
+          ctx.value.running = false;
+          ctx.buffer += '\nThe command stopped after Foreman restarted. Press Try again if needed.';
+          await this.#save(ctx);
+          if (this.#active === ctx && !ctx.stopping) this.#active = undefined;
+        })();
+      } else if (owned === undefined) {
+        throw new ForemanError('Foreman could not verify the Try-it command. It may still be running.', 409);
+      } else await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, running: false, output: t.trying!.output + '\nThe previous Try-it command is no longer running. Press Try again.' } }));
+    }
   }
   get alive() { return Boolean(this.#starting || (this.#active && (!this.#active.pid || processGroupAlive(this.#active.pid)))); }
   #action = async (id: string, action: Action) => {
@@ -68,7 +86,7 @@ export class TryManager {
       const ctx: Trying = { id, value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, reason }, buffer: '', stopping: false, done: Promise.resolve(), pending: Promise.resolve() };
       this.#active = ctx;
       await this.#save(ctx); await this.#event(id, reason);
-      const child = spawn('/bin/sh', ['-c', mode === 'fast' ? target.fast! : target.full], { cwd, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = heldCommand(mode === 'fast' ? target.fast! : target.full, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
       ctx.pid = child.pid;
       const output = (chunk: string) => {
         ctx.buffer = (ctx.buffer + chunk).slice(-262144);
@@ -84,6 +102,9 @@ export class TryManager {
           if (!ctx.stopping) await this.#event(id, `Try it stopped: ${ctx.value.output.split('\n').filter(Boolean).at(-1) ?? 'The command exited.'}`);
         }).finally(() => { if (this.#active === ctx && !ctx.stopping) this.#active = undefined; resolve(); }).catch(() => {});
       }));
+      ctx.value.pid = child.pid; ctx.value.identity = child.identity;
+      try { await this.#save(ctx); child.stdin.end('start\n'); }
+      catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await ctx.done; throw error; }
       return this.store.getTask(id);
     }).finally(() => { this.#starting--; });
   }

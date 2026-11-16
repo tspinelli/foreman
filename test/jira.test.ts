@@ -152,3 +152,59 @@ test('projects use their own Jira credentials and cache, and can copy a connecti
   assert.equal((await json('/api/settings/telegram', 'DELETE')).status, 404);
   assert.equal((await json('/api/jira/projects')).status, 404);
 });
+
+test('failed done-sync stays pending with its build and retry reports the real result', async t => {
+  let reject = true;
+  const { store, json } = await fixture(t, store => ({ jira: new Jira(store, { fetch: async (url, init) => {
+    if (init?.method === 'POST' && reject) return Response.json({}, { status: 401 });
+    return Response.json(url.endsWith('/transitions') ? { transitions: [{ id: '1', to: { name: 'Done' } }] } : {});
+  } }) }));
+  await store.writeProject({ ...await store.getProject('ibird-react'), jira: { project: 'HELP', done_status: 'Done' } });
+  await json('/api/projects/ibird-react/jira/connection', 'PUT', { site: 'https://fixture.invalid', email: 'test@example.invalid', token: 'fake-only' });
+  const task = await store.createTask('ibird-react', { title: 'Pending', request: '', jira_key: 'HELP-1' });
+  await store.updateTask(task.id, t => ({ ...t, state: 'done' }));
+  assert.equal((await json(`/api/tasks/${task.id}/jira/sync`, 'POST', { build: '2' })).status, 502);
+  const pending = await store.getTask(task.id);
+  assert.equal(pending.build, '2'); assert.ok(pending.jira_pending?.reason);
+  assert.ok(!(await store.readEvents(task.id)).some(e => e.type === 'jira-updated'));
+  assert.equal((await json('/api/projects/ibird-react/release')).data.jira_pending[0].id, task.id);
+  reject = false;
+  assert.equal((await json(`/api/tasks/${task.id}/jira/sync`, 'POST', {})).status, 200);
+  assert.equal((await store.getTask(task.id)).jira_pending, undefined);
+});
+
+test('done-sync serializes by ticket and persists each build step across calls and instances', async t => {
+  let rejectAssignee = true, loseResponse = false, visible = true;
+  const writes: string[] = [], notes: any[] = [];
+  const transport = async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' || init?.method === 'PUT') {
+      writes.push(url.split('/').at(-1)!);
+      if (url.endsWith('/assignee') && rejectAssignee) return Response.json({}, { status: 401 });
+      if (url.endsWith('/comment')) { notes.push(JSON.parse(String(init.body))); if (loseResponse) throw new Error('Response lost'); }
+    }
+    if (url.includes('/comment?')) return Response.json({ comments: visible ? notes : [], total: visible ? notes.length : 0 });
+    return Response.json(url.endsWith('/transitions') ? { transitions: [{ id: '1', to: { name: 'Done' } }] } : {});
+  };
+  const { store } = await fixture(t);
+  const jira = new Jira(store, { fetch: transport });
+  await store.writeProject({ ...await store.getProject('ibird-react'), jira: { project: 'HELP', done_status: 'Done', done_assignee: 'owner' } });
+  await jira.connect('ibird-react', { site: 'https://fixture.invalid', email: 'test@example.invalid', token: 'fake-only' });
+  const tasks = [];
+  for (let i = 0; i < 2; i++) { const task = await store.createTask('ibird-react', { title: 'Same ticket', request: '', jira_key: 'HELP-2' }); tasks.push(await store.updateTask(task.id, t => ({ ...t, state: 'done' }))); }
+  await assert.rejects(jira.syncDone(tasks[0].id, '7'));
+  rejectAssignee = false;
+  const restarted = new Jira(store, { fetch: transport });
+  await Promise.all([jira.syncDone(tasks[0].id, '7'), restarted.syncDone(tasks[1].id, '7'), restarted.markDone('ibird-react', 'HELP-2', '7')]);
+  await restarted.syncDone(tasks[0].id, '7');
+  assert.equal(writes.filter(step => step === 'transitions').length, 1);
+  assert.equal(writes.filter(step => step === 'assignee').length, 2);
+  assert.equal(notes.length, 1); assert.equal(adfMarkdown(notes[0].body), 'Resolved in build 7.');
+  assert.deepEqual(notes[0].properties, [{ key: 'sd.public.comment', value: { internal: true } }]);
+  loseResponse = true; visible = false;
+  await assert.rejects(jira.syncDone(tasks[0].id, '8'));
+  await assert.rejects(new Jira(store, { fetch: transport }).syncDone(tasks[0].id, '8'), /may already have reached/);
+  assert.equal(notes.length, 2);
+  visible = true;
+  await new Jira(store, { fetch: transport }).syncDone(tasks[0].id, '8');
+  assert.equal(notes.length, 2);
+});

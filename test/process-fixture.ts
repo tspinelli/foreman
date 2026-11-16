@@ -1,0 +1,24 @@
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { promisify } from 'node:util';
+import { processIdentity, processGroupAlive } from '../src/worker/runner.ts';
+
+// The managed test sandbox denies ps. Stub only that OS lookup; commands and signals stay real.
+if (!await processIdentity(process.pid)) {
+  const original = childProcess.execFile, execute = promisify(original), spawn = childProcess.spawn;
+  const markers = new Map<number, string>();
+  childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args), marker = args[2]?.env?.FOREMAN_COMMAND_ID;
+    if (child.pid && marker) markers.set(child.pid, marker);
+    return child;
+  }) as typeof spawn;
+  const replacement = (...args: any[]) => original(...args as Parameters<typeof original>);
+  replacement[promisify.custom] = async (file: string, args: string[], options: any) => {
+    if (file !== '/bin/ps') return execute(file, args, options);
+    const pid = Number(args[args.indexOf('-g') + 1]);
+    if (!processGroupAlive(pid)) throw new Error('Process is gone');
+    return { stdout: `FOREMAN_COMMAND_ID=${markers.get(pid) ?? 'unrelated'}`, stderr: '' };
+  };
+  childProcess.execFile = replacement as typeof original;
+  syncBuiltinESMExports();
+}

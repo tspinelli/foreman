@@ -1,3 +1,4 @@
+import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath } from 'node:fs/promises';
@@ -83,4 +84,75 @@ test('an ordinary exported file can still be made and deleted', async t => {
   assert.equal(made.ok, true);
   assert.equal((await f.releases.deleteFile('trial', made.file!)).files.length, 0);
   await assert.rejects(readFile(made.file!), /ENOENT/);
+});
+
+const delay = (ms: number) => new Promise(r => setTimeout(r, ms));
+async function until(check: () => Promise<any>) {
+  for (let i = 0; i < 1000; i++) { const value = await check(); if (value) return value; await delay(10); }
+  assert.fail('Command did not update');
+}
+
+test('recovery keeps release and share commands owned, blocks duplicates and permits Stop', async t => {
+  const f = await fixture(t);
+  for (const make of [false, true]) {
+    const runs = join(f.root, make ? 'made-runs' : 'release-runs');
+    const command = `echo run >> '${runs}'; sleep 60`;
+    await f.store.writeProject({ ...await f.store.getProject('trial'), release: command, exports: [{ name: 'zip', command, file: 'app.zip' }] });
+    if (make) await f.releases.make('trial', 'zip'); else await f.releases.start('trial');
+    await until(() => readFile(runs, 'utf8').catch(() => ''));
+    const recovered = new ReleaseManager(f.store, {} as Jira); t.after(() => recovered.close());
+    await assert.rejects(recovered.start('trial'), /already|finish/);
+    await assert.rejects(recovered.make('trial', 'zip'), /already|finish/);
+    await assert.rejects(recovered.removeCopy('trial'), /already|finish/);
+    const view = await recovered.view('trial'), state = make ? view.made! : view.state!;
+    assert.equal(state.running, true); assert.match(state.result!, /Still running from before Foreman restarted/);
+    assert.ok(state.pid && state.identity);
+    const { ownsCommand } = await import('../src/worker/command.ts');
+    assert.equal(await ownsCommand(state.pid, 'a-different-start'), false);
+    assert.equal((await readFile(runs, 'utf8')).trim(), 'run');
+    await recovered.stop(); assert.equal(recovered.alive, false);
+    await until(async () => !f.releases.alive);
+  }
+});
+
+test('release freezes its manifest before fetch, checks ancestry and keeps the manifest on retry', async t => {
+  const f = await fixture(t), firstCommit = f.git(f.repo, 'rev-parse', 'HEAD');
+  const included = await f.store.createTask('trial', { title: 'Included', request: '', jira_key: 'TEST-1' });
+  await f.store.updateTask(included.id, task => ({ ...task, state: 'done', landed_commit: firstCommit }));
+  await writeFile(join(f.repo, 'later.txt'), 'later'); f.git(f.repo, 'add', '.'); f.git(f.repo, 'commit', '-qm', 'Not pushed');
+  const absent = await f.store.createTask('trial', { title: 'Absent from remote', request: '' });
+  await f.store.updateTask(absent.id, task => ({ ...task, state: 'done', landed_commit: f.git(f.repo, 'rev-parse', 'HEAD') }));
+  const marker = join(f.root, 'retry');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), release: `if [ ! -f '${marker}' ]; then touch '${marker}'; exit 1; fi; true` });
+  await f.releases.start('trial'); const failed = await f.wait(); assert.equal(failed.ok, false);
+  const later = await f.store.createTask('trial', { title: 'Landed after snapshot', request: '' });
+  await f.store.updateTask(later.id, task => ({ ...task, state: 'done', landed_commit: firstCommit }));
+  const retry = new ReleaseManager(f.store, { syncDone: async () => { throw new Error('Jira refused the update.'); } } as unknown as Jira); t.after(() => retry.close());
+  await retry.start('trial'); await until(async () => !retry.alive);
+  assert.deepEqual((await retry.view('trial')).state!.tasks.slice().sort(), [included.id, absent.id].sort());
+  assert.equal((await f.store.getTask(included.id)).build, '1');
+  assert.equal((await retry.view('trial')).state!.ok, true);
+  assert.match((await retry.view('trial')).state!.result!, /0 Jira tickets updated/);
+  assert.match((await f.store.getTask(included.id)).jira_pending!.reason, /Jira refused/);
+  assert.equal((await f.store.getTask(absent.id)).build, undefined);
+  assert.equal((await f.store.getTask(later.id)).build, undefined);
+});
+
+test('Stop kills a release ignoring TERM after ten seconds and cancels startup', async t => {
+  const f = await fixture(t), pidFile = join(f.root, 'pid');
+  const { processGroupAlive } = await import('../src/worker/runner.ts');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), release: `trap '' TERM; echo $$ > '${pidFile}'; while :; do sleep 1; done` });
+  await f.releases.start('trial');
+  const pid = await until(async () => Number(await readFile(pidFile, 'utf8').catch(() => '')));
+  t.after(() => { try { process.kill(-pid, 'SIGKILL'); } catch {} });
+  const group = (await f.releases.view('trial')).state!.pid!;
+  const start = Date.now(); await f.releases.stop();
+  assert.equal(processGroupAlive(group), false); assert.equal(f.releases.alive, false);
+  assert.ok(Date.now() - start >= 9900 && Date.now() - start < 13000);
+  assert.match((await f.releases.view('trial')).state!.result!, /stopped/);
+  await rm(pidFile);
+  const starting = f.releases.start('trial');
+  const cancelled = assert.rejects(starting, /stopped/);
+  await f.releases.stop(); await cancelled;
+  assert.equal(f.releases.alive, false); await assert.rejects(readFile(pidFile), /ENOENT/);
 });
