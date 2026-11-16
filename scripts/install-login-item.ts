@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { homedir, userInfo } from 'node:os';
@@ -17,7 +18,7 @@ export async function installLoginItem(options: { home?: string; checkout?: stri
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>dev.foreman</string>
-<key>ProgramArguments</key><array><string>${xml(options.node ?? process.execPath)}</string><string>${xml(join(checkout, 'src/server/index.ts'))}</string></array>
+<key>ProgramArguments</key><array><string>${xml(options.node ?? supportedNode())}</string><string>${xml(join(checkout, 'src/server/index.ts'))}</string></array>
 <key>WorkingDirectory</key><string>${xml(checkout)}</string>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>
@@ -38,4 +39,11 @@ export async function uninstallLoginItem(home = homedir()) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await installLoginItem();
   console.log('launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/dev.foreman.plist"');
+}
+
+/** Foreman needs Node 26. If the login item is being installed from an older Node, use Homebrew's instead of pinning the old one. */
+function supportedNode(): string {
+  if (Number(process.versions.node.split('.')[0]) >= 26) return process.execPath;
+  for (const candidate of ['/opt/homebrew/bin/node', '/usr/local/bin/node']) if (existsSync(candidate)) return candidate;
+  return process.execPath;
 }
