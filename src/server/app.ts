@@ -133,7 +133,10 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') return send(res, { state: await releases.start(match[1], (await body(req)).notes) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/make$/)) && method === 'POST') return send(res, { made: await releases.make(match[1], String((await body(req)).name ?? '')) });
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1], (await body(req)).file));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage$/)) && method === 'GET') return send(res, await releases.storage(match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/file$/)) && method === 'DELETE') return send(res, await releases.deleteFile(match[1], String((await body(req)).file ?? '')));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/copy$/)) && method === 'DELETE') return send(res, await releases.removeCopy(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/stop$/)) && method === 'POST') { await releases.stop(); return send(res, {}); }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/sync$/)) && method === 'POST') return send(res, { task: await jira.syncDone(match[1], (await body(req)).build) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)$/)) && method === 'GET') return send(res, await jira.ticket(match[1], match[2]));

@@ -294,10 +294,17 @@ document.addEventListener("click", (e) => {
   if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
   const nextB = e.target.closest("[data-next-build]");
   if (nextB) { document.getElementById("jira-build").value = nextB.dataset.nextBuild; return; }
+  const kd = e.target.closest("[data-kept-delete]"), kc = e.target.closest("[data-kept-copy]");
+  if (kd || kc) {
+    const v = views.release; v.error = null;
+    if (kc && !kc.dataset.sure) { kc.dataset.sure = "1"; kc.textContent = "Press again to remove it for good"; return; }
+    api(`/api/projects/${encodeURIComponent(v.p)}/release/storage/${kd ? "file" : "copy"}`, { method: "DELETE", body: kd ? { file: kd.dataset.keptDelete } : {} }).then((st) => { v.storage = st; }).catch((ex) => { v.error = ex.message; }).finally(() => v.paint());
+    return;
+  }
   const mk = e.target.closest("[data-make]"), rv = e.target.closest("[data-reveal]");
   if (mk || rv) {
     const v = views.release; v.error = null; v.busy = true; v.paint();
-    api(`/api/projects/${encodeURIComponent(v.p)}/release/${mk ? "make" : "reveal"}`, { method: "POST", body: mk ? { name: mk.dataset.make } : {} }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
+    api(`/api/projects/${encodeURIComponent(v.p)}/release/${mk ? "make" : "reveal"}`, { method: "POST", body: mk ? { name: mk.dataset.make } : (rv.dataset.file ? { file: rv.dataset.file } : {}) }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
     return;
   }
   if (e.target.closest("[data-release-ask]")) {
@@ -911,6 +918,7 @@ const views = {
     },
     async refresh() {
       try { this.data = await api(`/api/projects/${encodeURIComponent(this.p)}/release`); } catch (e) { this.error = e.message; }
+      api(`/api/projects/${encodeURIComponent(this.p)}/release/storage`).then((st) => { this.storage = st; if (current === this) this.paint(); }).catch(() => {});
       this.paint(); clearTimeout(this.timer);
       if (this.data?.state?.running || this.data?.made?.running) this.timer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
     },
@@ -940,7 +948,15 @@ const views = {
         : `${m?.result ? `<p ${m.ok ? "" : 'class="inline-error" role="alert"'}>${esc(m.result)}</p>${m.ok ? `<div class="actions"><button data-reveal>Show the file in Finder</button></div>` : mlog}` : ""}
           <div class="actions">${names.map((x) => `<button data-make="${esc(x)}" ${this.busy || s?.running ? "disabled" : ""}>Make ${esc(x)}</button>`).join("")}</div>
           <p class="hint">Built in Foreman's own copy from ${esc(this.data.base || "the base branch")} as it is now, so right after cutting a build it is exactly that build. Your checkout isn't touched. Set these up in Project settings, under Advanced.</p>`}</div>`);
-      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${body}${share}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
+      const st = this.storage, size = (b) => (b == null ? "size unknown" : b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1048576)) + " MB");
+      const kept = !st || (!st.files.length && !st.copy) ? "" : section("Kept on this Mac", null, `<div class="card">
+        ${st.files.length ? `<ul class="rows">${st.files.map((f) => `<li><span class="t">${esc(f.file.split("/").at(-1))}</span>
+          <span class="sub">${esc(f.name)}${f.build ? ", build " + esc(f.build) : ""}, made ${esc(when(f.at))} &nbsp;·&nbsp; ${f.exists ? esc(size(f.bytes)) : "no longer on disk"}</span>
+          <span class="actions">${f.exists ? `<button class="quiet" data-reveal data-file="${esc(f.file)}">Show in Finder</button>` : ""}<button class="quiet" data-kept-delete="${esc(f.file)}">${f.exists ? "Delete" : "Forget"}</button></span></li>`).join("")}</ul>` : `<p class="soft">No made files are being kept.</p>`}
+        ${st.copy ? `<p style="margin-top:.75rem">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>
+          <div class="actions"><button data-kept-copy ${s?.running || m?.running ? "disabled" : ""}>Remove the release copy</button></div>
+          <p class="hint">Removing it also deletes the files above. Nothing in your checkout or on Develop changes, and Foreman rebuilds the copy the next time you cut a build, which makes that build slower. The size counts large asset folders in full even though they share disk space with your checkout.</p>` : ""}</div>`);
+      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${body}${share}${kept}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
       const ta = document.getElementById("rel-notes"); if (ta) ta.oninput = () => { this.notes = ta.value; };
     },
   },
