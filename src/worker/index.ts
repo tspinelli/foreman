@@ -31,7 +31,8 @@ interface Check { command: string; exit: number; output: string }
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
 const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
 const gateOutcomes = (task: Task) => task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n');
-function problemLines(output: string, roots: string[]): string[] {
+const testFailure = /^(?:FAIL(?: |$)|--- FAIL:|FAILED\b|test .* \.\.\. FAILED$)| FAILED$/;
+export function problemLines(output: string, roots: string[]): string[] {
   let clean = stripVTControlCharacters(output);
   for (const root of [...roots].sort((a, b) => b.length - a.length)) clean = clean.replaceAll(root + '/', '');
   const lines = clean.split(/\r?\n/).map(line => line.trim()
@@ -42,9 +43,10 @@ function problemLines(output: string, roots: string[]): string[] {
     .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds?)?|minutes?)\b/gi, '').replace(/\(\s*\)/g, '')
     .replace(/^\s*not ok \d+\s*-?\s*/, 'FAIL ')
     .replace(/^\s*[×✖❯]\s*/, 'FAIL ').replace(/\s+/g, ' ').trim())
-    .filter(line => line && !/^(?:PASS |at |ℹ |TAP version |ok \d+|1\.\.\d+|Found \d+ errors?|Test (?:Suites|Files):?|Tests\s|Tests:|Snapshots:|Time:|Duration|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration)|\d+ (?:failed|passed|errors?|warnings?|problems?)\b|FAIL (?:failing tests:|\d+ problems?)|npm (?:ERR!|error) (?:code|path|command|A complete log))/i.test(line));
-  // Keep diagnostic continuation lines (including assertion diffs), not just error headings.
-  return [...new Set(lines)];
+    .filter(line => line && !/(?: PASSED|^test .* \.\.\. ok)$/.test(line) && !/^(?:[✔✓√▶]|PASS(?: |$)|--- PASS|=== RUN|at |ℹ |TAP version |ok(?:\s|$)|1\.\.\d+|Found \d+ errors?|Test (?:Suites|Files):?|Tests\s|Tests:|Snapshots:|Time:|Duration|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration)|\d+ (?:failed|passed|errors?|warnings?|problems?)\b|FAIL (?:failing tests:|\d+ problems?)|npm (?:ERR!|error) (?:code|path|command|A complete log))/i.test(line));
+  const failures = lines.filter(line => testFailure.test(line));
+  // Unknown runners still keep diagnostic continuation lines, including assertion diffs.
+  return [...new Set(failures.length ? failures : lines)];
 }
 function cannotRun(output: string): boolean {
   return /(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output));
@@ -547,7 +549,7 @@ export class Worker {
           await this.#event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.includes('\n') ? 's' : ''} (${files.split('\n').join(', ')}). An agent merged both changes; checks are running again.`);
         }
         if (task.landing?.checks_pending) {
-          const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir));
+          const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir), base);
           const failed = checks.find(check => check.exit);
           if (failed) { await stop(`The checks failed after merging newer work: ${firstLine(failed.output || failed.command)}.`); return; }
           await this.#save(ctx, task => ({ ...task, landing: { checks_pending: false } }));
@@ -735,7 +737,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#event(ctx.id, 'limit-paused', pause.kind === 'auth' ? `Paused: ${name} isn't signed in. Sign in on this Mac and it will resume.` : `Paused: the ${name} limit was reached. Resuming at ${new Date(until).toISOString()}.`, { agent, until: new Date(until).toISOString(), kind: pause.kind });
     throw new Paused();
   }
-  async #checks(ctx: Context, project: Project, cwd: string): Promise<Check[]> {
+  async #checks(ctx: Context, project: Project, cwd: string, base: string): Promise<Check[]> {
     const results: Check[] = [];
     const task = await this.#task(ctx);
     const files = await changedFiles(task, project.subdir, ctx.controller.signal);
@@ -749,18 +751,21 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()} after merging newer work.`, { gate: gate.key });
       const result = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
       // Same rule as the gates: only problems that are not already on the newer base count.
-      let exit = result.exit, output = result.output, known = 0;
+      let exit = result.exit, output = result.output, known = 0, knownTests = '';
       if (exit && !cannotRun(output)) {
         const problems = problemLines(output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)]);
         let newBase = task.base!; try { newBase = await git(task.worktree!, ['rev-parse', 'FETCH_HEAD'], ctx.controller.signal); } catch {}
         const before = await this.#baselineProblems(ctx, project, task, gate, files, log, newBase);
         const added = problems.filter(line => !before.includes(line));
         if (added.length) output = added.join('\n');
-        else if (problems.length) { exit = 0; known = problems.length; }
-      }
+        else if (problems.length) {
+          exit = 0; known = problems.length;
+          if (problems.every(line => testFailure.test(line))) knownTests = `${known} ${known === 1 ? 'test already fails' : 'tests already fail'} on ${base} (${problems.map(line => line.replace(/^(?:FAIL |--- FAIL: |FAILED )/, '').replace(/ FAILED$/, '')).join(', ')}); nothing new failed.`;
+        } else output = `Command exited with status ${exit}.`;
+      } else if (exit) output = problemLines(output, [cwd, task.worktree!]).join('\n') || `Command exited with status ${exit}.`;
       results.push({ command, ...result, exit, output });
       const status = exit ? 'failed' : 'passed';
-      const detail = exit ? firstLine(output) : `No new problems (${known} were already there before this change).`;
+      const detail = exit ? firstLine(output) : knownTests || `No new problems (${known} were already there before this change).`;
       if (recorded) await this.#gateSave(ctx, gate.key, { status, detail, log });
       await this.#event(ctx.id, exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
     }

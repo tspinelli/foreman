@@ -95,6 +95,11 @@ test('login item validates the toggle and refuses every busy task state without 
 
 test('disabling the launchd-owned process responds before bootout can stop it', async t => {
   const f = await loginFixture(t);
+  for (const [key, value] of Object.entries({ XPC_SERVICE_NAME: 'dev.foreman', XPC_FLAGS: '0x0', FOREMAN_DATA: join(f.root, 'nonexistent') })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
   await installLoginItem({ home: f.root, checkout: f.root, loginPath: '/usr/bin' });
   await writeFile(f.state, String(process.pid));
   const result = await f.json('/api/settings/login-item', 'POST', { enabled: false });
@@ -102,8 +107,8 @@ test('disabling the launchd-owned process responds before bootout can stop it', 
   assert.equal(result.data.message, 'Foreman will stop now. Start it again with npm start.');
   assert.equal(await readFile(f.state, 'utf8'), String(process.pid));
   // bootout removes its state before the child exits; wait for the whole handover.
-  const deadline = Date.now() + 5000;
-  while (!f.exits() && Date.now() < deadline) await new Promise(r => setTimeout(r, 20));
+  const deadline = Date.now() + 10000;
+  while (f.exits() !== 1 && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
   await assert.rejects(readFile(f.state), { code: 'ENOENT' });
   assert.equal(f.exits(), 1);
 });

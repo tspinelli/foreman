@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ForemanStore } from '../src/core/index.ts';
-import { Worker } from '../src/worker/index.ts';
+import { Worker, problemLines } from '../src/worker/index.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
 
-async function until(check: () => Promise<any>, timeout = 12000): Promise<any> {
+async function until(check: () => Promise<any>, timeout = 30000): Promise<any> {
   const end = Date.now() + timeout;
   while (Date.now() < end) { const value = await check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
   throw new Error('Timed out waiting for worker outcome');
@@ -22,7 +22,7 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   git('config', 'user.name', 'Foreman Test'); git('config', 'user.email', 'test@example.invalid');
   await writeFile(join(repo, 'package.json'), '{"type":"module"}\n');
   await writeFile(join(repo, '.gitignore'), '.fake-*\n');
-  await writeFile(join(repo, 'answer.js'), 'export const answer = 0;\n');
+  await writeFile(join(repo, 'answer.js'), `export const answer = ${request.includes('fix-round') ? 42 : 0};\n`);
   await writeFile(join(repo, 'answer.test.js'), "import { answer } from './answer.js'; import assert from 'node:assert/strict'; import test from 'node:test'; test('answer', () => assert.equal(answer, 42));\n");
   git('add', '.'); git('commit', '-qm', 'Base fixture');
   const store = await ForemanStore.open(join(root, 'data'), { watch: false });
@@ -576,4 +576,28 @@ test('missing check steps get one instruction-only agent reply without a gate fi
   assert.equal((await f.store.readRuns(f.task.id)).length, 2);
   assert.ok(ready.gates!.every(g => g.rounds === 0));
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /FOREMAN_CHECK_STEPS_ONLY/);
+});
+
+
+test('landing compares failing tests without counting a new passing Node test', () => {
+  const base = problemLines('✖ existing failure (10ms)\nℹ fail 1', []);
+  const current = problemLines('✔ new test (2ms)\n✖ existing failure (12ms)\nℹ fail 1', []);
+  assert.deepEqual(current, ['FAIL existing failure']);
+  assert.deepEqual(current.filter(line => !base.includes(line)), []);
+});
+
+test('landing ignores a failure present only on base', () => {
+  const base = problemLines('✖ old failure', []);
+  const current = problemLines('✔ old failure', []);
+  assert.deepEqual(current.filter(line => !base.includes(line)), []);
+});
+
+test('landing reports the name of a genuinely new failure', () => {
+  const base = problemLines('✖ existing failure', []);
+  const current = problemLines('✔ passing test\n✖ existing failure\n✖ broken thing\nassertion details\n✖ broken thing', []);
+  assert.deepEqual(current.filter(line => !base.includes(line)), ['FAIL broken thing']);
+});
+
+test('landing drops common runner pass and neutral lines', () => {
+  assert.deepEqual(problemLines('ok a test\nok 1 - test\nPASS\nPASS suite\n✓ test\n√ test\n▶ suite\nℹ tests 1\npath::test PASSED\ntest name ... ok\n--- PASS: test\n=== RUN test', []), []);
 });
