@@ -591,3 +591,6 @@ ul.rows.flat { background: transparent; border: 0; box-shadow: none; padding: 0;
 ul.rows.flat > li { padding-inline: 0; }
 ul.rows.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); column-gap: var(--s6); }
 ul.rows.two-col > li + li { border-top: 0; }
+/* Setup comparison: long commands wrap inside their own column. */
+.setup-value { margin: 0; padding: 0.6rem 0.75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-md); font: 0.9rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.two > div { min-width: 0; }
