@@ -4,6 +4,7 @@
 import { mountDiff, commentsNote, clearComments } from "/diff.js";
 import { mountChat, chatEvent } from "/chat.js";
 import { mountGraph } from "/graph.js";
+import { setupProject, mountSetup } from "/setup.js";
 import { insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/insights.js";
 
 const view = document.getElementById("view");
@@ -594,6 +595,7 @@ const views = {
       const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking", "landing"].includes(t.state));
       const waiting = by((t) => t.state === "inbox"), finished = by((t) => ["done", "cancelled"].includes(t.state));
       patch(body, `
+        ${!project.checks?.length && !["types", "lint", "tests"].some(key => project.gates?.[key]) ? `<p class="hint">This project has no checks, so tasks land without being tested. <a href="/p/${esc(this.p)}/settings#pf-setup-review">Set them up</a></p>` : ""}
         ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false })).join(""), "section-group") : ""}
         ${section("Working now", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`)}
         ${waiting.length ? section("Waiting to start", waiting.length, `<ul class="rows">${waiting.map((t) => row(t, { where: false, sub: "" })).join("")}</ul>`) : ""}
@@ -974,7 +976,8 @@ const views = {
           else { this.check = r; msg.className = "ok-line"; msg.textContent = "Found a git repository" + (r.subdir ? `, project folder ${r.subdir}` : "") + "."; }
         } catch (e) { msg.className = "inline-error"; msg.textContent = e.message; this.check = null; }
         btn.disabled = false; btn.textContent = "Check folder";
-        document.getElementById("pf-rest").innerHTML = this.check ? projectFields({ name: this.check.name, base: this.check.current, setup: this.check.suggestion?.setup || "", checks: this.check.suggestion?.gates ? [] : this.check.suggestion?.checks || [], gates: this.check.suggestion?.gates, share: this.check.suggestion?.share, try: this.check.suggestion?.try, agent: "codex", rules: "" }, this.check.branches) + `<div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div>` : "";
+        document.getElementById("pf-rest").innerHTML = this.check ? `<section class="card form" id="pf-found"></section>` + projectFields(setupProject(this.check), this.check.branches) + `<div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div>` : "";
+        if (this.check) mountSetup(document.getElementById("pf-found"), { api, folder: () => this.check.repo + (this.check.subdir ? "/" + this.check.subdir : ""), initial: this.check.suggestion, adding: true });
       };
       document.getElementById("pf-check").addEventListener("click", run);
       // Arriving from a dropped folder: use it if Foreman found exactly one, otherwise offer the candidates.
@@ -1011,8 +1014,11 @@ const views = {
       let project; try { const data = await api(`/api/projects/${encodeURIComponent(p)}`); project = { ...data.project, shared_rules_default: data.shared_rules_default }; } catch (e) { document.getElementById("pe").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
       document.getElementById("pe").innerHTML = `<form class="form project-form" id="pf" autocomplete="off">
         <div class="card form"><h2>Project folder</h2><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
+        <section class="card form" id="pf-setup-review"></section>
         ${projectFields(project)}
         <div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div></form><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section>`;
+      mountSetup(document.getElementById("pf-setup-review"), { api, folder: project.repo + (project.subdir ? "/" + project.subdir : ""), project: p });
+      if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review").scrollIntoView();
       this.tuningRefresh = null; void mountProjectTuning(project).then((refresh) => { if (this.p === p) this.tuningRefresh = refresh; });
       paintJiraOptions(p, project.jira); paintJiraPicker(p); wireRuleHelp(p); await paintProjectConnections(p);
       document.getElementById("pf").addEventListener("submit", async (e) => {
@@ -1360,7 +1366,7 @@ function projectFields(pr, branches) {
     <div><label for="pf-g-sens">Sensitive code</label><input id="pf-g-sens" class="path" type="text" value="${esc((pr.gates?.sensitive || []).join(", "))}" placeholder="auth, token, sync, package.json"><p class="hint">Words in file paths, separated by commas. Touching one adds an adversarial review and a security check.</p></div>
     <div><label for="pf-checks">Checks</label><textarea id="pf-checks" class="code" rows="3" placeholder="One command per line">${esc((pr.checks || []).join("\n"))}</textarea><p class="hint">Extra commands Foreman runs itself after every change.</p></div>
     </section><section class="card form"><h2>Trying it yourself</h2><p class="hint">The buttons you get on a finished task.</p>
-    <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast].filter(Boolean).join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed.</p></div>
+    <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast].filter(Boolean).join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed. {port} is filled with a free local port when Try-it starts.</p></div>
     </section><section class="card form"><h2>Releases</h2><p class="hint">Cutting a build from the project's Release page.</p>
     <div><label for="pf-release">Release command</label><input id="pf-release" class="path" type="text" value="${esc(pr.release || "")}" placeholder="cd ios && bundle exec fastlane beta"><p class="hint">Builds and uploads a release. Foreman runs it in its own clean copy of the base branch, pushes the version commit it makes, then updates the Jira tickets that went out. Leave empty to update Jira at Accept instead.</p></div>
     <div><label for="pf-exports">Things to make for a release</label><textarea id="pf-exports" class="code" rows="2" placeholder="a simulator build | just sim-package | dist/sim/app.zip">${esc((pr.exports || []).map((x) => [x.name, x.command, x.file].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button on the Release page: name | command | the file it produces (a path inside the project). If the command prints the file's path as its last line, Foreman uses that.</p></div>
@@ -1563,7 +1569,7 @@ async function render() {
   current.unmount?.(); current = views[name]; paintNav();
   await current.load(params); paintTheme();
 }
-function go(url) { if (url !== location.pathname + location.search) history.pushState(null, "", url); render().then(() => { view.focus({ preventScroll: true }); scrollTo(0, 0); }); }
+function go(url) { if (url !== location.pathname + location.search) history.pushState(null, "", url); render().then(() => { view.focus({ preventScroll: true }); if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review")?.scrollIntoView(); else scrollTo(0, 0); }); }
 addEventListener("popstate", render);
 
 function paintNav() {

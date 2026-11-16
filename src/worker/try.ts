@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { matchesGlob, basename } from 'node:path';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Task, Action } from '../core/index.ts';
+import { tryPort } from '../core/repositories.ts';
 import { shareFiles } from '../core/shared.ts';
 import { changedFiles, workdir, git } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
@@ -83,10 +84,12 @@ export class TryManager {
       const reason = own ? `Running "${own.length > 80 ? own.slice(0, 77) + '…' : own}" in this task's copy of the code.` : mode === 'fast' ? "Loading this task's code into the app already on the simulator." : input.mode === 'full' ? 'Building the app because you asked for a full build.' : native ? `Building the app because this task changed native files (${native}).` : 'Building the app because this target has no fast command.';
       await shareFiles(project, task.worktree, text => this.#event(id, text));
       if (this.#active) await this.#stop(this.#active.id === id ? 'Stopped the previous Try-it command.' : 'Stopped trying this because you started trying another task.');
+      let command = mode === 'fast' ? target.fast! : target.full;
+      if (command.includes('{port}')) command = command.replaceAll('{port}', String(await tryPort()));
       const ctx: Trying = { id, value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, reason }, buffer: '', stopping: false, done: Promise.resolve(), pending: Promise.resolve() };
       this.#active = ctx;
       await this.#save(ctx); await this.#event(id, reason);
-      const child = heldCommand(mode === 'fast' ? target.fast! : target.full, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
+      const child = heldCommand(command, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
       ctx.pid = child.pid;
       const output = (chunk: string) => {
         ctx.buffer = (ctx.buffer + chunk).slice(-262144);

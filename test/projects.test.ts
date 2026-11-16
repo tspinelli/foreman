@@ -22,7 +22,11 @@ test('repo inspection, unique projects, partial updates and redacted settings', 
   const checked = (await json('/api/repo-check', 'POST', { path: join(repo, 'app') })).data;
   assert.equal(checked.ok, true); assert.equal(checked.repo, repo); assert.equal(checked.subdir, 'app');
   assert.deepEqual(checked.branches, ['develop', 'main']);
-  assert.deepEqual(checked.suggestion, { setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], gates: { types: 'npx tsc --noEmit' }, share: [], try: [] });
+  assert.equal(checked.suggestion.setup, 'npm ci --ignore-scripts');
+  assert.deepEqual(checked.suggestion.checks, ['npx tsc --noEmit']);
+  assert.deepEqual(checked.suggestion.gates, { types: 'npx tsc --noEmit' });
+  assert.deepEqual(checked.suggestion.share, []); assert.deepEqual(checked.suggestion.try, []);
+  assert.ok(checked.suggestion.reasons.setup);
   assert.equal((await json('/api/repo-check', 'POST', { path: dir })).data.ok, true);
   assert.equal((await json('/api/repo-check', 'POST', { path: join(dir, 'missing') })).data.ok, false);
   await writeFile(join(repo, 'app', 'package.json'), JSON.stringify({ scripts: { lint: 'eslint .', test: 'vitest run' }, devDependencies: { vitest: '1' } }));
@@ -71,7 +75,7 @@ test('repo suggestions and project settings carry ignored app inputs and named s
   for (const path of ['.env', 'assets/db/birds.db', 'assets/models/birds.bin', 'assets/.cache/cache', 'assets/build/out', 'assets/docs/readme', 'ios/input', 'android/input', 'node_modules/input']) await writeFile(join(repo, path), 'input');
   const suggestion = (await json('/api/repo-check', 'POST', { path: repo })).data.suggestion;
   assert.deepEqual(suggestion.share.sort(), ['.env', 'android', 'assets/db/birds.db', 'assets/models', 'ios']);
-  assert.deepEqual(suggestion.try.find((target: any) => target.name === 'sim-iphone'), { name: 'sim-iphone', full: 'just sim-iphone', fast: 'npx expo start --dev-client' });
+  assert.deepEqual(suggestion.try.find((target: any) => target.name === 'sim-iphone'), { name: 'sim-iphone', full: 'just sim-iphone', fast: 'npx expo start --dev-client --port {port}' });
   assert.ok(suggestion.try.some((target: any) => target.name === 'sim-ipad'));
   assert.ok(suggestion.try.some((target: any) => target.name === 'ios' && target.full === 'npm run ios'));
   const created = await json('/api/projects', 'POST', { name: 'Bird', repo, share: ['.env', 'assets/db', 'ios'], try: suggestion.try });

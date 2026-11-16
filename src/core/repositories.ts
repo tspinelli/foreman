@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ForemanError } from './types.ts';
+import { createServer } from 'node:net';
 const run = promisify(execFile);
 export const expandHome = (path: string) => path === '~' ? homedir() : path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 export async function git(repo: string, ...args: string[]) {
@@ -77,6 +78,39 @@ export async function repoInit(path: unknown): Promise<{ ok: true }> {
   } catch (error: any) { throw new ForemanError('Git could not start a repository there: ' + String(error?.stderr || error?.message || '').trim().split('\n').at(-1), 500); }
   return { ok: true };
 }
+/** Names only, bounded to two directory levels; never follow links or open local credentials. */
+export async function setupInventory(folder: string) {
+  const files: string[] = [];
+  const walk = async (dir: string, depth: number) => {
+    for (const entry of (await readdir(join(folder, dir), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (files.length >= 1500) break;
+      if (entry.isSymbolicLink() || /^(?:\.git|node_modules|Pods|build|dist|coverage|target|\.next|\.venv|data)$/.test(entry.name)) continue;
+      const path = dir ? dir + '/' + entry.name : entry.name;
+      files.push(path + (entry.isDirectory() ? '/' : ''));
+      if (entry.isDirectory() && depth < 2) await walk(path, depth + 1).catch(() => {});
+    }
+  };
+  await walk('', 0);
+  return files;
+}
+/** Read only a known source/config file inside the folder, with no symlink traversal. */
+export async function setupSource(folder: string, path: string) {
+  if (isAbsolute(path) || path.split(/[\\/]/).some(part => part === '..' || part === '.git') || /(?:^|\/)(?:\.env[^/]*|secrets?\.[^/]+|credentials?[^/]*)$/i.test(path)) return '';
+  try {
+    let current = folder;
+    for (const part of path.split('/')) { current = join(current, part); if ((await lstat(current)).isSymbolicLink()) return ''; }
+    if ((await stat(current)).size > 256 * 1024) return '';
+    return await readFile(current, 'utf8');
+  } catch { return ''; }
+}
+/** Select an unused local port just before launching a task's server. */
+export async function tryPort() {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const port = (server.address() as { port: number }).port;
+  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  return port;
+}
 export async function repoCheck(path: unknown): Promise<any> {
   if (typeof path !== 'string' || !path.trim()) return { ok: false, error: 'Enter a folder path.' };
   let folder: string;
@@ -88,36 +122,80 @@ export async function repoCheck(path: unknown): Promise<any> {
   const branches = (await git(repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads')).split('\n').filter(Boolean).sort();
   const current = await git(repo, 'branch', '--show-current');
   const exists = async (name: string) => { try { return (await stat(join(folder, name))).isFile(); } catch { return false; } };
-  const setup = await exists('package-lock.json') ? 'npm ci --ignore-scripts' : await exists('pnpm-lock.yaml') ? 'pnpm install --frozen-lockfile' : await exists('yarn.lock') ? 'yarn install --frozen-lockfile' : '';
+  let setup = await exists('package-lock.json') ? 'npm ci --ignore-scripts' : await exists('pnpm-lock.yaml') ? 'pnpm install --frozen-lockfile' : await exists('yarn.lock') ? 'yarn install --frozen-lockfile' : '';
+  const reasons: Record<string, string> = { name: 'The folder name.', base: 'The preferred branch available in this repository.' };
+  const notes: string[] = [];
+  let remote = ''; try { remote = (await git(repo, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD')).replace(/^origin\//, ''); } catch { /* No remote default. */ }
+  if (remote && !branches.includes(remote)) { try { await git(repo, 'rev-parse', '--verify', `refs/remotes/origin/${remote}`); branches.push(remote); branches.sort(); } catch { remote = ''; } }
+  const base = [remote, 'develop', 'Develop', 'main', 'master', current].find(branch => branches.includes(branch)) || current;
+  if (remote === base) reasons.base = 'The remote default branch.';
+  if (setup) reasons.setup = `${setup.startsWith('npm ') ? 'package-lock.json' : setup.startsWith('pnpm ') ? 'pnpm-lock.yaml' : 'yarn.lock'} is present.`;
   const checks: string[] = [];
   const gates: Record<string, string> = {};
   let pkg: any = {};
   const targets = new Map<string, { name: string; full: string; fast?: string }>();
-  const targetName = (name: string) => /^(?:sim-[\w:.-]+|ios[\w:.-]*|start)$/.test(name);
+  const targetName = (name: string) => /^(?:sim-[\w:.-]+|ios[\w:.-]*|start|dev|serve)$/.test(name);
   if (await exists('tsconfig.json')) { checks.push('npx tsc --noEmit'); gates.types = 'npx tsc --noEmit'; }
   if ((await readdir(folder)).some(name => /^(?:eslint\.config\.(?:[cm]?[jt]s)|\.eslintrc(?:\.(?:[cm]?js|json|ya?ml))?)$/.test(name))) gates.lint = 'npx eslint {files}';
   try {
-    pkg = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8'));
+    pkg = JSON.parse(await setupSource(folder, 'package.json'));
     const script = pkg.scripts?.test;
     if (pkg.eslintConfig && typeof pkg.eslintConfig === 'object') gates.lint ??= 'npx eslint {files}';
     if (typeof pkg.scripts?.lint === 'string' && pkg.scripts.lint.trim()) gates.lint ??= /\beslint\b/.test(pkg.scripts.lint) ? 'npx eslint {files}' : 'npm run lint -- {files}';
     const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
-    if (dependencies.jest) gates.tests = 'npx jest --findRelatedTests {files} --passWithNoTests';
-    else if (dependencies.vitest) gates.tests = 'npx vitest related --run {files} --passWithNoTests';
+    if (dependencies.jest) { gates.tests = 'npx jest --findRelatedTests {files} --passWithNoTests'; reasons['gates.tests'] = 'package.json includes Jest, which can test files related to a change.'; }
+    else if (dependencies.vitest) { gates.tests = 'npx vitest related --run {files} --passWithNoTests'; reasons['gates.tests'] = 'package.json includes Vitest, which can test files related to a change.'; }
     // Bare vitest/jest and CRA select interactive/watch modes; explicit run/CI modes are safe.
-    if (typeof script === 'string' && !/(?:--watch|--interactive|--ui|\bwatch\b|\binquirer\b|\bprompt\b|react-scripts\s+test|no test specified)/i.test(script) &&
-      !(/\bvitest\b/.test(script) && !/\brun\b|--run\b/.test(script))) checks.push('npm test');
+    if (typeof script === 'string' && script.trim() && !/(?:--watch|--interactive|--ui|\b(?:deploy|publish|upload|push)\b|\bwatch\b|\binquirer\b|\bprompt\b|react-scripts\s+test|no test specified)/i.test(script) &&
+      !(/\bvitest\b/.test(script) && !/\brun\b|--run\b/.test(script))) {
+      checks.push('npm test'); gates.tests ??= 'npm test';
+      reasons['npm test'] = 'package.json has a non-interactive test script.'; reasons['gates.tests'] ??= reasons['npm test'];
+    }
   } catch { /* A missing/invalid package does not prevent inspecting the repo. */ }
-  for (const name of Object.keys(pkg.scripts ?? {})) if (targetName(name) && typeof pkg.scripts[name] === 'string' && pkg.scripts[name].trim()) targets.set(name, { name, full: `npm run ${name}` });
+  for (const name of Object.keys(pkg.scripts ?? {})) if (targetName(name) && typeof pkg.scripts[name] === 'string' && pkg.scripts[name].trim()) {
+    let full = `npm run ${name}`;
+    if (/^(?:start|dev|serve)$/.test(name)) {
+      const script = pkg.scripts[name];
+      if (/(?:--port(?:=|\s+)|-p\s+)\d+\b/.test(script)) { notes.push(`${name} needs a port: its fixed port option must be changed before it can be used for Try-it.`); continue; }
+      const entry = script.match(/\b(?:node|tsx|ts-node|bun)\s+(?:--[\w-]+\s+)*([\w./-]+\.(?:[cm]?[jt]s))/)?.[1];
+      const source = entry ? await setupSource(folder, entry) : '';
+      const variable = (script.match(/\b((?:PORT|[A-Z][A-Z0-9_]*_PORT))\s*=/) || script.match(/\$\{?((?:PORT|[A-Z][A-Z0-9_]*_PORT))\b/) || (script + '\n' + source).match(/process\.env(?:\.((?:PORT|[A-Z][A-Z0-9_]*_PORT))|\[['"]((?:PORT|[A-Z][A-Z0-9_]*_PORT))['"]\])/))?.slice(1).find(Boolean);
+      if (!variable) { notes.push(`${name} needs a port: no port variable was found, so no Try-it command was filled in.`); continue; }
+      full = `${variable}={port} npm run ${name}`;
+      // A script-local assignment would override the variable passed to npm.
+      if (new RegExp(`\\b${variable}\\s*=`).test(script)) full = 'PATH="$PWD/node_modules/.bin:$PATH" ' + script.replace(new RegExp(`\\b${variable}=[^\\s;&]+`), `${variable}={port}`);
+      reasons[`try.${name}`] = `package.json has a ${name} script; needs a port, chosen when Try-it starts.`;
+    } else reasons[`try.${name}`] = `package.json has a ${name} script.`;
+    targets.set(name, { name, full });
+  }
   for (const file of ['justfile', 'Justfile', '.justfile']) {
     try {
-      const source = await readFile(join(folder, file), 'utf8');
-      for (const match of source.matchAll(/^([\w-]+)(?:[ \t]+[^:\n]+)?:[^=\n]*(?:$|\n)/gm)) if (targetName(match[1])) targets.set(match[1], { name: match[1], full: `just ${match[1]}` });
+      const source = await setupSource(folder, file);
+      if (!source) continue;
+      for (const match of source.matchAll(/^([\w-]+)(?:[ \t]+[^:\n]+)?:[^=\n]*(?:$|\n)/gm)) if (targetName(match[1]) && !/^(?:start|dev|serve)$/.test(match[1])) { targets.set(match[1], { name: match[1], full: `just ${match[1]}` }); reasons[`try.${match[1]}`] = `${file} has a ${match[1]} recipe.`; }
+      for (const name of ['test', 'check', 'lint', 'typecheck']) if (new RegExp(`^${name}\\s*:`, 'm').test(source)) {
+        const command = `just ${name}`; checks.push(command); reasons[command] = `${file} has a ${name} recipe.`;
+        const gate = name === 'test' ? 'tests' : name === 'typecheck' ? 'types' : name === 'lint' ? 'lint' : '';
+        if (gate && !gates[gate]) { gates[gate] = command; reasons[`gates.${gate}`] = reasons[command]; }
+      }
       break;
     } catch { /* No justfile. */ }
   }
+  const suggest = (command: string, why: string, gate?: string) => { checks.push(command); reasons[command] = why; if (gate && !gates[gate]) { gates[gate] = command; reasons[`gates.${gate}`] = why; } };
+  const make = await setupSource(folder, 'Makefile');
+  for (const name of ['test', 'check', 'lint']) if (new RegExp(`^${name}\\s*:`, 'm').test(make)) suggest(`make ${name}`, `Makefile has a ${name} target.`, name === 'test' ? 'tests' : name === 'lint' ? 'lint' : undefined);
+  if (await exists('Cargo.toml')) { suggest('cargo test', 'Cargo.toml is present.', 'tests'); suggest('cargo clippy', 'Cargo.toml is present.', 'lint'); }
+  const python = await setupSource(folder, 'pyproject.toml');
+  if (await exists('pyproject.toml') || await exists('pytest.ini')) suggest('pytest', 'A Python test configuration is present.', 'tests');
+  if (/\[tool\.ruff(?:\.|\])/.test(python) || await exists('ruff.toml') || await exists('.ruff.toml')) suggest('ruff check .', 'Ruff configuration is present.', 'lint');
+  if (await exists('go.mod')) { suggest('go test ./...', 'go.mod is present.', 'tests'); suggest('go vet ./...', 'go.mod is present.'); }
+  if (await exists('Package.swift')) { if (!setup) { setup = 'swift build'; reasons.setup = 'Package.swift is present.'; } suggest('swift test', 'Package.swift is present.', 'tests'); }
+  const gemfile = await setupSource(folder, 'Gemfile'), fastfile = await setupSource(folder, 'fastlane/Fastfile');
+  const lane = fastfile.match(/(?:^|\n)\s*lane\s+:([\w]+)\s+do/)?.[1];
+  const platform = fastfile.match(/(?:^|\n)\s*platform\s+:([\w]+)\s+do/)?.[1];
+  const release = /['"]fastlane['"]/.test(gemfile) && lane ? { command: `bundle exec fastlane ${platform ? platform + ' ' : ''}${lane}`, why: 'Gemfile includes fastlane and Fastfile defines this lane; review it before using it for a release.' } : undefined;
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-  if (deps['expo-dev-client']) for (const target of targets.values()) target.fast = 'npx expo start --dev-client';
+  if (deps['expo-dev-client']) for (const target of targets.values()) target.fast = 'npx expo start --dev-client --port {port}';
   const names = await readdir(folder);
   const appConfig = names.some(name => /^(?:app.json|app.config\.[\w.]+)$/.test(name)) && Boolean(deps.expo || deps['react-native']);
   const share: string[] = [];
@@ -141,7 +219,17 @@ export async function repoCheck(path: unknown): Promise<any> {
     if (['assets', 'data', 'config'].includes(name)) await inputs(name, true);
     if (appConfig && ['ios', 'android'].includes(name) && await ignored(folder, name)) share.push(name);
   }
-  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, share, try: [...targets.values()] } };
+  const inventory = await setupInventory(folder);
+  for (const path of inventory) if (!path.endsWith('/') && /(?:(?:^|\/)\.env[^/]*$|\.xcconfig$|(?:^|\/)Podfile\.local$|\.(?:mobileprovision|provisionprofile|p12|keystore|jks)$|(?:^|\/)(?:signing|config)[^/]*\.(?:json|plist|ya?ml)$)/i.test(path) && await ignored(folder, path) && !share.includes(path)) share.push(path);
+  const sensitive = inventory.filter(path => /(?:lock(?:b|\.json|\.yaml)?$|Package\.resolved$|Cargo\.lock$|Gemfile\.lock$|(?:^|\/)\.env[^/]*$|(?:^|[/_.-])(?:auth|secrets?|tokens?|credentials?)(?:[/_.-]|$)|^\.github\/|^\.circleci\/|(?:^|\/)(?:\.gitlab-ci\.yml|azure-pipelines\.yml|Jenkinsfile)$|(?:\.xcodeproj|\.xcworkspace)\/|\.pbxproj$|\.entitlements$|(?:^|\/)(?:Podfile|Info\.plist)$)/i.test(path)).slice(0, 20).map(path => path.replace(/\/$/, ''));
+  for (const path of sensitive) reasons[`sensitive.${path}`] = 'This existing path affects dependencies, security, automation or native builds.';
+  for (const path of share) reasons[`share.${path}`] = 'This local build input exists and git ignores it; only its name was inspected.';
+  for (const command of checks) reasons[command] ??= command.includes('tsc') ? 'tsconfig.json is present.' : 'A matching check configuration is present.';
+  for (const [gate, command] of Object.entries(gates)) reasons[`gates.${gate}`] ??= reasons[command] || 'A matching tool or script is configured in package.json or its config files.';
+  if (!checks.length && !Object.keys(gates).length) notes.push('No checks could be worked out.');
+  if (!targets.size) notes.push('No Try-it command could be worked out.');
+  if (!share.length) notes.push('No local files to share were found.');
+  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, share, try: [...targets.values()], base, sensitive, ...(release ? { release } : {}), reasons, notes } };
 }
 export async function validateRepo(repo: unknown, subdir: unknown, base: unknown) {
   const inspected = await repoCheck(repo);

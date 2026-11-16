@@ -70,9 +70,10 @@ test('Try-it API chooses modes, streams bounded output, replaces and stops proce
   await start(tasks[1].id); await store.transition(tasks[1].id, 'request-changes', 'Change');
   await until(async () => !(await store.getTask(tasks[1].id)).trying?.running);
   assert.equal((await start(tasks[1].id)).status, 409);
-  await store.writeProject({ ...f.project, try: [{ name: 'exit', full: "printf 'last line\\n'" }] });
+  await store.writeProject({ ...f.project, try: [{ name: 'exit', full: "printf 'port={port}\\nlast line\\n'" }] });
   await start(tasks[0].id, { target: 'exit' });
   await until(async () => !(await store.getTask(tasks[0].id)).trying?.running);
+  assert.match((await store.getTask(tasks[0].id)).trying!.output, /port=\d+\nlast line/);
   assert.ok((await store.readEvents(tasks[0].id)).some(e => e.text === 'Try it stopped: last line'));
 });
 

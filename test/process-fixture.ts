@@ -15,9 +15,9 @@ if (!await processIdentity(process.pid)) {
   const replacement = (...args: any[]) => original(...args as Parameters<typeof original>);
   replacement[promisify.custom] = async (file: string, args: string[], options: any) => {
     if (file !== '/bin/ps') return execute(file, args, options);
-    const pid = Number(args[args.indexOf('-g') + 1]);
+    const pid = Number(args[args.indexOf('-p') + 1]);
     if (!processGroupAlive(pid)) throw new Error('Process is gone');
-    return { stdout: `FOREMAN_COMMAND_ID=${markers.get(pid) ?? 'unrelated'}`, stderr: '' };
+    return { stdout: `foreman-cmd-${markers.get(pid) ?? 'unrelated'}`, stderr: '' };
   };
   childProcess.execFile = replacement as typeof original;
   syncBuiltinESMExports();

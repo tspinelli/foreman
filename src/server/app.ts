@@ -25,6 +25,7 @@ import { taskDiff } from './diff.ts';
 import { reviewRules } from './rules-review.ts';
 import { sharedRules } from '../core/rules.ts';
 import { draftRule } from './rules.ts';
+import { draftSetup } from './setup.ts';
 import { fileHash } from '../core/skill-files.ts';
 import { fetchSkill } from './skill-link.ts';
 import { evaluateContext, readEvaluation, proposeEvaluated, evaluatedFiles } from './context-evaluation.ts';
@@ -68,6 +69,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (path === '/api/pick-folder' && method === 'POST') return send(res, await pickFolder());
     if (path === '/api/repo-init' && method === 'POST') return send(res, await repoInit((await body(req)).path));
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
+    if (path === '/api/projects/setup-draft' && method === 'POST') return send(res, await draftSetup(store, await body(req)));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
     if (path === '/api/settings' && method === 'GET') {
       const settings = await publicSettings(store);
@@ -181,6 +183,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/options$/)) && method === 'GET') return send(res, await jira.options(match[1], url.searchParams.get('key') ?? undefined));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets$/)) && method === 'GET') return send(res, { tickets: await jira.tickets(match[1], url.searchParams.get('q') ?? '', url.searchParams.get('refresh') === '1') });
     if (path === '/api/skills/fetch' && method === 'POST') return send(res, await fetchSkill(await body(req)));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/setup-draft$/)) && method === 'POST') return send(res, await draftSetup(store, await body(req), match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules\/draft$/)) && method === 'POST') return send(res, await draftRule(store, match[1], await body(req)));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/preflight$/)) && method === 'GET') return send(res, await releasePreflight(store, match[1], url.searchParams.get('refresh') === '1'));
