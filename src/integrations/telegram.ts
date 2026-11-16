@@ -234,6 +234,12 @@ export class Telegram {
   async #send(connection: Connection, text: string, thread?: number, extra: any = {}) {
     return this.#call(connection.token, 'sendMessage', { chat_id: connection.chat_id, ...(thread ? { message_thread_id: thread } : {}), text: await this.#messageText(connection, text), ...extra });
   }
+  async sendProjectMessage(project: string, text: string): Promise<boolean> {
+    const connection = await this.#connection(project);
+    if (!connection?.owner_id || !connection.chat_id) return false;
+    await this.#send(connection, text, await this.#topic(connection, project));
+    return true;
+  }
   async #notify(task: Task, expectedVersion?: string) {
     const connection = await this.#connection(task.project);
     if (!connection?.owner_id || !connection.chat_id) return;
