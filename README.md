@@ -228,3 +228,16 @@ The app must stay running for long polling; no webhook, public port or tunnel is
 activity-line alerts. `done` sends a short message. Pairing, topic ids, polling offsets and connection
 credentials survive restart in private secrets; plain `telegram-state.json` preserves task-message
 routing and notification deduplication. Disconnect with `DELETE /api/settings/telegram`.
+
+## Skills and agents from links
+
+In a project's Context view, paste an HTTPS or SSH git link, or a GitHub, Bitbucket or GitLab
+folder/file link. Foreman uses this Mac's existing git sign-in, including private repositories;
+there is no token field. A direct HTTPS markdown file also works. Evaluation uses one agent run;
+“Add without evaluating” fetches one skill without an agent run. Both create proposals for approval.
+
+Skills include regular companion files and executable permissions, with file sizes, text previews
+and file/line cautions before approval. Symlinks, dependency folders and caches are skipped. Limits
+are 60 candidates, 40 files and 2 MB per skill, 512 KB per skill file, and a 60-second / 50 MB git
+acquisition. Oversized skills remain visible but cannot be proposed. Saved evaluations are bounded
+at 16 MB; larger payloads are reacquired at the recorded commit, and a moved ref requires re-evaluation.

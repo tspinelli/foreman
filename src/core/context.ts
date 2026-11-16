@@ -1,5 +1,5 @@
-import { readdir, stat, rm } from 'node:fs/promises';
-import { join, resolve, isAbsolute } from 'node:path';
+import { readdir, stat, rm, readFile, chmod, lstat } from 'node:fs/promises';
+import { join, resolve, isAbsolute, dirname } from 'node:path';
 import { ForemanError } from './types.ts';
 import type { Project, TaskEvent } from './types.ts';
 import type { ForemanStore } from './store.ts';
@@ -127,13 +127,28 @@ export async function prepareSkills(store: ForemanStore, project: Project, tree:
   const excludePath = resolve(tree, await git(tree, 'rev-parse', '--git-path', 'info/exclude'));
   let exclude = await textFile(excludePath, '');
   for (const skill of skills.filter(s => s.enabled)) {
+    const files: { path: string; full: string; mode: number }[] = [];
+    const collect = async (folder = '') => {
+      for (const entry of await readdir(await safePath(dirname(skill.path), ...(folder ? [folder] : [])), { withFileTypes: true })) {
+        if (['.git', 'node_modules', '__pycache__', '.cache', '.pytest_cache', '.mypy_cache', '.next', '.DS_Store'].includes(entry.name)) continue;
+        const path = join(folder, entry.name);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) { await collect(path); continue; }
+        if (!entry.isFile()) continue;
+        const full = await safePath(dirname(skill.path), path), info = await lstat(full);
+        files.push({ path, full, mode: info.mode & 0o111 ? 0o755 : 0o644 });
+      }
+    };
+    await collect();
     for (const folder of ['.claude/skills', '.agents/skills']) {
-      const path = join(project.subdir, folder, skill.name, 'SKILL.md');
-      const full = await safePath(tree, path);
-      if (await textFile(full, '') || await git(tree, 'ls-files', '--', path)) continue;
-      await atomicWrite(full, skill.content); next[path] = skill.content;
-      const pattern = '/' + path;
-      if (!exclude.split('\n').includes(pattern)) exclude += (exclude && !exclude.endsWith('\n') ? '\n' : '') + pattern + '\n';
+      for (const file of files) {
+        const path = join(project.subdir, folder, skill.name, file.path), full = await safePath(tree, path);
+        try { await lstat(full); continue; } catch (error) { if (!missing(error)) throw error; }
+        if (await git(tree, 'ls-files', '--', path)) continue;
+        await atomicWrite(full, await readFile(file.full)); await chmod(full, file.mode); next[path] = '';
+        const pattern = '/' + path;
+        if (!exclude.split('\n').includes(pattern)) exclude += (exclude && !exclude.endsWith('\n') ? '\n' : '') + pattern + '\n';
+      }
     }
   }
   await atomicWrite(excludePath, exclude);

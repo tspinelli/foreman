@@ -3,8 +3,8 @@ import { tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dism
 import { usageInsights } from './insights.ts';
 import { releasePreflight } from './preflight.ts';
 import { summary, MorningSummary } from './summary.ts';
-import { projectContext, readSkill, improvementStatus } from '../core/context.ts';
-import { listProposals, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
+import { projectContext, listSkills, readSkill, improvementStatus } from '../core/context.ts';
+import { listProposals, getProposal, proposalFiles, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
 import { projectChatInfo, projectChatDiff, projectChatTask, endProjectChat } from '../worker/index.ts';
 import { TryManager } from '../worker/try.ts';
 import { ReleaseManager } from '../worker/release.ts';
@@ -25,8 +25,9 @@ import { taskDiff } from './diff.ts';
 import { reviewRules } from './rules-review.ts';
 import { sharedRules } from '../core/rules.ts';
 import { draftRule } from './rules.ts';
+import { fileHash } from '../core/skill-files.ts';
 import { fetchSkill } from './skill-link.ts';
-import { evaluateContext, readEvaluation, proposeEvaluated } from './context-evaluation.ts';
+import { evaluateContext, readEvaluation, proposeEvaluated, evaluatedFiles } from './context-evaluation.ts';
 import { nextBuild } from '../worker/git.ts';
 import { LoginItem } from './login-item.ts';
 import type { LoginItemOptions } from './login-item.ts';
@@ -130,6 +131,19 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       if (method === 'GET') return send(res, { evaluation: await readEvaluation(store, match[1]) });
       if (method === 'POST') return send(res, await evaluateContext(store, match[1], await body(req)));
     }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/evaluation-files$/)) && method === 'GET') {
+      const evaluation = await readEvaluation(store, match[1]), item = evaluation?.verdicts.find(c => c.id === url.searchParams.get('id'));
+      if (!item) throw new ForemanError('Choose an item from the saved evaluation.');
+      return send(res, { files: (await evaluatedFiles(item))?.map(({ base64, ...file }) => file) ?? [] });
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/skill-link$/)) && method === 'POST') {
+      const input = await body(req), item = await fetchSkill({ url: input.url, commit: input.commit });
+      if (item.installable === false) throw new ForemanError('This skill is too large to install here.');
+      if (fileHash(Buffer.from(item.content)) !== input.sha256) throw new ForemanError('The skill changed. Fetch it again before proposing.', 409);
+      const project = await store.getProject(match[1]), skills = await listSkills(store, project);
+      const existing = skills.some(s => s.name === item.name && s.scope === 'project');
+      return send(res, { proposal: await propose(store, project.id, { kind: existing ? 'skill-update' : 'skill-new', name: item.name, title: `${existing ? 'Update' : 'Add'} ${item.name}`, why: `From ${item.source}.`, after: item.content, as_is: true, project_only: true, files: item.files, cautions: item.cautions }) });
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/propose$/)) && method === 'POST') return send(res, await proposeEvaluated(store, match[1], await body(req)));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/shared-rules-file$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'shared-rules-file', title: 'Edit shared rules', why: 'Owner edit.', after: (await body(req)).content }) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/rules-file$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'rules-file', title: 'Edit the whole rules file', why: 'Owner edit.', after: (await body(req)).content }) });
@@ -141,6 +155,10 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/skills\/([^/]+)\/enabled$/)) && method === 'POST') return send(res, await enableSkill(store, match[1], match[2], (await body(req)).enabled));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'rule-add', title: 'Update project rules', why: 'Owner edit.', after: (await body(req)).managed }) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/proposals$/)) && method === 'GET') return send(res, { proposals: await listProposals(store, match[1]) });
+    if ((match = path.match(/^\/api\/proposals\/([^/]+)\/files$/)) && method === 'GET') {
+      const proposal = await getProposal(store, match[1]);
+      return send(res, { files: (await proposalFiles(store, proposal)).map(({ base64, ...file }) => file) });
+    }
     if ((match = path.match(/^\/api\/proposals\/([^/]+)\/(approve|reject)$/)) && method === 'POST') { await body(req); return send(res, { proposal: await decideProposal(store, match[1], match[2] === 'approve') }); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'GET') return send(res, await improvementStatus(store, match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'POST') { await body(req); return send(res, await requestImprovement(store, match[1])); }

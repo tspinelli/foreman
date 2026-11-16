@@ -495,8 +495,12 @@ export class Worker {
     await ensureWorktree(project, candidate, ctx.controller.signal);
     const proposal = await getProposal(this.store, task.proposal_id!);
     await applyProposalFile(this.store, proposal, candidate.worktree);
-    const paths = [proposal.path, ...(proposal.kind.startsWith('rule-') ? [join(project.subdir, 'CLAUDE.md')] : [])];
-    await git(candidate.worktree, ['add', '--all', '--', ...paths], ctx.controller.signal);
+    const paths = [proposal.path, ...(proposal.files?.map(file => join(dirname(proposal.path), file.path)) ?? []).filter(path => path !== proposal.path), ...(proposal.kind.startsWith('rule-') ? [join(project.subdir, 'CLAUDE.md')] : [])];
+    await git(candidate.worktree, ['add', '--all', ...(proposal.files ? ['--force'] : []), '--', ...paths], ctx.controller.signal);
+    for (const mode of [0o644, 0o755]) {
+      const files = proposal.files?.filter(file => file.mode === mode).map(file => join(dirname(proposal.path), file.path)) ?? [];
+      if (files.length) await git(candidate.worktree, ['update-index', `--chmod=${mode === 0o755 ? '+x' : '-x'}`, '--', ...files], ctx.controller.signal);
+    }
     const staged = (await git(candidate.worktree, ['diff', '--cached', '--name-only'], ctx.controller.signal)).split('\n').filter(Boolean);
     if (staged.some(path => !paths.includes(path))) throw new Error('Only the approved proposal files may be staged.');
     if (staged.length) await git(candidate.worktree, ['commit', '-m', task.title], ctx.controller.signal);

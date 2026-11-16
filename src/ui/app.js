@@ -678,7 +678,7 @@ const views = {
   context: {
     async load({ p }) {
       clearTimeout(this.timer);
-      this.p = p; this.data = null; this.status = null; this.proposals = []; this.skillTexts = new Map(); this.busy = null; this.error = null; this.fetchError = null; this.notice = null;
+      this.p = p; this.data = null; this.status = null; this.proposals = []; this.skillTexts = new Map(); this.filePreviews = {}; this.busy = null; this.error = null; this.fetchError = null; this.notice = null;
       this.editor = null; this.expanded = new Set(); this.evaluation = null; this.selected = new Set(); this.evaluationLoaded = false; this.linkUrl = ""; this.linkSkill = null; this.linkError = null; this.linkBusy = null;
       this.pageToken = {};
       document.title = "Context — " + projectName(p);
@@ -706,7 +706,7 @@ const views = {
         if (!this.evaluationLoaded) {
           const { evaluation } = await api(`/api/projects/${encodeURIComponent(p)}/context/evaluate`);
           if (current !== this || this.p !== p) return;
-          if (!this.evaluationLoaded) { this.evaluation = evaluation; this.linkUrl ||= evaluation?.url || ""; this.selected = new Set(evaluation?.verdicts.filter(v => v.verdict === "useful").map(v => v.id)); this.evaluationLoaded = true; }
+          if (!this.evaluationLoaded) { this.evaluation = evaluation; this.linkUrl ||= evaluation?.url || ""; this.selected = new Set(evaluation?.verdicts.filter(v => v.verdict === "useful" && v.installable !== false).map(v => v.id)); this.evaluationLoaded = true; }
         }
       } catch (e) { if (current !== this || this.p !== p) return; this.fetchError = e.message; }
       this.paint();
@@ -754,7 +754,7 @@ const views = {
       const review = `<div class="card prose"><p role="status">${esc(active || last)}</p>${active ? `<p>${esc(last)}</p>` : ""}<p class="soft">${esc(due)}</p><div class="actions"><button class="primary" data-context-action="review" ${this.busy || s.running ? "disabled" : ""}>Review this project now</button></div><p class="hint">Reviews notes, rules, agents and skills. Notes can be updated now. Repository file changes wait for your approval.</p></div>
         <div class="card prose"><h3>Rules across projects</h3><p class="hint">Uses one read-only agent run to suggest clearer shared and project rules. Each change waits for your approval.</p><div class="actions"><button data-context-action="rules-review" ${this.busy || !shared_rules ? "disabled" : ""}>${this.busy === "rules-review" ? "Reviewing rules using one agent run…" : "Ask an agent to tidy rules across projects"}</button></div>${!shared_rules ? `<p class="hint">Choose a shared rules file in Project settings first.</p>` : ""}${rules_review ? `<p>Last rules review: ${esc(date(rules_review.date))}. ${esc(rules_review.proposed)} changes proposed. ${esc(rules_review.dropped)} invalid proposals dropped.</p><p>${esc(rules_review.notes)}</p>` : ""}</div>`;
       const open = this.proposals.filter((p) => p.status === "open"), applying = this.proposals.filter((p) => p.status === "applying");
-      const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Shared rules are saved in place with a local commit when the folder is a git repository. Other repository changes use the usual task landing steps.</p>${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p>${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<p>File: <code>${esc(p.path)}</code></p><p><strong>Before</strong></p><pre><code>${esc(p.before ?? "This file does not exist yet.")}</code></pre><p><strong>After</strong></p><pre><code>${esc(p.after ?? (p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."))}</code></pre><div class="actions"><button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
+      const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Shared rules are saved in place with a local commit when the folder is a git repository. Other repository changes use the usual task landing steps.</p>${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p>${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<p>File: <code>${esc(p.path)}</code></p>${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}<p><strong>Before</strong></p><pre><code>${esc(p.before ?? "This file does not exist yet.")}</code></pre><p><strong>After</strong></p><pre><code>${esc(p.after ?? (p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."))}</code></pre><div class="actions"><button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
       const ruleBlock = `<div class="stack"><div class="card prose"><h3>What every run is given</h3><ul class="rows">${receives.map(r => `<li><strong>${esc(r.label)}</strong><span class="sub"><code>${esc(r.path || "Turned off")}</code></span><span class="sub">${esc(r.lines)} lines. ${esc(r.note)}</span></li>`).join("")}</ul><p class="hint">Hand-off files are never given to Foreman’s agents and must not be read or followed.</p></div>
         <div class="card prose"><h3>Shared rules</h3>${shared_rules ? `<p><code>${esc(shared_rules.path)}</code></p><p>${esc(shared_rules.lines)} lines. Used by ${shared_rules.projects.map(p => esc(p.name)).join(", ")}.</p>${this.fileEditor("shared", shared_rules.content, "Shared rules")}<p class="hint">Approval writes this file in place and commits only this file in its workspace repository, without pushing; outside git it just saves the file.</p>` : `<p class="hint">No shared rules are loaded. Choose a file or use the detected workspace file in <a href="/p/${esc(this.p)}/settings">Project settings</a>.</p>`}</div>
         <div class="card prose"><h3>Your rules</h3><p class="hint">These are saved in Foreman and included in agents' instructions. Edits save at once, as they do in Project settings.</p>${this.fileEditor("managed", rules.managed, "Your rules")}</div>
@@ -767,11 +767,22 @@ const views = {
       const lu = document.getElementById("sk-url"); if (lu) lu.oninput = () => { this.linkUrl = lu.value; };
       const edit = document.getElementById("context-edit"); if (edit) edit.oninput = () => { this.editor.content = edit.value; };
       el.querySelectorAll("[data-candidate]").forEach(box => { box.onchange = () => { box.checked ? this.selected.add(box.dataset.candidate) : this.selected.delete(box.dataset.candidate); }; });
+      el.querySelectorAll("[data-file-previews]").forEach(button => { button.onclick = async () => {
+        button.disabled = true; const token = this.pageToken;
+        try { const { files } = await api(button.dataset.url); if (this.pageToken !== token) return; this.filePreviews ||= {}; this.filePreviews[button.dataset.filePreviews] = files; }
+        catch (e) { if (this.pageToken === token) this.error = e.message; }
+        if (current === this && this.pageToken === token) this.paint();
+      }; });
       const evaluate = document.getElementById("context-evaluate"); if (evaluate) evaluate.onclick = () => this.linkEvaluate();
       const propose = document.getElementById("context-propose"); if (propose) propose.onclick = () => this.linkPropose();
       const lf = document.getElementById("sk-fetch"); if (lf) lf.onclick = () => this.linkFetch();
       const la = document.getElementById("sk-add"); if (la) la.onclick = () => this.linkAdd();
       const ld = document.getElementById("sk-drop"); if (ld) ld.onclick = () => { this.linkSkill = null; this.linkError = null; this.paint(); };
+    },
+    companionFiles(files, key, url) {
+      if (!files?.length) return "";
+      const shown = this.filePreviews?.[key] || files, companions = shown.filter(f => f.path !== "SKILL.md");
+      return `<p><strong>Companion files</strong></p>${companions.length ? `<ul>${companions.map(f => `<li><code>${esc(f.path)}</code>, ${esc(f.bytes)} bytes${f.can_run || f.mode === 493 ? ", can run" : ""}${f.skipped ? `. ${esc(f.skipped)}` : ""}${typeof f.text === "string" ? `<details id="companion-${esc(key + ":" + f.path)}"><summary>Read text</summary><pre class="context-file" tabindex="0"><code>${esc(f.text)}</code></pre></details>` : ""}</li>`).join("")}</ul>` : `<p class="hint">No companion files.</p>`}${url && !this.filePreviews?.[key] && shown.some(f => !f.skipped && typeof f.text !== "string") ? `<button type="button" data-file-previews="${esc(key)}" data-url="${esc(url)}">Load text previews</button>` : ""}`;
     },
     fileViewer(id, content, label) {
       const expanded = this.expanded.has(id), target = "context-file-" + id;
@@ -784,15 +795,15 @@ const views = {
     // Fetched text is saved as a proposal, never installed by this view.
     linkBox() {
       const k = this.linkSkill;
-      return `<div class="stack"><div class="card form"><div><label for="sk-url">GitHub repository, folder, skill or agent link</label>
+      return `<div class="stack"><div class="card form"><div><label for="sk-url">Git repository, folder, skill or agent link</label>
         <div class="field-row"><input id="sk-url" class="path" type="text" data-keep="sk-url" value="${esc(this.linkUrl || "")}" placeholder="https://github.com/owner/repo"><button type="button" class="primary" id="context-evaluate" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "evaluate" ? "Evaluating…" : "Evaluate"}</button></div>
-        <p class="hint" role="status">${this.linkBusy === "evaluate" ? "Reading the link and comparing it with recent work. This uses one agent run." : "Compare the files with this project's recent work using one agent run. Nothing is installed until you approve a proposal."}</p></div>
+        <p class="hint" role="status">${this.linkBusy === "evaluate" ? "Reading the link and comparing it with recent work. This uses one agent run." : "Uses this Mac’s git sign-in for private repositories. Compare files with recent work using one agent run. Nothing is installed until you approve a proposal."}</p></div>
         ${this.linkError ? `<p class="inline-error" role="alert">${esc(this.linkError)}</p>` : ""}
         <details id="context-without-evaluation"><summary>Add without evaluating</summary><p class="hint">For one skill: paste its folder or SKILL.md link above, then fetch it to read before proposing it.</p><button type="button" id="sk-fetch" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "fetch" ? "Fetching…" : "Fetch a single skill"}</button>
         ${k ? `<div><p><strong>${esc(k.name)}</strong> <span class="soft">from ${esc(k.source)}</span></p>
           <div class="prose">${this.fileViewer("single-skill", k.content, k.name)}</div>
-          ${k.other_files.length ? `<p class="hint">This skill also ships with ${esc(k.other_files.join(", "))}. Those are not installed; if its instructions depend on them, add them to the repository yourself.</p>` : ""}
-          <div class="actions"><button type="button" class="primary" id="sk-add" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "add" ? "Adding…" : "Add it to the changes waiting for you"}</button><button type="button" class="quiet" id="sk-drop">Discard</button></div>
+          ${this.companionFiles(k.files, "single-skill")}${k.installable === false ? `<p class="inline-error">Too large to install here.</p>` : ""}${k.cautions?.length ? `<ul>${k.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}${k.skipped?.length ? `<p class="hint">${esc(k.skipped.join("\n"))}</p>` : ""}
+          <div class="actions"><button type="button" class="primary" id="sk-add" ${this.linkBusy || k.installable === false ? "disabled" : ""}>${this.linkBusy === "add" ? "Adding…" : "Add it to the changes waiting for you"}</button><button type="button" class="quiet" id="sk-drop">Discard</button></div>
           <p class="hint">It then appears under Waiting for you. Approve there to put it in this project's repository; Reject to drop it.</p></div>` : ""}</details></div>${this.evaluationBox()}</div>`;
     },
     evaluationBox() {
@@ -801,7 +812,7 @@ const views = {
       return `<div class="card prose"><h3>Saved evaluation</h3><p>${esc(evaluation.url)}</p><p class="soft">${esc(new Date(evaluation.date).toLocaleString())}</p>${evaluation.notes ? `<p>${esc(evaluation.notes)}</p>` : ""}<p class="hint">Showing the saved result uses no agent run. Skills and agents are instructions; read their cautions before proposing them.</p>${list("Skipped while reading the link", evaluation.skipped)}</div>
         ${[["useful", "Useful"], ["maybe", "Maybe"], ["skip", "Not needed"]].map(([verdict, label]) => {
           const items = evaluation.verdicts.filter(v => v.verdict === verdict);
-          return items.length ? `<div class="stack"><h3>${label}</h3>${items.map(item => `<div class="card prose tone-card tone-${verdict === "useful" ? "good" : verdict === "maybe" ? "wait" : "quiet"}"><label class="dv-check"><input type="checkbox" data-candidate="${esc(item.id)}" ${this.selected.has(item.id) ? "checked" : ""}> <strong>${esc(item.name)}</strong></label><p class="soft">${item.kind === "skill" ? "Skill" : "Agent"}</p><p>${esc(item.why)}</p>${list("Recent work it could help", item.evidence)}${list("Overlaps with", item.overlaps)}${list("Cautions", item.cautions)}<details id="candidate-${esc(item.id)}"><summary>Read the full file</summary><p class="soft">${esc(item.path)}</p>${this.fileViewer("candidate:" + item.id, item.content, item.name)}</details></div>`).join("")}</div>` : "";
+          return items.length ? `<div class="stack"><h3>${label}</h3>${items.map(item => `<div class="card prose tone-card tone-${verdict === "useful" ? "good" : verdict === "maybe" ? "wait" : "quiet"}"><label class="dv-check"><input type="checkbox" data-candidate="${esc(item.id)}" ${item.installable === false ? "disabled" : ""} ${this.selected.has(item.id) ? "checked" : ""}> <strong>${esc(item.name)}</strong></label><p class="soft">${item.kind === "skill" ? "Skill" : "Agent"}</p><p>${esc(item.why)}</p>${item.installable === false ? `<p class="inline-error">Too large to install here.</p>` : ""}${this.companionFiles(item.files, "candidate:" + item.id, `/api/projects/${encodeURIComponent(this.p)}/context/evaluation-files?id=${encodeURIComponent(item.id)}`)}${list("Recent work it could help", item.evidence)}${list("Overlaps with", item.overlaps)}${list("Cautions", item.cautions)}<details id="candidate-${esc(item.id)}"><summary>${item.needs_clone && !this.filePreviews?.["candidate:" + item.id] ? "Read instruction preview" : "Read the full file"}</summary><p class="soft">${esc(item.path)}</p>${item.needs_clone ? `<p class="hint">This saved result keeps a preview. Load text previews to read the pinned files; a moved repository needs re-evaluation.</p>` : ""}${this.fileViewer("candidate:" + item.id, this.filePreviews?.["candidate:" + item.id]?.find(f => f.path === "SKILL.md")?.text ?? item.content, item.name)}</details></div>`).join("")}</div>` : "";
         }).join("")}<div class="actions"><button class="primary" id="context-propose" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "propose" ? "Proposing…" : "Propose the ticked ones"}</button></div><p class="hint">Each item becomes its own proposal under Waiting for you. Approve each one there.</p>`;
     },
     async linkEvaluate() {
@@ -811,7 +822,7 @@ const views = {
       try {
         const result = await api(`/api/projects/${encodeURIComponent(p)}/context/evaluate`, { method: "POST", body: { url: this.linkUrl || "" } });
         if (this.pageToken !== token) return;
-        this.evaluation = result; this.evaluationLoaded = true; this.selected = new Set(result.verdicts.filter(v => v.verdict === "useful").map(v => v.id));
+        this.evaluation = result; this.filePreviews = {}; this.evaluationLoaded = true; this.selected = new Set(result.verdicts.filter(v => v.verdict === "useful" && v.installable !== false).map(v => v.id));
       } catch (e) { if (this.pageToken === token) this.linkError = e.message; }
       if (this.pageToken !== token) return;
       this.linkBusy = null; if (current === this) this.paint();
@@ -834,7 +845,7 @@ const views = {
     },
     async linkAdd() {
       this.linkBusy = "add"; this.linkError = null; this.paint();
-      try { await api(`/api/projects/${encodeURIComponent(this.p)}/skills/${encodeURIComponent(this.linkSkill.name)}`, { method: "PUT", body: { content: this.linkSkill.content, source: this.linkSkill.source } }); this.linkSkill = null; this.linkUrl = ""; }
+      try { await api(`/api/projects/${encodeURIComponent(this.p)}/context/skill-link`, { method: "POST", body: { url: this.linkSkill.url, commit: this.linkSkill.origin?.commit, sha256: this.linkSkill.files?.find(f => f.path === "SKILL.md")?.sha256 } }); this.linkSkill = null; this.linkUrl = ""; }
       catch (e) { this.linkError = e.message; }
       this.linkBusy = null; await this.refresh();
     },

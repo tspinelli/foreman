@@ -1,19 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { readdir, rm, open, lstat } from 'node:fs/promises';
+import { readdir, rm, open, lstat, readFile, chmod } from 'node:fs/promises';
 import { join, relative, dirname, resolve } from 'node:path';
 import { ForemanError } from './types.ts';
 import type { ForemanStore } from './store.ts';
-import { atomicWrite, textFile, withLock, missing, component } from './files.ts';
+import { atomicWrite, textFile, withLock, missing, component, safePath } from './files.ts';
 import { inspectSkill, inspectAgent, listSkills, managedEdit, managedRules, repoPath, skillName, passState, start, end } from './context.ts';
 import { baseFile } from './context-files.ts';
 import { constants } from 'node:fs';
 import { sharedRules, sharedProjects } from './rules.ts';
 import { git } from './repositories.ts';
+import { skillFiles, fileHash } from './skill-files.ts';
+import type { SkillFile } from './skill-files.ts';
 
 export interface Proposal {
   id: string; project: string; kind: 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
   title: string; why: string; path: string; before: string | null; after: string | null; created: string;
-  status: 'open' | 'applying' | 'approved' | 'rejected'; task?: string; scope?: 'shared'; evidence?: string[];
+  status: 'open' | 'applying' | 'approved' | 'rejected'; task?: string; scope?: 'shared'; evidence?: string[]; files?: SkillFile[]; cautions?: string[];
 }
 const proposalPath = (store: ForemanStore, p: Proposal) => store.path('projects', p.project, 'proposals', p.id + '.json');
 async function ownProposals(store: ForemanStore, project: string): Promise<Proposal[]> {
@@ -31,12 +33,17 @@ export async function listProposals(store: ForemanStore, project: string): Promi
   }
   return own.sort((a, b) => Number(b.status === 'open') - Number(a.status === 'open') || b.created.localeCompare(a.created));
 }
+export async function proposalFiles(store: ForemanStore, proposal: Proposal): Promise<SkillFile[]> {
+  if (!proposal.files) return [];
+  return JSON.parse(await textFile(await store.path('projects', proposal.project, 'proposals', proposal.id + '.files.json')));
+}
 export async function getProposal(store: ForemanStore, id: string): Promise<Proposal> {
   if (!/^[a-f0-9-]+$/.test(id)) throw new ForemanError('That proposal could not be found.', 404);
   for (const project of await store.listProjects()) { const p = (await ownProposals(store, project.id)).find(p => p.id === id); if (p) return p; }
   throw new ForemanError('That proposal could not be found.', 404);
 }
 export async function saveProposal(store: ForemanStore, proposal: Proposal) {
+  proposal = { ...proposal, ...(proposal.files ? { files: proposal.files.map(({ base64, text, ...file }) => file) } : {}) };
   const path = await proposalPath(store, proposal); await atomicWrite(path, JSON.stringify(proposal, null, 2) + '\n');
   store.changes.emit('change', { path, project: proposal.project });
   store.changes.emit('proposal', proposal); return proposal;
@@ -47,7 +54,7 @@ export function protectMarkers(source: string, after: string) {
   // Also refuse duplicates, reversed markers and partial marker text.
   if (after.includes('foreman:') && (markers(after).length !== 2 || markers(after)[0] !== start || markers(after)[1] !== end)) throw new ForemanError('Keep Foreman’s managed markers unchanged.');
 }
-export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean; before?: string; evidence?: string[] }): Promise<Proposal> {
+export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean; before?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[] }): Promise<Proposal> {
   const project = await store.getProject(projectId);
   let path: string, before: string | null, scope: 'shared' | undefined;
   if (typeof input.title !== 'string' || typeof input.why !== 'string' || input.after !== null && typeof input.after !== 'string') throw new ForemanError('Send a title, reason and proposed content.');
@@ -94,14 +101,27 @@ export async function propose(store: ForemanStore, projectId: string, input: { k
       if (problems.length) throw new ForemanError(problems.join(' '));
     } else if (['skill-new', 'skill-update'].includes(input.kind)) throw new ForemanError('Send skill content.');
   }
+  let files: SkillFile[] | undefined;
+  if (input.files) {
+    if (!['skill-new', 'skill-update'].includes(input.kind) || scope) throw new ForemanError('Companion files require a project skill proposal.');
+    files = skillFiles(input.files.filter(f => !f.skipped));
+    if (files.find(f => f.path === 'SKILL.md')?.text !== input.after) throw new ForemanError('The skill manifest does not match SKILL.md.');
+    for (const file of files) {
+      const full = await safePath(project.repo, dirname(path), file.path);
+      try { const info = await lstat(full); if (!info.isFile()) throw new ForemanError('A companion target is not a regular file.'); file.before_sha256 = fileHash(await readFile(full)); file.before_mode = info.mode & 0o111 ? 0o755 : 0o644; }
+      catch (error) { if (!missing(error)) throw error; file.before_sha256 = null; }
+    }
+  }
   const after = ['skill-remove', 'skill-promote', 'agent-remove'].includes(input.kind) ? null : input.after;
   if (input.before !== undefined && input.before !== (before ?? '')) throw new ForemanError('The rules changed during the review; run it again.', 409);
-  if (before === after) throw new ForemanError('There is no change to propose.', 409);
+  if (before === after && (!files || files.every(f => f.before_sha256 === f.sha256 && f.before_mode === f.mode))) throw new ForemanError('There is no change to propose.', 409);
   return withLock(input.kind === 'shared-rules-file' ? store.root + '/shared-rules/' + path : store.root + '/propose/' + projectId, async () => {
     // Including approved items avoids duplicates when the owner's local base has not fetched yet.
-    const previous = (await listProposals(store, projectId)).find(p => p.kind === input.kind && p.path === path && p.after === after);
+    const previous = (await listProposals(store, projectId)).find(p => p.kind === input.kind && p.path === path && p.after === after && JSON.stringify(p.files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))) === JSON.stringify(files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))));
     if (previous) return previous;
-    return saveProposal(store, { id: randomUUID(), project: projectId, kind: input.kind, title: input.title, why: input.why, path, before, after, created: new Date().toISOString(), status: 'open', ...(input.evidence ? { evidence: input.evidence } : {}), ...(scope ? { scope } : {}) });
+    const id = randomUUID();
+    if (files) await atomicWrite(await store.path('projects', projectId, 'proposals', id + '.files.json'), JSON.stringify(files));
+    return saveProposal(store, { id, project: projectId, kind: input.kind, title: input.title, why: input.why, path, before, after, created: new Date().toISOString(), status: 'open', ...(files ? { files: files.map(({ base64, text, ...file }) => file) } : {}), ...(input.cautions ? { cautions: input.cautions } : {}), ...(input.evidence ? { evidence: input.evidence } : {}), ...(scope ? { scope } : {}) });
   });
 }
 export async function editSkill(store: ForemanStore, projectId: string, name: string, content: string, source?: string) {
@@ -214,6 +234,23 @@ export async function applyProposalFile(store: ForemanStore, proposal: Proposal,
   const project = await store.getProject(proposal.project);
   const local = proposal.path.slice(project.subdir ? project.subdir.length + 1 : 0);
   const path = await repoPath(project, local, tree);
+  if (proposal.files) {
+    const saved = await proposalFiles(store, proposal), files = skillFiles(saved);
+    const identity = (files: SkillFile[]) => files.map(({ path, sha256, bytes, mode, before_sha256, before_mode }) => ({ path, sha256, bytes, mode, before_sha256, before_mode }));
+    if (JSON.stringify(identity(saved)) !== JSON.stringify(identity(proposal.files))) throw new ForemanError('The approved companion manifest changed. Review a new proposal.', 409);
+    if (files.find(f => f.path === 'SKILL.md')?.text !== proposal.after) throw new ForemanError('The approved skill manifest does not match SKILL.md.');
+    const targets = [];
+    for (const file of files) {
+      const full = await safePath(tree, dirname(proposal.path), file.path), before = saved.find(f => f.path === file.path)!;
+      let hash: string | null = null, mode = 0o644;
+      try { const info = await lstat(full); if (!info.isFile()) throw new ForemanError('A companion target is not a regular file.'); hash = fileHash(await readFile(full)); mode = info.mode & 0o111 ? 0o755 : 0o644; }
+      catch (error) { if (!missing(error)) throw error; }
+      if (!(hash === before.before_sha256 && (hash === null || mode === before.before_mode)) && !(hash === file.sha256 && mode === file.mode)) throw new ForemanError('A companion file changed since this proposal; review a new proposal.', 409);
+      targets.push({ full, file });
+    }
+    for (const { full, file } of targets) { await atomicWrite(full, Buffer.from(file.base64!, 'base64')); await chmod(full, file.mode); }
+    return;
+  }
   const source = await textFile(path, '\x00');
   const current = source === '\x00' ? null : source;
   if (proposal.kind.startsWith('rule-')) {
