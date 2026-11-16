@@ -1,5 +1,17 @@
 # Foreman
 
+Foreman is a local board for coding work. You describe a task (or pick a Jira ticket); headless Claude and
+Codex plan it, change the code in their own copy of the repository, and run the project's checks; you try
+the result, accept it, and Foreman lands it as one commit. It also cuts releases, keeps per-project notes,
+rules and skills for the agents, and tracks token use. Everything it knows is plain files under `data/`.
+
+- **Code** lives in this repository. **Your data** (`data/`: projects, tasks, notes, settings) is a separate
+  git repository that this one ignores; `data/secrets.json` (Jira and Telegram tokens) is never committed anywhere.
+- **Working copies** of your projects live outside both, in `~/Development/foreman-worktrees` by default.
+  They are disposable and large, so Foreman marks that folder as excluded from Time Machine each time it starts.
+- Agents run on your Claude and ChatGPT subscriptions through their CLIs; API keys are stripped from every
+  command Foreman starts.
+
 A local queue and plain-file record for coding work. Requires Node 26 and git. There is no build step.
 
 ```sh

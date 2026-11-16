@@ -191,12 +191,24 @@ document.addEventListener("paste", (e) => {
   const box = e.target.closest?.("textarea[data-draft]"), images = [...(e.clipboardData?.items || [])].filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile()).filter(Boolean);
   if (box && images.length) { e.preventDefault(); addNoteFiles(box.dataset.draft, images); }
 });
+// A folder dropped on "Add a project" (the board card or the Add a project page) starts adding it.
+async function droppedFolder(e) {
+  const entry = [...(e.dataTransfer?.items || [])].map((i) => i.webkitGetAsEntry?.()).find((x) => x?.isDirectory);
+  if (!entry) return false;
+  const children = await new Promise((ok) => { try { entry.createReader().readEntries((list) => ok(list.map((x) => x.name)), () => ok([])); } catch { ok([]); } });
+  let matches = [];
+  try { matches = (await api("/api/find-folder", { method: "POST", body: { name: entry.name, children } })).matches; } catch {}
+  try { sessionStorage.setItem("foreman-dropped-folder", JSON.stringify({ name: entry.name, matches })); } catch {}
+  if (location.pathname === "/projects/new") views.projectNew.load(); else go("/projects/new");
+  return true;
+}
 // A file dragged onto Foreman must never replace the page; dropped images go to the open note.
 const dragsFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
 document.addEventListener("dragover", (e) => { if (dragsFiles(e)) e.preventDefault(); });
 document.addEventListener("drop", (e) => {
   if (!dragsFiles(e)) return;
   e.preventDefault();
+  if (e.target.closest?.(".proj.add") || location.pathname === "/projects/new") { droppedFolder(e); return; }
   const box = document.querySelector("textarea[data-draft]"), images = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/"));
   if (box && images.length) addNoteFiles(box.dataset.draft, images);
 });
@@ -448,7 +460,7 @@ const views = {
         ${this.summaryCard()}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
         ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
-          return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)">${pmark(p.id)}<span class="pbody"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`, "section-group")}
+          return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)">${pmark(p.id)}<span class="pbody"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`; }).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft">or drop a folder here</small></span></a></div>`, "section-group")}
         ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
       document.getElementById("summary-got-it")?.addEventListener("click", () => {
         this.since = new Date().toISOString(); try { localStorage.setItem("foreman-last-here", this.since); } catch {}
@@ -846,7 +858,7 @@ const views = {
         <p class="lede">Point Foreman at a folder on this Mac that is a git repository. It works in its own copies and never touches your checkout.</p></div>
         <form class="form project-form" id="pf" autocomplete="off">
           <div class="card form"><h2>Project folder</h2><div><label for="pf-path">Folder</label><div class="field-row"><input class="path" id="pf-path" type="text" placeholder="~/Development/my-app" required><button type="button" id="pf-pick">Choose a folder…</button><button type="button" id="pf-check">Check folder</button></div>
-            <p class="hint" id="pf-check-msg">Choose a folder, or make a new one with the chooser's New Folder button. Foreman reads it to suggest the settings below.</p><div id="pf-init"></div></div></div>
+            <p class="hint" id="pf-check-msg">Drop a folder here, choose one, or make a new one with the chooser's New Folder button. Foreman reads it to suggest the settings below.</p><div id="pf-init"></div></div></div>
           <div id="pf-rest"></div>
         </form>`;
       const run = async () => {
@@ -872,6 +884,17 @@ const views = {
         document.getElementById("pf-rest").innerHTML = this.check ? projectFields({ name: this.check.name, base: this.check.current, setup: this.check.suggestion?.setup || "", checks: this.check.suggestion?.gates ? [] : this.check.suggestion?.checks || [], gates: this.check.suggestion?.gates, share: this.check.suggestion?.share, try: this.check.suggestion?.try, agent: "codex", rules: "" }, this.check.branches) + `<div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div>` : "";
       };
       document.getElementById("pf-check").addEventListener("click", run);
+      // Arriving from a dropped folder: use it if Foreman found exactly one, otherwise offer the candidates.
+      let dropped = null; try { dropped = JSON.parse(sessionStorage.getItem("foreman-dropped-folder") || "null"); sessionStorage.removeItem("foreman-dropped-folder"); } catch {}
+      if (dropped) {
+        const msg = document.getElementById("pf-check-msg"), init = document.getElementById("pf-init"), input = document.getElementById("pf-path");
+        if (dropped.matches.length === 1) { input.value = dropped.matches[0]; run(); }
+        else if (dropped.matches.length) {
+          msg.textContent = `There are ${dropped.matches.length} folders called ${dropped.name} on this Mac. Which one did you drop?`;
+          init.innerHTML = `<div class="actions" style="flex-direction:column;align-items:flex-start">${dropped.matches.map((m) => `<button type="button" class="quiet" data-folder-choice="${esc(m)}"><code class="file">${esc(m)}</code></button>`).join("")}</div>`;
+          init.querySelectorAll("[data-folder-choice]").forEach((b) => b.addEventListener("click", () => { input.value = b.dataset.folderChoice; run(); }));
+        } else { msg.className = "inline-error"; msg.textContent = `Foreman couldn't find a folder called ${dropped.name} under your home folder. Use Choose a folder, or type its path.`; }
+      }
       document.getElementById("pf-pick").addEventListener("click", async (e) => {
         const b = e.target, msg = document.getElementById("pf-check-msg"); b.disabled = true; b.textContent = "Waiting for you to choose…";
         try { const r = await api("/api/pick-folder", { method: "POST" }); if (r.path) { document.getElementById("pf-path").value = r.path; run(); } }
