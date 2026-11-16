@@ -187,5 +187,8 @@ export async function projectContext(store: ForemanStore, id: string) {
       sent_back: own.filter(t => events.get(t.id)!.some(e => e.data.from === 'ready' && e.data.to === 'queued')).length / own.length,
       stuck: own.filter(t => events.get(t.id)!.some(e => e.type === 'stuck')).length / own.length });
   }
-  return { rules: await rulesInfo(project), agents: await listAgents(project), skills: skills.map(({ content, ...s }) => s), lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
+  // Skills agents opened that this page does not manage (installed on this Mac outside the project).
+  const known = new Set(skills.map(s => s.name)), recent = (await skillUsage(store, id)).runs.slice(0, 100), other = new Map<string, { name: string; used: number; last_used: string }>();
+  for (const run of recent) for (const name of run.names) if (!known.has(name)) { const o = other.get(name) ?? { name, used: 0, last_used: run.started }; o.used++; other.set(name, o); }
+  return { rules: await rulesInfo(project), agents: await listAgents(project), skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
 }
