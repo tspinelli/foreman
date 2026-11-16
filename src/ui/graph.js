@@ -204,10 +204,11 @@ export function mountGraph(host, { project, api, go }) {
       b.vx -= dx * force * bias; b.vy -= dy * force * bias; b.vz -= dz * force * bias;
     }
     for (const i of shown) {
+      const squash = clamp((width / Math.max(1, height)) ** 2 * 1.3, 1, 8);
       if (settings.flat) i.z = i.vz = 0;
       if (i.pinned) { i.vx = i.vy = i.vz = 0; continue; }
       i.vx = (i.vx - i.x * .009 * settings.centre * alpha) * .6;
-      i.vy = (i.vy - i.y * .009 * settings.centre * alpha) * .6;
+      i.vy = (i.vy - i.y * .009 * settings.centre * alpha * squash) * .6;
       i.vz = (i.vz - i.z * .009 * settings.centre * alpha) * .6;
       i.x += clamp(i.vx, -12, 12); i.y += clamp(i.vy, -12, 12); i.z += clamp(i.vz, -12, 12);
     }
