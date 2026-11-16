@@ -942,7 +942,7 @@ const views = {
         <dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Tokens in</dt><dd>${tokens(totals.input)}</dd></div><div class="tone-good"><dt>Of which cached</dt><dd>${share}%</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div></dl>
         ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
         ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
-        ${section("Biggest tasks", null, table("Task", tasks, (g) => `<a href="/t/${esc(g.k)}">${esc(knownTasks.get(g.k)?.title || g.k)}</a>`))}`);
+        ${section("Biggest tasks", null, table("Task", tasks, (g) => { const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${esc(knownTasks.get(g.k)?.title || g.k)}</a></span>`; }))}`);
     },
   },
 

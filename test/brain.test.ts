@@ -132,6 +132,9 @@ test('insights separates first pass, owner changes, retries and reviews and hand
   assert.equal(data.tasks[0].retries, 1);
   assert.equal(data.tasks[0].reviews, 3);
   assert.ok(data.suggestions.some((s: any) => s.title === 'Try a lighter model for small tasks'));
-  assert.ok(data.suggestions.some((s: any) => s.title === 'Stop at the plan for similar work'));
+  const planSuggestion = data.suggestions.find((s: any) => s.title === 'Stop at the plan for similar work');
+  assert.ok(planSuggestion);
+  assert.equal(planSuggestion.project, task.project);
+  assert.equal(planSuggestion.project_name, (await store.getProject(task.project)).name);
   assert.equal((await json('/api/insights', 'PUT', {})).status, 405);
 });
