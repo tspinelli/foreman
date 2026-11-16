@@ -12,7 +12,7 @@ import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
-import { reviewRule, modelRule, requiredGates, gateCommand } from './config.ts';
+import { reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
 import { baseHead, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
 import { promptFor } from './prompts.ts';
 
@@ -527,7 +527,10 @@ export class Worker {
       if (remote) {
         await this.#event(ctx.id, 'landing-merge', `Merging with the latest ${base}.`);
         const conflicts = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
-        if (conflicts) { await stop(`Couldn't merge: it conflicts with newer work in ${conflicts.split('\n').join(', ')}.`); return; }
+        if (conflicts) {
+          await git(task.worktree!, ['merge', '--abort'], signal);
+          await this.#event(ctx.id, 'landing-merge', `Starting the merge again from the latest ${base}.`);
+        }
         let merging = false;
         try { await git(task.worktree!, ['rev-parse', '--verify', 'MERGE_HEAD'], signal); merging = true; } catch {}
         if (merging) await git(task.worktree!, ['commit', '--no-edit'], signal);
@@ -539,7 +542,9 @@ export class Worker {
         try { await git(task.worktree!, ['merge', '--no-edit', 'FETCH_HEAD'], signal); }
         catch (error) {
           const files = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
-          await stop(files ? `Couldn't merge: it conflicts with newer work in ${files.split('\n').join(', ')}.` : `Couldn't merge: ${firstLine(error)}.`); return;
+          if (!files) { await stop(`Couldn't merge: ${firstLine(error)}.`); return; }
+          if (!await this.#resolveConflict(ctx, project, task, base, files.split('\n'))) return;
+          await this.#event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.includes('\n') ? 's' : ''} (${files.split('\n').join(', ')}). An agent merged both changes; checks are running again.`);
         }
         if (task.landing?.checks_pending) {
           const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir));
@@ -562,8 +567,54 @@ export class Worker {
       await this.#move(ctx, 'landed');
     } catch (error) {
       if (signal.aborted) throw signal.reason;
+      if (error instanceof Paused || error instanceof Interrupted) throw error;
       await stop(`Couldn't merge: ${firstLine(error)}.`);
     }
+  }
+  async #resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[]): Promise<boolean> {
+    const signal = ctx.controller.signal, cwd = task.worktree!;
+    const run = (args: string[]) => git(cwd, args, signal);
+    const unmerged = () => run(['diff', '--name-only', '--diff-filter=U']);
+    const merging = async () => { try { await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']); return true; } catch { return false; } };
+    const stop = async (why: string) => { await this.#move(ctx, 'stuck', `Couldn't merge: the latest ${base} changed the same lines in ${files.join(', ')}, and ${why}.`); return false; };
+    const sensitive = files.find(file => sensitivePath(project, file));
+    if (sensitive) return stop(`${sensitive} is marked sensitive for this project, so it was not resolved automatically`);
+    const head = await run(['rev-parse', 'HEAD']);
+    const otherEntries = async () => (await run(['ls-files', '-s'])).split('\n').filter(line => !files.includes(line.slice(line.indexOf('\t') + 1)));
+    const entries = await otherEntries();
+    const untracked = (await run(['ls-files', '--others', '--exclude-standard'])).split('\n');
+    const titles = await run(['log', '--format=%s', '-30', 'HEAD..FETCH_HEAD']);
+    let why = '';
+    try {
+      await this.#agent(ctx, project, 'fix', cwd, `FOREMAN_MERGE_RESOLVE
+Conflicted files: ${files.join(', ')}
+The task's intent is in Request, Approved plan and Previous result above.
+Incoming commit titles:
+${titles}
+Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else. Stage only the conflicted files with git add -- <files>. Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anything forced, or touch other files.`);
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      if (error instanceof Paused || error instanceof Interrupted) throw error;
+      why = `the agent stopped: ${firstLine(error)}`;
+    }
+    if (!why && (!await merging() || await run(['rev-parse', 'HEAD']) !== head)) why = 'the agent committed or aborted the merge';
+    if (!why) for (const file of files) {
+      if (/^(<{7}|={7}|>{7})( |$)/m.test(await readFile(join(cwd, file), 'utf8').catch(() => ''))) { why = `conflict markers remain in ${file}`; break; }
+    }
+    if (!why && await unmerged()) why = 'unmerged paths remain';
+    if (!why && await run(['diff', '--name-only'])) why = 'unstaged changes remain';
+    const after = await otherEntries();
+    if (!why && JSON.stringify(entries) !== JSON.stringify(after)) why = 'it changed other files';
+    if (!why && (await run(['ls-files', '--others', '--exclude-standard'])).split('\n').some(file => file && !untracked.includes(file))) why = 'it created other files';
+    if (why) {
+      if (await run(['rev-parse', 'HEAD']) !== head || !await merging()) {
+        // A resolver-created commit must never become trusted input on retry.
+        await run(['reset', '--hard', head]);
+      } else if (!await unmerged()) await run(['merge', '--abort']);
+      return stop(`the agent could not resolve it: ${why}`);
+    }
+    await run(['commit', '--no-edit']);
+    return true;
   }
   async #shell(ctx: Context, command: string, cwd: string, log?: string): Promise<{ exit: number; output: string }> {
     await this.#task(ctx);
@@ -646,7 +697,9 @@ export class Worker {
         codeResult(lastJson(outcome.parser.final), false);
         await this.#task(ctx);
         if (step === 'code' && !continuation && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges();
-        if (await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
+        let merging = false;
+        try { await git(task.worktree!, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], ctx.controller.signal); merging = true; } catch {}
+        if (!merging && await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
           await git(task.worktree!, ['add', '--all'], ctx.controller.signal);
           await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`], ctx.controller.signal);
           await this.#event(ctx.id, 'committed', 'Saved the remaining changes in a local commit.');

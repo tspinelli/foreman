@@ -43,6 +43,12 @@ if (step === 'improve') {
     const blocking = request.includes('blocking-review') && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
     done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'] });
   }
+} else if (prompt.includes('FOREMAN_MERGE_RESOLVE')) {
+  if (!request.includes('merge-markers-left') || prompt.includes('Owner notes:\nresolve-now')) {
+    writeFileSync('answer.js', 'export const answer = 42;\n');
+    execFileSync('git', ['add', '--', 'answer.js']);
+  }
+  done({ summary: 'Merged both changes.', how_to_test: 'node --test', learned: [] });
 } else if (prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
   done({});
 } else {

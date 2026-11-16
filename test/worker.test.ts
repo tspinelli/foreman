@@ -325,13 +325,13 @@ test('landing merges newer work, checks and pushes to a bare remote without chan
 });
 
 test('landing conflict gets stuck and retry lands the resolved work without coding again', async t => {
-  const f = await fixture(t); const remote = join(f.root, 'remote.git');
+  const f = await fixture(t, 'Fix answer.js merge-markers-left'); const remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
   await f.start(); const ready = await f.state('ready');
   await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n'); f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work'); f.git('push', '-q');
   await f.store.transition(f.task.id, 'accept'); const stuck = await f.state('stuck');
-  assert.equal(stuck.needs_you, true); assert.equal(stuck.needs_you_reason, "Couldn't merge: it conflicts with newer work in answer.js.");
+  assert.equal(stuck.needs_you, true); assert.equal(stuck.needs_you_reason, "Couldn't merge: the latest main changed the same lines in answer.js, and the agent could not resolve it: conflict markers remain in answer.js.");
   const runs = (await f.store.readRuns(f.task.id)).length;
   await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 42;\n');
   execFileSync('git', ['-C', ready.worktree, 'add', 'answer.js']);
@@ -350,6 +350,40 @@ test('landing conflict gets stuck and retry lands the resolved work without codi
   assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:answer.js'], { encoding: 'utf8' }).trim(), 'export const answer = 42;');
 });
 
+
+for (const scenario of ['resolved', 'markers left', 'already stuck']) test(`landing conflict: ${scenario}`, async t => {
+  const f = await fixture(t, `Fix answer.js${scenario === 'markers left' ? ' merge-markers-left' : ''}`);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); const ready = await f.state('ready');
+  const runs = (await f.store.readRuns(f.task.id)).length;
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
+  f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work'); f.git('push', '-q');
+  const base = f.git('rev-parse', 'HEAD');
+  if (scenario === 'already stuck') {
+    execFileSync('git', ['-C', ready.worktree, 'fetch', 'origin', 'main']);
+    assert.throws(() => execFileSync('git', ['-C', ready.worktree, 'merge', 'FETCH_HEAD']));
+    await f.store.updateTask(f.task.id, task => ({ ...task, state: 'stuck', landing: { checks_pending: true }, needs_you_reason: "Couldn't merge: it conflicts with newer work in answer.js." }));
+    await f.store.transition(f.task.id, 'retry');
+  } else await f.store.transition(f.task.id, 'accept');
+  if (scenario === 'markers left') {
+    assert.match((await f.state('stuck')).needs_you_reason, /conflict markers remain in answer.js/);
+    assert.equal((await f.store.readRuns(f.task.id)).length, runs + 1);
+    await f.store.transition(f.task.id, 'retry');
+    assert.match((await f.state('stuck')).needs_you_reason, /conflict markers remain in answer.js/);
+    assert.equal((await f.store.readRuns(f.task.id)).length, runs + 2);
+    await f.store.transition(f.task.id, 'retry', 'resolve-now');
+  }
+  await f.state('done');
+  assert.equal((await f.store.readRuns(f.task.id)).length, runs + (scenario === 'markers left' ? 3 : 1));
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:answer.js'], { encoding: 'utf8' }).trim(), 'export const answer = 42;');
+  execFileSync('git', ['--git-dir', remote, 'merge-base', '--is-ancestor', base, 'main']);
+  const events = await f.store.readEvents(f.task.id);
+  const resolved = events.findIndex(event => event.type === 'landing-resolved' && event.text.includes('answer.js'));
+  assert.ok(resolved >= 0);
+  assert.ok(events.slice(resolved + 1).some(event => event.type === 'check-passed'));
+});
 
 test('planner questions wait for owner answers and the next plan sees the earlier Q&A', async t => {
   const f = await fixture(t, 'questions-needed'); await f.start(); const questions = await f.state('questions');
