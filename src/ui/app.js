@@ -294,6 +294,12 @@ document.addEventListener("click", (e) => {
   if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
   const nextB = e.target.closest("[data-next-build]");
   if (nextB) { document.getElementById("jira-build").value = nextB.dataset.nextBuild; return; }
+  const mk = e.target.closest("[data-make]"), rv = e.target.closest("[data-reveal]");
+  if (mk || rv) {
+    const v = views.release; v.error = null; v.busy = true; v.paint();
+    api(`/api/projects/${encodeURIComponent(v.p)}/release/${mk ? "make" : "reveal"}`, { method: "POST", body: mk ? { name: mk.dataset.make } : {} }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
+    return;
+  }
   if (e.target.closest("[data-release-ask]")) {
     const v = views.release, out = (v.data?.state?.output || "").split("\n").slice(-60).join("\n");
     try { sessionStorage.setItem("foreman-chat-draft-project-" + v.p, `The release for this project failed. Work out why from the output below, look at the code if you need to, and tell me exactly what to change: a file in the project, the release command, or the git-ignored files Foreman copies into its working copies. Do not change anything yet.\n\nLast output of the release command:\n${out}`); } catch {}
@@ -889,7 +895,7 @@ const views = {
     async refresh() {
       try { this.data = await api(`/api/projects/${encodeURIComponent(this.p)}/release`); } catch (e) { this.error = e.message; }
       this.paint(); clearTimeout(this.timer);
-      if (this.data?.state?.running) this.timer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
+      if (this.data?.state?.running || this.data?.made?.running) this.timer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
     },
     async act(stop) {
       this.error = null; this.busy = true; this.paint();
@@ -910,7 +916,14 @@ const views = {
           <div class="card form"><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="${Math.max(3, waiting.length + 1)}">${esc(this.notes ?? waiting.map((t) => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
           <div class="actions"><button class="primary" data-release-start ${this.busy ? "disabled" : ""}>${this.busy ? "Starting…" : "Cut " + esc(build)}</button></div>
           <p class="hint">Runs this project's release command in Foreman's own copy of the code; your checkout isn't touched. When it finishes, each task above is marked with the build, and its Jira ticket gets the done status, the assignee and the build note.</p></div>`;
-      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${body}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
+      const m = this.data.made, names = this.data.exports || [];
+      const mlog = m?.output ? `<div class="prose" style="margin-top:.75rem"><pre class="log" data-log="made"><code>${esc(m.output)}</code></pre></div>` : "";
+      const share = !names.length ? "" : section("Make something to share", null, `<div class="card">${m?.running
+        ? `<p><strong>Making ${esc(m.name)}${m.build ? " from build " + esc(m.build) : ""}.</strong> You can leave this page.</p><div class="actions"><button data-release-stop>Stop</button></div>${mlog}`
+        : `${m?.result ? `<p ${m.ok ? "" : 'class="inline-error" role="alert"'}>${esc(m.result)}</p>${m.ok ? `<div class="actions"><button data-reveal>Show the file in Finder</button></div>` : mlog}` : ""}
+          <div class="actions">${names.map((x) => `<button data-make="${esc(x)}" ${this.busy || s?.running ? "disabled" : ""}>Make ${esc(x)}</button>`).join("")}</div>
+          <p class="hint">Built in Foreman's own copy from ${esc(this.data.base || "the base branch")} as it is now, so right after cutting a build it is exactly that build. Your checkout isn't touched. Set these up in Project settings, under Advanced.</p>`}</div>`);
+      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${body}${share}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
       const ta = document.getElementById("rel-notes"); if (ta) ta.oninput = () => { this.notes = ta.value; };
     },
   },
@@ -976,6 +989,7 @@ function projectFields(pr, branches) {
     <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast].filter(Boolean).join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed.</p></div>
     <div class="form-sec"><h3>Releases</h3><p class="hint">Cutting a build from the project's Release page.</p></div>
     <div><label for="pf-release">Release command</label><input id="pf-release" class="path" type="text" value="${esc(pr.release || "")}" placeholder="cd ios && bundle exec fastlane beta"><p class="hint">Builds and uploads a release. Foreman runs it in its own clean copy of the base branch, pushes the version commit it makes, then updates the Jira tickets that went out. Leave empty to update Jira at Accept instead.</p></div>
+    <div><label for="pf-exports">Things to make for a release</label><textarea id="pf-exports" class="code" rows="2" placeholder="a simulator build | just sim-package | dist/sim/app.zip">${esc((pr.exports || []).map((x) => [x.name, x.command, x.file].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button on the Release page: name | command | the file it produces (a path inside the project). If the command prints the file's path as its last line, Foreman uses that.</p></div>
     </div></details>
     <div class="form-sec"><h3>Agents</h3></div>
     <div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select></div>
@@ -1148,6 +1162,7 @@ function readProjectFields() {
   return { name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
     share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
     release: v("pf-release"),
+    exports: v("pf-exports").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1] && x[2]).map(([name, command, file]) => ({ name, command, file })),
     try: v("pf-try").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1]).map(([name, full, fast]) => ({ name, full, ...(fast ? { fast } : {}) })),
     gates: { ...(v("pf-g-types") ? { types: v("pf-g-types") } : {}), ...(v("pf-g-lint") ? { lint: v("pf-g-lint") } : {}), ...(v("pf-g-tests") ? { tests: v("pf-g-tests") } : {}), sensitive: v("pf-g-sens").split(",").map((x) => x.trim()).filter(Boolean) } };
 }

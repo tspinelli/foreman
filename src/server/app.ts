@@ -130,6 +130,8 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules\/draft$/)) && method === 'POST') return send(res, await draftRule(store, match[1], await body(req)));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') return send(res, { state: await releases.start(match[1], (await body(req)).notes) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/make$/)) && method === 'POST') return send(res, { made: await releases.make(match[1], String((await body(req)).name ?? '')) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/stop$/)) && method === 'POST') { await releases.stop(); return send(res, {}); }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/sync$/)) && method === 'POST') return send(res, { task: await jira.syncDone(match[1], (await body(req)).build) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)$/)) && method === 'GET') return send(res, await jira.ticket(match[1], match[2]));

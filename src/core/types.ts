@@ -34,6 +34,7 @@ export interface Project {
   share?: string[]; try?: TryTarget[];
   last_build?: string;
   disabled_skills?: string[];
+  exports?: { name: string; command: string; file: string }[]; // things to make from the released code, e.g. a simulator build to send to someone
   release?: string; // command that builds and uploads a release; run in Foreman's own copy of the base branch
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;

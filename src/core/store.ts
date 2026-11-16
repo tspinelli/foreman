@@ -10,7 +10,7 @@ import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
 import { mkdir, readdir, readFile, stat, realpath, rm } from 'node:fs/promises';
 import { stripVTControlCharacters } from 'node:util';
-import { resolve, join, relative } from 'node:path';
+import { resolve, join, relative, isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicWrite, withLock, safePath, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
@@ -138,7 +138,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates', 'share', 'try', 'release']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates', 'share', 'try', 'release', 'exports']) if (input[key] !== undefined) candidate[key] = input[key];
       required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
       if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');
@@ -150,6 +150,7 @@ export class ForemanStore {
       if (candidate.jira !== undefined && jiraFlows.some((flow: any) => !object(flow) || typeof flow.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(flow.project) || ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].some(key => flow[key] !== undefined && typeof flow[key] !== 'string'))) throw new ForemanError('Enter Jira project keys such as HELP, separated by commas.');
       if (candidate.jira !== undefined && new Set(jiraFlows.map((flow: any) => flow.project.toUpperCase())).size !== jiraFlows.length) throw new ForemanError('Each Jira project key can be listed once.');
       Object.assign(candidate, await validateRepo(candidate.repo, candidate.subdir, candidate.base));
+      if (candidate.exports !== undefined && (!Array.isArray(candidate.exports) || candidate.exports.some((item: any) => !object(item) || ['name', 'command', 'file'].some(key => typeof item[key] !== 'string' || !item[key].trim()) || isAbsolute(item.file) || item.file.split(/[\\/]/).includes('..')) || new Set(candidate.exports.map((item: any) => item.name)).size !== candidate.exports.length)) throw new ForemanError('Each thing to make needs its own name, a command, and the file it produces (a path inside the project).');
       await sharedEntries(candidate);
       if (!id) {
         const ids = new Set((await this.listProjects()).map(p => p.id));

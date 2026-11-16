@@ -10,18 +10,19 @@ import { git, workdir, buildNumber, nextBuild } from './git.ts';
 import { subscriptionEnvironment } from './runner.ts';
 import type { Jira } from '../integrations/jira.ts';
 
-export interface ReleaseState { running: boolean; since: string; build: string; tasks: string[]; output: string; ok?: boolean; result?: string }
+export interface ReleaseState { running: boolean; since: string; build: string; tasks: string[]; output: string; ok?: boolean; result?: string; commit?: string; name?: string; file?: string }
 const signal = () => AbortSignal.timeout(120000);
 
 /** Cuts one release at a time: runs the project's release command in Foreman's own copy of the base branch. */
 export class ReleaseManager {
   #state = new Map<string, ReleaseState>();
+  #made = new Map<string, ReleaseState>(); // the latest "thing to make" per project
   #pid?: number;
   #stopped = false;
   readonly store: ForemanStore; readonly jira: Jira;
   constructor(store: ForemanStore, jira: Jira) { this.store = store; this.jira = jira; }
   #file(id: string) { return join(this.store.root, 'projects', id, 'release.json'); }
-  get alive() { return [...this.#state.values()].some(state => state.running); }
+  get alive() { return [...this.#state.values(), ...this.#made.values()].some(state => state.running); }
   async #waiting(id: string): Promise<Task[]> { return (await this.store.listTasks(id)).filter(task => task.state === 'done' && !task.build); }
   async #last(id: string): Promise<ReleaseState | undefined> {
     if (this.#state.has(id)) return this.#state.get(id);
@@ -29,7 +30,8 @@ export class ReleaseManager {
   }
   async view(id: string) {
     const project = await this.store.getProject(id);
-    return { command: Boolean(project.release?.trim()), next_build: await nextBuild(project.repo, project.base), waiting: await this.#waiting(id), state: await this.#last(id) };
+    let made = this.#made.get(id); if (!made) try { made = JSON.parse(await readFile(this.#file(id).replace('release.json', 'export.json'), 'utf8')); if (made!.running) made = { ...made!, running: false, ok: false, result: 'Foreman restarted while this was being made.' }; } catch {}
+    return { exports: (project.exports ?? []).map(item => item.name), made, base: project.base, command: Boolean(project.release?.trim()), next_build: await nextBuild(project.repo, project.base), waiting: await this.#waiting(id), state: await this.#last(id) };
   }
   async start(id: string, notes = ''): Promise<ReleaseState> {
     if (this.alive) throw new ForemanError('A release is already being cut.', 409);
@@ -67,6 +69,7 @@ export class ReleaseManager {
     this.#pid = undefined;
     if (code !== 0) { state.running = false; state.ok = false; state.result = this.#stopped ? 'You stopped this release.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.'; return; }
     const built = await buildNumber(copy, 'HEAD', signal());
+    state.commit = await git(copy, ['rev-parse', 'HEAD'], signal());
     if (built !== undefined) state.build = String(built);
     const problems: string[] = [];
     if ((await git(copy, ['rev-list', '--count', 'FETCH_HEAD..HEAD'], signal())) !== '0') {
@@ -81,6 +84,52 @@ export class ReleaseManager {
     }
     state.running = false; state.ok = true;
     state.result = [`Build ${state.build || '(number unknown)'} went out with ${state.tasks.length} task${state.tasks.length === 1 ? '' : 's'}; ${tickets} Jira ticket${tickets === 1 ? '' : 's'} updated.`, ...problems].join(' ');
+  }
+  /** Make one of the project's shareable files from the base branch as it is now. */
+  async make(id: string, name: string): Promise<ReleaseState> {
+    if (this.alive) throw new ForemanError('Wait for the release or the file being made to finish first.', 409);
+    const project = await this.store.getProject(id), item = project.exports?.find(entry => entry.name === name);
+    if (!item) throw new ForemanError('That is not set up in Project settings.', 404);
+    if (!project.base) throw new ForemanError('Set the base branch in Project settings first.', 409);
+    const state: ReleaseState = { running: true, since: new Date().toISOString(), build: '', tasks: [], output: 'Getting the code ready…', name };
+    this.#made.set(id, state); this.#stopped = false;
+    const record = () => writeFile(this.#file(id).replace('release.json', 'export.json'), JSON.stringify(state, null, 2)).catch(() => {});
+    await record();
+    void (async () => {
+      const settings = await this.store.readSettings();
+      const copy = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), id, '_release');
+      try { await stat(copy); } catch { await git(project.repo, ['worktree', 'add', '-B', `foreman/release-${id}`, copy, `refs/remotes/origin/${project.base}`], signal()); }
+      // Built from the base branch as it is now; a release that stopped after its version commit is left alone.
+      await git(copy, ['fetch', 'origin', project.base!], signal());
+      if ((await git(copy, ['rev-list', '--count', 'FETCH_HEAD..HEAD'], signal())) === '0') await git(copy, ['reset', '--hard', 'FETCH_HEAD'], signal());
+      const build = await buildNumber(copy, 'HEAD', signal()); state.build = build === undefined ? '' : String(build);
+      await shareFiles(project, copy);
+      state.output = '';
+      const cwd = await workdir(copy, project.subdir);
+      const child = spawn('/bin/sh', ['-c', item.command], { cwd, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_BUILD: state.build }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      this.#pid = child.pid;
+      let buffer = '';
+      const output = (chunk: string) => { buffer = (buffer + chunk).slice(-262144); state.output = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-300).join('\n'); };
+      child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); child.stdout.on('data', output); child.stderr.on('data', output); child.on('error', error => output(error.message));
+      const code = await new Promise<number | null>(done => child.once('close', done));
+      this.#pid = undefined; state.running = false;
+      if (code !== 0) { state.ok = false; state.result = this.#stopped ? 'You stopped this.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The command failed.'; return; }
+      // The file may carry the build number in its name: accept the configured path or the last line the command printed.
+      const printed = state.output.split('\n').map(line => line.trim()).filter(Boolean).at(-1) ?? '';
+      for (const candidate of [resolve(cwd, item.file), resolve(cwd, printed)]) {
+        try { const info = await stat(candidate); if (info.isFile() && candidate.startsWith(copy)) { state.file = candidate; state.ok = true; state.result = `Made ${candidate.split('/').at(-1)} (${Math.max(1, Math.round(info.size / 1048576))} MB) from build ${state.build || 'unknown'}.`; return; } } catch {}
+      }
+      state.ok = false; state.result = `The command finished but ${item.file} was not there.`;
+    })().catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(record);
+    return state;
+  }
+  /** Show the made file in Finder on this Mac. */
+  async reveal(id: string) {
+    const file = (await this.view(id)).made?.file;
+    if (!file) throw new ForemanError('There is no file to show yet.', 404);
+    try { await stat(file); } catch { throw new ForemanError('That file is no longer on disk. Make it again.', 404); }
+    spawn('/usr/bin/open', ['-R', file], { detached: true, stdio: 'ignore' }).unref();
+    return { file };
   }
   async stop() { this.#stopped = true; if (this.#pid) try { process.kill(-this.#pid, 'SIGTERM'); } catch {} }
   async close() { await this.stop(); }
