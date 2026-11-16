@@ -484,13 +484,17 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
   --pc-rose-bg: color-mix(in srgb, var(--pc-rose) 11%, var(--sheet));
   --pc-moss-bg: color-mix(in srgb, var(--pc-moss) 11%, var(--sheet));
 }
-.proj[data-proj] { border-left: 6px solid var(--pc); background: var(--pc-bg); cursor: grab; }
+.proj[data-proj] { display: flex; align-items: center; gap: var(--s4); background: var(--pc-bg); border-color: color-mix(in srgb, var(--pc) 28%, var(--sheet)); cursor: grab; }
+.proj[data-proj] .pbody { min-width: 0; flex: 1; }
+.pmark { flex: none; display: inline-grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: 0.8rem; background: var(--pc); color: #fff; font: 700 0.95rem/1 var(--display); letter-spacing: 0.01em; }
+.pmark.small { width: 1.9rem; height: 1.9rem; border-radius: 0.55rem; font-size: 0.72rem; vertical-align: middle; margin-right: 0.6rem; }
+.pchip { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.12rem 0.6rem 0.12rem 0.45rem; border-radius: 999px; background: color-mix(in srgb, var(--pc) 16%, var(--sheet)); color: var(--ink); font-weight: 600; }
+.pchip:hover { text-decoration: none; background: color-mix(in srgb, var(--pc) 26%, var(--sheet)); }
 .proj[data-proj]:hover { border-color: var(--pc); }
 .proj.dragging { opacity: 0.45; }
 .proj.drop-here { outline: 2px dashed var(--pc); outline-offset: 3px; }
 .pdot { display: inline-block; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--pc); margin-right: 0.4rem; vertical-align: baseline; }
-article.ticket[style*="--pc"] { border-left: 6px solid var(--pc); }
-.pc-title { border-left: 8px solid var(--pc); padding-left: 0.7rem; border-radius: 3px; }
+.pc-title { display: flex; align-items: center; }
 .swatches { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 .swatches label { cursor: pointer; margin: 0; }
 .swatches input { position: absolute; opacity: 0; }
@@ -498,3 +502,23 @@ article.ticket[style*="--pc"] { border-left: 6px solid var(--pc); }
 .swatches input:checked + span { box-shadow: 0 0 0 3px var(--ink); }
 .swatches input:focus-visible + span { box-shadow: 0 0 0 3px var(--accent); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* ---------- muted tones, stat tiles, summary ----------
+   Tints are mixed with the sheet, so they stay quiet in both themes. */
+:root {
+  --tone-good: var(--good); --tone-wait: var(--wait-line); --tone-bad: var(--bad-line); --tone-info: var(--accent); --tone-quiet: var(--soft);
+}
+.tone-good { --tone: var(--tone-good); } .tone-wait { --tone: var(--tone-wait); } .tone-bad { --tone: var(--tone-bad); } .tone-info { --tone: var(--tone-info); } .tone-quiet { --tone: var(--tone-quiet); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: var(--s3); margin: var(--s4) 0 var(--s2); }
+.stat { background: color-mix(in srgb, var(--tone) 13%, var(--sheet)); border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--sheet)); border-radius: var(--r-md); padding: var(--s3) var(--s4); display: grid; gap: 0.1rem; }
+.stat b { font: 700 1.7rem/1.1 var(--display); color: var(--ink); font-variant-numeric: tabular-nums; }
+.stat span { font-size: 0.85rem; color: var(--soft); }
+.summary { padding: var(--s5); }
+.sum-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--s4); }
+.sum-head h2 { margin: 0; }
+.sum-head p { margin: 0.15rem 0 0; font-size: 0.9rem; }
+.sum-group { margin-top: var(--s5); }
+.sum-group h3 { font: 600 0.95rem/1.3 var(--body); color: var(--soft); margin: 0 0 var(--s2); }
+ul.rows.flat { background: transparent; border: 0; box-shadow: none; padding: 0; }
+ul.rows.flat > li { padding-inline: 0; }
+ul.rows.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); column-gap: var(--s6); }

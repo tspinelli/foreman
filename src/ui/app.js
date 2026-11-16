@@ -340,8 +340,8 @@ document.addEventListener("input", (e) => {
 
 // ---------- shared pieces ----------
 function ticket(t, { where = true } = {}) {
-  return `<article class="ticket ${t.state === "stuck" ? "stuck" : ""}" style="${pc(t.project)}">
-    ${where ? `<p class="where"><a href="/p/${esc(t.project)}">${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>` : t.jira_key ? `<p class="where">${esc(t.jira_key)}</p>` : ""}
+  return `<article class="ticket ${t.state === "stuck" ? "stuck" : ""}">
+    ${where ? `<p class="where"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>` : t.jira_key ? `<p class="where">${esc(t.jira_key)}</p>` : ""}
     <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>
     <p class="why">${esc(statusSentence(t))}</p>
     ${actionsHtml(t, { showCancelOnly: false })}
@@ -353,6 +353,7 @@ const steady = (list) => [...list].sort((a, b) => String(a.created).localeCompar
 const PROJECT_COLORS = ["blue", "sage", "clay", "plum", "teal", "ochre", "rose", "moss"];
 const pcOf = (id) => store.overview?.projects?.find((p) => p.id === id)?.color || "blue";
 const pc = (id) => `--pc:var(--pc-${pcOf(id)});--pc-bg:var(--pc-${pcOf(id)}-bg)`;
+const pmark = (id, cls = "") => { const words = projectName(id).split(/[\s_-]+/).filter(Boolean); const text = (words.length > 1 ? words[0][0] + words[1][0] : words[0]?.slice(0, 2) || "?").toUpperCase(); return `<span class="pmark ${cls}" style="${pc(id)}" aria-hidden="true">${esc(text)}</span>`; };
 const pdot = (id) => `<span class="pdot" style="${pc(id)}" aria-hidden="true"></span>`;
 function row(t, { where = true, sub } = {}) {
   const live = LIVE.has(t.state);
@@ -411,16 +412,27 @@ const views = {
     },
     summaryCard() {
       const s = this.summary; if (!s) return "";
-      const link = (t) => `<a href="/t/${esc(t.id)}">${esc(t.title)}</a>`;
-      const lines = [
-        ...(s.finished.length ? [`Finished ${s.finished.length} task${s.finished.length === 1 ? "" : "s"}: ${s.finished.map(link).join(", ")}.`] : []),
-        ...s.waiting.map((t) => `Waiting for you: ${link(t)}. ${esc(t.reason)}`),
-        ...s.stuck.map((t) => `Stuck: ${link(t)}. ${esc(t.reason)}`),
-        ...s.releases.map((r) => `Build ${esc(r.build || "(number unknown)")} cut for <a href="/p/${esc(r.project)}/release">${esc(projectName(r.project))}</a>.`),
-        ...(s.tokens.new || s.tokens.runs ? [`${esc(s.tokens.new.toLocaleString())} new tokens used in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}.`] : []),
-      ];
+      const waitingIds = new Set([...s.waiting, ...s.stuck].map((t) => t.id));
+      const landed = s.finished.filter((t) => !waitingIds.has(t.id)); // "finished" also holds work that is waiting on the owner
+      const tokens = s.tokens.new >= 1e6 ? (s.tokens.new / 1e6).toFixed(2) + "M" : s.tokens.new >= 1e3 ? Math.round(s.tokens.new / 1e3) + "k" : String(s.tokens.new);
+      const stats = [
+        [landed.length, landed.length === 1 ? "task landed" : "tasks landed", "good"],
+        [s.waiting.length, "waiting for you", "wait"],
+        [s.stuck.length, "stuck", "bad"],
+        [s.releases.length, s.releases.length === 1 ? "build cut" : "builds cut", "info"],
+        [tokens, `tokens in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}`, "quiet", s.tokens.new || s.tokens.runs],
+      ].filter(([n, , , show]) => (show === undefined ? n : show));
+      if (!stats.length) return "";
+      const what = { ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
+      const item = (t, tone) => `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>${tone ? `<span class="state ${tone}" style="animation:none">${esc(what[t.state] || t.reason || "")}</span>` : ""}<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}${t.jira_key ? " · " + esc(t.jira_key) : ""}</span></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
-      return lines.length ? `<section id="home-summary" class="card"><h2>Since you were last here (${esc(time)})</h2>${lines.map((line) => `<p>${line}</p>`).join("")}<div class="actions"><button id="summary-got-it">Got it</button></div></section>` : "";
+      return `<section id="home-summary" class="card summary">
+        <div class="sum-head"><div><h2>Since you were last here</h2><p class="soft">${esc(time)}</p></div><button id="summary-got-it">Got it</button></div>
+        <div class="stats">${stats.map(([n, label, tone]) => `<div class="stat tone-${tone}"><b>${esc(String(n))}</b><span>${esc(label)}</span></div>`).join("")}</div>
+        ${s.waiting.length || s.stuck.length ? `<div class="sum-group"><h3>Waiting for you</h3><ul class="rows flat">${s.stuck.map((t) => item(t, "bad")).join("")}${s.waiting.map((t) => item(t, "wait")).join("")}</ul></div>` : ""}
+        ${landed.length ? `<div class="sum-group"><h3>Landed</h3><ul class="rows flat two-col">${landed.map((t) => item(t)).join("")}</ul></div>` : ""}
+        ${s.releases.length ? `<div class="sum-group"><h3>Builds</h3><ul class="rows flat">${s.releases.map((r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`).join("")}</ul></div>` : ""}
+      </section>`;
     },
     paint() {
       const o = store.overview; remember([...o.needs_you, ...o.running, ...o.recent]);
@@ -436,7 +448,7 @@ const views = {
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Nothing is running.</p>`)}
         ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
-          return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`)}
+          return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)">${pmark(p.id)}<span class="pbody"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`)}
         ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Finished tasks show up here.</p>`)}`);
       document.getElementById("summary-got-it")?.addEventListener("click", () => {
         this.since = new Date().toISOString(); try { localStorage.setItem("foreman-last-here", this.since); } catch {}
@@ -450,7 +462,7 @@ const views = {
     async load({ p }) {
       this.p = p; this.data = null; this.files = [];
       view.innerHTML = `
-        <div class="page-head">${trail()}<h1 id="p-name" class="pc-title" style="${pc(p)}">${esc(projectName(p))}</h1></div><div id="p-tools"></div>
+        <div class="page-head">${trail()}<h1 class="pc-title">${pmark(p, "small")}<span id="p-name">${esc(projectName(p))}</span></h1></div><div id="p-tools"></div>
         <form class="composer" id="composer" autocomplete="off">
           <div><label for="c-title" class="soft">New task</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
