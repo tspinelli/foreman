@@ -601,6 +601,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (!why) for (const file of files) {
       if (/^(<{7}|={7}|>{7})( |$)/m.test(await readFile(join(cwd, file), 'utf8').catch(() => ''))) { why = `conflict markers remain in ${file}`; break; }
     }
+    if (!why) await run(['add', '--', ...files]).catch(() => {});
     if (!why && await unmerged()) why = 'unmerged paths remain';
     if (!why && await run(['diff', '--name-only'])) why = 'unstaged changes remain';
     const after = await otherEntries();
