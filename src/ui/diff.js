@@ -91,7 +91,7 @@ export function mountDiff(host, { taskId, api, url }) {
     const c = mine().get(key); let html = "";
     if (c || state.editing === key) {
       html += `<tr class="cm"><td colspan="4">${state.editing === key
-        ? `<textarea rows="2" data-cm-text="${esc(key)}" placeholder="What should change on this line?">${esc(c?.text || "")}</textarea><div class="actions" style="margin-top:.4rem"><button class="primary" type="button" data-cm-save="${esc(key)}">Save comment</button><button class="quiet" type="button" data-cm-remove="${esc(key)}">${c ? "Remove" : "Never mind"}</button></div>`
+        ? `<textarea rows="2" data-cm-text="${esc(key)}" placeholder="What should change on this line?">${esc(c?.text || "")}</textarea><div class="actions compact"><button class="primary" type="button" data-cm-save="${esc(key)}">Save comment</button><button class="quiet" type="button" data-cm-remove="${esc(key)}">${c ? "Remove" : "Never mind"}</button></div>`
         : `<button type="button" class="cm-chip" data-comment="${esc(key)}" data-file="${fi}" data-line="${line}">${esc(c.text)}</button>`}</td></tr>`;
     }
     return html;
@@ -123,7 +123,7 @@ export function mountDiff(host, { taskId, api, url }) {
     if (!files.length && !state.since) { host.innerHTML = ""; return; }
     const keepY = scrollY;
     host.innerHTML = `<section class="dv"><div class="sec-head"><h2>Code changes</h2><span class="n">${files.length} file${files.length === 1 ? "" : "s"}, +${add} −${del}</span></div>
-      <div class="dv-bar"><div class="theme" role="group" aria-label="Layout"><button type="button" data-view="unified" aria-pressed="${state.view === "unified"}">Unified</button><button type="button" class="wide-only" data-view="split" aria-pressed="${state.view === "split"}">Side by side</button></div>
+      <div class="dv-bar card"><div class="theme" role="group" aria-label="Layout"><button type="button" data-view="unified" aria-pressed="${state.view === "unified"}">Unified</button><button type="button" class="wide-only" data-view="split" aria-pressed="${state.view === "split"}">Side by side</button></div>
         ${state.prev || state.since ? `<label class="dv-check"><input type="checkbox" data-since ${state.since ? "checked" : ""}> Only what changed since I last looked</label>` : ""}
         <button type="button" class="quiet" data-all="${state.closed.size ? "open" : "close"}">${state.closed.size ? "Expand all files" : "Collapse all files"}</button>
         ${nc ? `<span class="dv-count">${nc} line comment${nc === 1 ? "" : "s"}, sent with Request changes</span>` : ""}</div>

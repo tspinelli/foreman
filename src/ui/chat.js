@@ -37,16 +37,16 @@ export function mountChat(host, { scope, id, api, title, hint, md, onSuggest, on
     const hadFocus = host.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
     const list = state.messages || [];
     const last = list.at(-1), waiting = last && last.role === "you" && (last.state === "sent" || last.state === "waiting");
-    host.innerHTML = `<section class="chat"><div class="sec-head"><h2>${esc(typeof title === "function" ? title() : title)}</h2></div>
-      <div class="card">
-        ${list.length ? `<ol class="chat-log">${list.map((m) => `<li class="${m.role === "you" ? "me" : "agent"}"><div class="who">${m.role === "you" ? "You" : "Agent"} <time>${esc(clock(m.t))}</time></div>
+    host.innerHTML = `<section class="chat card"><div class="sec-head"><h2>${esc(typeof title === "function" ? title() : title)}</h2></div>
+      <div class="chat-body">
+        ${list.length ? `<ol class="chat-log">${list.map((m) => `<li class="${m.role === "you" ? "me" : "agent"}"><div class="who"><span>${m.role === "you" ? "You" : "Agent"}</span><time>${esc(clock(m.t))}</time></div>
           <div class="prose">${m.role === "agent" && md ? md(m.text) : `<p>${esc(m.text)}</p>`}</div>
           ${m.state === "failed" ? `<p class="inline-error">This message didn't go through.</p>` : ""}
-          ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions" style="margin-top:.5rem"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}</li>`).join("")}
-          ${waiting ? `<li class="agent"><div class="who">Agent</div><p class="soft">${esc(last.waiting_reason || "Working on a reply…")}</p></li>` : ""}</ol>` : ""}
+          ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions compact"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}</li>`).join("")}
+          ${waiting ? `<li class="agent"><div class="who">Agent</div><p class="soft">${esc(last.waiting_reason || "Working on a reply…")}</p></li>` : ""}</ol>` : `<p class="empty">Send a message to start a conversation about this project or task.</p>`}
         <form class="chat-form"><label class="soft" for="chat-${esc(scope)}-text">${esc(typeof hint === "function" ? hint() : hint)}</label>
           <textarea id="chat-${esc(scope)}-text" rows="2" ${state.sending ? "disabled" : ""}>${esc(state.draft)}</textarea>
-          <div class="actions" style="margin-top:.5rem"><button class="primary" ${state.sending ? "disabled" : ""}>${state.sending ? "Sending…" : "Send"}</button><span class="soft" style="font-size:.86rem">⌘ Return to send</span></div>
+          <div class="actions compact"><button class="primary" ${state.sending ? "disabled" : ""}>${state.sending ? "Sending…" : "Send"}</button><span class="hint">⌘ Return to send</span></div>
           ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}</form>
       </div></section>`;
     if (hadFocus) { const t = host.querySelector("textarea"); t.focus(); t.setSelectionRange(t.value.length, t.value.length); }

@@ -58,7 +58,7 @@ const STATE_WORDS = {
 };
 const LIVE = new Set(["planning", "running", "checking", "landing"]);
 const stateWord = (t) => STATE_WORDS[t.state] || t.state;
-const stateClass = (t) => (LIVE.has(t.state) ? "live" : t.state === "stuck" ? "bad" : t.needs_you ? "wait" : "");
+const stateClass = (t) => (LIVE.has(t.state) ? "live tone-info" : t.state === "stuck" ? "bad tone-bad" : t.needs_you ? "wait tone-wait" : t.state === "done" ? "tone-good" : "tone-quiet");
 function statusSentence(t) {
   if (t.needs_you && t.needs_you_reason) return t.needs_you_reason;
   return {
@@ -160,10 +160,10 @@ function tryHtml(t, project) {
   else if (!targets.length) body = `<p class="soft">No way to try this project is set up yet. <a href="/p/${esc(t.project)}/settings">Add a Try-it command in Project settings</a>.</p>`;
   else body = `<p class="soft">Runs this task's copy of the code. Loads into the app already installed when it can; builds when the task changed native files.</p>
       <div class="actions">${targets.map((x) => `<button data-try="${esc(t.id)}" data-target="${esc(x.name)}" ${tryState.busy ? "disabled" : ""}>${tryState.busy === t.id + x.name ? "Starting…" : "Try on " + esc(x.name)}</button>`).join("")}</div>`;
-  if (tr?.output) body += `<div class="prose" style="margin-top:.75rem"><pre class="log" data-log="try-${esc(t.id)}"><code>${esc(tr.output)}</code></pre></div>`;
+  if (tr?.output) body += `<div class="prose inset-top"><pre class="log" data-log="try-${esc(t.id)}"><code>${esc(tr.output)}</code></pre></div>`;
   if (err) body += `<p class="inline-error" role="alert">${esc(err)}</p>`;
   // Always say where this task's code is and give a way to run something there.
-  if (t.worktree) body += `<div class="form" style="margin-top:1rem"><div><label for="try-cmd-${esc(t.id)}">Run a command in this task's copy of the code</label>
+  if (t.worktree) body += `<div class="form inset-top"><div><label for="try-cmd-${esc(t.id)}">Run a command in this task's copy of the code</label>
       <div class="field-row"><input id="try-cmd-${esc(t.id)}" class="path" type="text" data-keep="try-cmd-${esc(t.id)}" placeholder="for example: just sim-package" ${tr?.running ? "disabled" : ""}><button data-try-run="${esc(t.id)}" ${tr?.running || tryState.busy ? "disabled" : ""}>Run it</button></div>
       <p class="hint">The output appears above. This task's code is not in your own checkout; it is in <code class="file">${esc(t.worktree)}</code> &nbsp;<button class="quiet" data-copy="cd '${esc(t.worktree)}'">Copy cd command</button><button class="quiet" data-terminal="${esc(t.id)}">Open Terminal there</button></p></div></div>`;
   return section("Try it", null, `<div class="card">${body}</div>`);
@@ -243,7 +243,7 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
   let html = "";
   if (open) {
     html += `<div class="note-box"><label for="note-${esc(t.id)}">${esc(open.note)}</label>
-      ${open.oneLine ? `<input type="text" class="path" style="max-width:12rem" id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" value="${esc(draft.text)}" ${busy ? "disabled" : ""}>`
+      ${open.oneLine ? `<input type="text" class="path short-field" id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" value="${esc(draft.text)}" ${busy ? "disabled" : ""}>`
         : `<textarea id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" rows="3" ${busy ? "disabled" : ""}>${esc(draft.text)}</textarea>
           <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.${(draft.files || []).map((f, i) => ` <span class="chip">${esc(f.label)} <button class="quiet" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</p>`}</div>
       <div class="actions">
@@ -340,7 +340,7 @@ document.addEventListener("input", (e) => {
 
 // ---------- shared pieces ----------
 function ticket(t, { where = true } = {}) {
-  return `<article class="ticket ${t.state === "stuck" ? "stuck" : ""}">
+  return `<article class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
     ${where ? `<p class="where"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>` : t.jira_key ? `<p class="where">${esc(t.jira_key)}</p>` : ""}
     <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>
     <p class="why">${esc(statusSentence(t))}</p>
@@ -369,7 +369,7 @@ function finishedRow(t, { where = true } = {}) {
 }
 // Where you are, as a trail of sheets you can step back through.
 const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join(`<span aria-hidden="true">›</span>`)}</nav>`;
-const section = (title, n, body) => `<section><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
+const section = (title, n, body, cls = "sheet") => `<section class="${cls}"><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
 
 // Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
 function moveProject(id, beforeId) {
@@ -442,14 +442,14 @@ const views = {
         ? (o.running.length ? "Work is moving. You'll see it here the moment something is ready or stuck." : "Nothing is running. Open a project to start a task.")
         : "Each of these is waiting on a decision only you can make.";
       patch(document.getElementById("home"), `
-        ${this.summaryCard()}
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
-        ${(o.notices || []).map((x) => `<p class="card" style="padding:.7rem 1.1rem"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a></p>`).join("")}
+        ${(o.notices || []).map((x) => `<p class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a></p>`).join("")}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
-        ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Nothing is running.</p>`)}
+        ${this.summaryCard()}
+        ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
         ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
-          return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)">${pmark(p.id)}<span class="pbody"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`)}
-        ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Finished tasks show up here.</p>`)}`);
+          return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)">${pmark(p.id)}<span class="pbody"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`, "section-group")}
+        ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
       document.getElementById("summary-got-it")?.addEventListener("click", () => {
         this.since = new Date().toISOString(); try { localStorage.setItem("foreman-last-here", this.since); } catch {}
         this.request = (this.request || 0) + 1; this.summary = null; this.paint();
@@ -464,11 +464,11 @@ const views = {
       view.innerHTML = `
         <div class="page-head">${trail()}<h1 class="pc-title">${pmark(p, "small")}<span id="p-name">${esc(projectName(p))}</span></h1></div><div id="p-tools"></div>
         <form class="composer" id="composer" autocomplete="off">
-          <div><label for="c-title" class="soft">New task</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
+          <h2>Start a new task</h2><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
           <div class="files" id="c-files"></div>
           <div class="composer-foot">
-            <label class="btn" style="margin:0">Attach files<input id="c-file" type="file" multiple hidden></label>
+            <label class="btn attach-button">Attach files<input id="c-file" type="file" multiple hidden></label>
             <button class="primary" id="c-go">Add task</button>
           </div>
           <p class="inline-error" id="c-err" role="alert" hidden></p>
@@ -521,12 +521,12 @@ const views = {
       let body;
       if (this.ticketError) body = `<p class="empty">${esc(this.ticketError)} <a href="/settings">Open Settings</a></p>`;
       else if (!this.tickets) body = `<p class="empty">Loading tickets…</p>`;
-      else if (!this.tickets.length) body = `<p class="empty">No open tickets in ${esc(key)}.</p>`;
-      else body = `<ul class="rows">${[...this.tickets].sort((a, b) => (a.task_state === "done") - (b.task_state === "done")).map((k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><strong>${esc(k.key)}</strong> &nbsp;${esc(k.title)}</button>
+      else if (!this.tickets.length) body = `<p class="empty">Open tickets from ${esc(key)} appear here; create one in Jira, then refresh.</p>`;
+      else body = `<ul class="rows jira-rows">${[...this.tickets].sort((a, b) => (a.task_state === "done") - (b.task_state === "done")).map((k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><span class="jira-key">${esc(k.key)}</span><span>${esc(k.title)}</span></button>
         ${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
-        <span class="sub">${k.task_id ? "" : `<label class="pick" style="display:inline"><input type="checkbox" data-pick="${esc(k.key)}" ${this.picked?.has(k.key) ? "checked" : ""}> Add to queue</label> &nbsp;·&nbsp; `}${esc([k.task_state === "done" ? "Finished in Foreman; Jira is updated when its build is cut" : "", k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))} &nbsp;·&nbsp; <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
+        <span class="sub meta-line">${k.task_id ? "" : `<label class="pick"><input type="checkbox" data-pick="${esc(k.key)}" ${this.picked?.has(k.key) ? "checked" : ""}> Add to queue</label>`}<span>${esc([k.task_state === "done" ? "Finished in Foreman; Jira is updated when its build is cut" : "", k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))}</span><a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
         ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}</li>`).join("")}</ul>`;
-      el.innerHTML = `<section><div class="sec-head"><h2>Open tickets</h2><span class="n">${esc(key)}</span><button class="quiet" id="jira-refresh" style="margin-left:auto">Refresh</button></div>${this.picked?.size ? `<div class="card form" id="q-bar"><p><strong>${this.picked.size} ticket${this.picked.size === 1 ? "" : "s"} in the queue:</strong> ${esc([...this.picked].join(", "))}</p>
+      el.innerHTML = `<section class="stack"><div class="sec-head"><h2>Open tickets</h2><span class="n">${esc(key)}</span><button class="quiet push-end" id="jira-refresh">Refresh</button></div>${this.picked?.size ? `<div class="card form tone-card tone-info" id="q-bar"><p><strong>${this.picked.size} ticket${this.picked.size === 1 ? "" : "s"} in the queue:</strong> ${esc([...this.picked].join(", "))}</p>
         <label class="pick"><input type="checkbox" id="q-auto" ${this.queueAuto ? "checked" : ""}> Don't stop for me to approve each plan</label>
         <div class="actions"><button class="primary" id="q-go" ${this.queueing ? "disabled" : ""}>${this.queueing ? "Starting…" : `Work on ${this.picked.size === 1 ? "this ticket" : "these " + this.picked.size + " tickets"}`}</button><button class="quiet" id="q-clear">Clear</button></div>
         <p class="hint">Foreman works on a few at a time and the rest wait their turn. Each one stops when it is ready for you to try and accept; nothing is merged without you. If the planner has a question, that ticket waits for your answer.</p>
@@ -572,15 +572,15 @@ const views = {
       if (!this.data) return;
       const { project, tasks } = this.data; remember(tasks);
       document.getElementById("p-name").textContent = project.name; document.title = project.name + " — Foreman";
-      const tool = (href, name, about) => `<a class="proj" href="${href}"><strong>${name}</strong><span class="soft">${about}</span></a>`;
-      document.getElementById("p-tools").innerHTML = `<div class="grid">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(jiraKeys(project.jira).join(" or "))} ticket to work on`) : ""}
-        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one") : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
+      const tool = (href, name, about, count = 0, countWord = "ready") => `<a class="proj tool" href="${href}"><strong>${name}${count ? `<span class="state tone-wait">${count} ${countWord}</span>` : ""}</strong><span class="soft">${about}</span></a>`;
+      document.getElementById("p-tools").innerHTML = `<div class="grid tools">${project.jira?.project ? tool(`/p/${esc(this.p)}/tickets`, "Jira tickets", `Pick a ${esc(jiraKeys(project.jira).join(" or "))} ticket to work on`) : ""}
+        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => t.state === "done" && !t.build).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
       const by = (f) => tasks.filter(f).sort((a, b) => b.updated.localeCompare(a.updated));
       const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && ["planning", "queued", "running", "checking", "landing"].includes(t.state));
       const waiting = by((t) => t.state === "inbox"), finished = by((t) => ["done", "cancelled"].includes(t.state));
       patch(body, `
-        ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false })).join("")) : ""}
-        ${section("Working now", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Nothing is running in this project.</p>`)}
+        ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false })).join(""), "section-group") : ""}
+        ${section("Working now", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`)}
         ${waiting.length ? section("Waiting to start", waiting.length, `<ul class="rows">${waiting.map((t) => row(t, { where: false, sub: "" })).join("")}</ul>`) : ""}
         ${finished.length ? section("Finished", finished.length, `<ul class="rows">${finished.map((t) => finishedRow(t, { where: false })).join("")}</ul>`) : ""}`);
     },
@@ -613,11 +613,10 @@ const views = {
       patch(root, `
         <div class="page-head">
           ${trail([`/p/${t.project}`, projectName(t.project)])}
-          <h1>${esc(t.title)}</h1>${t.jira_key ? `<p class="soft">${esc(t.jira_key)}</p>` : ""}
-          <p class="status-line"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span></p>
+          <h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>
         </div>
-        ${t.needs_you ? `<div class="panel needs ${t.state === "stuck" ? "stuck" : ""}"><p>${esc(statusSentence(t))}</p>${acts}</div>` : `<div><p class="soft">${esc(statusSentence(t))}</p>${acts}</div>`}
-        ${t.state === "done" && this.project?.release && !t.build ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form"><div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row" style="max-width:26rem"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">Update the Jira ticket</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
+        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${acts}</div>
+        ${t.state === "done" && this.project?.release && !t.build ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form"><div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">Update the Jira ticket</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${tryHtml(t, this.project)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
@@ -636,11 +635,11 @@ const views = {
           ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp)$/i.test(a.name) ? `<a href="${esc(a.url)}" target="_blank"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>` : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
-        checks: `${t.gates?.length ? (`<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
-          <span class="state ${g.status === "passed" ? "live" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : ""}" style="animation:none">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
-          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span></li>`).join("")}</ul>`) : `<p class="empty">No checks have run yet.</p>`}`,
-        plan: `${t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">No plan yet.</p>`}`,
-        history: `${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Nothing yet.</p>`)}
+        checks: `${section("Checks", null, t.gates?.length ? (`<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
+          <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : g.status === "running" ? "info" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
+          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span></li>`).join("")}</ul>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
+        plan: `${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
+        history: `${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Task activity will appear here as work begins.</p>`)}
         ${runs.length ? `<details id="usage-detail"><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead>
           <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`,
@@ -721,11 +720,11 @@ const views = {
       const due = next.due ? "The next automatic review is due now." : `The next automatic review is due ${date(next.at)} or after ${next.tasks_remaining} more finished ${next.tasks_remaining === 1 ? "task" : "tasks"}, whichever comes first.`;
       const review = `<div class="card prose"><p role="status">${esc(active || last)}</p>${active ? `<p>${esc(last)}</p>` : ""}<p class="soft">${esc(due)}</p><div class="actions"><button class="primary" data-context-action="review" ${this.busy || s.running ? "disabled" : ""}>Review this project now</button></div><p class="hint">Reviews notes, rules and skills. Notes can be updated now. Changes to rules and skills wait for your approval.</p></div>`;
       const open = this.proposals.filter((p) => p.status === "open"), applying = this.proposals.filter((p) => p.status === "applying");
-      const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Approved changes to repository files merge and push through the usual task landing steps.</p>${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p><p>File: <code>${esc(p.path)}</code></p><p><strong>Before</strong></p><pre><code>${esc(p.before ?? "This file does not exist yet.")}</code></pre><p><strong>After</strong></p><pre><code>${esc(p.after ?? (p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."))}</code></pre><div class="actions"><button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">No changes are waiting for you.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
-      const ruleBlock = `<div class="card prose"><p>File: <code>${esc(rules.path)}</code> · ${esc(rules.whole_lines)} lines in the file.</p>${rules.over_budget ? `<p class="inline-error" role="status">This rules file is over the 150-line budget. Keep rules short so agents can use them.</p>` : ""}${rules.claude_warning ? `<p class="inline-error">${esc(rules.claude_warning)}</p>` : ""}<pre><code>${esc(rules.managed || "No managed rules yet.")}</code></pre><p><a href="/p/${esc(this.p)}/settings">Edit your own rules in Project settings</a>. Your edits save at once.</p></div>`;
-      const skillList = skills.length ? `<div class="stack">${skills.map((skill) => `<div class="card prose"><h3>${esc(skill.name)}</h3><p>${esc(skill.description || "No description yet.")}</p><p class="soft">${skill.scope === "shared" ? "Shared skill" : "Project skill"} · Used ${esc(skill.used)} ${skill.used === 1 ? "time" : "times"}${skill.last_used ? ` · Last used ${esc(date(skill.last_used))}` : " · Not used yet"}.</p>${skill.problems.length ? `<ul>${skill.problems.map((problem) => `<li>${esc(problem)}</li>`).join("")}</ul>` : `<p class="hint">No quality problems found.</p>`}<div class="actions"><button role="switch" aria-checked="${skill.enabled}" aria-label="Use ${esc(skill.name)} in this project" data-context-action="enabled" data-id="${esc(skill.name)}" data-enabled="${!skill.enabled}" ${this.busy ? "disabled" : ""}>${skill.enabled ? "On — turn off" : "Off — turn on"}</button></div><details id="context-skill-${esc(skill.name)}" data-skill="${esc(skill.name)}"><summary>Read this skill</summary><pre><code>${esc(this.skillTexts.get(skill.name) ?? "Loading…")}</code></pre></details></div>`).join("")}</div>` : `<p class="empty">No project or shared skills yet.</p>`;
+      const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Approved changes to repository files merge and push through the usual task landing steps.</p>${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p><p>File: <code>${esc(p.path)}</code></p><p><strong>Before</strong></p><pre><code>${esc(p.before ?? "This file does not exist yet.")}</code></pre><p><strong>After</strong></p><pre><code>${esc(p.after ?? (p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."))}</code></pre><div class="actions"><button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
+      const ruleBlock = `<div class="card prose"><div class="meta-line"><span>File: <code>${esc(rules.path)}</code></span><span class="soft">${esc(rules.whole_lines)} lines</span></div>${rules.over_budget ? `<p class="inline-error" role="status">This rules file is over the 150-line budget. Keep rules short so agents can use them.</p>` : ""}${rules.claude_warning ? `<p class="inline-error">${esc(rules.claude_warning)}</p>` : ""}<pre><code>${esc(rules.managed || "No managed rules yet.")}</code></pre><p><a href="/p/${esc(this.p)}/settings">Edit your own rules in Project settings</a>. Your edits save at once.</p></div>`;
+      const skillList = skills.length ? `<div class="stack">${skills.map((skill) => `<div class="card prose"><h3>${esc(skill.name)}</h3><p>${esc(skill.description || "No description yet.")}</p><div class="meta-line soft"><span>${skill.scope === "shared" ? "Shared skill" : "Project skill"}</span><span>Used ${esc(skill.used)} ${skill.used === 1 ? "time" : "times"}</span><span>${skill.last_used ? `Last used ${esc(date(skill.last_used))}` : "Not used yet"}</span></div>${skill.problems.length ? `<ul>${skill.problems.map((problem) => `<li>${esc(problem)}</li>`).join("")}</ul>` : `<p class="hint">No quality problems found.</p>`}<div class="actions"><button role="switch" aria-checked="${skill.enabled}" aria-label="Use ${esc(skill.name)} in this project" data-context-action="enabled" data-id="${esc(skill.name)}" data-enabled="${!skill.enabled}" ${this.busy ? "disabled" : ""}>${skill.enabled ? "On — turn off" : "Off — turn on"}</button></div><details id="context-skill-${esc(skill.name)}" data-skill="${esc(skill.name)}"><summary>Read this skill</summary><pre><code>${esc(this.skillTexts.get(skill.name) ?? "Loading…")}</code></pre></details></div>`).join("")}</div>` : `<p class="empty">Skills appear here when you add one from a link below or to the project repository.</p>`;
       const table = scorecard.length ? `<div class="table-wrap"><table><thead><tr><th>Week starting</th><th class="num">Finished tasks</th><th class="num">Tokens per task, median</th><th class="num">Retries per task</th><th class="num">Sent back</th><th class="num">Got stuck</th></tr></thead><tbody>${scorecard.map((w) => `<tr><td>${esc(w.week)}</td><td class="num">${esc(w.tasks)}</td><td class="num">${tokens(w.tokens_per_task)}</td><td class="num">${esc(w.retries_per_task.toFixed(1))}</td><td class="num">${Math.round(w.sent_back * 100)}%</td><td class="num">${Math.round(w.stuck * 100)}%</td></tr>`).join("")}</tbody></table></div><p class="hint">Weeks start on Monday in UTC. Each row follows tasks created that week. Tokens and retries use finished tasks. Percentages use all tasks in that week.</p>` : `<p class="empty">The scorecard will appear after this project has tasks.</p>`;
-      patch(el, `${this.error || this.fetchError ? `<p class="inline-error" role="alert">${esc(this.error || this.fetchError)}</p>` : ""}${this.notice ? `<p class="ok-line" role="status">${esc(this.notice)}</p>` : ""}${section("Review now", null, review)}${section("Waiting for you", open.length, waiting)}${section("Rules agents read", null, ruleBlock)}${section("Skills", skills.length, skillList)}${section("Add a skill from a link", null, this.linkBox())}${section("Scorecard", null, table)}`);
+      patch(el, `${this.error || this.fetchError ? `<p class="inline-error" role="alert">${esc(this.error || this.fetchError)}</p>` : ""}${this.notice ? `<p class="ok-line" role="status">${esc(this.notice)}</p>` : ""}${section("Waiting for you", open.length, waiting, "section-group")}${section("Review now", null, review)}${section("Rules agents read", null, ruleBlock)}${section("Skills", skills.length, skillList, "section-group")}${section("Add a skill from a link", null, this.linkBox())}${section("Scorecard", null, table)}`);
       const lu = document.getElementById("sk-url"); if (lu) lu.oninput = () => { this.linkUrl = lu.value; };
       const lf = document.getElementById("sk-fetch"); if (lf) lf.onclick = () => this.linkFetch();
       const la = document.getElementById("sk-add"); if (la) la.onclick = () => this.linkAdd();
@@ -775,13 +774,13 @@ const views = {
       const list = this.list || [];
       const cur = list.find((n) => n.file === this.file) || (this.file ? null : list[0]);
       const href = (f) => `/p/${esc(this.p)}/notes/${encodeURIComponent(f)}`;
-      const side = `<nav aria-label="Notes">${list.map((n) => `<a href="${href(n.file)}" ${cur && n.file === cur.file ? 'aria-current="true"' : ""}>${esc(n.file.replace(/\.md$/, ""))}</a>`).join("")}
-        <form id="new-note" style="margin-top:.75rem;display:grid;gap:.4rem"><label for="nn">New note</label><input id="nn" type="text" placeholder="Name" required><button>Create</button></form></nav>`;
+      const side = `<nav class="card note-nav" aria-label="Notes"><h2>Project notes</h2>${list.map((n) => `<a href="${href(n.file)}" ${cur && n.file === cur.file ? 'aria-current="true"' : ""}>${esc(n.file.replace(/\.md$/, ""))}</a>`).join("")}
+        <form id="new-note" class="form inset-top"><label for="nn">New note</label><input id="nn" type="text" placeholder="Name" required><button>Create</button></form></nav>`;
       let main;
-      if (!cur) main = `<p class="empty">${list.length ? "That note doesn't exist." : "No notes yet. Create the first one, or let a finished task write it."}</p>`;
-      else if (this.editing) main = `<div class="editor"><h2>${esc(cur.file.replace(/\.md$/, ""))}</h2><label for="note-text" class="soft">Markdown</label><textarea id="note-text">${esc(this.draft ?? cur.content)}</textarea>
+      if (!cur) main = `<p class="empty">${list.length ? "That note doesn't exist; choose a note or create one." : "No notes yet. Create the first one, or let a finished task write it."}</p>`;
+      else if (this.editing) main = `<div class="card editor"><h2>${esc(cur.file.replace(/\.md$/, ""))}</h2><label for="note-text" class="soft">Markdown</label><textarea id="note-text">${esc(this.draft ?? cur.content)}</textarea>
         <div class="actions"><button class="primary" id="note-save">Save note</button><button class="quiet" id="note-cancel">Discard changes</button></div><p class="inline-error" id="note-err" role="alert" hidden></p></div>`;
-      else main = `<div class="editor"><div class="composer-foot"><h2>${esc(cur.file.replace(/\.md$/, ""))}</h2><span>${this.saved ? `<span class="saved" role="status">Saved</span> ` : `<span class="soft">Updated ${esc(when(cur.updated))}</span> `}<button id="note-edit">Edit note</button></span></div><div class="prose panel">${md(cur.content) || `<p class="soft">Empty.</p>`}</div></div>`;
+      else main = `<div class="card editor"><div class="composer-foot"><h2>${esc(cur.file.replace(/\.md$/, ""))}</h2><span>${this.saved ? `<span class="saved" role="status">Saved</span> ` : `<span class="soft">Updated ${esc(when(cur.updated))}</span> `}<button id="note-edit">Edit note</button></span></div><div class="prose">${md(cur.content) || `<p class="soft">Edit this note to add what the project should remember.</p>`}</div></div>`;
       body.innerHTML = `<div class="notes">${side}<div>${main}</div></div>`;
       document.getElementById("new-note").addEventListener("submit", async (e) => {
         e.preventDefault(); const name = document.getElementById("nn").value.trim().replace(/[^\w .-]+/g, "").replace(/\s+/g, "-").toLowerCase(); if (!name) return;
@@ -803,7 +802,7 @@ const views = {
     async load() {
       this.project = new URLSearchParams(location.search).get("project") || ""; this.days = 14;
       view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">Tokens used by every agent run. Cached input is context the model had already seen, which costs far less.</p></div>
-        <div class="filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
+        <div class="card filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
         <div><label for="u-d">Period</label><select id="u-d"><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option><option value="0">All time</option></select></div></div>
         <div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div>`;
       document.title = "Usage — Foreman";
@@ -823,7 +822,7 @@ const views = {
       if (this.error) { patch(document.getElementById("insights-body"), ""); return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`); }
       patch(document.getElementById("insights-body"), insightsHtml(this.insights));
       const { usage, totals } = this.data;
-      if (!usage.length) return patch(body, `<p class="empty">No agent runs in this period.</p>`);
+      if (!usage.length) return patch(body, `<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
       const group = (keyFn) => { const m = new Map(); for (const u of usage) { const k = keyFn(u); const g = m.get(k) || { k, runs: 0, i: 0, c: 0, o: 0 }; g.runs++; g.i += u.tokens?.input || 0; g.c += u.tokens?.cached || 0; g.o += u.tokens?.output || 0; m.set(k, g); } return [...m.values()]; };
       const days = group((u) => (u.started || "").slice(0, 10)).sort((a, b) => b.k.localeCompare(a.k));
       const models = group((u) => `${u.agent} ${u.model || "default"}`).sort((a, b) => b.i + b.o - (a.i + a.o));
@@ -832,8 +831,9 @@ const views = {
       const share = totals.input ? Math.round((totals.cached / totals.input) * 100) : 0;
       const table = (head, rows, label) => `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${g.runs}</td><td class="num">${tokens(g.i)}</td><td class="num">${tokens(g.c)}</td><td class="num">${tokens(g.o)}</td></tr>`).join("")}</tbody></table></div>`;
       patch(body, `
-        <dl class="totals"><div><dt>Runs</dt><dd>${totals.runs}</dd></div><div><dt>Tokens in</dt><dd>${tokens(totals.input)}</dd></div><div><dt>Of which cached</dt><dd>${share}%</dd></div><div><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div></dl>
-        ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th style="width:45%">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
+        ${this.project ? `<p><a class="pchip" style="${pc(this.project)}" href="/p/${esc(this.project)}">${pdot(this.project)}${esc(projectName(this.project))}</a></p>` : ""}
+        <dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Tokens in</dt><dd>${tokens(totals.input)}</dd></div><div class="tone-good"><dt>Of which cached</dt><dd>${share}%</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div></dl>
+        ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
         ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
         ${section("Biggest tasks", null, table("Task", tasks, (g) => `<a href="/t/${esc(g.k)}">${esc(knownTasks.get(g.k)?.title || g.k)}</a>`))}`);
     },
@@ -844,9 +844,9 @@ const views = {
       document.title = "Add a project — Foreman"; this.check = null;
       view.innerHTML = `<div class="page-head">${trail()}<h1>Add a project</h1>
         <p class="lede">Point Foreman at a folder on this Mac that is a git repository. It works in its own copies and never touches your checkout.</p></div>
-        <form class="card form" id="pf" autocomplete="off">
-          <div><label for="pf-path">Folder</label><div class="field-row"><input class="path" id="pf-path" type="text" placeholder="~/Development/my-app" required><button type="button" id="pf-pick">Choose a folder…</button><button type="button" id="pf-check">Check folder</button></div>
-            <p class="hint" id="pf-check-msg">Choose a folder, or make a new one with the chooser's New Folder button. Foreman reads it to suggest the settings below.</p><div id="pf-init"></div></div>
+        <form class="form project-form" id="pf" autocomplete="off">
+          <div class="card form"><h2>Project folder</h2><div><label for="pf-path">Folder</label><div class="field-row"><input class="path" id="pf-path" type="text" placeholder="~/Development/my-app" required><button type="button" id="pf-pick">Choose a folder…</button><button type="button" id="pf-check">Check folder</button></div>
+            <p class="hint" id="pf-check-msg">Choose a folder, or make a new one with the chooser's New Folder button. Foreman reads it to suggest the settings below.</p><div id="pf-init"></div></div></div>
           <div id="pf-rest"></div>
         </form>`;
       const run = async () => {
@@ -869,7 +869,7 @@ const views = {
           else { this.check = r; msg.className = "ok-line"; msg.textContent = "Found a git repository" + (r.subdir ? `, project folder ${r.subdir}` : "") + "."; }
         } catch (e) { msg.className = "inline-error"; msg.textContent = e.message; this.check = null; }
         btn.disabled = false; btn.textContent = "Check folder";
-        document.getElementById("pf-rest").innerHTML = this.check ? projectFields({ name: this.check.name, base: this.check.current, setup: this.check.suggestion?.setup || "", checks: this.check.suggestion?.gates ? [] : this.check.suggestion?.checks || [], gates: this.check.suggestion?.gates, share: this.check.suggestion?.share, try: this.check.suggestion?.try, agent: "codex", rules: "" }, this.check.branches) + `<div class="actions"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p>` : "";
+        document.getElementById("pf-rest").innerHTML = this.check ? projectFields({ name: this.check.name, base: this.check.current, setup: this.check.suggestion?.setup || "", checks: this.check.suggestion?.gates ? [] : this.check.suggestion?.checks || [], gates: this.check.suggestion?.gates, share: this.check.suggestion?.share, try: this.check.suggestion?.try, agent: "codex", rules: "" }, this.check.branches) + `<div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Add project</button></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div>` : "";
       };
       document.getElementById("pf-check").addEventListener("click", run);
       document.getElementById("pf-pick").addEventListener("click", async (e) => {
@@ -893,10 +893,10 @@ const views = {
       this.p = p; document.title = "Project settings — Foreman";
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1></div><div id="pe"><p class="empty">Loading…</p></div>`;
       let project; try { project = (await api(`/api/projects/${encodeURIComponent(p)}`)).project; } catch (e) { document.getElementById("pe").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
-      document.getElementById("pe").innerHTML = `<form class="card form" id="pf" autocomplete="off">
-        <div><label>Folder</label><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
+      document.getElementById("pe").innerHTML = `<form class="form project-form" id="pf" autocomplete="off">
+        <div class="card form"><h2>Project folder</h2><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
         ${projectFields(project)}
-        <div class="actions"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></form>`;
+        <div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div></form>`;
       paintJiraOptions(p, project.jira); paintJiraPicker(p); wireRuleHelp(p); await paintProjectConnections(p);
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
@@ -912,7 +912,7 @@ const views = {
     async load() {
       document.title = "Settings — Foreman";
       view.innerHTML = `<div class="page-head"><h1>Settings</h1></div>
-        <section><div class="sec-head"><h2>Appearance</h2></div><div class="card">${themeControl()}<p class="hint">System follows your Mac's light or dark mode.</p></div></section>
+        <section class="card form"><h2>Appearance</h2><div>${themeControl()}<p class="hint">System follows your Mac's light or dark mode.</p></div></section>
         <div id="set" class="stack"><p class="empty">Loading…</p></div>`;
       await this.fetch();
     },
@@ -930,19 +930,19 @@ const views = {
       const rule = (k, label, hint) => `<div class="two"><div><label for="mr-${k}-a">${label}</label><select id="mr-${k}-a"><option value="claude" ${mr[k]?.agent === "claude" ? "selected" : ""}>Claude</option><option value="codex" ${mr[k]?.agent === "codex" ? "selected" : ""}>Codex</option></select><p class="hint">${hint}</p></div>
         <div><label for="mr-${k}-m">Model</label><span id="mr-${k}-slot">${modelPicker(k, mr[k]?.agent || "claude", mr[k]?.model || "")}</span></div></div>`;
       el.innerHTML = `
-        <section><div class="sec-head"><h2>How work runs</h2></div><form class="card form" id="work">
-          <div style="max-width:14rem"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
+        <section><form class="card form" id="work"><h2>How work runs</h2>
+          <div class="short-field"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
           ${rule("plan", "Planning", "Reads the request and the code, writes the plan.")}${rule("execute", "Coding", "Makes the change.")}${rule("review", "Review", "Checks the change against the request.")}
           ${(d.model_warnings || []).map((w) => `<p class="inline-error">${esc(w)}</p>`).join("")}
           ${this.models ? `<p class="hint">Model lists checked ${esc(when(this.models.checked))}${this.models.stale ? " (couldn't reach a CLI; showing the last list)" : ""}. <button type="button" class="quiet" id="models-refresh">Check for new models</button></p>` : ""}
           <div class="actions"><button class="primary" id="work-save">Save</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
         <p class="hint">Jira and Telegram are set up per project, in Project settings.</p>
-        <section><div class="sec-head"><h2>Morning summary</h2></div><form class="card form" id="morning-summary">
+        <section><form class="card form" id="morning-summary"><h2>Morning summary</h2>
           <div><label for="morning-time">Local time</label><input id="morning-time" type="time" value="${esc(d.morning_summary ?? "08:00")}"><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Leave the time empty to turn it off.</p></div>
           <div class="actions"><button class="primary" id="morning-save">Save time</button><button type="button" id="morning-send">Send it now</button><span id="morning-ok" role="status"></span></div><p class="inline-error" id="morning-err" role="alert" hidden></p></form></section>
-        <section><div class="sec-head"><h2>Start when you log in</h2></div><div class="card form">${d.login_item
+        <section class="card form"><h2>Start when you log in</h2><div class="form">${d.login_item
           ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>
-             <div class="actions" style="margin:0"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
+             <div class="actions flush"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
              <p class="hint">${d.login_item.active ? "Turning it off stops Foreman; start it again from Terminal with npm start." : "Foreman restarts once to hand itself over. It takes a few seconds and this page reconnects by itself."}</p>`
           : `<p class="soft">Not available in this version of Foreman.</p>`}<p class="inline-error" id="login-err" role="alert" hidden></p></div></section>`;
       for (const k of ["plan", "execute", "review"]) {
@@ -981,7 +981,7 @@ const views = {
   projectChat: {
     async load({ p }) {
       this.p = p; this.diffView = null; document.title = "Chat — " + projectName(p);
-      view.innerHTML = `<div class="page-head"><p class="crumb"><a href="/p/${esc(p)}">${esc(projectName(p))}</a></p><h1>Chat</h1>
+      view.innerHTML = `<div class="page-head"><p class="crumb"><a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a></p><h1>Chat</h1>
         <p class="lede">Ask about the code, or ask for a small change. Changes stay in a separate copy of the code until you turn them into a task, which then runs the project's checks.</p></div>
         <div id="pc-chat"></div><div id="pc-actions"></div><div id="pc-diff"></div>`;
       this.chat = openChat(document.getElementById("pc-chat"), { scope: "project", id: p, api, md, title: "Conversation", hint: "Message the agent", onChange: () => this.refresh() });
@@ -989,7 +989,7 @@ const views = {
     async refresh() {
       let d; try { d = await api(`/api/projects/${encodeURIComponent(this.p)}/chat`); } catch { return; }
       const el = document.getElementById("pc-actions"); if (!el) return;
-      el.innerHTML = d.messages.length ? `<div class="actions" style="margin:0"><button class="primary" id="pc-task">${d.changes ? "Turn these changes into a task" : "Turn this into a task"}</button><button id="pc-reset">Start a new conversation</button></div><p class="inline-error" id="pc-err" role="alert" hidden></p>` : "";
+      el.innerHTML = d.messages.length ? `<div class="card"><h2>Continue this work</h2><div class="actions"><button class="primary" id="pc-task">${d.changes ? "Turn these changes into a task" : "Turn this into a task"}</button><button id="pc-reset">Start a new conversation</button></div><p class="inline-error" id="pc-err" role="alert" hidden></p></div>` : "";
       const fail = (e) => { const er = document.getElementById("pc-err"); er.textContent = e.message; er.hidden = false; };
       document.getElementById("pc-task")?.addEventListener("click", async (e) => { e.target.disabled = true; e.target.textContent = "Creating the task…";
         try { const { task } = await api(`/api/projects/${encodeURIComponent(this.p)}/chat/task`, { method: "POST" }); go(`/t/${task.id}`); } catch (ex) { fail(ex); e.target.disabled = false; e.target.textContent = "Turn this into a task"; } });
@@ -1030,32 +1030,31 @@ const views = {
       const { command, next_build: n, waiting, state: s } = this.data;
       if (!command) return patch(el, `<p class="empty">This project has no release command yet. <a href="/p/${esc(this.p)}/settings">Add one in Project settings, under Advanced</a>.</p>`);
       const build = n ? "build " + n : "the next build";
-      const list = waiting.length ? `<ul class="rows">${waiting.map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Nothing has been accepted since the last build.</p>`;
-      const log = s?.output ? `<div class="prose" style="margin-top:.75rem"><pre class="log" data-log="release"><code>${esc(s.output)}</code></pre></div>` : "";
+      const list = waiting.length ? `<ul class="rows">${waiting.map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Accept a task to include it in the next build.</p>`;
+      const log = s?.output ? `<div class="prose inset-top"><pre class="log" data-log="release"><code>${esc(s.output)}</code></pre></div>` : "";
       let body;
-      if (s?.running) body = `<div class="card"><p><strong>Cutting ${esc(s.build ? "build " + s.build : "the release")}.</strong> A full build and upload takes a while. You can leave this page.</p><div class="actions"><button data-release-stop ${this.busy ? "disabled" : ""}>Stop</button></div>${log}</div>`;
-      else body = `${s?.result ? `<div class="card"><p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : `${log}<div class="actions"><button data-release-ask>Ask an agent what went wrong</button></div><p class="hint">Opens this project's chat with the failure filled in. The agent reads the code and the output and tells you what to change. Nothing is sent until you press Send.</p>`}</div>` : ""}
-          <div class="card form"><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="${Math.max(3, waiting.length + 1)}">${esc(this.notes ?? waiting.map((t) => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
+      if (s?.running) body = `<div class="card tone-card tone-info"><h2>Release in progress</h2><p><strong>Cutting ${esc(s.build ? "build " + s.build : "the release")}.</strong> A full build and upload takes a while. You can leave this page.</p><div class="actions"><button data-release-stop ${this.busy ? "disabled" : ""}>Stop</button></div>${log}</div>`;
+      else body = `${s?.result ? `<div class="card tone-card ${s.ok ? "tone-good" : "tone-bad"}"><h2>${s.ok ? "Release finished" : "Release needs attention"}</h2><p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : `${log}<div class="actions"><button data-release-ask>Ask an agent what went wrong</button></div><p class="hint">Opens this project's chat with the failure filled in. The agent reads the code and the output and tells you what to change. Nothing is sent until you press Send.</p>`}</div>` : ""}
+          <div class="card form"><h2>Cut the release</h2><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="${Math.max(3, waiting.length + 1)}">${esc(this.notes ?? waiting.map((t) => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
           <div class="actions"><button class="primary" data-release-start ${this.busy ? "disabled" : ""}>${this.busy ? "Starting…" : "Cut " + esc(build)}</button></div>
           <p class="hint">Runs this project's release command in Foreman's own copy of the code; your checkout isn't touched. When it finishes, each task above is marked with the build, and its Jira ticket gets the done status, the assignee and the build note.</p></div>`;
       const m = this.data.made, names = this.data.exports || [];
-      const mlog = m?.output ? `<div class="prose" style="margin-top:.75rem"><pre class="log" data-log="made"><code>${esc(m.output)}</code></pre></div>` : "";
-      const share = !names.length ? "" : section("Make something to share", null, `<div class="card">${m?.running
+      const mlog = m?.output ? `<div class="prose inset-top"><pre class="log" data-log="made"><code>${esc(m.output)}</code></pre></div>` : "";
+      const share = !names.length ? "" : section("Make something to share", null, `<div class="card ${m?.result || m?.running ? `tone-card tone-${m.running ? "info" : m.ok ? "good" : "bad"}` : ""}">${m?.running
         ? `<p><strong>Making ${esc(m.name)}${m.build ? " from build " + esc(m.build) : ""}.</strong> You can leave this page.</p><div class="actions"><button data-release-stop>Stop</button></div>${mlog}`
         : `${m?.result ? `<p ${m.ok ? "" : 'class="inline-error" role="alert"'}>${esc(m.result)}</p>${m.ok ? `<div class="actions"><button data-reveal>Show the file in Finder</button></div>` : mlog}` : ""}
           <div class="actions">${names.map((x) => `<button data-make="${esc(x)}" ${this.busy || s?.running ? "disabled" : ""}>Make ${esc(x)}</button>`).join("")}</div>
           <p class="hint">Built in Foreman's own copy from ${esc(this.data.base || "the base branch")} as it is now, so right after cutting a build it is exactly that build. Your checkout isn't touched. Set these up in Project settings, under Advanced.</p>`}</div>`);
       const st = this.storage, size = (b) => (b == null ? "size unknown" : b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1048576)) + " MB");
       const problems = this.preflight?.problems || [];
-      const preflight = problems.length ? `<section class="card"><h2>Before you cut: ${problems.length} file${problems.length === 1 ? "" : "s"} your build mentions are in your checkout but not in Foreman's copies</h2>
+      const preflight = problems.length ? `<section class="card form tone-card tone-wait"><h2>Before you cut <span class="state tone-wait">${problems.length} to check</span></h2><p>${problems.length} file${problems.length === 1 ? "" : "s"} your build mentions are in your checkout but not in Foreman's copies.</p>
         <p>You can still cut this build. Sharing these files adds them to Foreman's copies.</p>
         <ul class="rows">${problems.map((problem) => `<li><span class="t">${esc(problem.path)}</span><span class="sub">Mentioned in ${problem.mentioned_in.map(esc).join(", ")}</span><div class="actions"><button data-preflight-share="${esc(problem.path)}" ${this.sharing ? "disabled" : ""}>Share it</button></div></li>`).join("")}</ul>
         ${this.preflight.partial ? `<p class="hint">The check reached its time limit. There may be more files.</p>` : ""}</section>` : "";
       const kept = !st || (!st.files.length && !st.copy) ? "" : section("Kept on this Mac", null, `<div class="card">
         ${st.files.length ? `<ul class="rows">${st.files.map((f) => `<li><span class="t">${esc(f.file.split("/").at(-1))}</span>
-          <span class="sub">${esc(f.name)}${f.build ? ", build " + esc(f.build) : ""}, made ${esc(when(f.at))} &nbsp;·&nbsp; ${f.exists ? esc(size(f.bytes)) : "no longer on disk"}</span>
-          <span class="actions">${f.exists ? `<button class="quiet" data-reveal data-file="${esc(f.file)}">Show in Finder</button>` : ""}<button class="quiet" data-kept-delete="${esc(f.file)}">${f.exists ? "Delete" : "Forget"}</button></span></li>`).join("")}</ul>` : `<p class="soft">No made files are being kept.</p>`}
-        ${st.copy ? `<p style="margin-top:.75rem">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>
+          <span class="actions flush">${f.exists ? `<button class="quiet" data-reveal data-file="${esc(f.file)}">Show in Finder</button>` : ""}<button class="quiet" data-kept-delete="${esc(f.file)}">${f.exists ? "Delete" : "Forget"}</button></span><span class="sub meta-line"><span>${esc(f.name)}${f.build ? ", build " + esc(f.build) : ""}</span><span>Made ${esc(when(f.at))}</span><span>${f.exists ? esc(size(f.bytes)) : "No longer on disk"}</span></span></li>`).join("")}</ul>` : `<p class="soft">No made files are being kept.</p>`}
+        ${st.copy ? `<p class="inset-top">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>
           <div class="actions"><button data-kept-copy ${s?.running || m?.running ? "disabled" : ""}>Remove the release copy</button></div>
           <p class="hint">Removing it also deletes the files above. Nothing in your checkout or on Develop changes, and Foreman rebuilds the copy the next time you cut a build, which makes that build slower. The size counts large asset folders in full even though they share disk space with your checkout.</p>` : ""}</div>`);
       patch(el, `${section("Going out in " + build, waiting.length || null, list)}${preflight}${body}${share}${kept}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
@@ -1106,7 +1105,7 @@ function modelPicker(step, agent, model) {
   const list = MODELS[agent] || [], known = list.some((m) => m.id === model), other = !known;
   const cur = list.find((m) => m.id === model);
   return `<select id="mr-${step}-m">${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${RECOMMENDED[step][agent] === m.id ? " (recommended)" : ""}${m.isNew ? " (new)" : ""}</option>`).join("")}<option value="__other" ${other ? "selected" : ""}>Another model…</option></select>
-    ${other ? `<input id="mr-${step}-o" class="path" type="text" style="margin-top:.4rem" value="${esc(model === "\u0000" ? "" : model)}" placeholder="Exact model name the CLI accepts">` : ""}
+    ${other ? `<input id="mr-${step}-o" class="path inset-top" type="text" value="${esc(model === "\u0000" ? "" : model)}" placeholder="Exact model name the CLI accepts">` : ""}
     <p class="hint">${esc(other ? "Type the exact model name. If the CLI rejects it, the task stops and tells you." : cur.about)}</p><p class="hint">${esc(STEP_ADVICE[step])}</p>`;
 }
 
@@ -1114,36 +1113,37 @@ function projectFields(pr, branches) {
   const base = branches?.length
     ? `<select id="pf-base">${branches.map((b) => `<option ${b === pr.base ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>`
     : `<input id="pf-base" class="path" type="text" value="${esc(pr.base || "")}" placeholder="The repository's main branch">`;
-  return `<div class="form-sec"><h3>Project</h3></div>
+  return `<section class="card form"><h2>Project</h2>
     ${pr.id ? `<div><label>Colour</label><div class="swatches" role="radiogroup" aria-label="Project colour">${PROJECT_COLORS.map((c) => `<label title="${c}"><input type="radio" name="pf-color" value="${c}" ${pcOf(pr.id) === c ? "checked" : ""}><span style="--pc:var(--pc-${c})"></span><span class="sr">${c}</span></label>`).join("")}</div><p class="hint">Marks this project's tasks and pages across Foreman.</p></div>` : ""}
     <div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required></div><div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
-    <details class="adv" id="pf-adv"><summary>Advanced: setup, checks and try-it commands</summary><div class="form">
-    <div class="form-sec"><h3>Getting a copy ready</h3><p class="hint">What Foreman does to each fresh copy of the code before any work.</p></div>
+    </section><details class="adv" id="pf-adv"><summary>Advanced: setup, checks and try-it commands</summary><div class="form">
+    <section class="card form"><h2>Getting a copy ready</h2><p class="hint">What Foreman does to each fresh copy of the code before any work.</p>
     <div><label for="pf-setup">Get it ready</label><input id="pf-setup" class="path" type="text" value="${esc(pr.setup || "")}" placeholder="npm ci"><p class="hint">Runs once in each fresh copy, before any work. Usually the install command.</p></div>
     <div><label for="pf-share">Local files each task needs</label><textarea id="pf-share" class="code" rows="3" placeholder=".env&#10;assets/db">${esc((pr.share || []).join("\n"))}</textarea><p class="hint">Files and folders git ignores that the app needs to run, one per line. Foreman copies them from your checkout into each task's copy. It never changes your originals.</p></div>
-    <div class="form-sec"><h3>Checks</h3><p class="hint">A task cannot be marked ready until these pass.</p></div>
+    </section><section class="card form"><h2>Checks</h2><p class="hint">A task cannot be marked ready until these pass.</p>
     <div class="two"><div><label for="pf-g-types">Type check</label><input id="pf-g-types" class="path" type="text" value="${esc(pr.gates?.types || "")}" placeholder="npx tsc --noEmit"></div><div><label for="pf-g-lint">Lint</label><input id="pf-g-lint" class="path" type="text" value="${esc(pr.gates?.lint || "")}" placeholder="npx eslint {files}"></div></div>
     <div><label for="pf-g-tests">Related tests</label><input id="pf-g-tests" class="path" type="text" value="${esc(pr.gates?.tests || "")}" placeholder="npx jest --findRelatedTests {files} --passWithNoTests"><p class="hint">{files} is replaced with the files a task changed. A task can't be marked ready until these pass.</p></div>
     <div><label for="pf-g-sens">Sensitive code</label><input id="pf-g-sens" class="path" type="text" value="${esc((pr.gates?.sensitive || []).join(", "))}" placeholder="auth, token, sync, package.json"><p class="hint">Words in file paths, separated by commas. Touching one adds an adversarial review and a security check.</p></div>
     <div><label for="pf-checks">Checks</label><textarea id="pf-checks" class="code" rows="3" placeholder="One command per line">${esc((pr.checks || []).join("\n"))}</textarea><p class="hint">Extra commands Foreman runs itself after every change.</p></div>
-    <div class="form-sec"><h3>Trying it yourself</h3><p class="hint">The buttons you get on a finished task.</p></div>
+    </section><section class="card form"><h2>Trying it yourself</h2><p class="hint">The buttons you get on a finished task.</p>
     <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast].filter(Boolean).join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed.</p></div>
-    <div class="form-sec"><h3>Releases</h3><p class="hint">Cutting a build from the project's Release page.</p></div>
+    </section><section class="card form"><h2>Releases</h2><p class="hint">Cutting a build from the project's Release page.</p>
     <div><label for="pf-release">Release command</label><input id="pf-release" class="path" type="text" value="${esc(pr.release || "")}" placeholder="cd ios && bundle exec fastlane beta"><p class="hint">Builds and uploads a release. Foreman runs it in its own clean copy of the base branch, pushes the version commit it makes, then updates the Jira tickets that went out. Leave empty to update Jira at Accept instead.</p></div>
     <div><label for="pf-exports">Things to make for a release</label><textarea id="pf-exports" class="code" rows="2" placeholder="a simulator build | just sim-package | dist/sim/app.zip">${esc((pr.exports || []).map((x) => [x.name, x.command, x.file].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button on the Release page: name | command | the file it produces (a path inside the project). If the command prints the file's path as its last line, Foreman uses that.</p></div>
-    </div></details>
-    <div class="form-sec"><h3>Agents</h3></div>
+    </section></div></details>
+    <section class="card form"><h2>Agents</h2>
     <div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select></div>
     <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea>
       ${pr.id ? `<div class="rule-help"><label for="pf-rule-ask">Get help writing a rule</label>
         <div class="field-row"><input id="pf-rule-ask" type="text" placeholder="Say it in your own words, e.g. leave the assets folder alone except the database"><button type="button" id="pf-rule-go">Draft a rule</button></div>
         <p class="hint">An agent looks at the project (read only) and writes the rule. It may ask you a question first. Nothing is kept until you add the rule and save these settings.</p>
         <div id="pf-rule-out"></div></div>` : ""}</div>
-    <div class="form-sec"><h3>Jira</h3><p class="hint">Link this project to a Jira project and choose what Foreman changes on a ticket.</p></div>
-    ${pr.id ? '<div id="pf-jira-connection"></div>' : '<p class="hint">After adding this project, connect Jira in Project settings.</p>'}
+    </section>${pr.id ? '<section class="card form"><h2>Jira connection</h2><div id="pf-jira-connection"></div></section>' : ''}
+    <section class="card form"><h2>Jira tickets</h2><p class="hint">Link this project to Jira and choose what Foreman changes on a ticket.</p>
+    ${pr.id ? "" : '<p class="hint">After adding this project, connect Jira in Project settings.</p>'}
     <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below; save after adding a key to set them.</p><div id="pf-jira-pick"></div></div>
     <div id="pf-jira-opts"></div>
-    ${pr.id ? '<div class="form-sec"><h3>Telegram</h3><p class="hint">Choose a bot and pair this project with a chat.</p></div><div id="pf-tg-connection"></div>' : ''}`;
+    </section>${pr.id ? '<section class="card form"><h2>Telegram</h2><p class="hint">Choose a bot and pair this project with a chat.</p><div id="pf-tg-connection"></div></section>' : ''}`;
 }
 // A Jira ticket shown in place: what the reporter wrote, their comments and screenshots.
 // For a ticket whose work is already done elsewhere: apply the project's "finished" Jira choices without a task.
@@ -1151,8 +1151,8 @@ function markDoneHtml(pv, key) {
   const j = pv.data?.project?.jira || {}, n = pv.data?.next_build, k = esc(key), busy = pv.marking === key;
   const does = [j.done_status && `moves it to ${esc(j.done_status)}`, j.done_assignee && `assigns it to ${esc(j.done_assignee_name || "the person you chose")}`].filter(Boolean);
   if (!does.length) return `<p class="hint">To mark a ticket as already implemented, first choose its finished status in <a href="/p/${esc(pv.p)}/settings">Project settings</a>.</p>`;
-  return `<div class="form" style="margin-top:1rem"><div><label for="mk-${k}">Already implemented?</label>
-    <div class="field-row" style="max-width:32rem"><input id="mk-${k}" class="path" type="text" data-keep="mk-${k}" placeholder="Build number (optional)" value="${busy || pv.markError ? esc(pv.markBuild || "") : ""}" ${busy ? "disabled" : ""}><button data-mark="${k}" ${busy ? "disabled" : ""}>${busy ? "Updating Jira…" : "Mark ready for testing"}</button></div>
+  return `<div class="form inset-top"><div><label for="mk-${k}">Already implemented?</label>
+    <div class="field-row"><input id="mk-${k}" class="path" type="text" data-keep="mk-${k}" placeholder="Build number (optional)" value="${busy || pv.markError ? esc(pv.markBuild || "") : ""}" ${busy ? "disabled" : ""}><button data-mark="${k}" ${busy ? "disabled" : ""}>${busy ? "Updating Jira…" : "Mark ready for testing"}</button></div>
     ${n ? `<p><button class="quiet" data-mark-next="${k}" data-build="${esc(n)}">Use the next build, ${esc(n)}</button></p>` : ""}
     <p class="hint">Updates Jira without making a task: ${does.join(" and ")}. With a build number it also adds the internal note "Resolved in build N."</p>
     ${pv.markError && !busy ? `<p class="inline-error" role="alert">${esc(pv.markError)}</p>` : ""}</div></div>`;
@@ -1226,10 +1226,10 @@ async function paintProjectConnections(p) {
   const select = (id, label, list) => list.length ? `<div><label for="${id}">${label}</label><div class="field-row"><select id="${id}">${list.map((pr) => `<option value="${esc(pr.id)}">${esc(pr.name)}</option>`).join("")}</select><button type="button" id="${id}-use">${label}</button></div></div>` : "";
   const j = connections.jira, jiraPeers = others.filter((pr) => pr.connections.jira.configured);
   draw(jiraEl, [j, jiraPeers.map((pr) => [pr.id, pr.name])], `<div class="form">
-    ${j.configured ? `<p>Connected to <strong>${esc(j.site)}</strong> as ${esc(j.email)}.</p><div class="actions" style="margin:0"><button type="button" id="j-off">Disconnect Jira</button></div>` : `
+    ${j.configured ? `<p>Connected to <strong>${esc(j.site)}</strong> as ${esc(j.email)}.</p><div class="actions flush"><button type="button" id="j-off">Disconnect Jira</button></div>` : `
       <div class="two"><div><label for="j-site">Site</label><input id="j-site" type="text" placeholder="yourname.atlassian.net" data-keep="j-site"></div><div><label for="j-email">Email</label><input id="j-email" type="text" data-keep="j-email"></div></div>
       <div><label for="j-token">API token</label><input id="j-token" type="password" autocomplete="off" data-keep="j-token"><p class="hint">Create one at id.atlassian.com under Security, API tokens. It is stored only in a private file on this Mac.</p></div>
-      <div class="actions" style="margin:0"><button type="button" class="primary" id="j-save">Connect Jira</button></div>
+      <div class="actions flush"><button type="button" class="primary" id="j-save">Connect Jira</button></div>
       ${select("j-same", "Use the same Jira connection as", jiraPeers)}`}
     <p class="inline-error" id="j-err" role="alert" hidden></p></div>`, () => {
     const after = async () => { document.getElementById("pf-jira-pick").innerHTML = ""; await paintJiraPicker(p); const pr = (await api(base)).project; await paintJiraOptions(p, pr.jira); };
@@ -1241,12 +1241,12 @@ async function paintProjectConnections(p) {
   draw(tgEl, [tg, botPeers.map((pr) => [pr.id, pr.name])], `<div class="form">
     ${tg.configured ? tg.paired ? `<p>Connected as <strong>@${esc(tg.bot_username)}</strong> in ${esc(tg.chat_title)}.</p>` : `
       <p>In Telegram, send this to <strong>@${esc(tg.bot_username)}</strong> in the chat for this project:</p><div class="prose"><pre><code>/pair ${esc(tg.pairing_code)}</code></pre></div>
-      <div class="actions" style="margin:0"><button type="button" id="tg-done">Check pairing</button></div>` : `
+      <div class="actions flush"><button type="button" id="tg-done">Check pairing</button></div>` : `
       <div><label for="tg-token">Bot token</label><input id="tg-token" type="password" autocomplete="off" data-keep="tg-token"><p class="hint">Message @BotFather in Telegram and send /newbot to create a bot. For a topic per project, add it to a group with Topics turned on and make it an admin.</p></div>
-      <div class="actions" style="margin:0"><button type="button" class="primary" id="tg-save">Connect this bot</button></div>
+      <div class="actions flush"><button type="button" class="primary" id="tg-save">Connect this bot</button></div>
       ${select("tg-same", "Use the same bot as", botPeers)}`}
     ${tg.shares_bot_with?.length ? `<p class="hint">Shares a bot with ${tg.shares_bot_with.map((id) => esc(projectName(id))).join(", ")}.</p>` : ""}
-    ${tg.configured ? '<div class="actions" style="margin:0"><button type="button" id="tg-off">Disconnect Telegram</button></div>' : ""}
+    ${tg.configured ? '<div class="actions flush"><button type="button" id="tg-off">Disconnect Telegram</button></div>' : ""}
     <p class="inline-error" id="tg-err" role="alert" hidden></p></div>`, () => {
     document.getElementById("tg-save")?.addEventListener("click", (e) => save(e.target, "/telegram", { token: document.getElementById("tg-token").value }, "tg-err"));
     document.getElementById("tg-same-use")?.addEventListener("click", (e) => save(e.target, "/telegram", { same_as: document.getElementById("tg-same").value }, "tg-err"));
@@ -1280,7 +1280,7 @@ async function paintJiraOptions(p, jira) {
   const el = document.getElementById("pf-jira-opts"); if (!el || !jira?.project) return;
   const all = [jira, ...(jira.also || [])];
   savedJiraFlows = Object.fromEntries(all.map((f) => [f.project.toUpperCase(), { start_status: f.start_status, done_status: f.done_status, done_assignee: f.done_assignee, done_assignee_name: f.done_assignee_name }]));
-  el.innerHTML = all.map((f) => `<div class="form-sec"><h3>${esc(f.project)} tickets</h3></div><div id="pf-jira-opts-${esc(f.project.toUpperCase())}"><p class="hint">Loading the choices for ${esc(f.project)}…</p></div>`).join("");
+  el.innerHTML = all.map((f) => `<section class="form workflow"><h3>${esc(f.project)} tickets</h3><div class="form" id="pf-jira-opts-${esc(f.project.toUpperCase())}"><p class="hint">Loading the choices for ${esc(f.project)}…</p></div></section>`).join("");
   await Promise.all(all.map((f) => paintJiraFlow(p, f)));
 }
 async function paintJiraFlow(p, jira) {
