@@ -95,6 +95,18 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
       if (!Array.isArray(input.project_order) || input.project_order.some((id: unknown) => typeof id !== 'string') || input.project_order.length > 500) throw new ForemanError('Send the project order as a list of project ids.');
       settings.project_order = [...new Set(input.project_order as string[])];
     }
+    if (input.folders !== undefined) {
+      const invalid = () => new ForemanError('Each folder needs its own name (up to 60 characters) and a list of projects.');
+      if (!Array.isArray(input.folders) || input.folders.length > 100) throw invalid();
+      const names = new Set<string>(), projects = new Set<string>();
+      settings.folders = input.folders.map((folder: any) => {
+        if (!object(folder) || typeof folder.name !== 'string' || !folder.name.trim() || folder.name.trim().length > 60 || !Array.isArray(folder.projects) || folder.projects.some((id: unknown) => typeof id !== 'string')) throw invalid();
+        const name = folder.name.trim(), key = name.toLowerCase();
+        if (names.has(key)) throw invalid();
+        names.add(key);
+        return { name, projects: folder.projects.filter((id: string) => { if (projects.has(id)) return false; projects.add(id); return true; }) };
+      });
+    }
     if (input.morning_summary !== undefined) {
       if (typeof input.morning_summary !== 'string' || input.morning_summary !== '' && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.morning_summary)) throw new ForemanError('Choose a local time such as 08:00, or leave it empty to turn the morning summary off.');
       settings.morning_summary = input.morning_summary;

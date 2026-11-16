@@ -72,9 +72,9 @@ test('Try-it API chooses modes, streams bounded output, replaces and stops proce
   assert.equal((await start(tasks[1].id)).status, 409);
   await store.writeProject({ ...f.project, try: [{ name: 'exit', full: "printf 'port={port}\\nlast line\\n'" }] });
   await start(tasks[0].id, { target: 'exit' });
-  await until(async () => !(await store.getTask(tasks[0].id)).trying?.running);
+  await until(async () => (await store.readEvents(tasks[0].id)).some(e => e.text === 'Try it stopped: last line'));
+  assert.equal((await store.getTask(tasks[0].id)).trying?.running, false);
   assert.match((await store.getTask(tasks[0].id)).trying!.output, /port=\d+\nlast line/);
-  assert.ok((await store.readEvents(tasks[0].id)).some(e => e.text === 'Try it stopped: last line'));
 });
 
 test('Try recovery adopts its live group and Stop terminates it', async t => {

@@ -71,6 +71,11 @@ function statusSentence(t) {
   }[t.state] || "";
 }
 
+// Link plain web addresses while preserving escaped text and existing markup.
+function webLinks(html) {
+  return html.split(/(<a\b[^>]*>[\s\S]*?<\/a>|<[^>]+>)/g).map((part) => part.startsWith("<") ? part : part.replace(/https?:\/\/(?:&(?!quot;|lt;|gt;)|[^\s<>&])+[a-zA-Z0-9/#=]/g, (url) => `<a href="${url}" target="_blank" rel="noopener">${url}</a>`)).join("");
+}
+
 // Minimal, safe markdown: headings, lists, fenced code, inline code, bold, links, paragraphs.
 function md(src) {
   if (!src || !src.trim()) return "";
@@ -105,20 +110,31 @@ function md(src) {
     para.push(line.trim()); i++;
   }
   flush();
-  return out.join("");
+  return webLinks(out.join(""));
 }
 
 // Re-render a region without losing what the owner is typing.
 function patch(el, html) {
   if (!el) return;
+  const selection = window.getSelection();
+  const selectedLog = selection && !selection.isCollapsed && [...el.querySelectorAll("pre[data-log]")].find((p) => p.contains(selection.anchorNode) && p.contains(selection.focusNode));
+  const selectedText = selectedLog ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] : null;
   const a = document.activeElement;
   const key = a && el.contains(a) ? a.getAttribute("data-keep") : null;
   const sel = key && "selectionStart" in a ? [a.selectionStart, a.selectionEnd] : null;
   const open = [...el.querySelectorAll("details[open][id]")].map((d) => d.id);
   const logs = [...el.querySelectorAll("pre[data-log]")].map((p) => [p.dataset.log, p.scrollTop, p.scrollTop + p.clientHeight >= p.scrollHeight - 4]);
   el.innerHTML = html;
+  // Keep selected output stable without skipping updates or reusing the surrounding controls.
+  if (selectedLog) {
+    const replacement = [...el.querySelectorAll("pre[data-log]")].find((p) => p.dataset.log === selectedLog.dataset.log);
+    if (replacement) {
+      replacement.replaceWith(selectedLog);
+      selection.setBaseAndExtent(...selectedText);
+    }
+  }
   // Logs stay where the owner scrolled them; a log left at the bottom keeps following new lines.
-  el.querySelectorAll("pre[data-log]").forEach((p) => { const was = logs.find((l) => l[0] === p.dataset.log); p.scrollTop = !was || was[2] ? p.scrollHeight : was[1]; });
+  el.querySelectorAll("pre[data-log]").forEach((p) => { const was = logs.find((l) => l[0] === p.dataset.log); p.scrollTop = p === selectedLog ? was[1] : !was || was[2] ? p.scrollHeight : was[1]; });
   open.forEach((id) => document.getElementById(id)?.setAttribute("open", ""));
   if (key) {
     const again = el.querySelector(`[data-keep="${CSS.escape(key)}"]`);
@@ -163,7 +179,7 @@ function tryHtml(t, project) {
   else if (!targets.length) body = `<p class="soft">No way to try this project is set up yet. <a href="/p/${esc(t.project)}/settings">Add a Try-it command in Project settings</a>.</p>`;
   else body = `<p class="soft">Runs this task's copy of the code. Loads into the app already installed when it can; builds when the task changed native files.</p>
       <div class="actions">${targets.map((x) => `<button data-try="${esc(t.id)}" data-target="${esc(x.name)}" ${tryState.busy ? "disabled" : ""}>${tryState.busy === t.id + x.name ? "Starting…" : "Try on " + esc(x.name)}</button>`).join("")}</div>`;
-  if (tr?.output) body += `<div class="prose inset-top"><pre class="log" data-log="try-${esc(t.id)}"><code>${esc(tr.output)}</code></pre></div>`;
+  if (tr?.output) body += `<div class="prose inset-top"><pre class="log" data-log="try-${esc(t.id)}"><code>${webLinks(esc(tr.output))}</code></pre></div>`;
   if (err) body += `<p class="inline-error" role="alert">${esc(err)}</p>`;
   // Always say where this task's code is and give a way to run something there.
   if (t.worktree) body += `<div class="form inset-top"><div><label for="try-cmd-${esc(t.id)}">Run a command in this task's copy of the code</label>
@@ -393,15 +409,36 @@ function moveProject(id, beforeId) {
   list.splice(to < 0 ? list.length : to, 0, item); current.paint();
   api("/api/settings", { method: "PUT", body: { project_order: list.map((p) => p.id) } }).catch(() => {});
 }
+function saveFolders(folders) {
+  store.overview.folders = folders; current.paint();
+  api("/api/settings", { method: "PUT", body: { folders } }).catch(async (ex) => {
+    alert(ex.message);
+    try { store.overview = await api("/api/overview"); current.paint(); } catch {}
+  });
+}
+function folderProject(id, name) {
+  saveFolders((store.overview.folders || []).map((f) => ({ ...f, projects: [...f.projects.filter((p) => p !== id), ...(f.name === name ? [id] : [])] })));
+}
 let draggedProject = null;
 document.addEventListener("dragstart", (e) => { const c = e.target.closest?.("[data-proj]"); if (!c) return; draggedProject = c.dataset.proj; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", draggedProject); c.classList.add("dragging"); });
-document.addEventListener("dragend", () => { draggedProject = null; document.querySelectorAll(".proj.dragging, .proj.drop-here").forEach((c) => c.classList.remove("dragging", "drop-here")); });
-document.addEventListener("dragover", (e) => { if (!draggedProject) return; const c = e.target.closest?.("[data-proj]"); if (!c) return; e.preventDefault(); document.querySelectorAll(".proj.drop-here").forEach((x) => x !== c && x.classList.remove("drop-here")); c.classList.add("drop-here"); });
+document.addEventListener("dragend", () => { draggedProject = null; document.querySelectorAll(".proj.dragging, .proj.drop-here, .folder.drop-here").forEach((c) => c.classList.remove("dragging", "drop-here")); });
+document.addEventListener("dragover", (e) => {
+  if (!draggedProject) return;
+  const target = e.target.closest?.(".folder, [data-unfoldered]");
+  document.querySelectorAll(".proj.drop-here, .folder.drop-here").forEach((x) => x.classList.remove("drop-here"));
+  if (!target) return; e.preventDefault();
+  (target.matches(".folder") ? target : e.target.closest?.("[data-proj]"))?.classList.add("drop-here");
+});
 document.addEventListener("drop", (e) => {
-  if (!draggedProject) return; const c = e.target.closest?.("[data-proj]"); if (!c) return; e.preventDefault();
-  const list = store.overview.projects, from = list.findIndex((p) => p.id === draggedProject), to = list.findIndex((p) => p.id === c.dataset.proj);
+  if (!draggedProject) return;
+  const target = e.target.closest?.(".folder, [data-unfoldered]"); if (!target) return; e.preventDefault();
+  const id = draggedProject, c = e.target.closest?.("[data-proj]"), name = target.dataset.folder;
+  document.querySelectorAll(".proj.dragging, .proj.drop-here, .folder.drop-here").forEach((x) => x.classList.remove("dragging", "drop-here"));
+  draggedProject = null;
+  const list = store.overview.projects, from = list.findIndex((p) => p.id === id), to = c ? list.findIndex((p) => p.id === c.dataset.proj) : -1;
+  folderProject(id, name);
   // Dropping on a later card puts it after that card; on an earlier card, before it.
-  moveProject(draggedProject, from < to ? list[to + 1]?.id : c.dataset.proj); draggedProject = null;
+  if (c && c.dataset.proj !== id) moveProject(id, from < to ? list[to + 1]?.id : c.dataset.proj);
 });
 document.addEventListener("keydown", (e) => {
   const c = e.target.closest?.("[data-proj]"); if (!c || !e.altKey || !["ArrowLeft", "ArrowRight"].includes(e.key)) return; e.preventDefault();
@@ -457,15 +494,45 @@ const views = {
       const lede = n === 0
         ? (o.running.length ? "Work is moving. You'll see it here the moment something is ready or stuck." : "Nothing is running. Open a project to start a task.")
         : "Each of these is waiting on a decision only you can make.";
+      const folders = o.folders || [], foldered = new Set(folders.flatMap((f) => f.projects));
+      const card = (p, inFolder = false) => {
+        const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
+        const link = `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)">${pmark(p.id)}<span class="pbody"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`;
+        return inFolder ? `<div class="folder-project">${link}<button class="quiet" data-unfolder="${esc(p.id)}" aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></div>` : link;
+      };
       patch(document.getElementById("home"), `
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${(o.notices || []).map((x) => `<p class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a></p>`).join("")}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${this.summaryCard()}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
-        ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
-          return `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)">${pmark(p.id)}<span class="pbody"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`; }).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft">or drop a folder here</small></span></a></div>`, "section-group")}
+        ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><span aria-hidden="true">📁</span><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft">or drop a folder here</small></span></a></div>`, "section-group")}
         ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
+      const nameFolder = (oldName) => {
+        const dialog = document.createElement("dialog");
+        dialog.className = "folder-dialog";
+        dialog.setAttribute("aria-labelledby", "folder-dialog-title");
+        dialog.innerHTML = `<form class="form"><h2 id="folder-dialog-title">${oldName === undefined ? "New folder" : "Rename folder"}</h2><div><label for="folder-name">Folder name</label><input type="text" id="folder-name" name="name" value="${esc(oldName || "")}" maxlength="60" required autocomplete="off"><p class="inline-error" role="alert"></p></div><div class="actions"><button type="button" data-cancel>Cancel</button><button class="primary" type="submit">${oldName === undefined ? "Create folder" : "Save name"}</button></div></form>`;
+        dialog.querySelector("[data-cancel]").addEventListener("click", () => dialog.close());
+        dialog.addEventListener("close", () => dialog.remove());
+        dialog.querySelector("form").addEventListener("submit", (e) => {
+          e.preventDefault();
+          const input = dialog.querySelector("input"), name = input.value.trim();
+          const latest = store.overview.folders || [];
+          if (!name || latest.some((f) => f.name !== oldName && f.name.toLowerCase() === name.toLowerCase())) {
+            dialog.querySelector(".inline-error").textContent = "Each folder needs its own name (up to 60 characters).";
+            input.focus(); return;
+          }
+          dialog.close();
+          saveFolders(oldName === undefined ? [...latest, { name, projects: [] }] : latest.map((f) => f.name === oldName ? { ...f, name } : f));
+        });
+        document.body.append(dialog); dialog.showModal();
+        dialog.querySelector("input").focus(); dialog.querySelector("input").select();
+      };
+      document.getElementById("new-folder")?.addEventListener("click", () => nameFolder());
+      document.querySelectorAll("[data-rename-folder]").forEach((b) => b.addEventListener("click", () => nameFolder(b.dataset.renameFolder)));
+      document.querySelectorAll("[data-delete-folder]").forEach((b) => b.addEventListener("click", () => saveFolders(folders.filter((f) => f.name !== b.dataset.deleteFolder))));
+      document.querySelectorAll("[data-unfolder]").forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); folderProject(b.dataset.unfolder); }));
       document.getElementById("summary-got-it")?.addEventListener("click", () => {
         this.since = new Date().toISOString(); try { localStorage.setItem("foreman-last-here", this.since); } catch {}
         this.request = (this.request || 0) + 1; this.summary = null; this.paint();

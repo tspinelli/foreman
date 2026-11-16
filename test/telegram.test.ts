@@ -117,7 +117,7 @@ test('Telegram note prompts/replies, stale actions, private /new photos and done
   const ref = (await routing(f.store)).messages.filter((r: any) => r.task === task.id && r.state === 'ready').at(-1)!;
   f.callback(sent.body.reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Request changes').callback_data, ref.message);
   await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text === 'Send your note as a reply to this message.'));
-  const prompt = (await routing(f.store)).messages.find((r: any) => r.note === 'request-changes')!;
+  const prompt = await until(async () => (await routing(f.store)).messages.find((r: any) => r.note === 'request-changes'));
   f.push(f.message('Cover landscape too.', { reply_to_message: { message_id: prompt.message } }));
   await until(async () => (await f.store.getTask(task.id)).state === 'queued');
   assert.match((await f.store.getTask(task.id)).owner_notes, /Cover landscape/);

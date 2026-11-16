@@ -20,6 +20,7 @@ const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Da
 export const modelRule = (value: any, catalog?: ModelCatalog) => object(value) && agent(value.agent) && typeof value.model === 'string' && (!catalog || catalog[value.agent]?.some(model => model.id === value.model));
 export const modelRules = (value: any, catalog?: ModelCatalog) => object(value) && Object.entries(value).every(([key, rule]) => ['plan', 'execute', 'review'].includes(key) && modelRule(rule, catalog));
 export function settingsFile(value: any, catalog?: ModelCatalog): asserts value is Settings {
+  validFile(value?.folders === undefined || Array.isArray(value.folders) && value.folders.every((f: any) => object(f) && typeof f.name === 'string' && strings(f.projects)), 'settings');
   validFile(value?.project_order === undefined || strings(value.project_order), 'settings');
   validFile(value?.morning_summary === undefined || typeof value.morning_summary === 'string' && (value.morning_summary === '' || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.morning_summary)), 'settings');
   validFile(object(value) && strings(value.projects) && (Array.isArray(value.model_rules) ? value.model_rules.every((rule: any) => modelRule(rule, catalog) && steps.includes(rule.step)) : modelRules(value.model_rules, catalog)) && object(value.limits) && Number.isInteger(value.limits.max_parallel) && value.limits.max_parallel > 0 && budget(value.budget) && (value.concurrency === undefined || Number.isInteger(value.concurrency) && value.concurrency > 0), 'settings');

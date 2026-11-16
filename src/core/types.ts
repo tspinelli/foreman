@@ -21,6 +21,7 @@ export interface Settings {
   concurrency?: number;
   morning_summary?: string;
   project_order?: string[]; // the owner's order of projects on the board
+  folders?: { name: string; projects: string[] }[]; // board folders, in the owner's order
   worker?: WorkerSettings;
 }
 export interface GatePolicy { types?: string; lint?: string; tests?: string; sensitive?: string[] }
@@ -97,6 +98,7 @@ export interface ChatSession {
 }
 export interface Change { chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
 export interface Overview {
+  folders?: { name: string; projects: string[] }[];
   needs_you: Task[]; running: Task[]; recent: Task[];
   proposals?: { id: string; project: string; title: string; kind: string }[];
   projects: { id: string; name: string; color: string; release?: boolean; counts: Record<State, number>; total: number }[];

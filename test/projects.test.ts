@@ -40,6 +40,14 @@ test('repo inspection, unique projects, partial updates and redacted settings', 
   const created = await json('/api/projects', 'POST', input);
   assert.equal(created.status, 201); assert.equal(created.data.project.id, 'my-app');
   assert.equal((await json('/api/projects', 'POST', input)).data.project.id, 'my-app-2');
+  assert.equal((await json('/api/settings', 'PUT', { folders: [{ name: ' Work ', projects: ['my-app', 'missing'] }, { name: 'Other', projects: ['my-app'] }] })).status, 200);
+  assert.deepEqual((await json('/api/overview')).data.folders, [{ name: 'Work', projects: ['my-app'] }, { name: 'Other', projects: [] }]);
+  await json('/api/settings', 'PUT', { folders: [{ name: 'Clients', projects: ['my-app'] }] });
+  assert.deepEqual((await json('/api/overview')).data.folders, [{ name: 'Clients', projects: ['my-app'] }]);
+  await json('/api/settings', 'PUT', { folders: [{ name: 'Clients', projects: [] }] });
+  assert.deepEqual((await json('/api/overview')).data.folders, [{ name: 'Clients', projects: [] }]);
+  assert.equal((await json('/api/settings', 'PUT', { folders: [{ name: 'Clients', projects: [] }, { name: 'clients', projects: [] }] })).status, 400);
+
   const updated = await json('/api/projects/my-app', 'PUT', { checks: ['npm test'], gates: suggested });
   assert.deepEqual(updated.data.project.gates, suggested);
   assert.deepEqual(updated.data.project.checks, ['npm test']); assert.equal(updated.data.project.name, 'My App');
