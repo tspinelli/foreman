@@ -522,3 +522,4 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 ul.rows.flat { background: transparent; border: 0; box-shadow: none; padding: 0; }
 ul.rows.flat > li { padding-inline: 0; }
 ul.rows.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); column-gap: var(--s6); }
+ul.rows.two-col > li + li { border-top: 0; }
