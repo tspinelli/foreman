@@ -5,7 +5,8 @@ import type { ForemanStore } from './store.ts';
 import { withLock, missing, textFile, atomicWrite } from './files.ts';
 import { ForemanError } from './types.ts';
 import { modelRule } from '../worker/config.ts';
-import { object } from './validation.ts';
+import { modelCatalog } from './models.ts';
+import { object, mergeModelRules } from './validation.ts';
 export interface JiraConnection { site: string; email: string; token: string }
 export interface TelegramBot { token: string; bot_username?: string; offset?: number }
 export interface TelegramConnection {
@@ -83,6 +84,7 @@ export async function projectConnections(store: ForemanStore, projectId: string)
 export async function publicSettings(store: ForemanStore) {
   const settings = await store.readSettings();
   return { concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
+    model_rules_small: settings.model_rules_small ?? {},
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
 }
 export async function updatePublicSettings(store: ForemanStore, input: any) {
@@ -101,9 +103,9 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
       if (!Number.isInteger(input.concurrency) || input.concurrency < 1) throw new ForemanError('Concurrency must be a positive whole number.');
       settings.concurrency = settings.limits.max_parallel = input.concurrency;
     }
-    if (input.model_rules !== undefined) {
-      if (!object(input.model_rules) || Object.entries(input.model_rules).some(([key, value]) => !['plan', 'execute', 'review'].includes(key) || !object(value) || !['codex', 'claude'].includes(value.agent) || typeof value.model !== 'string')) throw new ForemanError('Choose an agent and model for each model rule.');
-      settings.model_rules = { ...(await publicSettings(store)).model_rules, ...input.model_rules };
+    const catalog = await modelCatalog(store);
+    for (const key of ['model_rules', 'model_rules_small'] as const) if (input[key] !== undefined) {
+      settings[key] = mergeModelRules(key === 'model_rules' ? (await publicSettings(store)).model_rules : settings[key], input[key], catalog);
     }
     await store.writeSettings(settings); return publicSettings(store);
   });

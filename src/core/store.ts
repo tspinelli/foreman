@@ -5,7 +5,8 @@ import { detectSkillsUsed } from './skill-usage.ts';
 import { randomUUID } from 'node:crypto';
 import { sharedEntries } from './shared.ts';
 import { validateRepo } from './repositories.ts';
-import { object } from './validation.ts';
+import { object, mergeModelRules } from './validation.ts';
+import { modelCatalog } from './models.ts';
 import { EventEmitter } from 'node:events';
 import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
@@ -109,9 +110,9 @@ export class ForemanStore {
   }
   close(): void { this.#watcher?.close(); this.#watcher = undefined; clearInterval(this.#pollTimer); this.#pollTimer = undefined; for (const timer of this.#watchTimers.values()) clearTimeout(timer); this.#watchTimers.clear(); }
 
-  async readSettings(): Promise<Settings> { const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings'); settingsFile(value); return value; }
+  async readSettings(): Promise<Settings> { const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings'); settingsFile(value, await modelCatalog(this, true)); return value; }
   async writeSettings(settings: Settings): Promise<Settings> {
-    settingsFile(settings); for (const p of settings.projects) projectId(p);
+    settingsFile(settings, await modelCatalog(this, true)); for (const p of settings.projects) projectId(p);
     return withLock(join(this.root, 'settings'), async () => { await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n'); return settings; });
   }
   async listProjects(): Promise<Project[]> {
@@ -122,10 +123,10 @@ export class ForemanStore {
   async getProject(id: string): Promise<Project> {
     const { header, body } = frontMatter(await textFile(await this.path('projects', projectId(id), 'project.md')));
     const project = { ...header, id, rules: body.replace(/^\n/, '').replace(/\n$/, '') } as Project;
-    projectFile(project); return project;
+    projectFile(project, await modelCatalog(this, true)); return project;
   }
   async writeProject(project: Project): Promise<Project> {
-    projectFile(project); projectId(project.id);
+    projectFile(project, await modelCatalog(this, true)); projectId(project.id);
     return withLock(join(this.root, 'settings'), async () => {
       const { id, rules, ...header } = project;
       await this.#write(await this.path('projects', id, 'project.md'), markdown(header, '\n' + rules + '\n'));
@@ -140,6 +141,11 @@ export class ForemanStore {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
       for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'agent', 'rules', 'jira', 'gates', 'share', 'try', 'release', 'exports', 'color']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
+      if (input.auto_tune !== undefined) {
+        if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
+        candidate.auto_tune = input.auto_tune;
+      }
       required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
       if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');

@@ -15,6 +15,7 @@ export interface WorkerSettings {
 export interface Settings {
   projects: string[];
   model_rules: { step: Step; agent: Agent; model: string }[] | ModelRules;
+  model_rules_small?: ModelRules;
   limits: { max_parallel: number };
   budget: Budget;
   concurrency?: number;
@@ -41,6 +42,8 @@ export interface Project {
   release?: string; // command that builds and uploads a release; run in Foreman's own copy of the base branch
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
+  model_rules_small?: ModelRules;
+  auto_tune?: boolean;
 }
 export interface CodeResult { summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {

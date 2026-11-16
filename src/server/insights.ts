@@ -1,8 +1,13 @@
+import { createHash } from 'node:crypto';
 import type { ForemanStore } from '../core/store.ts';
-import type { TaskEvent, Usage } from '../core/types.ts';
+import { textFile } from '../core/files.ts';
+import { modelCatalog } from '../core/models.ts';
+import { modelRule } from '../worker/config.ts';
+import type { ModelRule, TaskEvent, Usage } from '../core/types.ts';
 import { ForemanError } from '../core/types.ts';
 
-type Suggestion = { title: string; why: string; saving_estimate?: string; action?: { href: string } };
+export type TuningChange = { scope: 'small' | 'all'; step: 'plan' | 'execute' | 'review'; from: ModelRule; to: ModelRule };
+export type Suggestion = { title: string; why: string; project?: string; project_name?: string; saving_estimate?: string; action?: { href: string }; apply?: { project: string; key: string; changes: TuningChange[] } };
 const tokens = (u: Usage) => u.tokens.input - u.tokens.cached + u.tokens.output;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 const count = (n: number) => n.toLocaleString('en-US');
@@ -72,9 +77,30 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
       reviews: own.filter(u => u.step === 'review' || u.step === 'security' || u.step === 'chat' && ['review', 'security'].includes(u.chat_step ?? '')).length };
   }).sort((a, b) => b.new_tokens - a.new_tokens || a.title.localeCompare(b.title)).slice(0, 10);
   const suggestions: Suggestion[] = [];
-  const smallStrong = usage.filter(u => byTask.get(u.task)?.size === 'small' && ['plan', 'review'].includes(u.step) && /opus|astra/i.test(u.model));
-  const strongTokens = smallStrong.reduce((n, u) => n + tokens(u), 0);
-  if (smallStrong.length >= 3 && total && strongTokens / total >= 0.1) suggestions.push({ title: 'Try a lighter model for small tasks', why: `${smallStrong.length} planning or review runs on small tasks used Opus or Astra: ${count(strongTokens)} new tokens (${percent(strongTokens / total)} of this period).`, saving_estimate: `${count(strongTokens)} tokens could move to a lighter model. Token counts alone cannot predict the cost saving.`, action: { href: '/settings' } });
+  const settings = await store.readSettings(), catalog = await modelCatalog(store);
+  for (const project of projects.filter(p => !filters.project || p.id === filters.project)) {
+    const own = usage.filter(u => u.project === project.id), projectTotal = own.reduce((n, u) => n + tokens(u), 0);
+    const smallStrong = own.filter(u => byTask.get(u.task)?.size === 'small' && ['plan', 'review'].includes(u.step) && /opus|astra/i.test(u.model));
+    const strongTokens = smallStrong.reduce((n, u) => n + tokens(u), 0);
+    if (smallStrong.length < 3 || !projectTotal || strongTokens / projectTotal < 0.1) continue;
+    const changes: TuningChange[] = [];
+    for (const step of ['plan', 'review'] as const) {
+      const from = modelRule(settings, project, step, 'small');
+      if (step === 'review' && from.agent === modelRule(settings, project, 'code', 'small').agent) continue;
+      if (!smallStrong.some(u => u.step === step && u.agent === from.agent)) continue;
+      const list = catalog[from.agent];
+      const lighter = from.agent === 'claude' && /opus/i.test(from.model) ? list.find(m => m.id === 'sonnet') :
+        from.agent === 'codex' && /astra/i.test(from.model) ? list.find(m => m.id && /everyday|workhorse/i.test(m.about) && m.id !== from.model) : undefined;
+      if (lighter && project.model_rules_small?.[step]?.model !== lighter.id) changes.push({ scope: 'small', step, from, to: { agent: from.agent, model: lighter.id } });
+    }
+    const dismissed: string[] = JSON.parse(await textFile(await store.path('projects', project.id, 'tuning.json'), '{}')).dismissed ?? [];
+    if (changes.length && changes.every(c => dismissed.includes(`rules-target:${c.scope}:${c.step}:${c.to.agent}:${c.to.model}`))) continue;
+    suggestions.push({ title: 'Try a lighter model for small tasks', project: project.id, project_name: project.name,
+      why: `${smallStrong.length} planning or review runs on small tasks used Opus or Astra: ${count(strongTokens)} new tokens (${percent(strongTokens / projectTotal)} of this project's period).`,
+      saving_estimate: `${count(strongTokens)} tokens could move to a lighter model. Token counts alone cannot predict the cost saving.`,
+      action: { href: `/p/${encodeURIComponent(project.id)}/settings` },
+      ...(changes.length ? { apply: { project: project.id, key: `lighter-small-v1:${days}:${createHash('sha256').update(JSON.stringify(changes)).digest('hex').slice(0, 24)}`, changes } } : {}) });
+  }
   for (const step of [...new Set(usage.map(u => u.step))]) {
     const own = usage.filter(u => u.step === step), i = own.reduce((n, u) => n + u.tokens.input, 0), c = own.reduce((n, u) => n + u.tokens.cached, 0);
     if (own.length >= 3 && i >= 10000 && c / i < 0.2) suggestions.push({ title: `Reuse more context in ${step}`, why: `Only ${percent(c / i)} of ${count(i)} input tokens were cached across ${own.length} ${step} runs. Keep repeated instructions stable and review lengthy project context.` });
@@ -85,6 +111,7 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   const helpers = usage.filter(u => u.step === 'chat' || /rule.?helper|rules?[:_-]/i.test(u.task)), helperTokens = helpers.reduce((n, u) => n + tokens(u), 0);
   if (helpers.length >= 3 && total && helperTokens / total > 0.3) suggestions.push({ title: 'Review time spent in chat and rule help', why: `${helpers.length} helper runs used ${count(helperTokens)} new tokens (${percent(helperTokens / total)} of this period). Put recurring answers in short project notes.` });
   return { totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
+    by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
     by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id), tasks: taskTotals,
-    rework: { new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions: suggestions.slice(0, 5) };
+    rework: { fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions: [...suggestions.filter(s => s.project), ...suggestions.filter(s => !s.project).slice(0, 5)] };
 }

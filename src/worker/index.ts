@@ -11,7 +11,7 @@ import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
-import { modelRule, requiredGates, gateCommand } from './config.ts';
+import { reviewRule, modelRule, requiredGates, gateCommand } from './config.ts';
 import { baseHead, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
 import { promptFor } from './prompts.ts';
 
@@ -155,7 +155,7 @@ export class Worker {
         if (!activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
         if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
         const project = await this.store.getProject(task.project);
-        const agent = modelRule(settings, project, task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code').agent;
+        const agent = modelRule(settings, project, task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code', task.size).agent;
         if (!['checking', 'landing'].includes(task.state) && blocked.has(agent)) continue;
         if (this.#closed || this.#paused) break;
         await this.#launch(task);
@@ -224,7 +224,7 @@ export class Worker {
     const project = await this.store.getProject(task?.project ?? id);
     const runs = task ? await this.store.readRuns(id) : [];
     const relevant = task ? [...runs].reverse().find(r => ['plan-ready', 'questions'].includes(task.state) ? r.step === 'plan' || r.step === 'chat' && r.chat_step === 'plan' : r.step === 'code' || r.step === 'chat' && r.chat_step === 'code') : undefined;
-    const rule = relevant ? { agent: relevant.agent, model: relevant.model } : modelRule(settings, project, task && ['plan-ready', 'questions'].includes(task.state) ? 'plan' : 'code');
+    const rule = relevant ? { agent: relevant.agent, model: relevant.model } : modelRule(settings, project, task && ['plan-ready', 'questions'].includes(task.state) ? 'plan' : 'code', task?.size);
     let session = task ? undefined : await this.store.readChatSession(id);
     const chatPause = (await this.store.chatPauses())[rule.agent];
     const pause = (chatPause && chatPause.until > Date.now() ? chatPause : undefined) ?? (await this.store.listTasks()).map(t => t.worker?.pause).find(p => p?.agent === rule.agent && p.until > Date.now()) ?? (session?.pause && session.pause.until > Date.now() ? session.pause : undefined);
@@ -585,8 +585,8 @@ export class Worker {
   async #agentTurn(ctx: Context, project: Project, step: 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false): Promise<any> {
     const task = await this.#task(ctx);
     const settings = await this.store.readSettings();
-    let rule = modelRule(settings, project, step === 'fix' ? 'code' : step);
-    if ((step === 'review' || step === 'security') && rule.agent === task.agent) rule = task.agent === 'codex' ? { agent: 'claude', model: 'opus' } : { agent: 'codex', model: 'gpt-6.1-sol' };
+    let rule = modelRule(settings, project, step === 'fix' ? 'code' : step, task.size);
+    if (step === 'review' || step === 'security') rule = reviewRule(rule, task.agent);
     const chatPause = (await this.store.chatPauses())[rule.agent];
     const paused = (chatPause && chatPause.until > Date.now() ? chatPause : undefined) ?? (await this.store.listTasks()).map(t => t.worker?.pause).find(pause => pause?.agent === rule.agent && pause.until > Date.now());
     if (paused) await this.#pause(ctx, rule.agent, paused);

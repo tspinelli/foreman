@@ -1,3 +1,4 @@
+import type { ModelCatalog } from './models.ts';
 import { ForemanError, states } from './types.ts';
 import type { Settings, Project, Task, RunReceipt, TaskEvent } from './types.ts';
 export const object = (value: unknown): value is Record<string, any> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -16,21 +17,24 @@ const strings = (value: unknown) => Array.isArray(value) && value.every(x => typ
 const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const budget = (value: any) => object(value) && count(value.minutes) && count(value.tokens);
 const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
-const modelRule = (value: any) => object(value) && agent(value.agent) && typeof value.model === 'string';
-const modelRules = (value: any) => object(value) && Object.entries(value).every(([key, rule]) => ['plan', 'execute', 'review'].includes(key) && modelRule(rule));
-export function settingsFile(value: any): asserts value is Settings {
+export const modelRule = (value: any, catalog?: ModelCatalog) => object(value) && agent(value.agent) && typeof value.model === 'string' && (!catalog || catalog[value.agent]?.some(model => model.id === value.model));
+export const modelRules = (value: any, catalog?: ModelCatalog) => object(value) && Object.entries(value).every(([key, rule]) => ['plan', 'execute', 'review'].includes(key) && modelRule(rule, catalog));
+export function settingsFile(value: any, catalog?: ModelCatalog): asserts value is Settings {
   validFile(value?.project_order === undefined || strings(value.project_order), 'settings');
   validFile(value?.morning_summary === undefined || typeof value.morning_summary === 'string' && (value.morning_summary === '' || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.morning_summary)), 'settings');
-  validFile(object(value) && strings(value.projects) && (Array.isArray(value.model_rules) ? value.model_rules.every((rule: any) => modelRule(rule) && steps.includes(rule.step)) : modelRules(value.model_rules)) && object(value.limits) && Number.isInteger(value.limits.max_parallel) && value.limits.max_parallel > 0 && budget(value.budget) && (value.concurrency === undefined || Number.isInteger(value.concurrency) && value.concurrency > 0), 'settings');
+  validFile(object(value) && strings(value.projects) && (Array.isArray(value.model_rules) ? value.model_rules.every((rule: any) => modelRule(rule, catalog) && steps.includes(rule.step)) : modelRules(value.model_rules, catalog)) && object(value.limits) && Number.isInteger(value.limits.max_parallel) && value.limits.max_parallel > 0 && budget(value.budget) && (value.concurrency === undefined || Number.isInteger(value.concurrency) && value.concurrency > 0), 'settings');
+  validFile(value.model_rules_small === undefined || modelRules(value.model_rules_small, catalog), 'settings');
   if (value.worker !== undefined) validFile(object(value.worker) && (value.worker.worktree_root === undefined || typeof value.worker.worktree_root === 'string') && ['stagger_ms', 'poll_ms'].every(key => value.worker[key] === undefined || count(value.worker[key])) && (value.worker.executables === undefined || object(value.worker.executables) && Object.entries(value.worker.executables).every(([key, command]: [string, any]) => agent(key) && object(command) && typeof command.command === 'string' && Boolean(command.command.trim()) && (command.args === undefined || strings(command.args)))), 'settings');
 }
 export const gatePolicy = (value: any) => object(value) && Object.keys(value).every(key => ['types', 'lint', 'tests', 'sensitive'].includes(key)) && ['types', 'lint', 'tests'].every(key => value[key] === undefined || typeof value[key] === 'string') && (value.sensitive === undefined || strings(value.sensitive));
 export const tryTargets = (value: any) => Array.isArray(value) && value.every(target => object(target) && typeof target.name === 'string' && target.name.trim() && typeof target.full === 'string' && target.full.trim() && (target.fast === undefined || typeof target.fast === 'string' && target.fast.trim()) && (target.native === undefined || strings(target.native))) && new Set(value.map(target => target.name)).size === value.length;
-export function projectFile(value: any): asserts value is Project {
+export function projectFile(value: any, catalog?: ModelCatalog): asserts value is Project {
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && [value.jira, ...(Array.isArray(value.jira.also) ? value.jira.also : value.jira.also === undefined ? [] : [null])].every(flow => object(flow) && typeof flow.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => flow[key] === undefined || typeof flow[key] === 'string'))), 'project');
   validFile((value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
-  if (value.model_rules !== undefined) validFile(modelRules(value.model_rules), 'project');
+  if (value.model_rules !== undefined) validFile(modelRules(value.model_rules, catalog), 'project');
+  if (value.model_rules_small !== undefined) validFile(modelRules(value.model_rules_small, catalog), 'project');
+  validFile(value.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'project');
   validFile(value.disabled_skills === undefined || strings(value.disabled_skills), 'project');
   validFile(value.color === undefined || typeof value.color === 'string', 'project');
   validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
@@ -54,4 +58,19 @@ export function receiptFile(value: any): asserts value is RunReceipt {
 }
 export function eventFile(value: any): asserts value is TaskEvent {
   validFile(object(value) && date(value.t) && typeof value.type === 'string' && typeof value.text === 'string' && Boolean(value.text.trim()) && object(value.data), 'event');
+}
+
+/** Empty step values restore inheritance; a CLI default is an explicit rule with model: ''. */
+export function mergeModelRules(previous: any, input: any, catalog: ModelCatalog) {
+  if (!object(input)) throw new ForemanError('Send model rules as an object.');
+  const rules = { ...previous };
+  for (const [step, rule] of Object.entries(input)) {
+    if (!['plan', 'execute', 'review'].includes(step)) throw new ForemanError('Choose planning, coding or review.');
+    if (rule === null || rule === '') delete rules[step];
+    else {
+      if (!modelRule(rule, catalog)) throw new ForemanError('Choose an agent and a model from the available models.');
+      rules[step] = { agent: rule.agent, model: rule.model };
+    }
+  }
+  return rules;
 }

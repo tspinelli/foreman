@@ -4,7 +4,7 @@
 import { mountDiff, commentsNote, clearComments } from "/diff.js";
 import { mountChat, chatEvent } from "/chat.js";
 import { mountGraph } from "/graph.js";
-import { insightsHtml } from "/insights.js";
+import { insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/insights.js";
 
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
@@ -434,7 +434,7 @@ const views = {
         [s.releases.length, s.releases.length === 1 ? "build cut" : "builds cut", "info"],
         [tokens, `tokens in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}`, "quiet", s.tokens.new || s.tokens.runs],
       ].filter(([n, , , show]) => (show === undefined ? n : show));
-      if (!stats.length) return "";
+      if (!stats.length && !s.tuning?.length) return "";
       const what = { ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
       const item = (t, tone) => `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>${tone ? `<span class="state ${tone}" style="animation:none">${esc(what[t.state] || t.reason || "")}</span>` : ""}<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}${t.jira_key ? " · " + esc(t.jira_key) : ""}</span></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -444,6 +444,7 @@ const views = {
         ${s.waiting.length || s.stuck.length ? `<div class="sum-group"><h3>Waiting for you</h3><ul class="rows flat">${s.stuck.map((t) => item(t, "bad")).join("")}${s.waiting.map((t) => item(t, "wait")).join("")}</ul></div>` : ""}
         ${landed.length ? `<div class="sum-group"><h3>Landed</h3><ul class="rows flat two-col">${landed.map((t) => item(t)).join("")}</ul></div>` : ""}
         ${s.releases.length ? `<div class="sum-group"><h3>Builds</h3><ul class="rows flat">${s.releases.map((r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`).join("")}</ul></div>` : ""}
+        ${(s.tuning || []).map((line) => `<p>${esc(line)}</p>`).join("")}
       </section>`;
     },
     paint() {
@@ -876,14 +877,14 @@ const views = {
 
   usage: {
     async load() {
-      this.project = new URLSearchParams(location.search).get("project") || ""; this.days = 14;
+      this.project = new URLSearchParams(location.search).get("project") || ""; this.days = 14; this.tuningStates = new Map(); this.appliedSuggestions = new Map();
       view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">Tokens used by every agent run. Cached input is context the model had already seen, which costs far less.</p></div>
         <div class="card filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
         <div><label for="u-d">Period</label><select id="u-d"><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option><option value="0">All time</option></select></div></div>
         <div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div>`;
       document.title = "Usage — Foreman";
-      document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; history.replaceState(null, "", this.project ? `/usage?project=${this.project}` : "/usage"); this.refresh(); });
-      document.getElementById("u-d").addEventListener("change", (e) => { this.days = Number(e.target.value); this.refresh(); });
+      document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; this.tuningStates.clear(); this.appliedSuggestions.clear(); history.replaceState(null, "", this.project ? `/usage?project=${this.project}` : "/usage"); this.refresh(); });
+      document.getElementById("u-d").addEventListener("change", (e) => { this.days = Number(e.target.value); this.tuningStates.clear(); this.appliedSuggestions.clear(); this.refresh(); });
       await this.refresh();
     },
     async refresh() {
@@ -896,7 +897,14 @@ const views = {
     paint() {
       const body = document.getElementById("usage-body"); if (!body) return;
       if (this.error) { patch(document.getElementById("insights-body"), ""); return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`); }
-      patch(document.getElementById("insights-body"), insightsHtml(this.insights));
+      const suggestions = [...this.insights.suggestions];
+      for (const [key, s] of this.appliedSuggestions) if (this.tuningStates.get(key)?.appliedId && (!this.project || s.apply.project === this.project)) {
+        const index = suggestions.findIndex((item) => suggestionKey(item) === key || !item.apply && item.project === s.project && item.title === s.title);
+        if (index >= 0) suggestions[index] = s; else suggestions.push(s);
+      }
+      const host = document.getElementById("insights-body");
+      patch(host, insightsHtml({ ...this.insights, suggestions }, { states: this.tuningStates, allowDismiss: true, projectChip: (s) => !this.project && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" }));
+      wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
       const { usage, totals } = this.data;
       if (!usage.length) return patch(body, `<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
       const group = (keyFn) => { const m = new Map(); for (const u of usage) { const k = keyFn(u); const g = m.get(k) || { k, runs: 0, i: 0, c: 0, o: 0 }; g.runs++; g.i += u.tokens?.input || 0; g.c += u.tokens?.cached || 0; g.o += u.tokens?.output || 0; m.set(k, g); } return [...m.values()]; };
@@ -983,7 +991,8 @@ const views = {
       document.getElementById("pe").innerHTML = `<form class="form project-form" id="pf" autocomplete="off">
         <div class="card form"><h2>Project folder</h2><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
         ${projectFields(project)}
-        <div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div></form>`;
+        <div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div></form><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section>`;
+      this.tuningRefresh = null; void mountProjectTuning(project).then((refresh) => { if (this.p === p) this.tuningRefresh = refresh; });
       paintJiraOptions(p, project.jira); paintJiraPicker(p); wireRuleHelp(p); await paintProjectConnections(p);
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
@@ -992,7 +1001,7 @@ const views = {
         btn.disabled = false; btn.textContent = "Save project settings";
       });
     },
-    async refresh() { await paintProjectConnections(this.p); }, paint() {},
+    async refresh() { await paintProjectConnections(this.p); await this.tuningRefresh?.(); }, paint() {},
   },
 
   settings: {
@@ -1006,7 +1015,7 @@ const views = {
     async fetch() {
       try { this.data = await api("/api/settings"); this.error = null; } catch (e) { this.error = e.message; }
       // Model lists come from the providers when Foreman can read them; the built-in list is the fallback.
-      try { const m = await api("/api/models"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.length) MODELS[a] = m.agents[a]; } catch {}
+      try { const m = await api("/api/models"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; } catch {}
       this.paint();
     },
     async refresh() {},
@@ -1014,12 +1023,13 @@ const views = {
       const el = document.getElementById("set"); if (!el) return;
       if (this.error) { el.innerHTML = `<p class="inline-error" role="alert">${esc(this.error)}</p>`; return; }
       const d = this.data, mr = d.model_rules || {};
-      const rule = (k, label, hint) => `<div class="two"><div><label for="mr-${k}-a">${label}</label><select id="mr-${k}-a"><option value="claude" ${mr[k]?.agent === "claude" ? "selected" : ""}>Claude</option><option value="codex" ${mr[k]?.agent === "codex" ? "selected" : ""}>Codex</option></select><p class="hint">${hint}</p></div>
-        <div><label for="mr-${k}-m">Model</label><span id="mr-${k}-slot">${modelPicker(k, mr[k]?.agent || "claude", mr[k]?.model || "")}</span></div></div>`;
       el.innerHTML = `
         <section><form class="card form" id="work"><h2>How work runs</h2>
           <div class="short-field"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
-          ${rule("plan", "Planning", "Reads the request and the code, writes the plan.")}${rule("execute", "Coding", "Makes the change.")}${rule("review", "Review", "Checks the change against the request.")}
+          <p class="hint">Project settings win over global ones.</p>
+          ${MODEL_STEPS.map((step) => modelRuleFields(step, step, mr[step])).join("")}
+          <p class="hint">Review always uses a different agent from the coder; Foreman switches to the other agent when needed.</p>
+          <details class="adv" id="global-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`small-${step}`, step, d.model_rules_small?.[step], mr[step])).join("")}</div></details>
           ${(d.model_warnings || []).map((w) => `<p class="inline-error">${esc(w)}</p>`).join("")}
           ${this.models ? `<p class="hint">Model lists checked ${esc(when(this.models.checked))}${this.models.stale ? " (couldn't reach a CLI; showing the last list)" : ""}. <button type="button" class="quiet" id="models-refresh">Check for new models</button></p>` : ""}
           <div class="actions"><button class="primary" id="work-save">Save</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
@@ -1032,12 +1042,14 @@ const views = {
              <div class="actions flush"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
              <p class="hint">${d.login_item.active ? "Turning it off stops Foreman; start it again from Terminal with npm start." : "Foreman restarts once to hand itself over. It takes a few seconds and this page reconnects by itself."}</p>`
           : `<p class="soft">Not available in this version of Foreman.</p>`}<p class="inline-error" id="login-err" role="alert" hidden></p></div></section>`;
-      for (const k of ["plan", "execute", "review"]) {
-        const slot = document.getElementById(`mr-${k}-slot`);
-        document.getElementById(`mr-${k}-a`).addEventListener("change", (e) => { slot.innerHTML = modelPicker(k, e.target.value, RECOMMENDED[k][e.target.value]); });
-        slot.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") slot.innerHTML = modelPicker(k, document.getElementById(`mr-${k}-a`).value, e.target.value === "__other" ? "\u0000" : e.target.value); });
+      for (const step of MODEL_STEPS) {
+        wireModelRule(step, step);
+        wireModelRule(`small-${step}`, step, () => readModelRule(step));
+        const update = () => refreshModelInheritance(`small-${step}`, step, readModelRule(step));
+        document.getElementById(`mr-${step}-a`).addEventListener("change", update);
+        document.getElementById(`mr-${step}-slot`).addEventListener("change", update);
       }
-      document.getElementById("models-refresh")?.addEventListener("click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.length) MODELS[a] = m.agents[a]; } catch {} this.paint(); });
+      document.getElementById("models-refresh")?.addEventListener("click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; } catch {} this.paint(); });
       const fail = (id, e) => { const er = document.getElementById(id); er.textContent = e.message; er.hidden = false; };
       const busy = (b, t) => { b.disabled = true; b.textContent = t; };
       document.getElementById("morning-summary").addEventListener("submit", async (e) => {
@@ -1057,8 +1069,8 @@ const views = {
       });
       document.getElementById("work").addEventListener("submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
-        const pick = (k) => { const m = document.getElementById(`mr-${k}-m`).value; return { agent: document.getElementById(`mr-${k}-a`).value, model: m === "__other" ? document.getElementById(`mr-${k}-o`).value.trim() : m }; };
-        try { this.data = await api("/api/settings", { method: "PUT", body: { concurrency: Number(document.getElementById("conc").value) || 3, model_rules: { plan: pick("plan"), execute: pick("execute"), review: pick("review") } } }); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
+        const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
+        try { this.data = await api("/api/settings", { method: "PUT", body: { concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save"; }
       });
       paintTheme();
@@ -1183,17 +1195,129 @@ const MODELS = {
   ],
 };
 const RECOMMENDED = { plan: { claude: "opus", codex: "gpt-6.1-sol" }, execute: { claude: "sonnet", codex: "gpt-6.1-sol" }, review: { claude: "opus", codex: "gpt-6.1-sol" } };
-const STEP_ADVICE = {
-  plan: "Recommended: Claude with Opus. The plan decides everything after it, so use a strong model here.",
-  execute: "Recommended: Codex with GPT-6.1 Sol. It keeps your Claude limit for planning and review.",
-  review: "Recommended: Claude with Opus. Review always runs on a different agent from the coder; if you pick the same one, Foreman switches to the other.",
-};
-function modelPicker(step, agent, model) {
-  const list = MODELS[agent] || [], known = list.some((m) => m.id === model), other = !known;
-  const cur = list.find((m) => m.id === model);
-  return `<select id="mr-${step}-m">${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${RECOMMENDED[step][agent] === m.id ? " (recommended)" : ""}${m.isNew ? " (new)" : ""}</option>`).join("")}<option value="__other" ${other ? "selected" : ""}>Another model…</option></select>
-    ${other ? `<input id="mr-${step}-o" class="path inset-top" type="text" value="${esc(model === "\u0000" ? "" : model)}" placeholder="Exact model name the CLI accepts">` : ""}
-    <p class="hint">${esc(other ? "Type the exact model name. If the CLI rejects it, the task stops and tells you." : cur.about)}</p><p class="hint">${esc(STEP_ADVICE[step])}</p>`;
+const MODEL_STEPS = ["plan", "execute", "review"];
+const modelStepName = (step) => ({ plan: "Planning", execute: "Coding", review: "Review" })[step];
+const modelLabel = (rule) => `${rule?.agent === "codex" ? "Codex" : "Claude"} ${rule?.model || "default"}`;
+function modelPicker(step, agent, model, prefix = step, inherit = "") {
+  const list = MODELS[agent] || [], cur = list.find((m) => m.id === model);
+  return `<select id="mr-${prefix}-m">${inherit ? `<option value="__inherit" ${model === "__inherit" ? "selected" : ""}>${esc(inherit)}</option>` : ""}${!cur && model !== "__inherit" ? `<option value="${esc(model)}" selected>${esc(model)} (not in the current list)</option>` : ""}${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${RECOMMENDED[step][agent] === m.id ? " (recommended)" : ""}${m.isNew ? " (new)" : ""}</option>`).join("")}</select>
+    ${cur?.about ? `<p class="hint">${esc(cur.about)}</p>` : ""}`;
+}
+function modelRuleFields(prefix, step, rule, inherited, inheritLabel = "Same as above") {
+  const inherit = inherited ? `${inheritLabel} (currently ${modelLabel(inherited)})` : "";
+  return `<div class="two"><div><label for="mr-${prefix}-a">${modelStepName(step)} agent</label><select id="mr-${prefix}-a">${inherit ? `<option value="__inherit" ${!rule ? "selected" : ""}>${esc(inherit)}</option>` : ""}${["claude", "codex"].map((a) => `<option value="${a}" ${rule?.agent === a ? "selected" : ""}>${a === "claude" ? "Claude" : "Codex"}</option>`).join("")}</select></div>
+    <div><label for="mr-${prefix}-m">Model</label><span id="mr-${prefix}-slot">${modelPicker(step, rule?.agent || inherited?.agent || "claude", rule ? rule.model : inherited ? "__inherit" : "", prefix, inherit)}</span></div></div>`;
+}
+function readModelRule(prefix) {
+  const agent = document.getElementById(`mr-${prefix}-a`).value, model = document.getElementById(`mr-${prefix}-m`).value;
+  return agent === "__inherit" || model === "__inherit" ? null : { agent, model };
+}
+function wireModelRule(prefix, step, inherited, inheritLabel = "Same as above") {
+  const agent = document.getElementById(`mr-${prefix}-a`), slot = document.getElementById(`mr-${prefix}-slot`);
+  const fallback = () => inherited?.();
+  const label = () => inherited ? `${inheritLabel} (currently ${modelLabel(fallback())})` : "";
+  agent.addEventListener("change", () => {
+    const a = agent.value === "__inherit" ? fallback().agent : agent.value;
+    const model = agent.value === "__inherit" ? "__inherit" : (MODELS[a] || []).some((m) => m.id === RECOMMENDED[step][a]) ? RECOMMENDED[step][a] : (MODELS[a] || [])[0]?.id || "";
+    slot.innerHTML = modelPicker(step, a, model, prefix, label());
+  });
+  slot.addEventListener("change", (e) => {
+    const model = e.target.value;
+    if (model === "__inherit") agent.value = "__inherit";
+    else if (agent.value === "__inherit") agent.value = fallback().agent;
+    slot.innerHTML = modelPicker(step, agent.value === "__inherit" ? fallback().agent : agent.value, model, prefix, label());
+  });
+}
+function refreshModelInheritance(prefix, step, inherited, inheritLabel = "Same as above") {
+  const agent = document.getElementById(`mr-${prefix}-a`), slot = document.getElementById(`mr-${prefix}-slot`);
+  const label = `${inheritLabel} (currently ${modelLabel(inherited)})`;
+  agent.querySelector('option[value="__inherit"]').textContent = label;
+  if (agent.value === "__inherit") slot.innerHTML = modelPicker(step, inherited.agent, "__inherit", prefix, label);
+  else slot.querySelector('option[value="__inherit"]').textContent = label;
+}
+function wireTuningCards(host, suggestions, states, paint, changed, agent = false) {
+  host.querySelectorAll("[data-tuning-action]").forEach((button) => button.addEventListener("click", async () => {
+    const s = suggestions[Number(button.closest("[data-tuning-card]").dataset.tuningCard)], key = suggestionKey(s);
+    const state = states.get(key) || {}; if (state.busy) return;
+    const action = button.dataset.tuningAction;
+    state.busy = true; state.action = action; state.error = ""; states.set(key, state); paint();
+    try {
+      const result = await api(`/api/projects/${encodeURIComponent(s.apply.project)}/tuning/${action}`, { method: "POST", body: action === "undo" ? { id: state.appliedId } : agent ? { changes: s.apply.changes } : { key: s.apply.key } });
+      if (action === "apply") { state.appliedId = result.applied?.id || result.history?.at(-1)?.id; state.undone = false; }
+      else if (action === "undo") { delete state.appliedId; state.undone = true; }
+      state.busy = false; await changed(s, result, action);
+    } catch (e) { state.error = e.message; }
+    finally { state.busy = false; paint(); }
+  }));
+}
+
+async function mountProjectTuning(project) {
+  const p = project.id, host = document.getElementById("project-tuning"), states = new Map();
+  let data, proposals = [], notes = "", reviewing = false, error = "", saving = false, saved = "", draft;
+  try {
+    [data] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api("/api/models").then((m) => { for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; }).catch(() => {})]);
+  } catch (e) { host.innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
+  const globalRule = (step) => data.global?.general?.[step] || data.current.general[step];
+  const overrides = () => data.overrides || { general: project.model_rules || {}, small: project.model_rules_small || {} };
+  const smallFallback = (step) => readModelRule(`pg-${step}`) || data.global?.small?.[step] || globalRule(step);
+  function paint() {
+    if (!host.isConnected) return;
+    const own = draft || overrides();
+    proposals = proposals.filter((s) => states.get(suggestionKey(s))?.appliedId || s.apply.changes.every((c) => { const rule = data.current[c.scope === "small" ? "small" : "general"][c.step]; return rule.agent === c.from.agent && rule.model === c.from.model; }));
+    patch(host, `<form class="card form" id="project-models"><h2>Models for this project</h2><p class="hint">Project settings win over global ones. Changes apply to runs that start afterwards.</p>
+      ${MODEL_STEPS.map((step) => modelRuleFields(`pg-${step}`, step, own.general[step], globalRule(step), "Same as global")).join("")}
+      <p class="hint">Review always uses a different agent from the coder; Foreman switches to the other agent when needed.</p>
+      <details class="adv" id="project-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`ps-${step}`, step, own.small[step], own.general[step] || data.global?.small?.[step] || globalRule(step))).join("")}</div></details>
+      <div class="actions"><button class="primary" id="project-models-save" ${saving ? "disabled" : ""}>${saving ? "Saving…" : "Save models"}</button><span role="status" class="ok-line">${esc(saved)}</span></div></form>
+      <div class="card form"><h3>Recommendations</h3><div><button type="button" role="switch" aria-checked="${data.auto}" id="project-auto-tune">Apply recommendations automatically: ${data.auto ? "On" : "Off"}</button><p class="hint">Foreman checks rule recommendations hourly and applies them to this project's models; every change is listed below and can be undone. Agent proposals are only applied when you choose Apply.</p></div>
+      <div class="actions"><button type="button" id="project-models-review" ${reviewing ? "disabled" : ""}>${reviewing ? "Reviewing settings…" : "Ask an agent to review these settings"}</button></div><p class="hint">Save your model choices before asking for a review.</p>
+      ${notes ? `<p class="prose">${esc(notes)}</p>` : ""}${!reviewing && notes && !proposals.length ? '<p class="soft">The agent has no model changes to suggest.</p>' : ""}
+      ${error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : ""}</div>
+      <div id="project-model-proposals" class="ins-suggestions">${proposals.map((s, i) => suggestionHtml(s, i, states.get(suggestionKey(s)))).join("")}</div>
+      <div class="card form"><h3>Changes made</h3>${data.history.length ? `<ul class="rows flat">${[...data.history].reverse().map((entry) => `<li><div class="meta-line soft"><time datetime="${esc(entry.when)}">${esc(new Date(entry.when).toLocaleString())}</time><span>${entry.by === "auto" ? "Foreman" : "You"}</span></div>${entry.changes.map((c) => `<p>${esc(changeSentence(c))}</p>`).join("")}${entry.undone ? `<span class="soft">Undone ${esc(when(entry.undone))}</span>` : `<button type="button" class="quiet" data-history-undo="${esc(entry.id)}">Undo</button>`}</li>`).join("")}</ul>` : '<p class="soft">No recommendations have been applied yet.</p>'}</div>`);
+    for (const step of MODEL_STEPS) {
+      wireModelRule(`pg-${step}`, step, () => globalRule(step), "Same as global");
+      wireModelRule(`ps-${step}`, step, () => smallFallback(step));
+      const update = () => refreshModelInheritance(`ps-${step}`, step, smallFallback(step));
+      document.getElementById(`mr-pg-${step}-a`).addEventListener("change", update);
+      document.getElementById(`mr-pg-${step}-slot`).addEventListener("change", update);
+    }
+    document.getElementById("project-models").addEventListener("change", () => {
+      draft = { general: Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`pg-${step}`)])), small: Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`ps-${step}`)])) }; saved = "";
+    });
+    document.getElementById("project-models").addEventListener("submit", async (e) => {
+      e.preventDefault(); const general = Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`pg-${step}`)])), small = Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`ps-${step}`)]));
+      draft = { general, small }; saving = true; saved = ""; error = ""; paint();
+      try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { model_rules: general, model_rules_small: small } }); data = await api(`/api/projects/${encodeURIComponent(p)}/tuning`); draft = null; proposals = []; notes = ""; states.clear(); saved = "Saved"; }
+      catch (e) { error = e.message; }
+      finally { saving = false; paint(); }
+    });
+    document.getElementById("project-auto-tune").addEventListener("click", async (e) => {
+      e.target.disabled = true; error = "";
+      try { data = await api(`/api/projects/${encodeURIComponent(p)}/tuning`, { method: "PUT", body: { auto: !data.auto } }); }
+      catch (e) { error = e.message; }
+      paint();
+    });
+    document.getElementById("project-models-review").addEventListener("click", async () => {
+      reviewing = true; error = ""; proposals = []; notes = ""; states.clear(); paint();
+      try { const result = await api(`/api/projects/${encodeURIComponent(p)}/tuning/review`, { method: "POST" }); proposals = result.proposals || []; notes = result.notes || "The review is complete."; states.clear(); }
+      catch (e) { error = e.message; }
+      finally { reviewing = false; paint(); }
+    });
+    host.querySelectorAll("[data-history-undo]").forEach((button) => button.addEventListener("click", async () => {
+      button.disabled = true; error = "";
+      try { const changes = data.history.find((entry) => entry.id === button.dataset.historyUndo)?.changes || []; data = await api(`/api/projects/${encodeURIComponent(p)}/tuning/undo`, { method: "POST", body: { id: button.dataset.historyUndo } }); if (draft) for (const c of changes) { const scope = c.scope === "small" ? "small" : "general"; draft[scope][c.step] = overrides()[scope][c.step] || null; } for (const state of states.values()) if (state.appliedId === button.dataset.historyUndo) { delete state.appliedId; state.undone = true; } }
+      catch (e) { error = e.message; }
+      paint();
+    }));
+    wireTuningCards(document.getElementById("project-model-proposals"), proposals, states, paint, async (s, result) => { data = result; if (draft) for (const c of s.apply.changes) { const scope = c.scope === "small" ? "small" : "general"; draft[scope][c.step] = overrides()[scope][c.step] || null; } }, true);
+  }
+  paint();
+  return async () => {
+    try { data = await api(`/api/projects/${encodeURIComponent(p)}/tuning`); for (const state of states.values()) if (data.history.some((entry) => entry.id === state.appliedId && entry.undone)) { delete state.appliedId; state.undone = true; } }
+    catch (e) { error = e.message; }
+    paint();
+  };
 }
 
 function projectFields(pr, branches) {

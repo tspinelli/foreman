@@ -1,4 +1,5 @@
 import { projectGraph } from './graph.ts';
+import { tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dismissTuning, AutoTuning } from './tuning.ts';
 import { usageInsights } from './insights.ts';
 import { releasePreflight } from './preflight.ts';
 import { summary, MorningSummary } from './summary.ts';
@@ -34,6 +35,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
   const telegram = options.telegram ?? new Telegram(store, jira);
   const releases = options.releases ?? new ReleaseManager(store, jira);
   const morning = new MorningSummary(store, telegram);
+  const tuning = new AutoTuning(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   const stream = new LiveStream(store);
   const trying = options.trying ?? new TryManager(store);
@@ -96,6 +98,16 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));
     if (path === '/api/insights') { if (method !== 'GET') throw new ForemanError('Use GET to read insights.', 405); return send(res, await usageInsights(store, { project: url.searchParams.get('project') || undefined, days: url.searchParams.get('days') })); }
     let match: RegExpMatchArray | null;
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/tuning(?:\/(apply|undo|review|dismiss))?$/))) {
+      const id = match[1], action = match[2];
+      if (!action && method === 'GET') return send(res, await tuningState(store, id));
+      if (!action && method === 'PUT') return send(res, await setTuningAuto(store, id, await body(req)));
+      if (method === 'POST' && action === 'apply') return send(res, await applyTuning(store, id, await body(req)));
+      if (method === 'POST' && action === 'dismiss') return send(res, await dismissTuning(store, id, await body(req)));
+      if (method === 'POST' && action === 'undo') return send(res, await undoTuning(store, id, await body(req)));
+      if (method === 'POST' && action === 'review') { await body(req); return send(res, await reviewTuning(store, id)); }
+      throw new ForemanError('That request method is not supported here.', 405);
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/graph$/))) { if (method !== 'GET') throw new ForemanError('Use GET to read the graph.', 405); return send(res, await projectGraph(store, match[1])); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/connections$/)) && method === 'GET') return send(res, await projectConnections(store, match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/connection$/))) {
@@ -220,7 +232,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('listening', () => morning.start());
-  server.on('close', () => { morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => { tuning.start(); morning.start(); });
+  server.on('close', () => { tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

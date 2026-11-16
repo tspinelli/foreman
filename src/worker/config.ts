@@ -1,10 +1,15 @@
 import type { Gate, ModelRule, Project, Settings, Step, Task } from '../core/index.ts';
 
-export function modelRule(settings: Settings, project: Project, step: Step): ModelRule {
+export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size']): ModelRule {
   const name = step === 'plan' ? 'plan' : step === 'review' || step === 'security' ? 'review' : 'execute';
   const defaults: ModelRule = name === 'execute' ? { agent: 'codex', model: 'gpt-6.1-sol' } : { agent: 'claude', model: 'opus' };
   const configured = Array.isArray(settings.model_rules) ? settings.model_rules.find(rule => rule.step === (name === 'execute' ? 'code' : name)) : settings.model_rules[name];
+  if (size === 'small') return project.model_rules_small?.[name] ?? project.model_rules?.[name] ?? settings.model_rules_small?.[name] ?? configured ?? defaults;
   return project.model_rules?.[name] ?? configured ?? defaults;
+}
+
+export function reviewRule(rule: ModelRule, coder: ModelRule['agent']): ModelRule {
+  return rule.agent !== coder ? rule : coder === 'codex' ? { agent: 'claude', model: 'opus' } : { agent: 'codex', model: 'gpt-6.1-sol' };
 }
 
 const sensitiveDefaults = ['auth', 'login', 'token', 'secret', 'credential', 'keychain', 'sync', 'cloudkit', 'purchase', 'payment', 'network', 'package.json', 'package-lock.json', 'app.json', 'eas.json', 'Podfile', '.entitlements', 'Info.plist'];
