@@ -18,6 +18,7 @@ export interface Settings {
   limits: { max_parallel: number };
   budget: Budget;
   concurrency?: number;
+  morning_summary?: string;
   worker?: WorkerSettings;
 }
 export interface GatePolicy { types?: string; lint?: string; tests?: string; sensitive?: string[] }

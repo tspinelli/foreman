@@ -1391,3 +1391,68 @@ A bot with no remaining projects is removed; other projects retain their pairing
 `GET /api/settings` (and its PUT response) has no `connections`, `jira` or `telegram` field. Example:
 `{"concurrency":3,"model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":"gpt-6.1-sol"},"review":{"agent":"claude","model":"opus"}},"model_warnings":[],"login_item":{"installed":false,"active":false}}`.
 The existing login-item and model-warning fields keep their prior contracts.
+
+# Brief 16 — release pre-flight and morning summary
+
+## GET /api/projects/:p/release/preflight
+
+Read-only advice. Example response (200):
+```json
+{"checked_at":"2026-11-16T13:00:00.000Z","problems":[{"path":"modules/bird-classifier/ios/BirdModel.mlpackage","kind":"missing-shared","mentioned_in":["ios/Birds.xcodeproj/project.pbxproj"],"directory":true}]}
+```
+Paths are relative to the project's subdirectory. Only existing ignored, unshared paths mentioned
+in tracked build/source files qualify. Hidden/personal/generated paths are excluded. At most 300
+candidates are searched, four at a time, with a 20-second overall git deadline. A timeout adds
+`"partial":true` and preserves findings so far. No findings gives `"problems":[]`.
+Cached per project for 60 seconds; `?refresh=1` bypasses the cache. Project path/share changes also
+invalidate it. Unknown projects return 404. This endpoint never changes whether a release can start.
+
+## PUT /api/projects/:p — share a pre-flight input
+
+Send the entire current share list plus the new path. Example body:
+`{"share":["assets","modules/bird-classifier/ios/BirdModel.mlpackage"]}`.
+Example response (other project fields retained):
+`{"project":{"id":"birds","share":["assets","modules/bird-classifier/ios/BirdModel.mlpackage"]}}`.
+Existing shared-path validation applies. Re-check with `?refresh=1` after saving.
+
+## GET /api/summary?since=<ISO>
+
+Read-only; stores nothing. Omit `since` for the previous 16 hours. Invalid/future times return 400.
+Example request: `GET /api/summary?since=2026-11-15T21:00:00.000Z`.
+Example response (200):
+```json
+{"since":"2026-11-15T21:00:00.000Z","finished":[{"id":"bird-0016","title":"Fix model loading","project":"birds","jira_key":"HELP-16"}],"waiting":[{"id":"bird-0017","title":"Review the plan","project":"birds","state":"plan-ready","reason":"Approve the plan."}],"stuck":[],"running":1,"releases":[{"project":"birds","build":"116","at":"2026-11-16T12:00:00.000Z"}],"tokens":{"new":500,"runs":1},"by_project":[{"project":"birds","finished":1,"waiting":1,"tokens":500}]}
+```
+Finished tasks are currently ready/done tasks with a ready/done event in the window, counted once.
+Current waiting/stuck tasks appear when they entered that state in the window; without a matching
+event, task `updated` is used. Stuck tasks are separate from `waiting`; `by_project.waiting` includes
+both. Running counts current planning/queued/running/checking/landing tasks. Token accounting uses
+run completion times (falling back to start time without an end) and input minus cached input plus
+output, including project-chat/helper runs. Releases include each project's latest successful,
+stopped `release.json`, using its modification time as `at`: the writer saves the final state on
+completion, while `since` is the start time. The existing file holds no release history. Arrays use
+stable task/project order.
+
+## GET /api/settings and PUT /api/settings — morning_summary
+
+Public settings now include `"morning_summary":"08:00"` by default. Example PUT body:
+`{"morning_summary":"07:30"}`. Response example (other settings retained):
+`{"concurrency":3,"morning_summary":"07:30","model_rules":{"plan":{"agent":"claude","model":"opus"},"execute":{"agent":"codex","model":"gpt-6.1-sol"},"review":{"agent":"claude","model":"opus"}}}`.
+The time uses the server Mac's local timezone; `""` turns scheduling off. Invalid values, including
+`"25:00"`, return 400. The server checks each minute and at startup, catching up after today's time.
+Each paired project gets its own summary through the normal Telegram topic/shared-chat send path.
+Scheduled summaries include finished work/builds/tokens since that project's previous scheduled
+check, plus all outstanding owner decisions/stuck tasks. The first window starts yesterday at the
+chosen local time. Empty projects send nothing. `digest.json` atomically reserves each project's
+local day before delivery to prevent duplicate sends after restarts; failed/interrupted deliveries
+are not automatically retried. A project paired later can still receive its own summary that day.
+Each category shows up to three task titles plus an explicit remaining count, keeping decisions,
+stuck work, builds and token totals within Telegram's single-message limit.
+
+## POST /api/summary/send
+
+Example body: `{}`. Example response (200): `{"sent":2}`.
+Immediately sends each paired project a summary of the last 16 hours plus outstanding owner
+decisions, even with scheduling off. Nothing is sent for empty/unpaired projects. A failed delivery
+adds, for example, `"failed":1`; successful projects still count. Manual sends do not change the daily
+schedule or its saved checkpoint, so the button can be used again for testing.

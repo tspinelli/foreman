@@ -27,6 +27,14 @@ export function telegramActions(task: Task): string[] {
   if (task.state === 'stuck') return [...(transition(task, 'accept-anyway').ok ? ['accept-anyway'] : []), ...(/budget|time|token/i.test(task.needs_you_reason) ? ['more-budget'] : []), 'retry', 'retry-note', 'cancel'];
   return [];
 }
+/** The commands Telegram shows when the owner types "/" (registered with each bot when its polling starts). */
+const COMMANDS = [
+  { command: 'new', description: 'Start a task: /new title, details on the next lines' },
+  { command: 'status', description: 'What is running and what is waiting for you' },
+  { command: 'tickets', description: 'Open Jira tickets you can start from' },
+  { command: 'task', description: 'Show one task: /task id' },
+  { command: 'help', description: 'Show this list' },
+];
 export class Telegram {
   store: ForemanStore;
   #jira: Jira;
@@ -234,6 +242,12 @@ export class Telegram {
   async #send(connection: Connection, text: string, thread?: number, extra: any = {}) {
     return this.#call(connection.token, 'sendMessage', { chat_id: connection.chat_id, ...(thread ? { message_thread_id: thread } : {}), text: await this.#messageText(connection, text), ...extra });
   }
+  async sendProjectMessage(project: string, text: string): Promise<boolean> {
+    const connection = await this.#connection(project);
+    if (!connection?.owner_id || !connection.chat_id) return false;
+    await this.#send(connection, text, await this.#topic(connection, project));
+    return true;
+  }
   async #notify(task: Task, expectedVersion?: string) {
     const connection = await this.#connection(task.project);
     if (!connection?.owner_id || !connection.chat_id) return;
@@ -252,6 +266,7 @@ export class Telegram {
     await this.#updateRouting(state => { state.notified[task.id] = version; state.messages.push({ id, bot: connection.bot, chat: connection.chat_id!, message: result.message_id, thread, project: task.project, task: task.id, state: task.state, version, active: keys.length > 0 }); });
   }
   async #poll(botId: string, token: string, signal: AbortSignal) {
+    void this.#call(token, 'setMyCommands', { commands: COMMANDS }, signal).catch(() => {}); // fills Telegram's "/" menu; best effort
     let backoff = 1000;
     while (this.#running && !signal.aborted) {
       try {
@@ -328,7 +343,7 @@ export class Telegram {
     }
     if (!message) return;
     const text = (message.text || message.caption || '').trim();
-    const commandMatch = text.match(/^\/(new|status|tickets|task)(?:@\w+)?(?:\s+([\s\S]*))?$/);
+    const commandMatch = text.match(/^\/(new|status|tickets|task|help|start)(?:@\w+)?(?:\s+([\s\S]*))?$/);
     if (commandMatch && !connection.is_forum) {
       const args = commandMatch[2] ?? '';
       const selector = commandMatch[1] === 'new' ? args.includes(':') ? args.slice(0, args.indexOf(':')).trim() : '' : args.trim();
@@ -399,6 +414,10 @@ export class Telegram {
   }
   async #command(connection: Connection, message: any, command: string, args: string) {
     const project = await this.store.getProject(connection.project);
+    if (command === 'help' || command === 'start') {
+      await this.#send(connection, [`Foreman for ${project.name}. What you can send here:`, ...COMMANDS.map(item => `/${item.command} — ${item.description}`), 'When a task needs you, the message has buttons to approve, accept or answer. A plain message that replies to one of those is sent as your note.'].join('\n'), message.message_thread_id);
+      return;
+    }
     if (command === 'status') {
       const tasks = await this.store.listTasks(project.id);
       const list = (states: string[]) => tasks.filter(task => states.includes(task.state)).slice(0, 25).map(task => `• ${task.title} — ${task.needs_you_reason || task.state}`).join('\n') || 'None.';

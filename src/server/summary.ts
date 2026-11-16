@@ -1,0 +1,93 @@
+import { readFile, stat } from 'node:fs/promises';
+import { atomicWrite, withLock, ForemanError } from '../core/index.ts';
+import { textFile } from '../core/files.ts';
+import { projectConnections } from '../core/settings.ts';
+import type { ForemanStore, Task } from '../core/index.ts';
+import type { Telegram } from '../integrations/telegram.ts';
+
+type Item = Pick<Task, 'id' | 'title' | 'project'>;
+type Waiting = Item & { state: string; reason: string };
+export interface Summary {
+  since: string; finished: (Item & { jira_key?: string })[]; waiting: Waiting[]; stuck: Waiting[]; running: number;
+  releases: { project: string; build: string; at: string }[]; tokens: { new: number; runs: number };
+  by_project: { project: string; finished: number; waiting: number; tokens: number }[];
+}
+
+/** Event times distinguish completion from a later edit to an already finished task. */
+export async function summary(store: ForemanStore, since?: string | null, now = new Date(), project?: string, outstanding = false): Promise<Summary> {
+  const start = since == null ? now.getTime() - 16 * 3600000 : Date.parse(since);
+  if (since != null && !/^\d{4}-\d{2}-\d{2}T/.test(since) || !Number.isFinite(start) || start > now.getTime()) throw new ForemanError('Use an ISO time before now for the summary.');
+  const result: Summary = { since: new Date(start).toISOString(), finished: [], waiting: [], stuck: [], running: 0, releases: [], tokens: { new: 0, runs: 0 }, by_project: [] };
+  const recent = (time: string) => Date.parse(time) >= start && Date.parse(time) <= now.getTime();
+  const tasks = (await store.listTasks(project)).sort((a, b) => a.id.localeCompare(b.id));
+  for (const task of tasks) {
+    const item = { id: task.id, title: task.title, project: task.project }, events = await store.readEvents(task.id);
+    const completed = events.filter(e => ['ready', 'done'].includes(e.type) || ['ready', 'done'].includes(String(e.data.to)));
+    if (['ready', 'done'].includes(task.state) && (completed.length ? completed.some(e => recent(e.t)) : recent(task.updated))) result.finished.push({ ...item, ...(task.jira_key ? { jira_key: task.jira_key } : {}) });
+    if (task.needs_you || task.state === 'stuck') {
+      const reached = events.filter(e => e.data.to === task.state || e.type === task.state);
+      if (outstanding || (reached.length ? recent(reached.at(-1)!.t) : recent(task.updated))) (task.state === 'stuck' ? result.stuck : result.waiting).push({ ...item, state: task.state, reason: task.needs_you_reason });
+    }
+    if (['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)) result.running++;
+  }
+  const usage = (await store.readUsage({ project })).filter(u => recent(u.ended ?? u.started));
+  result.tokens = { new: usage.reduce((n, u) => n + u.tokens.input - u.tokens.cached + u.tokens.output, 0), runs: usage.length };
+  for (const p of (await store.listProjects()).filter(p => !project || p.id === project)) {
+    let release, at = '';
+    try { const file = await store.path('projects', p.id, 'release.json'); release = JSON.parse(await readFile(file, 'utf8')); at = (await stat(file)).mtime.toISOString(); } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
+    // The release writer persists its final state on completion; `since` is its start time.
+    if (release?.ok && !release.running && recent(at)) result.releases.push({ project: p.id, build: release.build, at });
+    const row = { project: p.id, finished: result.finished.filter(t => t.project === p.id).length, waiting: [...result.waiting, ...result.stuck].filter(t => t.project === p.id).length, tokens: usage.filter(u => u.project === p.id).reduce((n, u) => n + u.tokens.input - u.tokens.cached + u.tokens.output, 0) };
+    if (row.finished || row.waiting || row.tokens || result.releases.some(r => r.project === p.id)) result.by_project.push(row);
+  }
+  return result;
+}
+
+function message(s: Summary): string {
+  // Leave room for every category in Telegram's one-message limit, including the project prefix.
+  const group = <T extends Item>(label: string, items: T[], line: (t: T) => string) => items.length ? [`${label}: ${items.length} ${items.length === 1 ? 'task' : 'tasks'}`, ...items.slice(0, 3).map(line), ...(items.length > 3 ? [`And ${items.length - 3} more. Open the board to see them.`] : [])] : [];
+  const short = (text: string, limit: number) => text.length > limit ? text.slice(0, limit - 1) + '…' : text;
+  const lines = [
+    ...group('Finished', s.finished, t => short(t.title, 140) + (t.jira_key ? ' (' + short(t.jira_key, 30) + ')' : '')),
+    ...group('Waiting for you', s.waiting, t => `${short(t.title, 140)}. ${short(t.reason, 180)}`),
+    ...group('Stuck', s.stuck, t => `${short(t.title, 140)}. ${short(t.reason, 180)}`),
+    ...s.releases.map(r => `Build ${r.build || '(number unknown)'} cut.`),
+    ...(s.tokens.new || s.tokens.runs ? [`${s.tokens.new.toLocaleString('en-US')} new tokens used in ${s.tokens.runs} ${s.tokens.runs === 1 ? 'run' : 'runs'}.`] : []),
+  ];
+  return lines.length ? 'Morning summary\n\n' + lines.join('\n') : '';
+}
+interface Digest { projects: Record<string, { day: string; at: string }> }
+const localDay = (now: Date) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+export class MorningSummary {
+  store: ForemanStore; telegram: Telegram;
+  #timer?: ReturnType<typeof setInterval>;
+  constructor(store: ForemanStore, telegram: Telegram) { this.store = store; this.telegram = telegram; }
+  start() { if (this.#timer) return; this.#timer = setInterval(() => { void this.tick().catch(() => {}); }, 60000); this.#timer.unref(); void this.tick().catch(() => {}); }
+  stop() { clearInterval(this.#timer); this.#timer = undefined; }
+  async tick(now = new Date()) { return this.#send(false, now); }
+  async sendNow() { return this.#send(true, new Date()); }
+  async #send(manual: boolean, now: Date) {
+    const path = await this.store.path('digest.json');
+    return withLock(path, async () => {
+      const time = (await this.store.readSettings()).morning_summary ?? '08:00';
+      if (!manual && (!time || now.getHours() * 60 + now.getMinutes() < Number(time.slice(0, 2)) * 60 + Number(time.slice(3)))) return { sent: 0 };
+      const state: Digest = JSON.parse(await textFile(path, '{"projects":{}}'));
+      let sent = 0, failed = 0;
+      for (const p of await this.store.listProjects()) {
+        const previous = state.projects[p.id];
+        if (!manual && previous?.day === localDay(now) || !(await projectConnections(this.store, p.id)).telegram.paired) continue;
+        const yesterday = new Date(now); yesterday.setDate(yesterday.getDate() - 1); yesterday.setHours(Number((time || '08:00').slice(0, 2)), Number((time || '08:00').slice(3)), 0, 0);
+        const text = message(await summary(this.store, manual ? undefined : previous?.at ?? yesterday.toISOString(), now, p.id, true));
+        if (!manual) {
+          // Reserve before the network call: a restart after Telegram accepts must not send twice.
+          // An interrupted/failed delivery is not retried automatically; Send it now remains available.
+          state.projects[p.id] = { day: localDay(now), at: now.toISOString() };
+          await atomicWrite(path, JSON.stringify(state, null, 2) + '\n');
+        }
+        if (text) try { if (await this.telegram.sendProjectMessage(p.id, text)) sent++; } catch { failed++; }
+      }
+      return { sent, ...(failed ? { failed } : {}) };
+    });
+  }
+}

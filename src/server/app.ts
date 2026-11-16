@@ -1,5 +1,7 @@
 import { projectGraph } from './graph.ts';
 import { usageInsights } from './insights.ts';
+import { releasePreflight } from './preflight.ts';
+import { summary, MorningSummary } from './summary.ts';
 import { projectContext, readSkill, improvementStatus } from '../core/context.ts';
 import { listProposals, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
 import { projectChatInfo, projectChatDiff, projectChatTask, endProjectChat } from '../worker/index.ts';
@@ -30,6 +32,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira);
   const releases = options.releases ?? new ReleaseManager(store, jira);
+  const morning = new MorningSummary(store, telegram);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   const stream = new LiveStream(store);
   const trying = options.trying ?? new TryManager(store);
@@ -50,6 +53,8 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
     if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), notices: await models.notices() });
+    if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
+    if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
     if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
     if (method === 'POST' && path === '/api/models/seen') return send(res, await models.seen());
     if (method === 'GET' && path === '/api/projects') return send(res, { projects: await store.listProjects() });
@@ -131,6 +136,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (path === '/api/skills/fetch' && method === 'POST') return send(res, await fetchSkill(await body(req)));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules\/draft$/)) && method === 'POST') return send(res, await draftRule(store, match[1], await body(req)));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/preflight$/)) && method === 'GET') return send(res, await releasePreflight(store, match[1], url.searchParams.get('refresh') === '1'));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') return send(res, { state: await releases.start(match[1], (await body(req)).notes) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/make$/)) && method === 'POST') return send(res, { made: await releases.make(match[1], String((await body(req)).name ?? '')) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1], (await body(req)).file));
@@ -205,6 +211,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('close', () => { stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => morning.start());
+  server.on('close', () => { morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

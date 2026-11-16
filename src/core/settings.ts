@@ -82,13 +82,17 @@ export async function projectConnections(store: ForemanStore, projectId: string)
 }
 export async function publicSettings(store: ForemanStore) {
   const settings = await store.readSettings();
-  return { concurrency: settings.concurrency ?? settings.limits.max_parallel,
+  return { concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
 }
 export async function updatePublicSettings(store: ForemanStore, input: any) {
   if (!object(input)) throw new ForemanError('Send settings as an object.');
   return withLock(store.root + '/public-settings', async () => {
     const settings = await store.readSettings();
+    if (input.morning_summary !== undefined) {
+      if (typeof input.morning_summary !== 'string' || input.morning_summary !== '' && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.morning_summary)) throw new ForemanError('Choose a local time such as 08:00, or leave it empty to turn the morning summary off.');
+      settings.morning_summary = input.morning_summary;
+    }
     if (input.concurrency !== undefined) {
       if (!Number.isInteger(input.concurrency) || input.concurrency < 1) throw new ForemanError('Concurrency must be a positive whole number.');
       settings.concurrency = settings.limits.max_parallel = input.concurrency;

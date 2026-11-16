@@ -368,8 +368,31 @@ const section = (title, n, body) => `<section><div class="sec-head"><h2>${esc(ti
 // ---------- views ----------
 const views = {
   home: {
-    async load() { view.innerHTML = `<div id="home" class="stack"></div>`; document.title = "Foreman"; this.paint(); },
-    async refresh() { this.paint(); },
+    async load() {
+      view.innerHTML = `<div id="home" class="stack"></div>`; document.title = "Foreman";
+      let saved; try { saved = localStorage.getItem("foreman-last-here"); } catch {}
+      const since = saved && Number.isFinite(Date.parse(saved)) && Date.parse(saved) <= Date.now() ? saved : new Date(Date.now() - 16 * 3600000).toISOString();
+      if (this.since !== since) this.summary = null;
+      this.since = since; try { localStorage.setItem("foreman-last-here", since); } catch {}
+      await this.refresh();
+    },
+    async refresh() {
+      this.paint(); const request = this.request = (this.request || 0) + 1, since = this.since;
+      try { const data = await api(`/api/summary?since=${encodeURIComponent(since)}`); if (request === this.request && since === this.since) { this.summary = data; if (current === this) this.paint(); } } catch {}
+    },
+    summaryCard() {
+      const s = this.summary; if (!s) return "";
+      const link = (t) => `<a href="/t/${esc(t.id)}">${esc(t.title)}</a>`;
+      const lines = [
+        ...(s.finished.length ? [`Finished ${s.finished.length} task${s.finished.length === 1 ? "" : "s"}: ${s.finished.map(link).join(", ")}.`] : []),
+        ...s.waiting.map((t) => `Waiting for you: ${link(t)}. ${esc(t.reason)}`),
+        ...s.stuck.map((t) => `Stuck: ${link(t)}. ${esc(t.reason)}`),
+        ...s.releases.map((r) => `Build ${esc(r.build || "(number unknown)")} cut for <a href="/p/${esc(r.project)}/release">${esc(projectName(r.project))}</a>.`),
+        ...(s.tokens.new || s.tokens.runs ? [`${esc(s.tokens.new.toLocaleString())} new tokens used in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}.`] : []),
+      ];
+      const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+      return lines.length ? `<section id="home-summary" class="card"><h2>Since you were last here (${esc(time)})</h2>${lines.map((line) => `<p>${line}</p>`).join("")}<div class="actions"><button id="summary-got-it">Got it</button></div></section>` : "";
+    },
     paint() {
       const o = store.overview; remember([...o.needs_you, ...o.running, ...o.recent]);
       const n = o.needs_you.length;
@@ -378,6 +401,7 @@ const views = {
         ? (o.running.length ? "Work is moving. You'll see it here the moment something is ready or stuck." : "Nothing is running. Open a project to start a task.")
         : "Each of these is waiting on a decision only you can make.";
       patch(document.getElementById("home"), `
+        ${this.summaryCard()}
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${(o.notices || []).map((x) => `<p class="card" style="padding:.7rem 1.1rem"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a></p>`).join("")}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
@@ -385,6 +409,10 @@ const views = {
         ${section("Projects", null, `<div class="grid">${o.projects.map((p) => { const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
           return `<a class="proj" href="/p/${esc(p.id)}"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></a>`; }).join("")}<a class="proj add" href="/projects/new">Add a project</a></div>`)}
         ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${o.recent.slice(0, 12).map((t) => finishedRow(t)).join("")}</ul>` : `<p class="empty">Finished tasks show up here.</p>`)}`);
+      document.getElementById("summary-got-it")?.addEventListener("click", () => {
+        this.since = new Date().toISOString(); try { localStorage.setItem("foreman-last-here", this.since); } catch {}
+        this.request = (this.request || 0) + 1; this.summary = null; this.paint();
+      });
     },
   },
 
@@ -868,6 +896,9 @@ const views = {
           ${this.models ? `<p class="hint">Model lists checked ${esc(when(this.models.checked))}${this.models.stale ? " (couldn't reach a CLI; showing the last list)" : ""}. <button type="button" class="quiet" id="models-refresh">Check for new models</button></p>` : ""}
           <div class="actions"><button class="primary" id="work-save">Save</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
         <p class="hint">Jira and Telegram are set up per project, in Project settings.</p>
+        <section><div class="sec-head"><h2>Morning summary</h2></div><form class="card form" id="morning-summary">
+          <div><label for="morning-time">Local time</label><input id="morning-time" type="time" value="${esc(d.morning_summary ?? "08:00")}"><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Leave the time empty to turn it off.</p></div>
+          <div class="actions"><button class="primary" id="morning-save">Save time</button><button type="button" id="morning-send">Send it now</button><span id="morning-ok" role="status"></span></div><p class="inline-error" id="morning-err" role="alert" hidden></p></form></section>
         <section><div class="sec-head"><h2>Start when you log in</h2></div><div class="card form">${d.login_item
           ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>
              <div class="actions" style="margin:0"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
@@ -881,6 +912,16 @@ const views = {
       document.getElementById("models-refresh")?.addEventListener("click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.length) MODELS[a] = m.agents[a]; } catch {} this.paint(); });
       const fail = (id, e) => { const er = document.getElementById(id); er.textContent = e.message; er.hidden = false; };
       const busy = (b, t) => { b.disabled = true; b.textContent = t; };
+      document.getElementById("morning-summary").addEventListener("submit", async (e) => {
+        e.preventDefault(); const b = document.getElementById("morning-save"); busy(b, "Saving…"); document.getElementById("morning-err").hidden = true;
+        try { const data = await api("/api/settings", { method: "PUT", body: { morning_summary: document.getElementById("morning-time").value } }); this.data.morning_summary = data.morning_summary; document.getElementById("morning-ok").textContent = "Saved"; }
+        catch (ex) { fail("morning-err", ex); } finally { b.disabled = false; b.textContent = "Save time"; }
+      });
+      document.getElementById("morning-send").addEventListener("click", async (e) => {
+        const b = e.target; busy(b, "Sending…"); document.getElementById("morning-err").hidden = true;
+        try { const data = await api("/api/summary/send", { method: "POST" }); document.getElementById("morning-ok").textContent = `${data.sent} message${data.sent === 1 ? "" : "s"} sent.${data.failed ? ` ${data.failed} could not be sent.` : data.sent ? "" : " Nothing new to send to paired projects."}`; }
+        catch (ex) { fail("morning-err", ex); } finally { b.disabled = false; b.textContent = "Send it now"; }
+      });
       document.getElementById("login-toggle")?.addEventListener("click", async (e) => {
         const on = e.target.dataset.on === "1"; busy(e.target, on ? "Turning on…" : "Turning off…");
         try { await api("/api/settings/login-item", { method: "POST", body: { enabled: on } }); setTimeout(() => this.fetch(), 4000); }
@@ -920,9 +961,16 @@ const views = {
   },
   release: {
     async load({ p }) {
-      this.p = p; this.data = null; this.notes = null; this.error = null; document.title = "Release — " + projectName(p);
+      this.p = p; this.data = null; this.preflight = null; this.notes = null; this.error = null; document.title = "Release — " + projectName(p);
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1><p class="lede">Everything accepted since the last build goes out together.</p></div><div id="rel" class="stack"><p class="empty">Loading…</p></div>`;
       await this.refresh();
+      this.checkPreflight();
+    },
+    async checkPreflight(refresh = false) {
+      const p = this.p;
+      try { const data = await api(`/api/projects/${encodeURIComponent(p)}/release/preflight${refresh ? "?refresh=1" : ""}`); if (p === this.p) this.preflight = data; }
+      catch (e) { if (p === this.p) this.error = e.message; }
+      if (current === this && p === this.p) this.paint();
     },
     async refresh() {
       try { this.data = await api(`/api/projects/${encodeURIComponent(this.p)}/release`); } catch (e) { this.error = e.message; }
@@ -957,6 +1005,11 @@ const views = {
           <div class="actions">${names.map((x) => `<button data-make="${esc(x)}" ${this.busy || s?.running ? "disabled" : ""}>Make ${esc(x)}</button>`).join("")}</div>
           <p class="hint">Built in Foreman's own copy from ${esc(this.data.base || "the base branch")} as it is now, so right after cutting a build it is exactly that build. Your checkout isn't touched. Set these up in Project settings, under Advanced.</p>`}</div>`);
       const st = this.storage, size = (b) => (b == null ? "size unknown" : b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1048576)) + " MB");
+      const problems = this.preflight?.problems || [];
+      const preflight = problems.length ? `<section class="card"><h2>Before you cut: ${problems.length} file${problems.length === 1 ? "" : "s"} your build mentions are in your checkout but not in Foreman's copies</h2>
+        <p>You can still cut this build. Sharing these files adds them to Foreman's copies.</p>
+        <ul class="rows">${problems.map((problem) => `<li><span class="t">${esc(problem.path)}</span><span class="sub">Mentioned in ${problem.mentioned_in.map(esc).join(", ")}</span><div class="actions"><button data-preflight-share="${esc(problem.path)}" ${this.sharing ? "disabled" : ""}>Share it</button></div></li>`).join("")}</ul>
+        ${this.preflight.partial ? `<p class="hint">The check reached its time limit. There may be more files.</p>` : ""}</section>` : "";
       const kept = !st || (!st.files.length && !st.copy) ? "" : section("Kept on this Mac", null, `<div class="card">
         ${st.files.length ? `<ul class="rows">${st.files.map((f) => `<li><span class="t">${esc(f.file.split("/").at(-1))}</span>
           <span class="sub">${esc(f.name)}${f.build ? ", build " + esc(f.build) : ""}, made ${esc(when(f.at))} &nbsp;·&nbsp; ${f.exists ? esc(size(f.bytes)) : "no longer on disk"}</span>
@@ -964,7 +1017,12 @@ const views = {
         ${st.copy ? `<p style="margin-top:.75rem">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>
           <div class="actions"><button data-kept-copy ${s?.running || m?.running ? "disabled" : ""}>Remove the release copy</button></div>
           <p class="hint">Removing it also deletes the files above. Nothing in your checkout or on Develop changes, and Foreman rebuilds the copy the next time you cut a build, which makes that build slower. The size counts large asset folders in full even though they share disk space with your checkout.</p>` : ""}</div>`);
-      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${body}${share}${kept}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
+      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${preflight}${body}${share}${kept}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
+      el.querySelectorAll("[data-preflight-share]").forEach((button) => button.addEventListener("click", async () => {
+        const p = this.p, path = button.dataset.preflightShare; this.sharing = true; this.error = null; this.paint();
+        try { const { project } = await api(`/api/projects/${encodeURIComponent(p)}`); await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { share: [...new Set([...(project.share || []), path])] } }); await this.checkPreflight(true); }
+        catch (e) { this.error = e.message; } finally { this.sharing = false; if (current === this && this.p === p) this.paint(); }
+      }));
       const ta = document.getElementById("rel-notes"); if (ta) ta.oninput = () => { this.notes = ta.value; };
     },
   },
