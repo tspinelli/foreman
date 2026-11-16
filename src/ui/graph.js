@@ -31,7 +31,9 @@ export function mountGraph(host, { project, api, go }) {
       item.el.classList.toggle('graph-dim', !!active && active !== item.id && !neighbors.has(item.id));
       item.el.classList.toggle('graph-match', !!query && matches(item));
       item.el.classList.toggle('graph-active', item.id === active);
-      item.labelEl.style.display = scale >= .85 || item.weight >= 4 && scale >= .4 || item.id === active || query && matches(item) ? '' : 'none';
+      // Names of files stay hidden until they matter (pointed at, connected to the chosen item, searched for, or zoomed in), so the picture reads at first sight.
+      const wanted = item.id === active || neighbors.has(item.id) || query && matches(item);
+      item.labelEl.style.display = wanted || (item.kind === 'file' ? scale >= 1.8 : scale >= .85 || item.weight >= 4 && scale >= .4) ? '' : 'none';
     }
     for (const c of connections) {
       const a = byId.get(c.from), b = byId.get(c.to);
