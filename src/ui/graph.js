@@ -84,16 +84,18 @@ export function mountGraph(host, { project, api, go }) {
     }
     paint(); tick++;
     frame = !matchMedia('(prefers-reduced-motion: reduce)').matches && tick < 300 && (tick < 30 || energy > .08 * shown.length) ? requestAnimationFrame(step) : 0;
+    if (!frame && !fitted) { fitted = true; fit(); paint(); } // the first settled drawing fills the space
   }
   function repel(a, b, cooling) {
-    const dx = a.x - b.x || .1, dy = a.y - b.y || .1, d = Math.max(80, dx * dx + dy * dy), f = 90 * cooling / d;
+    const dx = a.x - b.x || .1, dy = a.y - b.y || .1, d = Math.max(80, dx * dx + dy * dy), f = 650 * cooling / d;
     a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
   }
+  let fitted = false;
   function start() { cancelAnimationFrame(frame); tick = 0; frame = requestAnimationFrame(step); }
   function fit() {
     const shown = items.filter(visible); if (!shown.length) return;
     const x = shown.map(i => i.x), y = shown.map(i => i.y), minX = Math.min(...x), maxX = Math.max(...x), minY = Math.min(...y), maxY = Math.max(...y);
-    scale = Math.min(1.3, 800 / Math.max(100, maxX - minX + 100), 460 / Math.max(100, maxY - minY + 100));
+    scale = Math.min(2, 800 / Math.max(100, maxX - minX + 100), 460 / Math.max(100, maxY - minY + 100));
     pan = { x: 450 - (minX + maxX) / 2 * scale, y: 280 - (minY + maxY) / 2 * scale }; transform();
   }
   listen(host, 'click', e => {
