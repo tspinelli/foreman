@@ -162,11 +162,15 @@ function tryHtml(t, project) {
       <div class="actions">${targets.map((x) => `<button data-try="${esc(t.id)}" data-target="${esc(x.name)}" ${tryState.busy ? "disabled" : ""}>${tryState.busy === t.id + x.name ? "Starting…" : "Try on " + esc(x.name)}</button>`).join("")}</div>`;
   if (tr?.output) body += `<div class="prose" style="margin-top:.75rem"><pre class="log" data-log="try-${esc(t.id)}"><code>${esc(tr.output)}</code></pre></div>`;
   if (err) body += `<p class="inline-error" role="alert">${esc(err)}</p>`;
+  // Always say where this task's code is and give a way to run something there.
+  if (t.worktree) body += `<div class="form" style="margin-top:1rem"><div><label for="try-cmd-${esc(t.id)}">Run a command in this task's copy of the code</label>
+      <div class="field-row"><input id="try-cmd-${esc(t.id)}" class="path" type="text" data-keep="try-cmd-${esc(t.id)}" placeholder="for example: just sim-package" ${tr?.running ? "disabled" : ""}><button data-try-run="${esc(t.id)}" ${tr?.running || tryState.busy ? "disabled" : ""}>Run it</button></div>
+      <p class="hint">The output appears above. This task's code is not in your own checkout; it is in <code class="file">${esc(t.worktree)}</code> &nbsp;<button class="quiet" data-copy="cd '${esc(t.worktree)}'">Copy cd command</button><button class="quiet" data-terminal="${esc(t.id)}">Open Terminal there</button></p></div></div>`;
   return section("Try it", null, `<div class="card">${body}</div>`);
 }
 async function tryTask(id, target, mode, stop) {
   tryState.busy = id + (target || ""); tryState.error.delete(id); current.paint();
-  try { await api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : { target, ...(mode ? { mode } : {}) } }); }
+  try { await api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : mode === "command" ? { command: target } : { target, ...(mode ? { mode } : {}) } }); }
   catch (e) { tryState.error.set(id, e.message); }
   tryState.busy = null; await refreshAll();
 }
@@ -291,6 +295,10 @@ document.addEventListener("click", (e) => {
   if (tabBtn && current === views.task) { current.tab = tabBtn.dataset.tab; current.paint(); return; }
   const tryBtn = e.target.closest("[data-try]"), tryStop = e.target.closest("[data-try-stop]");
   if (tryBtn) { tryTask(tryBtn.dataset.try, tryBtn.dataset.target, tryBtn.dataset.mode); return; }
+  const tryRun = e.target.closest("[data-try-run]"), copyBtn = e.target.closest("[data-copy]"), termBtn = e.target.closest("[data-terminal]");
+  if (tryRun) { const cmd = document.getElementById("try-cmd-" + tryRun.dataset.tryRun)?.value.trim(); if (cmd) tryTask(tryRun.dataset.tryRun, cmd, "command"); return; }
+  if (copyBtn) { navigator.clipboard?.writeText(copyBtn.dataset.copy).then(() => { copyBtn.textContent = "Copied"; }).catch(() => {}); return; }
+  if (termBtn) { api(`/api/tasks/${encodeURIComponent(termBtn.dataset.terminal)}/terminal`, { method: "POST" }).catch((ex) => { tryState.error.set(termBtn.dataset.terminal, ex.message); current.paint(); }); return; }
   if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
   const nextB = e.target.closest("[data-next-build]");
   if (nextB) { document.getElementById("jira-build").value = nextB.dataset.nextBuild; return; }

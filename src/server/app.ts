@@ -154,6 +154,13 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       const input = await body(req);
       return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key }) }, 201);
     }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/terminal$/)) && method === 'POST') {
+      const task = await store.getTask(match[1]);
+      if (!task.worktree) throw new ForemanError('This task has no copy of the code on disk.', 409);
+      const { spawn } = await import('node:child_process');
+      spawn('/usr/bin/open', ['-a', 'Terminal', task.worktree], { detached: true, stdio: 'ignore' }).unref();
+      return send(res, { path: task.worktree });
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try(\/stop)?$/)) && method === 'POST') {
       const input = await body(req);
       if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
