@@ -43,10 +43,12 @@ export class TryManager {
     return this.#serial(async () => {
       if (this.#closed) throw new ForemanError('Foreman is shutting down.', 409);
       const task = await this.store.getTask(id), project = await this.store.getProject(task.project);
-      if (!project.try?.length) throw new ForemanError('Set a Try-it command in Project settings first.', 409);
+      const own = typeof input.command === 'string' ? input.command.trim() : ''; // a command the owner typed, run in this task's copy
+      if (!own && !project.try?.length) throw new ForemanError('Set a Try-it command in Project settings first.', 409);
       if (!['ready', 'stuck'].includes(task.state)) throw new ForemanError('Try it is available when this task is ready or stuck.', 409);
       if (!task.worktree) throw new ForemanError('This task needs a worktree before you can try it.', 409);
-      const target = project.try.find(target => target.name === input.target);
+      // Typed commands run in a login shell, so they behave as they do in the owner's own terminal.
+      const target = own ? { name: 'your command', full: `exec /bin/zsh -lic '${own.replaceAll("'", `'\\''`)}'` } : project.try!.find(target => target.name === input.target);
       if (!target) throw new ForemanError('Choose a Try-it target from Project settings.', 409);
       if (input.mode !== undefined && !['fast', 'full'].includes(input.mode)) throw new ForemanError('Choose fast or full for the Try-it mode.');
       if (input.mode === 'fast' && !target.fast) throw new ForemanError('This target has no fast command. Choose a full build.', 409);
@@ -60,7 +62,7 @@ export class TryManager {
         native = files.find(file => (target.native ?? nativeDefaults).some(pattern => nativeMatch(file, pattern)));
       }
       const mode = input.mode ?? (target.fast && !native ? 'fast' : 'full');
-      const reason = mode === 'fast' ? "Loading this task's code into the app already on the simulator." : input.mode === 'full' ? 'Building the app because you asked for a full build.' : native ? `Building the app because this task changed native files (${native}).` : 'Building the app because this target has no fast command.';
+      const reason = own ? `Running "${own.length > 80 ? own.slice(0, 77) + '…' : own}" in this task's copy of the code.` : mode === 'fast' ? "Loading this task's code into the app already on the simulator." : input.mode === 'full' ? 'Building the app because you asked for a full build.' : native ? `Building the app because this task changed native files (${native}).` : 'Building the app because this target has no fast command.';
       await shareFiles(project, task.worktree, text => this.#event(id, text));
       if (this.#active) await this.#stop(this.#active.id === id ? 'Stopped the previous Try-it command.' : 'Stopped trying this because you started trying another task.');
       const ctx: Trying = { id, value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, reason }, buffer: '', stopping: false, done: Promise.resolve(), pending: Promise.resolve() };
