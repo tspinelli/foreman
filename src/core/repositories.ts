@@ -12,6 +12,46 @@ export async function git(repo: string, ...args: string[]) {
 export async function ignored(folder: string, path: string) {
   try { await git(folder, 'check-ignore', '-q', '--', path); return true; } catch (error: any) { if (error.code === 1) return false; throw error; }
 }
+/**
+ * A browser never tells a page where a dropped folder lives, only its name and what is inside it.
+ * Find the folder on this Mac from that: Spotlight first, then a shallow look in the usual places.
+ */
+export async function findFolder(input: any): Promise<{ matches: string[] }> {
+  const name = typeof input?.name === 'string' ? input.name.trim() : '';
+  if (!name || name.includes('/') || name.length > 255) throw new ForemanError('Drop a folder.');
+  const children: string[] = Array.isArray(input?.children) ? input.children.filter((item: unknown) => typeof item === 'string').slice(0, 80) : [];
+  const home = homedir(), found = new Set<string>();
+  const skip = (path: string) => /\/(?:Library|node_modules|\.Trash|foreman-worktrees|\.git)(?:\/|$)/.test(path) || path.split('/').some(part => part.startsWith('.') && part.length > 1);
+  try {
+    const { stdout } = await run('/usr/bin/mdfind', ['-onlyin', home, `kMDItemFSName == "${name.replaceAll('\\', '').replaceAll('"', '')}"c`], { timeout: 8000, maxBuffer: 8 * 1024 * 1024 });
+    for (const path of stdout.split('\n').filter(Boolean)) if (basename(path).toLowerCase() === name.toLowerCase() && !skip(path)) found.add(path);
+  } catch { /* Spotlight may be off; the shallow look below still runs */ }
+  if (!found.size) {
+    let level = [home, ...['Development', 'Developer', 'Projects', 'Code', 'Documents', 'Desktop', 'src'].map(dir => join(home, dir))];
+    for (let depth = 0; depth < 3 && found.size < 5; depth++) {
+      const next: string[] = [];
+      for (const dir of level) {
+        let names: string[] = []; try { names = await readdir(dir); } catch { continue; }
+        for (const entry of names) {
+          if (entry.startsWith('.') || entry === 'node_modules' || entry === 'Library') continue;
+          const path = join(dir, entry);
+          if (entry.toLowerCase() === name.toLowerCase()) found.add(path); else if (next.length < 4000) next.push(path);
+        }
+      }
+      level = next;
+    }
+  }
+  const scored: { path: string; score: number }[] = [];
+  for (const path of found) {
+    try { if (!(await stat(path)).isDirectory()) continue; } catch { continue; }
+    let inside: string[] = []; try { inside = await readdir(path); } catch {}
+    scored.push({ path, score: children.filter(child => inside.includes(child)).length });
+  }
+  scored.sort((a, b) => b.score - a.score || a.path.length - b.path.length);
+  // When what was dropped matches one folder's contents clearly better than the rest, that is the one.
+  const best = scored[0], clear = best && children.length && best.score > 0 && (scored.length === 1 || best.score > scored[1].score);
+  return { matches: (clear ? [best] : scored).slice(0, 6).map(item => item.path) };
+}
 /** The Mac's own folder chooser (it has a New Folder button). Shown on this Mac's screen; resolves when the owner picks or cancels. */
 export async function pickFolder(): Promise<{ path?: string; cancelled?: boolean }> {
   if (process.platform !== 'darwin') throw new ForemanError('Choosing a folder this way works only on a Mac. Type the path instead.', 501);
