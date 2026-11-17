@@ -102,7 +102,12 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   host.addEventListener("click", (e) => { if (e.target.closest(".chat-jump")) jumpToReply(); const b = e.target.closest("[data-suggest]"); if (b) onSuggest(b.dataset.suggest, b.dataset.text); });
 
   host.addEventListener('change', e => { if (e.target.type === 'file') addFiles([...e.target.files]); });
-  host.addEventListener('paste', e => { if (!e.target.closest('.chat-form') || state.sending) return; const files = [...(e.clipboardData?.files || [])]; if (files.length) { e.preventDefault(); addFiles(files); } });
+  host.addEventListener('paste', e => {
+    if (!e.target.closest('.chat-form') || state.sending) return;
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length) files.push(...[...(e.clipboardData?.items || [])].filter(i => i.kind === 'file' && i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean));
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  });
   host.addEventListener('dragover', e => { if (e.target.closest('.chat-form')) e.preventDefault(); });
   host.addEventListener('drop', e => { if (!e.target.closest('.chat-form') || state.sending) return; e.preventDefault(); addFiles([...e.dataTransfer.files]); });
   host.addEventListener('click', async e => {

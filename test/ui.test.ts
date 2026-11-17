@@ -162,3 +162,32 @@ test('research pages keep the original question, details and attachments visible
   assert.match(rendered, /Compare support dates\./);
   assert.match(rendered, /href="\/attachment"/);
 });
+
+test('chat accepts clipboard image items when the files list is empty', async () => {
+  const source = await readFile(new URL('../src/ui/chat.js', import.meta.url), 'utf8');
+  const listeners = new Map<string, Function[]>();
+  const host = {
+    innerHTML: '', isConnected: false, contains: () => false,
+    querySelector: () => null,
+    addEventListener(event: string, callback: Function) { listeners.set(event, [...(listeners.get(event) || []), callback]); },
+  };
+  const mount = runInNewContext(source.replace(/export /g, '') + '\nmountChat', {
+    document: { activeElement: null }, sessionStorage: { getItem: () => '', removeItem() {} },
+    addEventListener() {}, removeEventListener() {}, clearTimeout() {},
+    FileReader: class {
+      result = 'data:image/png;base64,aGk=';
+      onload = () => {};
+      readAsDataURL() { this.onload(); }
+    },
+  });
+  mount(host, { scope: 'project', id: 'trial', title: 'Chat', hint: 'Message', api: async () => ({ messages: [] }) });
+  await new Promise(resolve => setImmediate(resolve));
+  let prevented = false;
+  const file = { name: 'image.png', type: 'image/png', size: 2 };
+  listeners.get('paste')![0]({ target: { closest: () => ({}) }, preventDefault() { prevented = true; },
+    clipboardData: { files: [], items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prevented, true);
+  assert.match(host.innerHTML, /class="chip">chat-.*image\.png/);
+});
