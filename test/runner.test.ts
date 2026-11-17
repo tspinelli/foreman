@@ -8,7 +8,7 @@ test('Claude observed auth failure pauses even with a success subtype; cumulativ
   parser.push({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', session_id: 'c1', usage: { input_tokens: 10, cache_creation_input_tokens: 3, cache_read_input_tokens: 7, output_tokens: 2 } });
   assert.equal(parser.pause?.kind, 'auth');
   assert.equal(parser.sessionId, 'c1');
-  assert.deepEqual(parser.tokens, { input: 20, cached: 7, output: 2 });
+  assert.deepEqual(parser.tokens, { input: 20, cached: 7, written: 3, output: 2 });
 });
 
 test('Claude result usage snapshots replace totals and survive zeroed execution errors', () => {

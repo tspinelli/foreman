@@ -96,7 +96,7 @@ export interface AgentUsage {
 }
 export interface RunReceipt {
   run: number; agent: Agent; model: string; step: Step | 'chat'; started: string; ended: string | null;
-  exit: number | null; tokens: { input: number; cached: number; output: number };
+  exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
   commits: string[]; session_id: string;
   process_pid?: number; process_identity?: string;
   budget_epoch?: string; chat_step?: Step;

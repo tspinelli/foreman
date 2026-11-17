@@ -53,6 +53,19 @@ function tokens(n) {
   if (n >= 1e3) return Math.round(n / 1e3) + "k";
   return String(n);
 }
+// List prices per million tokens: input, five-minute cache write, cache hit.
+const PRICES = { "opus-5-5": [4, 5, 0.20], "opus 5.5": [4, 5, 0.20], "fable-5-2": [8, 10, 0.20] };
+function cacheUsage(runs) {
+  let input = 0, read = 0, write = 0, dollars = null;
+  for (const run of runs) {
+    const t = run.tokens || {}, cached = t.cached || 0, written = t.written || 0;
+    input += (t.input || 0) - cached - written;
+    read += cached; write += written;
+    const price = Object.entries(PRICES).find(([model]) => (run.model || "").toLowerCase().includes(model))?.[1];
+    if (price) dollars = (dollars ?? 0) + (cached * (price[0] - price[2]) - written * (price[1] - price[0])) / 1e6;
+  }
+  return { input, read, write, ratio: input + read + write ? read / (input + read + write) : 0, saved: read, dollars };
+}
 const projectName = (id) => store.overview.projects.find((p) => p.id === id)?.name || id;
 
 const STATE_WORDS = {
@@ -819,10 +832,13 @@ const views = {
       const log = events.slice(-60).map((e) => `<li><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time><span>${esc(e.text)}</span></li>`).join("") +
         (live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "");
       const total = runs.reduce((a, r) => ({ i: a.i + (r.tokens?.input || 0), c: a.c + (r.tokens?.cached || 0), o: a.o + (r.tokens?.output || 0) }), { i: 0, c: 0, o: 0 });
+      const cache = cacheUsage(runs);
       const history = `${section("What happened", null, log ? `<ol class="log">${log}</ol>` : `<p class="empty">Task activity will appear here as work begins.</p>`)}
-        ${runs.length ? `<details id="usage-detail"><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
-          <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead>
-          <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`;
+        ${runs.length ? `<details class="adv" id="usage-detail"><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
+          <ul class="rows"><li><span>Input</span><span>${tokens(cache.input)}</span></li><li><span>Cache read</span><span>${tokens(cache.read)}</span></li><li><span>Cache write</span><span>${tokens(cache.write)}</span></li><li><span>Cache-hit ratio</span><span>${(cache.ratio * 100).toFixed(1)}%</span></li><li><span>Tokens saved</span><span>${tokens(cache.saved)}</span></li>${cache.dollars !== null ? `<li><span>Estimated saving</span><span>≈ $${cache.dollars.toFixed(2)}</span></li>` : ""}</ul>
+          <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
+          <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Cache write</th><th class="num">Out</th></tr></thead>
+          <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`;
       if (t.kind === "research") {
         const r = t.research?.report;
         patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
@@ -1164,11 +1180,13 @@ const views = {
       const models = group((u) => `${u.agent} ${u.model || "default"}`).sort((a, b) => b.i + b.o - (a.i + a.o));
       const tasks = group((u) => u.task).sort((a, b) => b.i + b.o - (a.i + a.o)).slice(0, 15);
       const max = Math.max(...days.map((d) => d.i + d.o), 1);
-      const share = totals.input ? Math.round((totals.cached / totals.input) * 100) : 0;
+      const cache = cacheUsage(usage);
+      const share = (cache.ratio * 100).toFixed(1);
       const table = (head, rows, label) => `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${g.runs}</td><td class="num">${tokens(g.i)}</td><td class="num">${tokens(g.c)}</td><td class="num">${tokens(g.o)}</td></tr>`).join("")}</tbody></table></div>`;
       patch(body, `
         ${this.project ? `<p><a class="pchip" style="${pc(this.project)}" href="/p/${esc(this.project)}">${pdot(this.project)}${esc(projectName(this.project))}</a></p>` : ""}
-        <dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Tokens in</dt><dd>${tokens(totals.input)}</dd></div><div class="tone-good"><dt>Of which cached</dt><dd>${share}%</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div></dl>
+        <dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Input</dt><dd>${tokens(cache.input)}</dd></div><div class="tone-good"><dt>Cache-hit ratio</dt><dd>${share}%</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div><div class="tone-info"><dt>Cache read</dt><dd>${tokens(cache.read)}</dd></div><div class="tone-info"><dt>Cache write</dt><dd>${tokens(cache.write)}</dd></div><div class="tone-good"><dt>Tokens saved</dt><dd>${tokens(cache.saved)}</dd></div>${cache.dollars !== null ? `<div class="tone-good"><dt>Est. saving</dt><dd>≈ $${cache.dollars.toFixed(2)}</dd></div>` : ""}</dl>
+        <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
         ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
         ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
         ${section("Biggest tasks", null, table("Task", tasks, (g) => { const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${esc(knownTasks.get(g.k)?.title || g.k)}</a></span>`; }))}`);

@@ -111,9 +111,9 @@ export class EventParser {
     if (this.agent === 'claude') {
       const usage = event.type === 'result' ? event.usage : event.message?.usage;
       if (usage) {
-        const tokens = { input: number(usage.input_tokens) + number(usage.cache_creation_input_tokens) + number(usage.cache_read_input_tokens), cached: number(usage.cache_read_input_tokens), output: number(usage.output_tokens) };
+        const tokens = { input: number(usage.input_tokens) + number(usage.cache_creation_input_tokens) + number(usage.cache_read_input_tokens), cached: number(usage.cache_read_input_tokens), written: number(usage.cache_creation_input_tokens), output: number(usage.output_tokens) };
         if (event.type === 'result') this.tokens = tokens;
-        else { this.#messages.set(event.message.id ?? String(this.#messages.size), tokens); this.tokens = [...this.#messages.values()].reduce((a, b) => ({ input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output }), { input: 0, cached: 0, output: 0 }); }
+        else { this.#messages.set(event.message.id ?? String(this.#messages.size), tokens); this.tokens = [...this.#messages.values()].reduce((a, b) => ({ input: a.input + b.input, cached: a.cached + b.cached, written: (a.written || 0) + (b.written || 0), output: a.output + b.output }), { input: 0, cached: 0, output: 0 }); }
       }
       if (event.type === 'result') {
         const snapshot: AgentUsage = {

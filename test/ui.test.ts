@@ -118,6 +118,7 @@ test('the UI sends the selected artifact in a DELETE request body', async () => 
 
 test('research page uses task styling, live history and usage without note metadata or repeated sources', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const cacheUsage = runInNewContext(source.slice(source.indexOf('const PRICES ='), source.indexOf('const projectName =')) + '\ncacheUsage');
   const start = source.indexOf('    paint() {', source.indexOf('\n  task: {'));
   const end = source.indexOf('\n  graph: {', start);
   const elements = Object.fromEntries(['task', 'task-rest', 'chat-host', 'diff-host', 'research-create'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] }]));
@@ -125,7 +126,7 @@ test('research page uses task styling, live history and usage without note metad
     document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
-    tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
+    cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
     trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
     stateClass: () => 'tone-info', stateWord: () => 'Researching', statusSentence: () => 'Investigating', actionsHtml: () => '',
     md: (s: string) => s, patch: (el: { innerHTML: string }, html: string) => { el.innerHTML = html; },
