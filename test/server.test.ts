@@ -19,6 +19,26 @@ test('a malformed ticket import request cannot create a task', async t => {
   assert.equal((await store.listTasks()).length, 0);
 });
 
+test('declining cancels and hides a task while keeping its record', async t => {
+  const { store, json } = await fixture(t);
+  const task = await store.createTask('ibird-react', { title: 'Decline this work', request: '' });
+  const declined = await json(`/api/tasks/${task.id}/decline`, 'POST', {});
+  assert.equal(declined.status, 200);
+  assert.equal(declined.data.task.state, 'cancelled');
+  assert.equal(declined.data.task.declined, true);
+  assert.ok(!(await json('/api/overview')).data.recent.some((item: any) => item.id === task.id));
+  assert.equal((await json(`/api/tasks/${task.id}`)).data.task.declined, true);
+  assert.equal((await json(`/api/tasks/${task.id}/decline`, 'POST', {})).status, 200);
+  const cancelled = await store.createTask('ibird-react', { title: 'Previously cancelled', request: '' });
+  await store.transition(cancelled.id, 'cancel');
+  assert.equal((await json(`/api/tasks/${cancelled.id}/decline`, 'POST', {})).data.task.declined, true);
+  const done = await store.createTask('ibird-react', { title: 'Finished work', request: '' });
+  await store.updateTask(done.id, task => ({ ...task, state: 'done' }));
+  const refused = await json(`/api/tasks/${done.id}/decline`, 'POST', {});
+  assert.equal(refused.status, 409);
+  assert.equal((await store.getTask(done.id)).declined, undefined);
+});
+
 // Catches wrong routes/envelopes, non-persisted transitions, unsafe inputs and omitted records.
 test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a task', async t => {
   const { store, dir, base, json, fetch } = await fixture(t);

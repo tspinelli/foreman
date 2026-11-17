@@ -3,6 +3,22 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 
+test('cancel buttons resolve to a runnable action', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Try it:')) + '; actionsFor', { buildBox: () => ({}) });
+  for (const budget of [false, true]) {
+    for (const failed of [false, true]) {
+      const actions = actionsFor({ state: 'stuck', needs_you_reason: budget ? 'Token budget exceeded' : '', gates: failed ? [{ status: 'failed' }] : [] });
+      assert.deepEqual(Array.from(actions, (action: { key: string }) => action.key), [
+        ...(budget ? ['more-budget'] : []), 'retry', 'retry-note', ...(failed ? ['accept-anyway'] : []), 'cancel',
+      ]);
+    }
+  }
+  for (const state of ['stuck', 'questions', 'inbox', 'planning', 'queued', 'running']) {
+    assert.equal(actionsFor({ state }).find((action: { key: string }) => action.key === 'cancel')?.action, 'cancel', state);
+  }
+});
+
 test('task kind updates the composer wording without clearing the owner question', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const listeners = new Map<string, () => void>();

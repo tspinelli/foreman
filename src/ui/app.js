@@ -292,7 +292,8 @@ function questionsHtml(t) {
   return `<div class="note-box">${(t.questions || []).map((q, i) => `<div><label for="q-${esc(t.id)}-${i}">${esc(q)}</label>
       <textarea id="q-${esc(t.id)}-${i}" rows="2" data-keep="q-${esc(t.id)}-${i}" data-answer="${esc(t.id)}" data-index="${i}" ${busy ? "disabled" : ""}>${esc(answers[i] || "")}</textarea></div>`).join("")}</div>
     <div class="actions"><button class="primary" data-answer-send="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || "Send answers")}</button>
-      <button class="quiet" data-act="cancel" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>Cancel task</button></div>
+      <button class="quiet" data-act="cancel" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>Cancel task</button>
+      <button class="quiet" data-decline="${esc(t.id)}" ${busy ? "disabled" : ""}>Decline and remove</button></div>
     ${store.errors.get(t.id) ? `<p class="inline-error" role="alert">${esc(store.errors.get(t.id))}</p>` : ""}`;
 }
 async function sendAnswers(taskId) {
@@ -308,6 +309,7 @@ async function sendAnswers(taskId) {
 function actionsHtml(t, { showCancelOnly = true } = {}) {
   if (t.state === "questions") return questionsHtml(t);
   const list = actionsFor(t).filter((a) => showCancelOnly || t.needs_you);
+  if (t.state !== "done" && !t.declined && (showCancelOnly || t.needs_you)) list.push({ key: "decline", label: "Decline and remove", quiet: true });
   if (!list.length) return "";
   const busy = store.pending.get(t.id);
   const draft = store.drafts.get(t.id);
@@ -324,7 +326,7 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
       </div>`;
   } else {
     html += `<div class="actions">` + list.map((a) =>
-      `<button class="${a.primary ? "primary" : a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && a.primary ? busy : a.label)}</button>`).join("") +
+      `<button class="${a.primary ? "primary" : a.quiet ? "quiet" : ""}" ${a.key === "decline" ? `data-decline="${esc(t.id)}"` : `data-act="${esc(a.key)}" data-task="${esc(t.id)}"`} ${busy ? "disabled" : ""}>${esc(busy && a.primary ? busy : a.label)}</button>`).join("") +
       (busy && !list.some((a) => a.primary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
   }
   const err = store.errors.get(t.id);
@@ -398,7 +400,21 @@ async function act(taskId, key) {
   await refreshAll();
 }
 
+async function declineTask(taskId) {
+  const t = knownTasks.get(taskId);
+  if (!t || store.pending.has(taskId) || !confirm("Decline this task and remove it from the list? The branch and worktree are kept.")) return;
+  store.pending.set(taskId, "Declining…"); store.errors.delete(taskId); current.paint();
+  try {
+    await api(`/api/tasks/${encodeURIComponent(taskId)}/decline`, { method: "POST" });
+    go('/p/' + t.project);
+  } catch (e) { store.errors.set(taskId, e.message); }
+  store.pending.delete(taskId);
+  await refreshAll();
+}
+
 document.addEventListener("click", (e) => {
+  const declineBtn = e.target.closest("[data-decline]");
+  if (declineBtn) { declineTask(declineBtn.dataset.decline); return; }
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
   const tabBtn = e.target.closest("[data-tab]");
@@ -785,7 +801,7 @@ const views = {
       const tool = (href, name, about, count = 0, countWord = "ready") => `<a class="proj tool" href="${href}"><strong>${name}${count ? `<span class="state tone-wait">${count} ${countWord}</span>` : ""}</strong><span class="soft">${about}</span></a>`;
       document.getElementById("p-tools").innerHTML = `${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">
         ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => t.kind !== "research" && t.state === "done" && !t.build).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
-      const by = (f) => tasks.filter(f).sort((a, b) => b.updated.localeCompare(a.updated));
+      const by = (f) => tasks.filter((t) => !t.declined && f(t)).sort((a, b) => b.updated.localeCompare(a.updated));
       const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && (["planning", "queued", "running", "checking", "landing"].includes(t.state) || (t.kind === "research" && t.state === "ready")));
       const priority = (a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.created.localeCompare(b.created);
       const backlog = tasks.filter(t => t.state === "inbox" && t.backlog).sort(priority);
