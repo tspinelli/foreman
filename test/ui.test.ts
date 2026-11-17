@@ -37,7 +37,7 @@ test('opened research reports remain reachable on the project page until finishe
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const projectSource = source.slice(source.indexOf('\n  project: {'), source.indexOf('\n  task: {'));
   const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  },')) + '}).paint', {
-    document: { getElementById: () => ({}), title: '' },
+    document: { getElementById: () => ({ querySelectorAll: () => [] }), title: '' },
     remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
     ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,
@@ -57,6 +57,17 @@ test('opened research reports remain reachable on the project page until finishe
   paint.call(page);
   assert.match(rendered, /Finished:<ul class="rows">research-report<\/ul>/);
   assert.doesNotMatch(rendered, /Working now:<ul/);
+  let jiraPainted = false;
+  Object.assign(page.data.project, { jira: { project: 'TRIAL' } });
+  Object.assign(page, { paintTickets() { jiraPainted = true; } });
+  page.data.tasks.push({ ...task, id: 'saved-task', title: 'Saved task', state: 'inbox', backlog: true, created: '2026-11-17' } as typeof task);
+  paint.call(page);
+  assert.match(rendered, /Backlog:.*Saved task/);
+  assert.match(rendered, /data-backlog-start="saved-task"/);
+  assert.match(projectSource, /<div id="p-body" class="stack"><p class="empty">Loading…<\/p><\/div>\s*<div id="p-jira"><\/div>/, 'Jira lives outside the task refresh region');
+  assert.doesNotMatch(rendered, /id="p-jira"/, 'task refresh cannot replace Jira controls or their draft values');
+  paint.call(page);
+  assert.equal(jiraPainted, false, 'live task refresh does not rebuild Jira controls or move focus');
 });
 
 test('live refresh leaves selected output in place and local addresses are clickable', async () => {
@@ -73,6 +84,7 @@ test('live refresh leaves selected output in place and local addresses are click
   });
   let html = 'Open http://127.0.0.1:3000';
   const el = {
+    querySelector: () => null,
     get innerHTML() { return html; },
     set innerHTML(value) { html = value; visibleLog = replacement; },
     contains: (node: unknown) => node === selected,
@@ -109,8 +121,8 @@ test('research page uses task styling, live history and usage without note metad
   const start = source.indexOf('    paint() {', source.indexOf('\n  task: {'));
   const end = source.indexOf('\n  graph: {', start);
   const elements = Object.fromEntries(['task', 'task-rest', 'chat-host', 'diff-host', 'research-create'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] }]));
-  const paint = runInNewContext('({' + source.slice(start, source.lastIndexOf('\n  },', end)) + '}).paint', {
-    document: { getElementById: (id: string) => elements[id] },
+  const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n({' + source.slice(start, source.lastIndexOf('\n  },', end)) + '}).paint', {
+    document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
@@ -150,7 +162,7 @@ test('research pages keep the original question, details and attachments visible
   const start = source.indexOf('      if (t.kind === "research") {');
   const end = source.indexOf('        patch(document.getElementById("task-rest"), history);', start);
   let rendered = '';
-  runInNewContext(source.slice(start, end) + '\n}', {
+  runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n' + source.slice(start, end) + '\n}', {
     t: { kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial', attachments: [{ name: 'context.txt', url: '/attachment' }] },
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
     stateClass: () => '', stateWord: () => 'Researching', statusSentence: () => '', actionsHtml: () => '',

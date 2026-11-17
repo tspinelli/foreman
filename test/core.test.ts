@@ -89,3 +89,26 @@ test('atomic writes and task locks preserve concurrent file updates', async t =>
   assert.equal(JSON.parse(await readFile(target, 'utf8')).value, 19);
   assert.ok(!(await readdir(dir)).some(name => name.endsWith('.tmp')));
 });
+
+test('backlog tasks persist links, support edits and priority, and reject edits after starting', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-backlog-'));
+  const store = await ForemanStore.open(dir, { watch: false });
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const first = await store.createTask('ibird-react', { title: 'First', request: 'Details', backlog: true, links: [' https://example.com ', ''] });
+  const second = await store.createTask('ibird-react', { title: 'Second', request: '', backlog: true });
+  assert.equal((await store.getTask(first.id)).backlog, true);
+  assert.deepEqual((await store.getTask(first.id)).links, ['https://example.com']);
+  for (const links of [['javascript:alert(1)'], ['https://' + 'a'.repeat(2000)], Array(21).fill('https://example.com')]) {
+    await assert.rejects(store.createTask('ibird-react', { title: 'Bad', request: '', links }));
+    await assert.rejects(store.editTask(first.id, { links }));
+  }
+  await store.orderBacklog('ibird-react', [second.id, first.id]);
+  assert.equal((await store.getTask(second.id)).rank, 0);
+  assert.equal((await store.getTask(first.id)).rank, 1);
+  const edited = await store.editTask(first.id, { title: 'Updated', request: 'New details', links: ['http://example.org'], backlog: false });
+  assert.equal(edited.title, 'Updated'); assert.equal(edited.request, 'New details'); assert.equal(edited.backlog, false);
+  assert.deepEqual(edited.links, ['http://example.org']);
+  assert.ok((await store.readEvents(first.id)).some(event => event.type === 'released'));
+  await store.transition(first.id, 'start-planning');
+  await assert.rejects(store.editTask(first.id, { title: 'Too late' }), { status: 409 });
+});

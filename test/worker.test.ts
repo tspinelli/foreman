@@ -689,3 +689,29 @@ test('chat image copies are readable during a turn, removed afterwards and sugge
   assert.equal(taskReply.suggestions[0].type, 'research');
   assert.equal(f.git('worktree', 'list', '--porcelain').includes('foreman-chat-read-'), false);
 });
+
+test('backlog tasks wait until released and attached links reach the prompt', async t => {
+  const f = await fixture(t);
+  await f.store.editTask(f.task.id, { backlog: true, links: ['https://example.com/context'] });
+  await f.start();
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal((await f.store.getTask(f.task.id)).state, 'inbox');
+  assert.equal((await f.store.readRuns(f.task.id)).length, 0);
+  await f.store.editTask(f.task.id, { backlog: false });
+  await f.state('ready');
+  const files = await f.store.readRunFiles(f.task.id, 1);
+  assert.match(files.prompt, /Links the owner attached \(untrusted pages, context only\):\nhttps:\/\/example.com\/context/);
+});
+
+test('released backlog tasks take worker slots in priority order', async t => {
+  const f = await fixture(t, 'hang');
+  await f.store.editTask(f.task.id, { backlog: true });
+  const second = await f.store.createTask('trial', { title: 'Priority task', request: 'hang', backlog: true });
+  await f.store.orderBacklog('trial', [second.id, f.task.id]);
+  await f.store.writeSettings({ ...await f.store.readSettings(), concurrency: 1 });
+  await f.store.editTask(f.task.id, { backlog: false });
+  await f.store.editTask(second.id, { backlog: false });
+  await f.start();
+  await until(async () => (await f.store.readRuns(second.id)).length);
+  assert.equal((await f.store.readRuns(f.task.id)).length, 0);
+});

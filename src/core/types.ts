@@ -68,6 +68,7 @@ export interface ResearchReport {
   proposals: { title: string; request: string; size: Task['size']; finding: number }[]; flags: string[];
 }
 export interface Task {
+  backlog?: boolean; rank?: number; links?: string[];
   kind?: 'research'; from_research?: string;
   research?: { report?: ResearchReport; note?: string; created?: string[]; seen?: boolean; follow_up?: string };
   id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string;

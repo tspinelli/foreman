@@ -45,6 +45,9 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
 }
 export function taskFile(value: any): asserts value is Task {
+  validFile(value.backlog === undefined || typeof value.backlog === 'boolean', 'task backlog');
+  validFile(value.rank === undefined || typeof value.rank === 'number' && Number.isFinite(value.rank), 'task rank');
+  validFile(value.links === undefined || strings(value.links) && value.links.length <= 20 && value.links.every((link: string) => /^https?:\/\//.test(link) && link.length <= 2000), 'task links');
   validFile(value.kind === undefined || value.kind === 'research', 'task kind');
   validFile(value.from_research === undefined || typeof value.from_research === 'string', 'task research link');
   validFile(value.research === undefined || object(value.research) && ['note', 'follow_up'].every(key => value.research[key] === undefined || typeof value.research[key] === 'string') && (value.research.seen === undefined || typeof value.research.seen === 'boolean') && (value.research.created === undefined || strings(value.research.created)), 'task research');

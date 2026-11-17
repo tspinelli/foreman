@@ -161,10 +161,10 @@ export class Worker {
       for (const task of tasks) if (task.worker?.pause && task.worker.pause.until > Date.now()) blocked.set(task.worker.pause.agent, task.worker.pause.until);
       await this.#pumpChats(tasks, settings);
       const capacity = settings.concurrency ?? settings.limits.max_parallel ?? 3;
-      // Oldest first; a paused CLI never occupies a slot needed by the other CLI.
-      for (const task of [...tasks].reverse()) {
+      // Priority, then oldest first; a paused CLI never occupies a slot needed by the other CLI.
+      for (const task of [...tasks].reverse().sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity))) {
         if (this.#closed || this.#paused || this.#active.size + this.#improvements.active.size >= capacity || Date.now() < this.#nextStart) break;
-        if (!activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
+        if (task.state === 'inbox' && task.backlog || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
         if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
         const project = await this.store.getProject(task.project);
         const agent = modelRule(settings, project, task.kind === 'research' ? 'research' : task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code', task.size).agent;
@@ -398,7 +398,7 @@ export class Worker {
   }
   async #launch(task: Task): Promise<void> {
     const current = await this.store.updateTask(task.id, latest => {
-      if (latest.state !== task.state || !activeStates.includes(latest.state)) throw new Interrupted('Task changed before starting.');
+      if (latest.state !== task.state || latest.state === 'inbox' && latest.backlog || !activeStates.includes(latest.state)) throw new Interrupted('Task changed before starting.');
       latest.worker ??= { epoch: randomUUID(), spent_ms: 0, tokens: 0 };
       return latest;
     });

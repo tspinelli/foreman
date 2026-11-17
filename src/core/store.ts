@@ -210,10 +210,11 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; kind?: 'research'; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string }, prepare?: (task: Task) => Task): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; kind?: 'research'; backlog?: boolean; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string }, prepare?: (task: Task) => Task): Promise<Task> {
     if (input.kind !== undefined && input.kind !== 'research') throw new ForemanError('Choose a task kind.');
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
+    const links = this.#links(input.links ?? []);
     const attachments = this.#attachments(input.attachments ?? []);
     return withLock(join(this.root, 'task-ids'), async () => {
       const p = await this.getProject(project); const settings = await this.readSettings();
@@ -225,6 +226,8 @@ export class ForemanStore {
       let task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
+      task.links = links;
+      if (input.backlog) { task.backlog = true; task.rank = Math.max(0, ...all.filter(t => t.project === project).map(t => t.rank ?? 0)) + 1; }
       if (input.kind === 'research') task = { ...task, kind: 'research', steps: ['research'], research: {}, budget: { ...(p.research_budget ?? settings.budget) } };
       if (input.proposal_id) { task.state = 'landing'; task.proposal_id = input.proposal_id; task.landing = { checks_pending: false }; task.plan = 'Apply the owner-approved file change and land it.'; }
       if (prepare) task = prepare(task);
@@ -237,6 +240,33 @@ export class ForemanStore {
         return this.#readTask(dir);
       });
     });
+  }
+  #links(input: string[]): string[] {
+    if (!Array.isArray(input) || input.some(link => typeof link !== 'string')) throw new ForemanError('Enter website links, one per line.');
+    const links = input.map(link => link.trim()).filter(Boolean);
+    if (links.length > 20 || links.some(link => !/^https?:\/\//.test(link) || link.length > 2000)) throw new ForemanError('Use at most 20 http(s) links, each up to 2000 characters.');
+    return links;
+  }
+  async editTask(id: string, input: { title?: string; request?: string; links?: string[]; backlog?: boolean }): Promise<Task> {
+    let released = false;
+    const task = await this.updateTask(id, task => {
+      if (task.state !== 'inbox') throw new ForemanError('Only tasks that have not started can be edited.', 409);
+      if (input.title !== undefined) { required(input.title, 'a title'); task.title = input.title.trim(); }
+      if (input.request !== undefined) { string(input.request, 'request'); task.request = input.request; }
+      if (input.links !== undefined) task.links = this.#links(input.links);
+      if (input.backlog !== undefined) {
+        if (typeof input.backlog !== 'boolean') throw new ForemanError('Choose whether to keep the task in the backlog.');
+        released = Boolean(task.backlog && !input.backlog); task.backlog = input.backlog;
+      }
+      return task;
+    });
+    await this.appendEvent(id, { t: new Date().toISOString(), type: released ? 'released' : 'edited', text: released ? 'Started the backlog task.' : 'Edited the task.', data: {} });
+    return task;
+  }
+  async orderBacklog(project: string, ids: string[]): Promise<void> {
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length) throw new ForemanError('Choose a task order.');
+    for (const id of ids) if ((await this.getTask(id)).project !== project) throw new ForemanError('Choose tasks from this project.');
+    for (const [rank, id] of ids.entries()) await this.updateTask(id, task => ({ ...task, rank }));
   }
   #attachments(input: AttachmentInput[], maxBytes = 10 * 1024 * 1024): { name: string; bytes: Buffer }[] {
     if (!Array.isArray(input) || input.length > 20) throw new ForemanError('Attach at most 20 files.');

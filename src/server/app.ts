@@ -233,7 +233,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
-      return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key, kind: input.kind }) }, 201);
+      return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links }) }, 201);
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/seen$/)) && method === 'POST') {
       return send(res, { task: await store.updateTask(match[1], task => task.kind === 'research' && task.state === 'ready' ? { ...task, needs_you: false, needs_you_reason: '', research: { ...task.research, seen: true } } : task) });
@@ -266,6 +266,10 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       const input = await body(req);
       if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
       return send(res, { task: match[2] ? await trying.stop(match[1]) : await trying.start(match[1], input) });
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'PUT') return send(res, { task: await store.editTask(match[1], await body(req)) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/backlog$/)) && method === 'PUT') {
+      await store.orderBacklog(match[1], (await body(req)).order); return send(res, { ok: true });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'GET') {
       const task = await store.getTask(match[1]); const [events, runs] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id)]);
