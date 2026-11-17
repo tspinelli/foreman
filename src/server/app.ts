@@ -1,3 +1,4 @@
+import { applyChatSuggestion } from './chat-suggestions.ts';
 import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
 import { projectGraph } from './graph.ts';
@@ -179,9 +180,18 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/proposals\/([^/]+)\/(approve|reject)$/)) && method === 'POST') { await body(req); return send(res, { proposal: await decideProposal(store, match[1], match[2] === 'approve') }); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'GET') return send(res, await improvementStatus(store, match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'POST') { await body(req); return send(res, await requestImprovement(store, match[1])); }
+    if ((match = path.match(/^\/api\/(tasks|projects)\/([^/]+)\/chat\/suggestions\/([^/]+)\/(\d+)$/)) && method === 'POST') {
+      await body(req); return send(res, await applyChatSuggestion(store, match[1] === 'tasks' ? 'task' : 'project', match[2], match[3], Number(match[4])));
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/amend$/)) && method === 'POST') return send(res, { task: await store.amendTask(match[1], (await body(req)).text) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/chat\/attachments\/([^/]+)$/)) && method === 'GET') {
+      const bytes = await store.readChatAttachment('project', match[1], match[2]);
+      res.writeHead(200, { 'Content-Type': contentType(match[2]), 'Content-Length': bytes.length, 'Cache-Control': 'no-cache', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(match[2])}` });
+      return res.end(bytes);
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/chat$/))) {
       if (method === 'GET') return send(res, { messages: await store.readChat('task', match[1]) });
-      if (method === 'POST') return send(res, await store.sendChat('task', match[1], (await body(req)).text));
+      if (method === 'POST') { const input = await body(req); return send(res, await store.sendChat('task', match[1], input.text, input.attachments)); }
       throw new ForemanError('That request method is not supported here.', 405);
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/chat(?:\/(diff|task))?$/))) {
@@ -189,7 +199,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       if (match[2] === 'diff' && method === 'GET') return send(res, await projectChatDiff(store, id, url.searchParams.get('full') === '1'));
       if (match[2] === 'task' && method === 'POST') return send(res, { task: await projectChatTask(store, id, (await body(req)).title) });
       if (!match[2] && method === 'GET') return send(res, await projectChatInfo(store, id));
-      if (!match[2] && method === 'POST') return send(res, await store.sendChat('project', id, (await body(req)).text));
+      if (!match[2] && method === 'POST') { const input = await body(req); return send(res, await store.sendChat('project', id, input.text, input.attachments)); }
       if (!match[2] && method === 'DELETE') { await endProjectChat(store, id); return send(res, { messages: [], changes: false }); }
       throw new ForemanError('That request method is not supported here.', 405);
     }
@@ -286,7 +296,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       const usage = await store.readUsage({ project: url.searchParams.get('project') || undefined, from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined });
       return send(res, { usage, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
     }
-    const known = /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
+    const known = /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);
   }
   const server = httpServer((req, res) => {

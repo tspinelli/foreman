@@ -10,14 +10,18 @@ test('task kind updates the composer wording without clearing the owner question
   const titleLabel = { textContent: 'Title' };
   let kind = 'change';
   const form = {
-    querySelector: (selector: string) => selector.includes(':checked') ? { value: kind } : titleLabel,
+    querySelector: (selector: string) => selector.includes(':checked') ? { value: kind } : selector.includes('[value=') ? { click() { kind = selector.includes('research') ? 'research' : 'change'; } } : titleLabel,
     querySelectorAll: () => ['change', 'research'].map(value => ({ addEventListener: (_event: string, callback: () => void) => listeners.set(value, callback) })),
     addEventListener() {},
   };
   const wire = runInNewContext('({' + source.slice(source.indexOf('    wireComposer() {'), source.indexOf('    async refresh() {', source.indexOf('    wireComposer() {'))) + '}).wireComposer', {
     document: { getElementById: (id: string) => id === 'composer' ? form : fields[id] },
+    sessionStorage: { getItem: () => JSON.stringify({ title: 'From chat', request: 'Investigate this', kind: 'research' }), removeItem() {} },
   });
   wire.call({ files: [] });
+  assert.equal(fields['c-title'].value, 'From chat');
+  assert.equal(fields['c-req'].value, 'Investigate this');
+  assert.equal(kind, 'research');
   fields['c-title'].value = 'Which library version should we use?';
   kind = 'research'; listeners.get(kind)!();
   assert.equal(titleLabel.textContent, 'Question');

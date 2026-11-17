@@ -273,3 +273,36 @@ test('overview identifies a copy with agents disabled', async t => {
   const { json } = await fixture(t, () => ({ workerEnabled: false }));
   assert.equal((await json('/api/overview')).data.worker_enabled, false);
 });
+
+test('chat images, suggestions and task amendments use stored owner actions', async t => {
+  const { store, json, fetch, base } = await fixture(t);
+  const sent = await json('/api/projects/ibird-react/chat', 'POST', { text: '', attachments: [{ name: 'screen.png', base64: Buffer.from('image bytes').toString('base64') }] });
+  assert.equal(sent.status, 200);
+  assert.equal(await (await fetch(base + sent.data.message.attachments[0].url)).text(), 'image bytes');
+  assert.equal((await json('/api/projects/ibird-react/chat', 'POST', { text: '', attachments: [{ name: 'script.js', base64: '' }] })).status, 400);
+  await store.saveChat('project', 'ibird-react', { id: 'suggestion', t: new Date().toISOString(), role: 'agent', text: 'Suggested work', state: 'answered', suggestions: [{ type: 'task', title: 'From chat', request: 'Keep the context.' }, { type: 'project-setting', changes: { setup: 'unsafe command' } }, { type: 'project-setting', changes: { gates: { tests: 'unsafe command' } } }] });
+  const route = '/api/projects/ibird-react/chat/suggestions/suggestion/';
+  const applied = await json(route + '0', 'POST', {});
+  assert.equal(applied.status, 200);
+  assert.equal(applied.data.message.suggestions[0].done, applied.data.task.id);
+  assert.equal((await json(route + '0', 'POST', {})).status, 409);
+  assert.equal((await json(route + '1', 'POST', {})).status, 400);
+  assert.equal((await json(route + '2', 'POST', {})).status, 400);
+  await store.saveChat('project', 'ibird-react', { id: 'disabled-skills', t: new Date().toISOString(), role: 'agent', text: 'Disable a skill', state: 'answered', suggestions: [{ type: 'project-setting', changes: { disabled_skills: ['check-build'] } }] });
+  const disabledBefore = (await store.getProject('ibird-react')).disabled_skills;
+  const disabled = await json('/api/projects/ibird-react/chat/suggestions/disabled-skills/0', 'POST', {});
+  assert.equal(disabled.status, 400);
+  assert.match(disabled.data.error, /Chat cannot change/);
+  assert.deepEqual((await store.getProject('ibird-react')).disabled_skills, disabledBefore);
+  assert.equal((await store.readChat('project', 'ibird-react')).find(m => m.id === 'disabled-skills')!.suggestions![0].done, undefined);
+  const id = applied.data.task.id;
+  const amended = await json(`/api/tasks/${id}/amend`, 'POST', { text: 'Also check images.' });
+  assert.equal(amended.data.task.request, 'Keep the context.\n\nAdded from chat:\nAlso check images.');
+  const image = await json(`/api/tasks/${id}/chat`, 'POST', { attachments: [{ name: 'task.webp', base64: 'aGk=' }] });
+  assert.equal(image.status, 200);
+  assert.equal(await (await fetch(base + image.data.message.attachments[0].url)).text(), 'hi');
+  assert.equal((await store.getTask(id)).attachments.length, 1);
+  await store.saveChat('project', 'ibird-react', { ...sent.data.message, state: 'answered' });
+  const converted = await json('/api/projects/ibird-react/chat/task', 'POST', { title: 'Keep image' });
+  assert.equal(converted.data.task.attachments.length, 1);
+});

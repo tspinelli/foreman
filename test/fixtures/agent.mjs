@@ -16,6 +16,10 @@ const done = value => {
   if (claude) emit({ type: 'result', session_id: `claude-${Date.now()}`, result, usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: result } }); emit({ type: 'turn.completed', usage }); }
 };
+if (prompt.includes('The owner says:') && prompt.includes('verify-continuation-image')) {
+  const path = prompt.match(/Images the owner attached \(view them; do not edit or commit them\): (.+)/)?.[1];
+  if (!path || !path.startsWith('.foreman-chat') || readFileSync(path, 'utf8') !== 'chat image') throw new Error('Continuation image was not readable inside the worktree.');
+}
 if (step === 'research') {
   const web = !prompt.includes('You have no web access');
   if (prompt.includes('Follow-up question:') && !(args.includes('--resume') || args.includes('resume'))) throw new Error('Follow-up did not resume the research session');
@@ -24,6 +28,11 @@ if (step === 'research') {
 } else if (step === 'improve') {
   done({ notes: [{ file: 'stale.md', content: '# Current note\nUse project checks.\n' }], proposals: [{ kind: 'rule-add', title: 'Use project checks', why: 'Two corrections asked for the project check.', after: 'Use the project check.', tasks: ['trial-0002', 'trial-0003'] }] });
 } else if (step === 'chat') {
+  if (prompt.includes('verify-chat-image')) {
+    const path = prompt.match(/Images the owner attached \(view them; do not edit or commit them\): (.+)/)?.[1];
+    if (!path || readFileSync(path, 'utf8') !== 'chat image') throw new Error('Chat image was not readable inside the worktree.');
+    done({ reply: 'I can see the image.', suggestions: [{ type: 'research', title: 'Study image', request: 'Investigate this image.' }, { type: 'unknown' }] }); process.exit(0);
+  }
   if (prompt.includes('pause-chat') && !existsSync('.fake-chat-paused')) {
     writeFileSync('.fake-chat-paused', '1');
     emit({ type: 'turn.failed', error: { message: 'Usage limit reached', resets_at: new Date(Date.now() + 180).toISOString() } }); process.exit(1);

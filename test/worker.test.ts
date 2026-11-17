@@ -491,7 +491,7 @@ test('a small sensitive change runs ordered command gates, full logs and isolate
 test('chat steers the same running session and the task still passes its gates', async t => {
   const f = await fixture(t, 'hang chat-steer', true); await f.start();
   await until(async () => (await f.store.readRunFiles(f.task.id, 1)).transcript.includes('hanging-session'));
-  await f.store.sendChat('task', f.task.id, 'Please continue with 42.');
+  await f.store.sendChat('task', f.task.id, 'Please continue with 42. verify-continuation-image', [{ name: 'screen.png', base64: Buffer.from('chat image').toString('base64') }]);
   const ready = await f.state('ready');
   const messages = await f.store.readChat('task', ready.id);
   assert.ok(messages.some(m => m.role === 'agent' && /42/.test(m.text)));
@@ -500,6 +500,8 @@ test('chat steers the same running session and the task still passes its gates',
   assert.equal(runs.at(-1)!.step, 'chat'); assert.equal(runs.at(-1)!.session_id, 'hanging-session');
   assert.match((await f.store.readRunFiles(ready.id, runs.at(-1)!.run)).prompt, /The owner says: Please continue with 42/);
   assert.ok(ready.gates!.some(g => g.status === 'passed'));
+  assert.equal((await readdir(ready.worktree!)).some(name => name.startsWith('.foreman-chat')), false);
+  assert.equal(execFileSync('git', ['-C', ready.worktree!, 'ls-files'], { encoding: 'utf8' }).includes('.foreman-chat'), false);
 });
 
 test('steering during checking resumes the coder and restarts gates without fix rounds', async t => {
@@ -668,4 +670,22 @@ test('landing reports the name of a genuinely new failure', () => {
 
 test('landing drops common runner pass and neutral lines', () => {
   assert.deepEqual(problemLines('ok a test\nok 1 - test\nPASS\nPASS suite\n✓ test\n√ test\n▶ suite\nℹ tests 1\npath::test PASSED\ntest name ... ok\n--- PASS: test\n=== RUN test', []), []);
+});
+
+
+test('chat image copies are readable during a turn, removed afterwards and suggestions are parsed', async t => {
+  const f = await fixture(t);
+  await f.start();
+  await f.store.sendChat('project', 'trial', 'verify-chat-image', [{ name: 'screen.png', base64: Buffer.from('chat image').toString('base64') }]);
+  const reply = await until(async () => (await f.store.readChat('project', 'trial')).find(m => m.role === 'agent'));
+  assert.equal(reply.text, 'I can see the image.');
+  assert.deepEqual(reply.suggestions, [{ type: 'research', title: 'Study image', request: 'Investigate this image.' }]);
+  const session = (await f.store.readChatSession('trial'))!;
+  assert.equal((await readdir(session.worktree)).includes('.foreman-chat'), false);
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'plan-ready' }));
+  await f.store.sendChat('task', f.task.id, 'verify-chat-image', [{ name: 'screen.png', base64: Buffer.from('chat image').toString('base64') }]);
+  const taskReply = await until(async () => (await f.store.readChat('task', f.task.id)).find(m => m.role === 'agent'));
+  assert.equal(taskReply.text, 'I can see the image.');
+  assert.equal(taskReply.suggestions[0].type, 'research');
+  assert.equal(f.git('worktree', 'list', '--porcelain').includes('foreman-chat-read-'), false);
 });

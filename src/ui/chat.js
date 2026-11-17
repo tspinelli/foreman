@@ -11,11 +11,11 @@ export function chatEvent(data) { for (const m of mounted) if (m.scope === data.
 
 export function isOpen(scope, id) { return [...mounted].some((m) => m.scope === scope && m.id === id && m.host.isConnected); }
 
-export function mountChat(host, { scope, id, api, title, hint, md, onSuggest, onChange, onSeen }) {
+export function mountChat(host, { scope, id, project, api, title, hint, md, onSuggest, onChange, onSeen }) {
   const base = scope === "task" ? `/api/tasks/${encodeURIComponent(id)}/chat` : `/api/projects/${encodeURIComponent(id)}/chat`;
   // Another page may leave a message ready to send here (for example a failed release's output).
   let handed = ""; try { const k = "foreman-chat-draft-" + scope + "-" + id; handed = sessionStorage.getItem(k) || ""; sessionStorage.removeItem(k); } catch {}
-  const state = { messages: null, error: null, sending: false, draft: handed };
+  const state = { messages: null, error: null, sending: false, draft: handed, files: [], applying: null };
   const self = { scope, id, host, receive };
 
   const pending = [];
@@ -49,11 +49,28 @@ export function mountChat(host, { scope, id, api, title, hint, md, onSuggest, on
     if (host.isConnected) onSeen?.(scope, id, state.messages);
   }
   async function send() {
-    const text = state.draft.trim(); if (!text || state.sending) return;
+    const text = state.draft.trim(); if ((!text && !state.files.length) || state.sending) return;
     state.sending = true; state.error = null; paint();
-    try { const { message } = await api(base, { method: "POST", body: { text } }); state.draft = ""; receive(message); }
+    try { const { message } = await api(base, { method: "POST", body: { text, attachments: state.files } }); state.draft = ""; state.files = []; receive(message); }
     catch (e) { state.error = e.message; }
     state.sending = false; paint(); host.querySelector("textarea")?.focus();
+  }
+  async function addFiles(files) {
+    try {
+      for (const file of files) {
+        if (!/\.(png|jpe?g|gif|webp)$/i.test(file.name || 'pasted.png')) throw new Error('Choose PNG, JPEG, GIF or WebP images.');
+        if (state.files.length >= 5) throw new Error('Attach at most 5 images.');
+        if (file.size > 10 * 1024 * 1024) throw new Error('Each image must be 10 MB or smaller.');
+        const base64 = await new Promise((ok, fail) => { const reader = new FileReader(); reader.onload = () => ok(String(reader.result).split(',')[1]); reader.onerror = () => fail(new Error('Could not read the image.')); reader.readAsDataURL(file); });
+        state.files.push({ name: `chat-${Date.now().toString(36)}-${state.files.length}-${(file.name || 'pasted.png').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120)}`, base64 });
+      }
+    } catch (e) { state.error = e.message; }
+    paint();
+  }
+  const labels = { task: 'Create task', research: 'Start research', amend: 'Add to this task', 'project-setting': 'Apply project setting', setting: 'Apply setting', rule: 'Apply rule', skill: 'Apply skill', agent: 'Apply agent' };
+  function suggestionCard(s, message, index) {
+    const summary = s.title || s.text || s.name || JSON.stringify(s.changes);
+    return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.request ? `<p>${esc(s.request)}</p>` : ''}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? ` · <a href="/t/${encodeURIComponent(s.done)}">Open task</a>` : ''}</p>` : `<button type="button" class="primary" data-apply="${esc(message.id)}" data-index="${index}" ${state.applying ? 'disabled' : ''}>${esc(labels[s.type] || 'Apply')}</button>`}</div>`;
   }
   function paint() {
     const hadFocus = host.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
@@ -63,12 +80,17 @@ export function mountChat(host, { scope, id, api, title, hint, md, onSuggest, on
       <div class="chat-body">
         ${list.length ? `<ol class="chat-log">${list.map((m) => `<li tabindex="-1" data-reply="${esc(m.id)}" class="${m.role === "you" ? "me" : "agent"}${fresh === m.id ? " fresh" : ""}"><div class="who"><span>${m.role === "you" ? "You" : "Agent"}</span><time>${esc(clock(m.t))}</time></div>
           <div class="prose">${m.role === "agent" && md ? md(m.text) : `<p>${esc(m.text)}</p>`}</div>
+          ${m.attachments?.length ? `<div class="attachments">${m.attachments.map(a => `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>`).join('')}</div>` : ''}
+          ${(m.suggestions || []).map((s, i) => suggestionCard(s, m, i)).join('')}
+          <div class="actions compact"><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="research">Research this</button>${scope === 'task' ? `<button type="button" class="quiet" data-message="${esc(m.id)}" data-work="amend">Add to this task</button>` : ''}</div>
           ${m.state === "failed" ? `<p class="inline-error">This message didn't go through.</p>` : ""}
           ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions compact"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}</li>`).join("")}
           ${waiting ? `<li class="agent"><div class="who">Agent</div><p class="soft">${esc(last.waiting_reason || "Working on a reply…")}</p></li>` : ""}</ol>` : `<p class="empty">Send a message to start a conversation about this project or task.</p>`}
         ${jump ? `<button type="button" class="chat-jump">New reply</button>` : ""}
         <form class="chat-form"><label class="soft" for="chat-${esc(scope)}-text">${esc(typeof hint === "function" ? hint() : hint)}</label>
           <textarea id="chat-${esc(scope)}-text" rows="2" ${state.sending ? "disabled" : ""}>${esc(state.draft)}</textarea>
+          <p><button type="button" class="quiet" data-attach ${state.sending ? 'disabled' : ''}>Attach an image</button><input type="file" accept="image/*" multiple hidden ${state.sending ? 'disabled' : ''}> or paste or drop one here</p>
+          <div>${state.files.map((f, i) => `<span class="chip">${esc(f.name)} <button type="button" class="quiet" data-remove="${i}" ${state.sending ? 'disabled' : ''} aria-label="Remove ${esc(f.name)}">×</button></span>`).join('')}</div>
           <div class="actions compact"><button class="primary" ${state.sending ? "disabled" : ""}>${state.sending ? "Sending…" : "Send"}</button><span class="hint">⌘ Return to send</span></div>
           ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}</form>
       </div></section>`;
@@ -78,6 +100,32 @@ export function mountChat(host, { scope, id, api, title, hint, md, onSuggest, on
   host.addEventListener("submit", (e) => { e.preventDefault(); send(); });
   host.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } });
   host.addEventListener("click", (e) => { if (e.target.closest(".chat-jump")) jumpToReply(); const b = e.target.closest("[data-suggest]"); if (b) onSuggest(b.dataset.suggest, b.dataset.text); });
+
+  host.addEventListener('change', e => { if (e.target.type === 'file') addFiles([...e.target.files]); });
+  host.addEventListener('paste', e => { if (!e.target.closest('.chat-form') || state.sending) return; const files = [...(e.clipboardData?.files || [])]; if (files.length) { e.preventDefault(); addFiles(files); } });
+  host.addEventListener('dragover', e => { if (e.target.closest('.chat-form')) e.preventDefault(); });
+  host.addEventListener('drop', e => { if (!e.target.closest('.chat-form') || state.sending) return; e.preventDefault(); addFiles([...e.dataTransfer.files]); });
+  host.addEventListener('click', async e => {
+    if (e.target.closest('[data-attach]')) { host.querySelector('input[type=file]').click(); return; }
+    const remove = e.target.closest('[data-remove]');
+    if (remove) { state.files.splice(Number(remove.dataset.remove), 1); paint(); return; }
+    const apply = e.target.closest('[data-apply]'), work = e.target.closest('[data-work]');
+    if (!apply && !work) return;
+    state.error = null;
+    try {
+      if (apply) {
+        state.applying = apply.dataset.apply; paint();
+        const result = await api(`${base}/suggestions/${encodeURIComponent(apply.dataset.apply)}/${apply.dataset.index}`, { method: 'POST', body: {} }); receive(result.message); onChange?.();
+      } else {
+        const message = state.messages.find(m => m.id === work.dataset.message);
+        if (work.dataset.work === 'amend') { await api(`/api/tasks/${encodeURIComponent(id)}/amend`, { method: 'POST', body: { text: message.text } }); work.textContent = 'Added'; work.disabled = true; onChange?.(); return; }
+        const p = project || id;
+        sessionStorage.setItem('foreman-new-task-draft-' + p, JSON.stringify({ title: message.text.split('\n')[0].slice(0, 100), request: message.text, kind: work.dataset.work }));
+        location.href = `/p/${encodeURIComponent(p)}`;
+      }
+    } catch (e) { state.error = e.message; }
+    state.applying = null; paint();
+  });
 
   addEventListener("scroll", checkJump, { passive: true });
   mounted.add(self); load();

@@ -601,6 +601,16 @@ const views = {
         document.getElementById("c-go").textContent = research ? "Start research" : "Add task";
       };
       form.querySelectorAll('input[name="c-kind"]').forEach(input => input.addEventListener("change", updateKind));
+      try {
+        const key = "foreman-new-task-draft-" + this.p, draft = JSON.parse(sessionStorage.getItem(key) || 'null');
+        if (draft) {
+          sessionStorage.removeItem(key);
+          document.getElementById("c-title").value = draft.title || '';
+          document.getElementById("c-req").value = draft.request || '';
+          form.querySelector(`input[name="c-kind"][value="${draft.kind === 'research' ? 'research' : 'change'}"]`)?.click();
+          updateKind();
+        }
+      } catch {}
       const showFiles = () => { filesEl.innerHTML = this.files.map((f) => `<span>${esc(f.name)}</span>`).join(""); };
       const add = async (list) => {
         for (const f of list) {
@@ -800,7 +810,7 @@ const views = {
       // Conversation with the agent: steer it while it works, or ask about a plan or result.
       if (!this.chatView && !["done", "cancelled"].includes(t.state)) {
         const now = () => this.data.task.state;
-        this.chatView = openChat(document.getElementById("chat-host"), { scope: "task", id: t.id, api, md,
+        this.chatView = openChat(document.getElementById("chat-host"), { scope: "task", id: t.id, project: t.project, api, md,
           title: () => (LIVE.has(now()) ? "Message the agent" : "Ask the agent"),
           hint: () => (LIVE.has(now()) ? "It gets your message at its next step and keeps working." : ["inbox", "queued"].includes(now()) ? "Your message is saved as a note for when work starts." : "Ask about this plan or result. Nothing changes until you use a button above."),
           onSuggest: (action, text) => { store.drafts.set(t.id, { key: action === "retry" ? "retry-note" : action, text }); this.paint(); scrollTo(0, 0); } });
@@ -1273,7 +1283,7 @@ const views = {
       view.innerHTML = `<div class="page-head"><p class="crumb"><a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a></p><h1>Chat</h1>
         <p class="lede">Ask about the code, or ask for a small change. Changes stay in a separate copy of the code until you turn them into a task, which then runs the project's checks.</p></div>
         <div id="pc-chat"></div><div id="pc-actions"></div><div id="pc-diff"></div>`;
-      this.chat = openChat(document.getElementById("pc-chat"), { scope: "project", id: p, api, md, title: "Conversation", hint: "Message the agent", onChange: () => this.refresh() });
+      this.chat = openChat(document.getElementById("pc-chat"), { scope: "project", id: p, project: p, api, md, title: "Conversation", hint: "Message the agent", onChange: () => this.refresh() });
     },
     async refresh() {
       let d; try { d = await api(`/api/projects/${encodeURIComponent(this.p)}/chat`); } catch { return; }

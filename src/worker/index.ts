@@ -1,10 +1,11 @@
+import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { repositoryRulesPrompt } from '../core/rules.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
 import { prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
 import { shareFiles } from '../core/shared.ts';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, open, stat, readFile, readdir, symlink, realpath, mkdir } from 'node:fs/promises';
+import { mkdtemp, rm, open, stat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, relative, basename } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { homedir, tmpdir } from 'node:os';
@@ -273,8 +274,9 @@ export class Worker {
     const cwd = await workdir(root, project.subdir);
     const history = (await this.store.readChat(scope, id)).filter(m => m.state === 'answered' || m.id === message.id).map(m => `${m.role}: ${m.text}`).join('\n\n');
     const actionLabel = message.suggest_action === 'change-plan' ? 'Change the plan' : message.suggest_action === 'request-changes' ? 'Request changes' : 'Try again';
+    const suggestionInstruction = 'Return STRICT JSON with reply and optional suggestions (at most 3): {type:task|research,title,request}, {type:amend,text} (task only), {type:project-setting|setting,changes:object}, {type:rule,text}, {type:skill|agent,name,content}. Suggestions are only applied when the owner clicks Apply; never apply them yourself. Project settings may only change gates, base, model_rules, model_rules_small, research_web, research_budget, checks_one_at_a_time. For gates only sensitive patterns may change; never suggest gate commands.';
     const instruction = task ? `Discuss READ ONLY. Answer only. Do not change files, plans or task state. ${message.suggest_action ? `This is an instruction to change work. Reply that the owner should use the "${actionLabel}" button with this message as its note.` : ''}` : 'Project conversation: answer questions and make SMALL edits when asked. Return STRICT JSON: {"reply":"plain answer","title":"task title from this conversation","request":"what the owner asked for and how to tell it is right, in plain terms; never mention commits, branches or worktrees"}. Do not run git commit; Foreman commits for you.';
-    const prompt = `FOREMAN_STEP: chat\n${instruction}\nSmallest change that works: surgical edits to existing code, no rewrites or refactors, minimum work and fewest related tests. Boundaries: no push, no merge, no deploy. Stay inside this worktree; never touch the owner checkout. No dependency changes without saying so. Never read or print credentials.\n${await repositoryRulesPrompt(project, root)}\n\n${await contextIndex(this.store, project, root, false)}\n${task ? `Request:\n${task.request}\n\nApproved plan:\n${task.plan}\n\nResult:\n${task.result}` : ''}\n\nConversation:\n${history}\nThe owner says: ${message.text}`;
+    let prompt = `FOREMAN_STEP: chat\n${instruction}\n${suggestionInstruction}\nSmallest change that works: surgical edits to existing code, no rewrites or refactors, minimum work and fewest related tests. Boundaries: no push, no merge, no deploy. Stay inside this worktree; never touch the owner checkout. No dependency changes without saying so. Never read or print credentials.\n${await repositoryRulesPrompt(project, root)}\n\n${await contextIndex(this.store, project, root, false)}\n${task ? `Request:\n${task.request}\n\nApproved plan:\n${task.plan}\n\nResult:\n${task.result}` : ''}\n\nConversation:\n${history}\nThe owner says: ${message.text}`;
     const numbers = task ? runs.map(r => r.run) : (await readdir(await this.store.chatPath(scope, id, 'chat-runs')).catch(() => [])).map(Number).filter(Number.isFinite);
     const receipt: RunReceipt = { ...rule, run: Math.max(0, ...numbers) + 1, step: 'chat', ...(task ? { chat_step: ['plan-ready', 'questions'].includes(task.state) ? 'plan' as const : 'code' as const } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
     const transcript = await this.store.writeChatRun(scope, id, receipt, prompt);
@@ -283,7 +285,19 @@ export class Worker {
     const timeout = setTimeout(() => turn.abort(new Error('The chat turn ran out of its time budget.')), (task?.budget ?? settings.budget).minutes * 60000);
     let writes = Promise.resolve();
     let outcome: Awaited<ReturnType<typeof runAgent>>;
+    let copiedImages = false;
     try {
+      const images = [];
+      if (message.attachments?.length) { await mkdir(join(root, '.foreman-chat')); copiedImages = true; }
+      for (const attachment of message.attachments ?? []) {
+        const bytes = task ? await this.store.readAttachment(id, attachment.name) : await this.store.readChatAttachment('project', id, attachment.name);
+        const path = join(root, '.foreman-chat', attachment.name);
+        await writeFile(path, bytes); images.push(relative(cwd, path));
+      }
+      if (images.length) {
+        prompt += `\nImages the owner attached (view them; do not edit or commit them): ${images.join(', ')}\n`;
+        await this.store.writeChatRun(scope, id, receipt, prompt);
+      }
       const gitDir = resolve(root, await git(root, ['rev-parse', '--git-common-dir'], signal));
       outcome = await runAgent({ ...rule, cwd, worktree: await realpath(root), readonly: Boolean(task), gitDir, sessionId: relevant?.session_id || (session?.agent === rule.agent ? session.session_id : undefined), historyPrompt: prompt, prompt, transcript, executable: settings.worker?.executables?.[rule.agent], signal: AbortSignal.any([signal, turn.signal]),
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeChatRun(scope, id, structuredClone(receipt)); },
@@ -297,6 +311,7 @@ export class Worker {
     } finally {
       clearTimeout(timeout); await writes.catch(() => {});
       receipt.ended = new Date().toISOString(); receipt.exit ??= -1;
+      if (copiedImages) await rm(join(root, '.foreman-chat'), { recursive: true, force: true });
       await this.store.writeChatRun(scope, id, receipt, undefined, true);
       if (temporary) { try { await git(project.repo, ['worktree', 'remove', '--force', temporary], AbortSignal.timeout(20000)); } finally { await rm(dirname(temporary), { recursive: true, force: true }); } }
     }
@@ -311,14 +326,14 @@ export class Worker {
     }
     if (turn.signal.aborted) throw turn.signal.reason;
     if (outcome.exit || outcome.parser.error) throw new Error(outcome.parser.error || 'The agent exited before answering.');
-    const value = task ? undefined : lastJson(outcome.parser.final);
+    const value = lastJson(outcome.parser.final);
     const reply = message.suggest_action ? `Use the "${actionLabel}" button with your message as the note to change this task.` : value?.reply ?? outcome.parser.final;
     if (!reply?.trim()) throw new Error('The agent did not return an answer.');
     const saveAnswer = async () => {
     if (signal.aborted) return;
     if (session) { session.session_id = receipt.session_id; session.agent = rule.agent; session.model = rule.model; session.title = value?.title; session.request = value?.request; delete session.pause; await this.store.writeChatSession(id, session); }
     await this.store.saveChat(scope, id, { ...message, state: 'answered', run: receipt.run, waiting_reason: undefined });
-    await this.store.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: reply, state: 'answered', run: receipt.run, reply_to: message.id, ...(message.suggest_action ? { suggest_action: message.suggest_action } : {}) });
+    await this.store.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: reply, suggestions: chatSuggestions(value?.suggestions, scope), state: 'answered', run: receipt.run, reply_to: message.id, ...(message.suggest_action ? { suggest_action: message.suggest_action } : {}) });
     };
     if (scope === 'project') await withLock(await this.store.chatPath(scope, id, 'chat-control'), saveAnswer); else await saveAnswer();
   }
@@ -707,9 +722,21 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const turnInterrupt = new AbortController(); ctx.turnInterrupt = turnInterrupt; ctx.chatId = continuation?.message.id;
     let before = '';
     let initialSnapshot = '';
+    let chatImages: string | undefined;
     try {
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
       if (step === 'code' && !instructionsOnly) initialSnapshot = await snapshot(task, ctx.controller.signal);
+      if (continuation?.message.attachments?.length) {
+        chatImages = await mkdtemp(join(task.worktree ?? cwd, '.foreman-chat-'));
+        const images = [];
+        for (const attachment of continuation.message.attachments) {
+          const path = join(chatImages, attachment.name);
+          await writeFile(path, await this.store.readAttachment(ctx.id, attachment.name));
+          images.push(relative(await realpath(cwd), await realpath(path)));
+        }
+        prompt += `\nImages the owner attached (view them; do not edit or commit them): ${images.join(', ')}\n`;
+        await this.store.writeRun(ctx.id, receipt, { prompt });
+      }
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
       outcome = await runAgent({ ...rule, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: step === 'research' ? [join(this.store.root, 'projects', project.id, 'notes')] : undefined, research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
@@ -722,6 +749,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
           }
         },
       });
+      if (chatImages) { await rm(chatImages, { recursive: true, force: true }); chatImages = undefined; }
       receipt.exit = outcome.exit;
       if (turnInterrupt.signal.aborted) {
         if (continuation) {
@@ -751,6 +779,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (turnInterrupt.signal.aborted && !ctx.controller.signal.aborted) throw new Steered(receipt);
       throw error;
     } finally {
+      if (chatImages) await rm(chatImages, { recursive: true, force: true });
       if (ctx.turnInterrupt === turnInterrupt) { delete ctx.turnInterrupt; delete ctx.chatId; }
       await activityWrites.catch(() => {});
       receipt.ended = new Date().toISOString(); receipt.exit ??= -1;
@@ -1050,7 +1079,7 @@ export async function projectChatDiff(store: ForemanStore, id: string, full = fa
   return { diff: output, head };
 }
 async function clearProjectChat(store: ForemanStore, id: string) {
-  for (const name of ['chat.jsonl', 'chat-session.json', 'chat-runs']) await rm(await store.chatPath('project', id, name), { recursive: true, force: true });
+  for (const name of ['chat.jsonl', 'chat-session.json', 'chat-runs', 'chat-attachments']) await rm(await store.chatPath('project', id, name), { recursive: true, force: true });
 }
 export async function endProjectChat(store: ForemanStore, id: string): Promise<void> {
   const pending: Promise<void>[] = []; store.changes.emit('chat-stop', id, pending); await Promise.allSettled(pending);
@@ -1079,7 +1108,8 @@ export async function projectChatTask(store: ForemanStore, id: string, title?: s
       session.worktree = adopted;
       await store.writeChatSession(id, session);
     }
-    const task = await store.createTask(id, { title: title?.trim() || session?.title?.trim() || messages.find(m => m.role === 'you')!.text.slice(0, 100), request: session?.request?.trim() || messages.map(m => `${m.role}: ${m.text}`).join('\n\n') }, task => changes ? {
+    const attachments = await Promise.all(messages.flatMap(m => m.attachments ?? []).map(async a => ({ name: a.name, base64: (await store.readChatAttachment('project', id, a.name)).toString('base64') })));
+    const task = await store.createTask(id, { attachments, title: title?.trim() || session?.title?.trim() || messages.find(m => m.role === 'you')!.text.slice(0, 100) || 'Chat images', request: session?.request?.trim() || messages.map(m => `${m.role}: ${m.text}`).join('\n\n') }, task => changes ? {
       ...task, state: 'checking', steps: ['code', 'check'], agent: session.agent ?? task.agent, model: session.model ?? task.model, branch: session.branch, base: session.base, worktree: session.worktree,
       plan: '## Done when\nThe requested change passes the project gates.',
       worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: { summary: [...messages].reverse().find(m => m.role === 'agent')?.text ?? task.title, how_to_test: 'Run the project gates and review the diff against the request.', learned: [] } },

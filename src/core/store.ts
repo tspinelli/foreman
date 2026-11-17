@@ -321,12 +321,17 @@ export class ForemanStore {
     await withLock(path, async () => { await this.#write(path, await textFile(path, '') + JSON.stringify(message) + '\n', { chat: { scope, id, message } }); });
     return message;
   }
-  async sendChat(scope: 'task' | 'project', id: string, text: string): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
-    if (scope === 'project') return withLock(await this.chatPath(scope, id, 'chat-control'), () => this.#sendChat(scope, id, text));
-    return this.#sendChat(scope, id, text);
+  async sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[] = []): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
+    if (scope === 'project') return withLock(await this.chatPath(scope, id, 'chat-control'), () => this.#sendChat(scope, id, text, attachments));
+    return this.#sendChat(scope, id, text, attachments);
   }
-  async #sendChat(scope: 'task' | 'project', id: string, text: string): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
-    required(text, 'a message');
+  async #sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[] = []): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
+    if (!Array.isArray(attachments) || attachments.length > 5) throw new ForemanError('Attach at most 5 images.');
+    const files = this.#attachments(attachments);
+    if (files.some(f => !/\.(png|jpe?g|gif|webp)$/i.test(f.name))) throw new ForemanError('Attach PNG, JPEG, GIF or WebP images.');
+    if (files.length && text === undefined) text = '';
+    if (!files.length) required(text, 'a message');
+    string(text, 'message');
     if (text.length > 30000) throw new ForemanError('Keep the message under 30000 characters.');
     const task = scope === 'task' ? await this.getTask(id) : undefined;
     if (task && ['done', 'cancelled', 'landing'].includes(task.state)) throw new ForemanError('This task has ended. Create a new task to continue.', 409);
@@ -334,9 +339,30 @@ export class ForemanStore {
       ? task.state === 'plan-ready' || task.state === 'questions' ? 'change-plan' : task.state === 'ready' ? 'request-changes' : 'retry' : undefined;
     const note = task && ['inbox', 'queued'].includes(task.state);
     if (note || task && ['planning', 'running', 'checking'].includes(task.state)) await this.updateTask(id, latest => ({ ...latest, owner_notes: [latest.owner_notes, text.trim()].filter(Boolean).join('\n\n') }));
-    const message = await this.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'you', text: text.trim(), state: note ? 'answered' : 'sent', ...(suggest_action ? { suggest_action } : {}) });
+    const images = [];
+    for (const file of files) {
+      const name = `${randomUUID()}-${file.name.slice(-140)}`;
+      if (scope === 'task') await this.writeAttachment(id, { name, base64: file.bytes.toString('base64') });
+      else await this.#write(await this.chatPath(scope, id, 'chat-attachments', name), file.bytes);
+      images.push({ name, url: `/api/${scope === 'task' ? 'tasks' : 'projects'}/${id}/${scope === 'project' ? 'chat/' : ''}attachments/${encodeURIComponent(name)}` });
+    }
+    const message = await this.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'you', text: text.trim(), attachments: images, state: note ? 'answered' : 'sent', ...(suggest_action ? { suggest_action } : {}) });
     if (task) await this.appendEvent(id, { t: message.t, type: 'owner-chat', text: `You: ${text.trim()}`, data: {} });
     return { message, ...(suggest_action ? { suggest_action } : {}) };
+  }
+  async readChatAttachment(scope: 'project', id: string, name: string): Promise<Buffer> {
+    try { return await readFile(await this.chatPath(scope, id, 'chat-attachments', component(name, 'attachment name'))); }
+    catch (error) { if (missing(error)) throw new ForemanError('That attachment could not be found.', 404); throw error; }
+  }
+  async amendTask(id: string, text: string): Promise<Task> {
+    required(text, 'text to add');
+    if (text.length > 30000) throw new ForemanError('Keep the addition under 30000 characters.');
+    const task = await this.updateTask(id, task => {
+      if (['done', 'cancelled', 'landing'].includes(task.state)) throw new ForemanError('This task has ended.', 409);
+      return { ...task, request: task.request + '\n\nAdded from chat:\n' + text.trim() };
+    });
+    await this.appendEvent(id, { t: new Date().toISOString(), type: 'owner-chat', text: text.trim(), data: {} });
+    return task;
   }
   async chatPauses(): Promise<Partial<Record<'claude' | 'codex', { agent: 'claude' | 'codex'; kind: 'auth' | 'limit'; until: number }>>> {
     return json(await textFile(await this.path('chat-pauses.json'), '{}'), 'chat pauses');
