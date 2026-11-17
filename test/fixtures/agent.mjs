@@ -13,7 +13,7 @@ const done = value => {
     if (!request.includes('missing-check-steps') || prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) Object.assign(value, { check_steps: ['Open the answer screen. Expect 42.'], watch_for: ['Other answers still open.'] });
   }
   const result = request.includes('wrapped-code') && step === 'code' ? '```json\n' + JSON.stringify(value) + '\n```' : JSON.stringify(value);
-  if (claude) emit({ type: 'result', session_id: `claude-${Date.now()}`, result, usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
+  if (claude) emit({ type: 'result', session_id: `claude-${Date.now()}`, result, total_cost_usd: 0.012, modelUsage: { 'claude-fixture': { inputTokens: 80, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 0, costUSD: 0.012 } }, usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: result } }); emit({ type: 'turn.completed', usage }); }
 };
 if (prompt.includes('The owner says:') && prompt.includes('verify-continuation-image')) {

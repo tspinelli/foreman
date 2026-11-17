@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { createWriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
 import { basename, relative, resolve, isAbsolute } from 'node:path';
-import type { Agent, RunReceipt } from '../core/index.ts';
+import type { Agent, AgentUsage, RunReceipt } from '../core/index.ts';
 
 type Tokens = RunReceipt['tokens'];
 export interface Pause { kind: 'auth' | 'limit'; until?: number }
@@ -93,6 +93,7 @@ export class EventParser {
   final = '';
   firstText = '';
   tokens: Tokens = { input: 0, cached: 0, output: 0 };
+  usage?: AgentUsage;
   pause?: Pause;
   error = '';
   #messages = new Map<string, Tokens>();
@@ -115,6 +116,15 @@ export class EventParser {
         else { this.#messages.set(event.message.id ?? String(this.#messages.size), tokens); this.tokens = [...this.#messages.values()].reduce((a, b) => ({ input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output }), { input: 0, cached: 0, output: 0 }); }
       }
       if (event.type === 'result') {
+        const snapshot: AgentUsage = {
+          total_cost_usd: number(event.total_cost_usd), session_id: this.sessionId,
+          usage: { input_tokens: number(usage?.input_tokens), output_tokens: number(usage?.output_tokens), cache_creation_input_tokens: number(usage?.cache_creation_input_tokens), cache_read_input_tokens: number(usage?.cache_read_input_tokens) },
+          modelUsage: Object.fromEntries(Object.entries(event.modelUsage ?? event.model_usage ?? {}).map(([model, value]) => {
+            const counts = value as any;
+            return [model, { inputTokens: number(counts?.inputTokens), outputTokens: number(counts?.outputTokens), cacheReadInputTokens: number(counts?.cacheReadInputTokens), cacheCreationInputTokens: number(counts?.cacheCreationInputTokens), costUSD: number(counts?.costUSD) }];
+          })),
+        };
+        if (snapshot.total_cost_usd || Object.values(snapshot.usage).some(Boolean) || Object.values(snapshot.modelUsage).some(counts => Object.values(counts).some(Boolean))) this.usage = snapshot;
         this.final = event.structured_output ? JSON.stringify(event.structured_output) : event.result ?? this.final;
         if (event.is_error) this.pause = classifyFailure(event.result ?? event) ?? this.pause;
       }

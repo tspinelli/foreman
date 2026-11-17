@@ -62,6 +62,9 @@ test('inbox reaches ready with independent checks, receipts, usage, learnings, d
   assert.equal(f.git('show', 'main:answer.js').trim(), 'export const answer = 0;');
   const runs = await f.store.readRuns(f.task.id); assert.equal(runs.length, 2);
   assert.ok(runs.every(r => r.ended && r.exit === 0 && r.tokens.input === 100 && r.session_id));
+  const claudeRun = runs.find(r => r.agent === 'claude')!;
+  assert.equal(claudeRun.usage?.total_cost_usd, 0.012);
+  assert.deepEqual(claudeRun.usage?.modelUsage, { 'claude-fixture': { inputTokens: 80, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 0, costUSD: 0.012 } });
   assert.equal((await f.store.readUsage()).length, 2);
   const files = await f.store.readRunFiles(f.task.id, 2); assert.match(files.prompt, /no push/i); assert.match(files.transcript, /file_change/);
   assert.equal((await f.store.readNote('trial', 'learnings.md')).content.match(/ES modules/g)?.length, 1);

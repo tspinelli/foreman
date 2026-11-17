@@ -89,6 +89,11 @@ export interface Task {
   worker?: WorkerCheckpoint;
 }
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> }
+export interface AgentUsage {
+  total_cost_usd: number; session_id: string;
+  usage: { input_tokens: number; output_tokens: number; cache_creation_input_tokens: number; cache_read_input_tokens: number };
+  modelUsage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; costUSD: number }>;
+}
 export interface RunReceipt {
   run: number; agent: Agent; model: string; step: Step | 'chat'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; output: number };
@@ -96,6 +101,7 @@ export interface RunReceipt {
   process_pid?: number; process_identity?: string;
   budget_epoch?: string; chat_step?: Step;
   skills_used?: string[];
+  usage?: AgentUsage;
 }
 export interface RunFiles { prompt: string; transcript: string }
 export interface Usage extends RunReceipt { project: string; task: string }

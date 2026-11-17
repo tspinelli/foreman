@@ -224,6 +224,7 @@ export class Worker {
         const parser = new EventParser(receipt.agent);
         for (const line of (await readFile(join(dir, number, 'transcript.jsonl'), 'utf8')).split('\n')) { try { parser.push(JSON.parse(line)); } catch {} }
         receipt.tokens = parser.tokens; receipt.session_id = parser.sessionId; receipt.exit = -1; receipt.ended = new Date().toISOString();
+        if (parser.usage) receipt.usage = parser.usage;
         const session = await this.store.readChatSession(id);
         if (session && parser.sessionId) { session.session_id = parser.sessionId; session.agent = receipt.agent; await this.store.writeChatSession(id, session); }
       }
@@ -303,6 +304,7 @@ export class Worker {
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeChatRun(scope, id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
+          if (parser.usage) receipt.usage = parser.usage;
           if (parser.tokens.input - parser.tokens.cached + parser.tokens.output >= (task?.budget ?? settings.budget).tokens) turn.abort(new Error('The chat turn ran out of its token budget.'));
           if (activity) writes = writes.then(async () => { this.store.changes.emit('change', { path: transcript, activity: { id, text: activity.text } }); });
         },
@@ -361,6 +363,7 @@ export class Worker {
         const parser = new EventParser(receipt.agent);
         for (const line of files.transcript.split('\n')) { try { parser.push(JSON.parse(line)); } catch {} }
         receipt.tokens = parser.tokens; receipt.session_id = parser.sessionId || receipt.session_id;
+        if (parser.usage) receipt.usage = parser.usage;
         receipt.ended = new Date().toISOString(); receipt.exit = -1;
       }
       await this.store.recordRun(task.id, receipt);
@@ -742,6 +745,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
+          if (parser.usage) receipt.usage = parser.usage;
           ctx.tokens = startingTokens + parser.tokens.input - parser.tokens.cached + parser.tokens.output;
           if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
           if (activity) {
