@@ -14,7 +14,8 @@ test('cancel buttons resolve to a runnable action', async () => {
       ]);
     }
   }
-  for (const state of ['stuck', 'questions', 'inbox', 'planning', 'queued', 'running']) {
+  assert.deepEqual(Array.from(actionsFor({ state: 'ready' }), (action: { key: string }) => action.key), ['accept', 'request-changes', 'cancel']);
+  for (const state of ['ready', 'stuck', 'questions', 'inbox', 'planning', 'queued', 'running']) {
     assert.equal(actionsFor({ state }).find((action: { key: string }) => action.key === 'cancel')?.action, 'cancel', state);
   }
 });

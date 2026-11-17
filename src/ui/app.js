@@ -173,6 +173,7 @@ function actionsFor(t) {
   if (t.state === "ready") return [
     { key: "accept", action: "accept", label: "Accept", busy: "Accepting…", primary: true, ...buildBox(t) },
     { key: "request-changes", action: "request-changes", label: "Request changes", busy: "Sending…", note: "What should be different?", send: "Send it back" },
+    { key: "cancel", action: "cancel", label: "Cancel task", busy: "Cancelling…", quiet: true },
   ];
   if (t.state === "stuck") {
     const list = [
