@@ -8,12 +8,13 @@ test('cancel buttons resolve to a runnable action', async () => {
   const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Try it:')) + '; actionsFor', { buildBox: () => ({}) });
   for (const budget of [false, true]) {
     for (const failed of [false, true]) {
-      const actions = actionsFor({ state: 'stuck', needs_you_reason: budget ? 'Token budget exceeded' : '', gates: failed ? [{ status: 'failed' }] : [] });
+      const actions = actionsFor({ state: 'stuck', needs_you_reason: (failed ? 'tests still fails after two fix attempts: ' : '') + (budget ? 'Token budget exceeded' : ''), gates: failed ? [{ status: 'failed', name: 'tests', rounds: 2 }] : [] });
       assert.deepEqual(Array.from(actions, (action: { key: string }) => action.key), [
         ...(budget ? ['more-budget'] : []), 'retry', 'retry-note', ...(failed ? ['accept-anyway'] : []), 'cancel',
       ]);
     }
   }
+  assert.deepEqual(Array.from(actionsFor({ state: 'stuck', needs_you_reason: 'The agent finished without changing anything.', gates: [{ status: 'failed', name: 'tests', rounds: 2 }] }), (action: { key: string }) => action.key), ['retry', 'retry-note', 'cancel']);
   assert.deepEqual(Array.from(actionsFor({ state: 'ready' }), (action: { key: string }) => action.key), ['accept', 'request-changes', 'cancel']);
   for (const state of ['ready', 'stuck', 'questions', 'inbox', 'planning', 'queued', 'running']) {
     assert.equal(actionsFor({ state }).find((action: { key: string }) => action.key === 'cancel')?.action, 'cancel', state);
