@@ -194,21 +194,11 @@ export async function runAgent(options: {
   // "-c, --config <key=value>" / "Override a configuration value".
   // Pass web_search="live" to exec itself; the root --search option is interactive-only.
   // Config values: https://developers.openai.com/codex/config-reference/
-  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: [] }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash'] :
+  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: options.readDirectories ?? [], ...(!options.readonly ? { deny: (options.readDirectories ?? []).flatMap(dir => [`Edit(/${dir}/**)`, `Write(/${dir}/**)`]) } : {}) }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash'] :
     ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), ...(research && options.readonly && options.web ? ['-c', 'web_search="live"'] : []), '--json', '--ignore-user-config', '-c', `sandbox_mode="${options.readonly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
   if (research && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec',
     '-c', `mcp_servers.research_files.command=${JSON.stringify(process.execPath)}`,
     '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)), options.worktree ?? options.cwd, ...options.readDirectories ?? []])}`);
-  if (research && options.agent === 'claude') {
-    // No built-in file tools: all reads go through the same root-scoped server as Codex.
-    const files = ['read_file', 'list_files', 'search_files'].map(name => `mcp__research_files__${name}`);
-    args[args.indexOf('--tools') + 1] = options.web ? 'WebSearch,WebFetch' : '';
-    args[args.indexOf('--allowedTools') + 1] = [...files, ...(options.web ? ['WebSearch', 'WebFetch'] : [])].join(',');
-    args[args.indexOf('--mcp-config') + 1] = JSON.stringify({ mcpServers: { research_files: {
-      command: process.execPath,
-      args: [fileURLToPath(new URL('./research-files.ts', import.meta.url)), options.worktree ?? options.cwd, ...options.readDirectories ?? []],
-    } } });
-  }
   if (research && options.agent === 'claude') args.push('--disallowedTools', ['Read', 'Glob', 'Grep'].flatMap(tool => ['**/.env', '**/.env.*', '**/.envrc', '**/.netrc', '**/.npmrc', '**/.pypirc', '**/*.pem', '**/*.key', '**/*credentials*', '**/.aws/**', '**/.ssh/**', '**/.git/**', '**/docs/agent-handoff.md'].map(path => `${tool}(${path})`)).join(','));
   if (options.agent === 'claude' && options.sessionId) args.push('--resume', options.sessionId);
   if (options.model) args.push('--model', options.model);

@@ -91,18 +91,19 @@ test('research CLI tool arguments are read-only and web access stays out of codi
   await writeFile(cli, `process.stdout.write(JSON.stringify({type:process.argv.includes('-p')?'result':'item.completed',result:JSON.stringify(process.argv.slice(2)),item:{type:'agent_message',text:JSON.stringify(process.argv.slice(2))}})+'\\n');`);
   for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
     const research = mode !== 'code', web = mode === 'web';
-    const outcome = await runAgent({ agent, model: '', readonly: research, web, research, sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
+    const outcome = await runAgent({ agent, model: '', readonly: research, web, research, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
     const args = JSON.parse(outcome.parser.final);
     if (agent === 'claude') {
       const tools = args[args.indexOf('--tools') + 1];
-      assert.equal(tools, research ? (web ? 'WebSearch,WebFetch' : '') : 'Read,Glob,Grep,Edit,Write,Bash');
+      assert.equal(tools, research ? (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash');
+      assert.equal(args[args.indexOf('--allowedTools') + 1], tools);
+      assert.deepEqual(JSON.parse(args[args.indexOf('--mcp-config') + 1]), { mcpServers: {} });
+      const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+      assert.deepEqual(settings.permissions.additionalDirectories, [join(dir, 'notes')]);
       if (research) {
-        const allowed = args[args.indexOf('--allowedTools') + 1].split(',');
-        assert.ok(allowed.includes('mcp__research_files__read_file'));
-        assert.ok(!allowed.some(tool => ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'].includes(tool)));
-        const config = JSON.parse(args[args.indexOf('--mcp-config') + 1]);
-        assert.equal(config.mcpServers.research_files.command, process.execPath);
-        assert.equal(config.mcpServers.research_files.args[1], dir);
+        assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Read(**/.env)'));
+      } else {
+        assert.deepEqual(settings.permissions.deny, [`Edit(/${join(dir, 'notes')}/**)`, `Write(/${join(dir, 'notes')}/**)`]);
       }
     } else {
       assert.ok(!args.includes('--search'));
@@ -142,7 +143,10 @@ test('research file tools read code and notes while refusing env files, credenti
   await symlink(join(notes, 'lesson.md'), join(code, 'linked'));
   assert.equal(await researchFiles([code, notes], 'read_file', { path: 'answer.ts' }), 'answer = 42');
   assert.equal(await researchFiles([code, notes], 'read_file', { path: join(notes, 'lesson.md') }), '# Lesson');
-  const list = await researchFiles([code, notes], 'list_files', {});
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+  await writeFile(join(notes, 'screenshot.png'), png);
+  assert.deepEqual(await researchFiles([code, notes], 'read_file', { path: join(notes, 'screenshot.png') }), { type: 'image', data: png.toString('base64'), mimeType: 'image/png' });
+  const list = await researchFiles([code, notes, join(dir, 'missing-attachments')], 'list_files', {});
   assert.doesNotMatch(list, /\.env|credentials|secrets|linked/);
   assert.match(await researchFiles([code, notes], 'search_files', { query: '42' }), /answer.ts:1/);
   for (const path of ['.env', 'credentials.json', 'secrets.json', join(store, 'secrets.json'), '../outside', 'linked']) await assert.rejects(researchFiles([code, notes], 'read_file', { path }));

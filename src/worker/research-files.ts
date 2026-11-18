@@ -1,5 +1,5 @@
 import { realpath, readdir, readFile, stat } from 'node:fs/promises';
-import { resolve, relative, isAbsolute, sep } from 'node:path';
+import { resolve, relative, isAbsolute, sep, extname } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
@@ -8,6 +8,11 @@ const inside = (root: string, path: string) => { const rel = relative(root, path
 
 /** The research CLI can inspect only these roots, without a shell, writes, symlinks or network. */
 export async function researchFiles(roots: string[], tool: string, input: { path?: string; query?: string }) {
+  // Notes and attachments folders may not exist until the first file is saved.
+  roots = (await Promise.all(roots.map(async root => {
+    try { await stat(root); return root; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
+  }))).filter((root): root is string => root !== undefined);
   const allowed = await Promise.all(roots.map(r => realpath(r)));
   const checked = async (name: string) => {
     const alias = isAbsolute(name) ? roots.findIndex(root => inside(resolve(root), resolve(name))) : -1;
@@ -21,6 +26,8 @@ export async function researchFiles(roots: string[], tool: string, input: { path
     const path = await checked(input.path ?? '');
     if ((await stat(path)).size > 256000) throw new Error('Choose a file smaller than 256 KB.');
     const bytes = await readFile(path);
+    const mimeType = ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' } as Record<string, string>)[extname(path).toLowerCase()];
+    if (mimeType) return { type: 'image' as const, data: bytes.toString('base64'), mimeType };
     if (bytes.includes(0)) throw new Error('Choose a text file.');
     return bytes.toString('utf8');
   }
@@ -56,7 +63,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     try {
       request = JSON.parse(line);
       if (request.id === undefined) continue;
-      const result = request.method === 'initialize' ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'foreman-research-files', version: '1' } } : request.method === 'ping' ? {} : request.method === 'tools/list' ? { tools } : request.method === 'tools/call' ? { content: [{ type: 'text', text: await researchFiles(roots, request.params.name, request.params.arguments ?? {}) }] } : undefined;
+      const content = request.method === 'tools/call' ? await researchFiles(roots, request.params.name, request.params.arguments ?? {}) : undefined;
+      const result = request.method === 'initialize' ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'foreman-research-files', version: '1' } } : request.method === 'ping' ? {} : request.method === 'tools/list' ? { tools } : request.method === 'tools/call' ? { content: [typeof content === 'string' ? { type: 'text', text: content } : content] } : undefined;
       if (!result) throw new Error('Unsupported read-only request.');
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
     } catch { if (request?.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'That research file request is unavailable.' } }) + '\n'); }
