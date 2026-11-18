@@ -53,7 +53,7 @@ async function telegramFixture(t: test.TestContext, forum = false) {
   telegram.start();
   push(message('/pair 000000', {}, 2)); push(message('/pair ' + connection.pairing_code));
   await until(async () => (await readSecrets(store)).projects?.['ibird-react']?.telegram?.owner_id === 1);
-  await until(async () => calls.some(c => c.method === 'sendMessage' && c.body.text === 'Paired.'));
+  await until(async () => calls.some(c => c.method === 'sendMessage' && c.body.text === '<b>Paired.</b>'));
   const callback = (data: string, message_id: number, owner = 1) => updates.push({ update_id: updateId++, callback_query: { id: 'cb-' + updateId, from: { id: owner }, data, message: message('', { message_id }) } });
   return { store, json, beforeClose, telegram, jira, transport, peakPolls: () => peakPolls, calls, push, message, callback, setForum: (value: boolean) => { forum = value; }, setFailed: (value: boolean) => { fail = value; } };
 }
@@ -116,7 +116,7 @@ test('Telegram note prompts/replies, stale actions, private /new photos and done
   assert.match(sent.body.text, /iBird React/); assert.match(sent.body.text, /How to test/); assert.match(sent.body.text, /Open the species screen and tap Description/);
   const ref = (await routing(f.store)).messages.filter((r: any) => r.task === task.id && r.state === 'ready').at(-1)!;
   f.callback(sent.body.reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Request changes').callback_data, ref.message);
-  await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text === 'Send your note as a reply to this message.'));
+  await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text === '<b>Send your note</b> as a reply to this message.'));
   const prompt = await until(async () => (await routing(f.store)).messages.find((r: any) => r.note === 'request-changes'));
   f.push(f.message('Cover landscape too.', { reply_to_message: { message_id: prompt.message } }));
   await until(async () => (await f.store.getTask(task.id)).state === 'queued');
@@ -265,7 +265,7 @@ test('projects sharing a bot poll once and pairing codes bind the correct chat a
   await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Which project do you mean?')));
   f.push(f.message('/new second: Plain task'));
   await until(async () => (await f.store.listTasks()).some(task => task.title === 'Plain task' && task.project === 'second'));
-  assert.ok(f.calls.some(c => c.method === 'sendMessage' && c.body.text === 'Second\nCreated: Plain task'));
+  assert.ok(f.calls.some(c => c.method === 'sendMessage' && c.body.text === '<b>Second</b>\n<b>Created: Plain task</b>'));
   assert.ok(!(await f.store.listTasks()).some(task => task.title === 'Ambiguous'));
   await f.json('/api/projects/second/telegram', 'DELETE');
   assert.equal(Object.keys((await readSecrets(f.store)).bots ?? {}).length, 1);
@@ -299,4 +299,21 @@ test('Telegram cancellation explains deletion and requires a fresh confirmation'
   assert.equal((await f.store.getTask(task.id)).state, 'stuck');
   f.callback(`f:${confirmation.id}:confirm-cancel`, confirmation.message);
   await until(async () => (await f.store.getTask(task.id)).state === 'cancelled');
+});
+
+test('Telegram retries rejected HTML once as plain text, preserving literal text', async t => {
+  const f = await telegramFixture(t);
+  const calls: any[] = [];
+  const telegram = new Telegram(f.store, f.jira, { fetch: async (_url, init) => {
+    const body = JSON.parse(String(init?.body)); calls.push(body);
+    return body.parse_mode === 'HTML'
+      ? new Response(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: can't parse entities" }), { status: 400 })
+      : new Response(JSON.stringify({ ok: true, result: { message_id: 900 } }));
+  } });
+  assert.equal(await telegram.sendProjectMessage('ibird-react', '<b>Title &amp; &lt;literal&gt;</b>', { html: true }), true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].parse_mode, 'HTML');
+  assert.equal(calls[1].parse_mode, undefined);
+  assert.equal(calls[1].text, 'Title & <literal>');
+  assert.equal(calls[1].chat_id, calls[0].chat_id);
 });

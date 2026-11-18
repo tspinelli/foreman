@@ -4,7 +4,7 @@ import { atomicWrite, withLock, ForemanError } from '../core/index.ts';
 import { textFile } from '../core/files.ts';
 import { projectConnections } from '../core/settings.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
-import type { Telegram } from '../integrations/telegram.ts';
+import { html, type Telegram } from '../integrations/telegram.ts';
 
 type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
@@ -61,18 +61,18 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
 
 function message(s: Summary): string {
   // Leave room for every category in Telegram's one-message limit, including the project prefix.
-  const group = <T extends Item>(label: string, items: T[], line: (t: T) => string) => items.length ? [`${label}: ${items.length} ${items.length === 1 ? 'task' : 'tasks'}`, ...items.slice(0, 3).map(line), ...(items.length > 3 ? [`And ${items.length - 3} more. Open the board to see them.`] : [])] : [];
+  const group = <T extends Item>(label: string, items: T[], line: (t: T) => string) => items.length ? [[`<b>${label}</b> · ${items.length} ${items.length === 1 ? 'task' : 'tasks'}`, ...items.slice(0, 3).map(t => '• ' + line(t)), ...(items.length > 3 ? [`<i>And ${items.length - 3} more. Open the board to see them.</i>`] : [])].join('\n')] : [];
   const short = (text: string, limit: number) => text.length > limit ? text.slice(0, limit - 1) + '…' : text;
   const lines = [
-    ...group('Finished', s.finished, t => short(t.title, 140) + (t.jira_key ? ' (' + short(t.jira_key, 30) + ')' : '')),
-    ...group('Waiting for you', s.waiting, t => `${short(t.title, 140)}. ${short(t.reason, 180)}`),
-    ...group('Stuck', s.stuck, t => `${short(t.title, 140)}. ${short(t.reason, 180)}`),
-    ...s.updates.map(u => `Foreman updated to ${u.commit.slice(0, 7)}: ${u.tasks.map(t => `${short(t.title, 140)} (http://127.0.0.1:4317/t/${encodeURIComponent(t.id)})`).join(', ') || 'latest changes'}`),
-    ...s.tuning,
-    ...s.releases.map(r => `Build ${r.build || '(number unknown)'} cut.`),
-    ...(s.tokens.new || s.tokens.runs ? [`${s.tokens.new.toLocaleString('en-US')} new tokens used in ${s.tokens.runs} ${s.tokens.runs === 1 ? 'run' : 'runs'}.`] : []),
+    ...group('Finished', s.finished, t => html(short(t.title, 140)) + (t.jira_key ? ' (' + html(short(t.jira_key, 30)) + ')' : '')),
+    ...group('Waiting for you', s.waiting, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
+    ...group('Stuck', s.stuck, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
+    ...s.updates.map(u => html(`Foreman updated to ${u.commit.slice(0, 7)}: ${u.tasks.map(t => `${short(t.title, 140)} (http://127.0.0.1:4317/t/${encodeURIComponent(t.id)})`).join(', ') || 'latest changes'}`)),
+    ...s.tuning.map(html),
+    ...s.releases.map(r => `Build ${html(r.build || '(number unknown)')} cut.`),
+    ...(s.tokens.new || s.tokens.runs ? [`<i>${s.tokens.new.toLocaleString('en-US')} new tokens used in ${s.tokens.runs} ${s.tokens.runs === 1 ? 'run' : 'runs'}.</i>`] : []),
   ];
-  return lines.length ? 'Morning summary\n\n' + lines.join('\n') : '';
+  return lines.length ? '<b>Morning summary</b>\n\n' + lines.join('\n\n') : '';
 }
 interface Digest { projects: Record<string, { day: string; at: string }> }
 const localDay = (now: Date) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -103,7 +103,7 @@ export class MorningSummary {
           state.projects[p.id] = { day: localDay(now), at: now.toISOString() };
           await atomicWrite(path, JSON.stringify(state, null, 2) + '\n');
         }
-        if (text) try { if (await this.telegram.sendProjectMessage(p.id, text)) sent++; } catch { failed++; }
+        if (text) try { if (await this.telegram.sendProjectMessage(p.id, text, { html: true })) sent++; } catch { failed++; }
       }
       return { sent, ...(failed ? { failed } : {}) };
     });

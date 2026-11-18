@@ -65,14 +65,15 @@ test('a busy project digest keeps decisions, stuck work and token totals within 
   }
   const decision = await store.createTask('ibird-react', { title: 'Approve this plan', request: '' });
   await store.updateTask(decision.id, task => ({ ...task, state: 'plan-ready', needs_you: true, needs_you_reason: 'Approve the plan.' }));
-  const stuck = await store.createTask('ibird-react', { title: 'Broken build', request: '' });
+  const stuck = await store.createTask('ibird-react', { title: 'Broken <build> & co', request: '' });
   await store.transition(stuck.id, 'stuck', 'Checks failed.');
   await store.appendUsage({ project: 'ibird-react', task: stuck.id, run: 1, agent: 'codex', model: '', step: 'code', started: new Date().toISOString(), ended: new Date().toISOString(), exit: 0, tokens: { input: 1000, cached: 600, output: 100 }, commits: [], session_id: '' });
   await updateSecrets(store, secrets => { secrets.bots = { fixture: { token: 'fake-only' } }; secrets.projects = { 'ibird-react': { telegram: { bot: 'fixture', owner_id: 1, chat_id: 10 } } }; });
   assert.equal((await json('/api/summary/send', 'POST', {})).data.sent, 1);
+  assert.equal(messages[0].parse_mode, 'HTML'); assert.match(messages[0].text, /<b>Morning summary<\/b>/);
   assert.equal(messages.length, 1); assert.ok(messages[0].text.length <= 4000);
   assert.match(messages[0].text, /35 tasks/); assert.match(messages[0].text, /32 more/);
-  assert.match(messages[0].text, /Approve this plan/); assert.match(messages[0].text, /Broken build/); assert.match(messages[0].text, /500 new tokens/);
+  assert.match(messages[0].text, /Approve this plan/); assert.match(messages[0].text, /Broken &lt;build&gt; &amp; co/); assert.match(messages[0].text, /500 new tokens/);
 });
 
 test('morning summaries send once per local day and paired project across restarts, skipping empty projects', async t => {
@@ -106,7 +107,7 @@ test('morning summaries send once per local day and paired project across restar
   await morning.tick(now);
   assert.equal(messages.length, 2);
   assert.ok(messages.every(message => message.chat_id === 10 && /stuck/i.test(message.text)));
-  assert.ok(messages[0].text.startsWith('iBird React\n'));
+  assert.ok(messages[0].text.startsWith('<b>iBird React</b>\n'));
   await Promise.all([morning.tick(now), new MorningSummary(store, telegram).tick(now)]);
   assert.equal(messages.length, 2);
   now.setDate(now.getDate() + 1); await new MorningSummary(store, telegram).tick(now);
