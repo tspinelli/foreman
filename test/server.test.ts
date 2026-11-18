@@ -19,6 +19,31 @@ test('a malformed ticket import request cannot create a task', async t => {
   assert.equal((await store.listTasks()).length, 0);
 });
 
+test('reporting a finished task as broken creates a linked fix task without changing the original', async t => {
+  const { store, json } = await fixture(t);
+  const original = await store.createTask('ibird-react', { title: 'Fix headings', request: 'Keep headings visible.', jira_key: 'HELP-32' });
+  const report = (note: string, attachments: unknown[] = []) => json(`/api/tasks/${original.id}/reopen`, 'POST', { note, attachments });
+  assert.equal((await report('Broken again')).status, 409);
+  const done = await store.updateTask(original.id, task => ({ ...task, state: 'done', landed_commit: 'abc123' }));
+  assert.equal((await report('  ')).status, 400);
+  const created = await report('Headings disappear again.', [{ name: 'screen.png', base64: Buffer.from('image').toString('base64') }]);
+  assert.equal(created.status, 201);
+  const fix = created.data.task;
+  assert.notEqual(fix.id, original.id);
+  assert.equal(fix.state, 'inbox');
+  assert.equal(fix.project, original.project);
+  assert.equal(fix.jira_key, 'HELP-32');
+  assert.equal(fix.title, 'Fix again: Fix headings');
+  assert.equal(fix.request, `Headings disappear again.\n\nThis came back after ${original.id} ("Fix headings") was done, landed in abc123.\n\nKeep headings visible.`);
+  assert.equal(fix.attachments[0].name, 'screen.png');
+  assert.deepEqual(await store.getTask(original.id), done);
+  await store.updateTask(original.id, task => ({ ...task, kind: 'research' }));
+  assert.equal((await report('Broken again')).status, 409);
+  await store.updateTask(original.id, task => ({ ...task, kind: undefined, state: 'cancelled' }));
+  assert.equal((await report('Broken again')).status, 409);
+  assert.equal((await store.listTasks()).length, 2);
+});
+
 test('cancelling keeps the task record and removes the decline route', async t => {
   const { store, json } = await fixture(t);
   const task = await store.createTask('ibird-react', { title: 'Cancel this work', request: '' });

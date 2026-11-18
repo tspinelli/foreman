@@ -6,6 +6,10 @@ import { runInNewContext } from 'node:vm';
 test('cancel buttons resolve to a runnable action', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Try it:')) + '; actionsFor', { buildBox: () => ({}) });
+  assert.deepEqual(Array.from(actionsFor({ state: 'done' }), (action: { key: string }) => action.key), ['reopen']);
+  for (const task of [{ state: 'done', kind: 'research' }, { state: 'cancelled' }, { state: 'inbox' }, { state: 'ready' }]) {
+    assert.equal(actionsFor(task).some((action: { key: string }) => action.key === 'reopen'), false);
+  }
   for (const budget of [false, true]) {
     for (const failed of [false, true]) {
       const actions = actionsFor({ state: 'stuck', needs_you_reason: (failed ? 'tests still fails after two fix attempts: ' : '') + (budget ? 'Token budget exceeded' : ''), gates: failed ? [{ status: 'failed', name: 'tests', rounds: 2 }] : [] });

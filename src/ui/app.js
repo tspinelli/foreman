@@ -188,7 +188,8 @@ function actionsFor(t) {
     list.push({ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true });
     return list;
   }
-  if (t.state === "done" || t.state === "cancelled") return [];
+  if (t.state === "done") return t.kind === "research" ? [] : [{ key: "reopen", action: "reopen", label: "Report a problem", busy: "Creating…", note: "What is wrong now?", send: "Create a fix task" }];
+  if (t.state === "cancelled") return [];
   return [{ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true }];
 }
 
@@ -396,6 +397,10 @@ async function act(taskId, key) {
   if (a.note && !a.optional && !draft.text.trim() && !lineNotes && !files.length) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
   store.pending.set(taskId, a.busy); store.errors.delete(taskId); current.paint();
   try {
+    if (key === "reopen") {
+      const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/reopen`, { method: "POST", body: { note: draft.text.trim(), attachments: files.map(f => ({ name: f.name, base64: f.base64 })) } });
+      store.drafts.delete(taskId); store.pending.delete(taskId); go('/t/' + task.id); return;
+    }
     for (const f of files) await api(`/api/tasks/${encodeURIComponent(taskId)}/attachments`, { method: "POST", body: { name: f.name, base64: f.base64 } });
     const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {} });
     store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) clearComments(taskId);
