@@ -118,6 +118,7 @@ export class EventParser {
       if (event.type === 'result') {
         const snapshot: AgentUsage = {
           total_cost_usd: number(event.total_cost_usd), session_id: this.sessionId,
+          num_turns: number(event.num_turns), duration_ms: number(event.duration_ms), subtype: String(event.subtype ?? ''), cost_is_estimate: true,
           usage: { input_tokens: number(usage?.input_tokens), output_tokens: number(usage?.output_tokens), cache_creation_input_tokens: number(usage?.cache_creation_input_tokens), cache_read_input_tokens: number(usage?.cache_read_input_tokens) },
           modelUsage: Object.fromEntries(Object.entries(event.modelUsage ?? event.model_usage ?? {}).map(([model, value]) => {
             const counts = value as any;
@@ -125,6 +126,7 @@ export class EventParser {
           })),
         };
         if (snapshot.total_cost_usd || Object.values(snapshot.usage).some(Boolean) || Object.values(snapshot.modelUsage).some(counts => Object.values(counts).some(Boolean))) this.usage = snapshot;
+        else if (this.usage) this.usage = { ...this.usage, subtype: snapshot.subtype, num_turns: snapshot.num_turns, duration_ms: snapshot.duration_ms };
         this.final = event.structured_output ? JSON.stringify(event.structured_output) : event.result ?? this.final;
         if (event.is_error) this.pause = classifyFailure(event.result ?? event) ?? this.pause;
       }

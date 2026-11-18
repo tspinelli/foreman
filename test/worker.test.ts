@@ -52,6 +52,8 @@ test('login handover pauses queued starts but refuses to pause an active worker'
 
 test('inbox reaches ready with independent checks, receipts, usage, learnings, diff and accept cleanup', async t => {
   const f = await fixture(t);
+  const settings = await f.store.readSettings();
+  await f.store.writeSettings({ ...settings, model_rules: { ...settings.model_rules, plan: { agent: 'claude', model: 'opus' } } });
   const worker = await f.start(); const ready = await f.state('ready');
   assert.equal(ready.needs_you, true); assert.match(ready.plan, /Done when/);
   assert.deepEqual(ready.check_steps, ['Open the answer screen. Expect 42.']);
@@ -64,8 +66,15 @@ test('inbox reaches ready with independent checks, receipts, usage, learnings, d
   assert.ok(runs.every(r => r.ended && r.exit === 0 && r.tokens.input === 100 && r.session_id));
   const claudeRun = runs.find(r => r.agent === 'claude')!;
   assert.equal(claudeRun.usage?.total_cost_usd, 0.012);
+  assert.equal(claudeRun.usage?.num_turns, 2);
+  assert.equal(claudeRun.usage?.duration_ms, 1234);
+  assert.equal(claudeRun.usage?.subtype, 'success');
+  assert.equal(claudeRun.usage?.cost_is_estimate, true);
+  assert.equal(claudeRun.model, 'opus');
   assert.deepEqual(claudeRun.usage?.modelUsage, { 'claude-fixture': { inputTokens: 80, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 0, costUSD: 0.012 } });
-  assert.equal((await f.store.readUsage()).length, 2);
+  const usage = await f.store.readUsage();
+  assert.equal(usage.length, 2);
+  assert.deepEqual(usage.find(r => r.agent === 'claude')?.usage, claudeRun.usage);
   const files = await f.store.readRunFiles(f.task.id, 2); assert.match(files.prompt, /no push/i); assert.match(files.transcript, /file_change/);
   assert.equal((await f.store.readNote('trial', 'learnings.md')).content.match(/ES modules/g)?.length, 1);
   await f.store.transition(f.task.id, 'accept');

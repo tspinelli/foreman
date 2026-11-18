@@ -92,6 +92,7 @@ export interface Task {
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> }
 export interface AgentUsage {
   total_cost_usd: number; session_id: string;
+  num_turns: number; duration_ms: number; subtype: string; cost_is_estimate: true;
   usage: { input_tokens: number; output_tokens: number; cache_creation_input_tokens: number; cache_read_input_tokens: number };
   modelUsage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; costUSD: number }>;
 }

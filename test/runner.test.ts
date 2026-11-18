@@ -13,16 +13,16 @@ test('Claude observed auth failure pauses even with a success subtype; cumulativ
 
 test('Claude result usage snapshots replace totals and survive zeroed execution errors', () => {
   const parser = new EventParser('claude');
-  const result = JSON.parse(`{"type":"result","session_id":"c1","total_cost_usd":0.12,"usage":{"input_tokens":80,"output_tokens":10,"cache_creation_input_tokens":30,"cache_read_input_tokens":20},"modelUsage":{"claude-fixture":{"inputTokens":80,"outputTokens":10,"cacheReadInputTokens":20,"cacheCreationInputTokens":30,"costUSD":0.12,"contextWindow":200000}}}`);
+  const result = JSON.parse(`{"type":"result","session_id":"c1","total_cost_usd":0.12,"num_turns":2,"duration_ms":1234,"subtype":"success","usage":{"input_tokens":80,"output_tokens":10,"cache_creation_input_tokens":30,"cache_read_input_tokens":20},"modelUsage":{"claude-fixture":{"inputTokens":80,"outputTokens":10,"cacheReadInputTokens":20,"cacheCreationInputTokens":30,"costUSD":0.12,"contextWindow":200000}}}`);
   parser.push(result);
-  const expected = { total_cost_usd: 0.12, session_id: 'c1', usage: result.usage, modelUsage: { 'claude-fixture': { inputTokens: 80, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 30, costUSD: 0.12 } } };
+  const expected = { total_cost_usd: 0.12, session_id: 'c1', num_turns: 2, duration_ms: 1234, subtype: 'success', cost_is_estimate: true, usage: result.usage, modelUsage: { 'claude-fixture': { inputTokens: 80, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 30, costUSD: 0.12 } } };
   assert.deepEqual(parser.usage, expected);
-  const latest = { ...expected, total_cost_usd: 0.24, usage: { ...expected.usage, input_tokens: 160 }, modelUsage: { 'claude-fixture': { ...expected.modelUsage['claude-fixture'], inputTokens: 160, costUSD: 0.24 } } };
+  const latest = { ...expected, total_cost_usd: 0.24, num_turns: 4, duration_ms: 2468, usage: { ...expected.usage, input_tokens: 160 }, modelUsage: { 'claude-fixture': { ...expected.modelUsage['claude-fixture'], inputTokens: 160, costUSD: 0.24 } } };
   parser.push({ type: 'result', ...latest, modelUsage: undefined, model_usage: latest.modelUsage });
   assert.deepEqual(parser.usage, latest);
-  const zero = JSON.parse(`{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"c1","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},"modelUsage":{}}`);
+  const zero = JSON.parse(`{"type":"result","subtype":"error_during_execution","num_turns":5,"duration_ms":3000,"is_error":true,"session_id":"c1","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},"modelUsage":{}}`);
   parser.push(zero);
-  assert.deepEqual(parser.usage, latest);
+  assert.deepEqual(parser.usage, { ...latest, subtype: 'error_during_execution', num_turns: 5, duration_ms: 3000 });
   const empty = new EventParser('claude'); empty.push(zero);
   assert.equal(empty.usage, undefined);
 });
