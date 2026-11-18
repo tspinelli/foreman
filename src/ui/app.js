@@ -83,7 +83,7 @@ function statusSentence(t) {
   return {
     inbox: "Waiting to start.", planning: "Working out a plan.", "plan-ready": "The plan is ready for you to approve.",
     queued: "In line. It starts as soon as a slot is free.", running: "Working on it now.", checking: "Checking that the work does what was asked.",
-    ready: "Finished and ready for you to look at.", landing: "Merging with the latest code and pushing.", questions: "Foreman has questions before it can plan this.", stuck: "Stopped and needs you.", done: "Done.", cancelled: "Cancelled. Nothing more will run.",
+    ready: "Finished and ready for you to look at.", landing: "Merging with the latest code and pushing.", questions: "Foreman has questions before it can plan this.", stuck: "Stopped and needs you.", done: "Done.", cancelled: "Cancelled. Its working folder and unaccepted code are removed; history and usage are kept.",
   }[t.state] || "";
 }
 
@@ -173,7 +173,7 @@ function actionsFor(t) {
   if (t.state === "ready") return [
     { key: "accept", action: "accept", label: "Accept", busy: "Accepting…", primary: true, ...buildBox(t) },
     { key: "request-changes", action: "request-changes", label: "Request changes", busy: "Sending…", note: "What should be different?", send: "Send it back" },
-    { key: "cancel", action: "cancel", label: "Cancel task", busy: "Cancelling…", quiet: true },
+    { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
   ];
   if (t.state === "stuck") {
     const list = [
@@ -182,11 +182,11 @@ function actionsFor(t) {
     ];
     if (/budget|time|token/i.test(t.needs_you_reason || "")) list.unshift({ key: "more-budget", action: "more-budget", label: "Give it more time", busy: "Continuing…", primary: true }), (list[1].primary = false);
     if ((t.gates || []).some((g) => g.status === "failed")) list.push({ key: "accept-anyway", action: "accept-anyway", label: "Accept anyway", busy: "Accepting…", ...buildBox(t) });
-    list.push({ key: "cancel", action: "cancel", label: "Cancel task", busy: "Cancelling…", quiet: true });
+    list.push({ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true });
     return list;
   }
   if (t.state === "done" || t.state === "cancelled") return [];
-  return [{ key: "cancel", action: "cancel", label: "Cancel task", busy: "Cancelling…", quiet: true }];
+  return [{ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true }];
 }
 
 // Try it: run the task's code the way the owner normally runs the app. One button per target.
@@ -293,8 +293,8 @@ function questionsHtml(t) {
   return `<div class="note-box">${(t.questions || []).map((q, i) => `<div><label for="q-${esc(t.id)}-${i}">${esc(q)}</label>
       <textarea id="q-${esc(t.id)}-${i}" rows="2" data-keep="q-${esc(t.id)}-${i}" data-answer="${esc(t.id)}" data-index="${i}" ${busy ? "disabled" : ""}>${esc(answers[i] || "")}</textarea></div>`).join("")}</div>
     <div class="actions"><button class="primary" data-answer-send="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || "Send answers")}</button>
-      <button class="quiet" data-act="cancel" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>Cancel task</button>
-      <button class="quiet" data-decline="${esc(t.id)}" ${busy ? "disabled" : ""}>Decline and remove</button></div>
+      <button class="quiet" data-act="cancel" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>Cancel and clean up</button>
+      </div>
     ${store.errors.get(t.id) ? `<p class="inline-error" role="alert">${esc(store.errors.get(t.id))}</p>` : ""}`;
 }
 async function sendAnswers(taskId) {
@@ -310,7 +310,6 @@ async function sendAnswers(taskId) {
 function actionsHtml(t, { showCancelOnly = true } = {}) {
   if (t.state === "questions") return questionsHtml(t);
   const list = actionsFor(t).filter((a) => showCancelOnly || t.needs_you);
-  if (t.state !== "done" && !t.declined && (showCancelOnly || t.needs_you)) list.push({ key: "decline", label: "Decline and remove", quiet: true });
   if (!list.length) return "";
   const busy = store.pending.get(t.id);
   const draft = store.drafts.get(t.id);
@@ -327,7 +326,7 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
       </div>`;
   } else {
     html += `<div class="actions">` + list.map((a) =>
-      `<button class="${a.primary ? "primary" : a.quiet ? "quiet" : ""}" ${a.key === "decline" ? `data-decline="${esc(t.id)}"` : `data-act="${esc(a.key)}" data-task="${esc(t.id)}"`} ${busy ? "disabled" : ""}>${esc(busy && a.primary ? busy : a.label)}</button>`).join("") +
+      `<button class="${a.primary ? "primary" : a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && a.primary ? busy : a.label)}</button>`).join("") +
       (busy && !list.some((a) => a.primary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
   }
   const err = store.errors.get(t.id);
@@ -381,6 +380,7 @@ async function act(taskId, key) {
   if (!t) return;
   const a = actionsFor(t).find((x) => x.key === key);
   if (!a) return;
+  if (key === "cancel" && !confirm(`Cancel and clean up this task? Foreman stops all its work, then permanently deletes its working folder${t.worktree ? ` (${t.worktree}) and its branch (${t.branch})` : " and its branch"} with any code you haven't accepted. The task's history and usage are kept.`)) return;
   const draft = store.drafts.get(taskId);
   if (a.note && (!draft || draft.key !== key)) {
     store.drafts.set(taskId, { key, text: "" }); store.errors.delete(taskId); current.paint(); document.getElementById("note-" + taskId)?.focus();
@@ -401,21 +401,7 @@ async function act(taskId, key) {
   await refreshAll();
 }
 
-async function declineTask(taskId) {
-  const t = knownTasks.get(taskId);
-  if (!t || store.pending.has(taskId) || !confirm("Decline this task and remove it from the list? The branch and worktree are kept.")) return;
-  store.pending.set(taskId, "Declining…"); store.errors.delete(taskId); current.paint();
-  try {
-    await api(`/api/tasks/${encodeURIComponent(taskId)}/decline`, { method: "POST" });
-    go('/p/' + t.project);
-  } catch (e) { store.errors.set(taskId, e.message); }
-  store.pending.delete(taskId);
-  await refreshAll();
-}
-
 document.addEventListener("click", (e) => {
-  const declineBtn = e.target.closest("[data-decline]");
-  if (declineBtn) { declineTask(declineBtn.dataset.decline); return; }
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
   const tabBtn = e.target.closest("[data-tab]");

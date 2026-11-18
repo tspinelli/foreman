@@ -5,7 +5,7 @@ import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.
 import { prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
 import { shareFiles } from '../core/shared.ts';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, open, stat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, relative, basename } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { homedir, tmpdir } from 'node:os';
@@ -141,10 +141,46 @@ export class Worker {
           const proposal = await getProposal(this.store, task.proposal_id);
           if (proposal.status === 'applying') await saveProposal(this.store, { ...proposal, status: 'approved' });
         }
+        if (task.state === 'cancelled' && !waiting.has(task.id) && !this.#recovering.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
+          const chat = this.#chats.get(`task:${task.id}`);
+          if (chat) { chat.controller.abort(); await chat.promise; continue; }
+          if (task.trying?.running) continue;
+          this.#cleaned.add(task.id);
+          const project = await this.store.getProject(task.project);
+          let part = 'folder', folderRemoved = false;
+          try {
+            const root = resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees'), project.id);
+            const folder = task.worktree && resolve(task.worktree);
+            const inside = (path: string) => { const rel = relative(root, path); return rel !== '' && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('/'); };
+            if (folder && (!inside(folder) || folder !== join(root, task.id) || (folder === resolve(project.repo) || resolve(project.repo).startsWith(folder + '/')) || folder === join(root, 'chat') || folder.startsWith(join(root, 'chat') + '/'))) throw new Error('The task folder is outside the allowed cleanup location');
+            if (folder) {
+              if (await lstat(folder).then(info => info.isSymbolicLink(), error => { if (error.code === 'ENOENT') return false; throw error; })) throw new Error('The task folder is a symbolic link');
+              const parent = await realpath(dirname(folder)).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
+              const actualRoot = await realpath(root).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
+              if (parent && actualRoot && (parent !== actualRoot || folder === await realpath(project.repo))) throw new Error('The task folder is not directly inside the project worktree root');
+            }
+            if (task.branch && task.branch !== `foreman/${task.id}`) { part = 'branch'; throw new Error('The task branch does not match its task'); }
+            let removed = false;
+            if (folder && await stat(folder).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; })) {
+              try { await git(project.repo, ['worktree', 'remove', '--force', folder], AbortSignal.timeout(20000)); }
+              catch { await rm(folder, { recursive: true, force: true }); folderRemoved = true; await git(project.repo, ['worktree', 'prune'], AbortSignal.timeout(20000)); }
+              removed = true; folderRemoved = true;
+            }
+            part = 'branch';
+            if (task.branch && await git(project.repo, ['branch', '--list', task.branch], AbortSignal.timeout(20000)).then(output => Boolean(output))) {
+              if (folder && !folderRemoved) await git(project.repo, ['worktree', 'prune'], AbortSignal.timeout(20000));
+              await git(project.repo, ['branch', '-D', task.branch], AbortSignal.timeout(20000)); removed = true;
+            }
+            if (removed) await this.#event(task.id, 'worktree-removed', "Removed the task's working folder and its unaccepted code. History and usage are kept.");
+          } catch (error) {
+            await this.#event(task.id, 'cleanup-failed', `Could not finish cleaning up the ${part}. ${folderRemoved ? `Folder ${task.worktree} was removed. ` : task.worktree ? `Kept folder ${task.worktree}. ` : ''}${task.branch ? `Kept branch ${task.branch}. ` : ''} History and usage are kept. ${firstLine(error)}.`);
+          }
+        }
         if (task.state === 'done' && task.worktree && !waiting.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           this.#cleaned.add(task.id);
           try {
             const project = await this.store.getProject(task.project);
+            if (!await stat(task.worktree).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; })) continue;
             // No force: unexpected untracked work is kept and reported.
             await git(project.repo, ['worktree', 'remove', task.worktree], AbortSignal.timeout(20000));
             // The branch goes too once its work is on a remote branch; otherwise it is the only copy and stays.

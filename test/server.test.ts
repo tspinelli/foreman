@@ -19,24 +19,14 @@ test('a malformed ticket import request cannot create a task', async t => {
   assert.equal((await store.listTasks()).length, 0);
 });
 
-test('declining cancels and hides a task while keeping its record', async t => {
+test('cancelling keeps the task record and removes the decline route', async t => {
   const { store, json } = await fixture(t);
-  const task = await store.createTask('ibird-react', { title: 'Decline this work', request: '' });
-  const declined = await json(`/api/tasks/${task.id}/decline`, 'POST', {});
-  assert.equal(declined.status, 200);
-  assert.equal(declined.data.task.state, 'cancelled');
-  assert.equal(declined.data.task.declined, true);
-  assert.ok(!(await json('/api/overview')).data.recent.some((item: any) => item.id === task.id));
-  assert.equal((await json(`/api/tasks/${task.id}`)).data.task.declined, true);
-  assert.equal((await json(`/api/tasks/${task.id}/decline`, 'POST', {})).status, 200);
-  const cancelled = await store.createTask('ibird-react', { title: 'Previously cancelled', request: '' });
-  await store.transition(cancelled.id, 'cancel');
-  assert.equal((await json(`/api/tasks/${cancelled.id}/decline`, 'POST', {})).data.task.declined, true);
-  const done = await store.createTask('ibird-react', { title: 'Finished work', request: '' });
-  await store.updateTask(done.id, task => ({ ...task, state: 'done' }));
-  const refused = await json(`/api/tasks/${done.id}/decline`, 'POST', {});
-  assert.equal(refused.status, 409);
-  assert.equal((await store.getTask(done.id)).declined, undefined);
+  const task = await store.createTask('ibird-react', { title: 'Cancel this work', request: '' });
+  const cancelled = await json(`/api/tasks/${task.id}/actions/cancel`, 'POST', {});
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.data.task.state, 'cancelled');
+  assert.equal((await json(`/api/tasks/${task.id}`)).data.task.state, 'cancelled');
+  assert.equal((await json(`/api/tasks/${task.id}/decline`, 'POST', {})).status, 404);
 });
 
 // Catches wrong routes/envelopes, non-persisted transitions, unsafe inputs and omitted records.

@@ -272,3 +272,31 @@ test('projects sharing a bot poll once and pairing codes bind the correct chat a
   await f.json('/api/projects/ibird-react/telegram', 'DELETE');
   assert.equal(Object.keys((await readSecrets(f.store)).bots ?? {}).length, 0);
 });
+
+
+test('Telegram cancellation explains deletion and requires a fresh confirmation', async t => {
+  const f = await telegramFixture(t);
+  const task = await f.store.createTask('ibird-react', { title: 'Cancel safely', request: 'Fix' });
+  await f.store.updateTask(task.id, task => ({ ...task, worktree: '/tmp/fixture-task', branch: 'foreman/' + task.id }));
+  await f.store.transition(task.id, 'stuck', 'Check failed.'); await f.telegram.idle();
+  const ref = (await routing(f.store)).messages.find((r: any) => r.task === task.id);
+  f.callback(`f:${ref.id}:cancel`, ref.message);
+  const prompt = await until(async () => (await routing(f.store)).messages.find((r: any) => r.confirmCancel));
+  const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('permanently deletes'))!;
+  assert.match(sent.body.text, /stops all its work/);
+  assert.match(sent.body.text, /\/tmp\/fixture-task/);
+  assert.ok(sent.body.text.includes('foreman/' + task.id));
+  assert.match(sent.body.text, /history and usage are kept/);
+  assert.equal((await f.store.getTask(task.id)).state, 'stuck');
+  await f.store.transition(task.id, 'retry');
+  f.callback(`f:${prompt.id}:confirm-cancel`, prompt.message);
+  await until(async () => f.calls.some(c => c.method === 'answerCallbackQuery' && c.body.text === 'That action is no longer available.'));
+  assert.equal((await f.store.getTask(task.id)).state, 'queued');
+  await f.store.transition(task.id, 'start'); await f.store.transition(task.id, 'stuck', 'Check failed again.'); await f.telegram.idle();
+  const fresh = (await routing(f.store)).messages.filter((r: any) => r.task === task.id && r.active && !r.confirmCancel).at(-1);
+  f.callback(`f:${fresh.id}:cancel`, fresh.message);
+  const confirmation = await until(async () => (await routing(f.store)).messages.find((r: any) => r.confirmCancel && r.active && r.id !== prompt.id));
+  assert.equal((await f.store.getTask(task.id)).state, 'stuck');
+  f.callback(`f:${confirmation.id}:confirm-cancel`, confirmation.message);
+  await until(async () => (await f.store.getTask(task.id)).state === 'cancelled');
+});

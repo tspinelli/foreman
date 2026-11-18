@@ -141,13 +141,15 @@ test('subscription limit preserves state and resumes without owner action', asyn
   const events = await f.store.readEvents(f.task.id); assert.ok(events.some(e => e.type === 'limit-paused')); assert.ok(events.some(e => e.type === 'limit-resumed'));
 });
 
-test('cancel terminates a live process and preserves branch and worktree', async t => {
+test('cancel terminates a live process before cleaning its branch and worktree', async t => {
   const f = await fixture(t, 'hang', true); await f.start();
   await until(async () => (await f.store.readRuns(f.task.id)).length);
   await f.store.transition(f.task.id, 'cancel');
   await until(async () => (await f.store.readRuns(f.task.id))[0]?.ended);
-  const task = await f.store.getTask(f.task.id); assert.equal(task.state, 'cancelled'); assert.ok(await readdir(task.worktree!));
-  assert.ok((await f.store.readEvents(task.id)).some(e => /kept/i.test(e.text)));
+  const task = await f.store.getTask(f.task.id); assert.equal(task.state, 'cancelled');
+  await until(async () => (await f.store.readEvents(task.id)).some(e => e.type === 'worktree-removed'));
+  await assert.rejects(readdir(task.worktree!), /ENOENT/);
+  assert.equal(f.git('branch', '--list', task.branch!), '');
 });
 
 for (const regression of [false, true]) test(`command gates compare findings with installed baseline dependencies (${regression ? 'new error' : 'same errors'})`, async t => {
@@ -717,4 +719,34 @@ test('released backlog tasks take worker slots in priority order', async t => {
   await f.start();
   await until(async () => (await f.store.readRuns(second.id)).length);
   assert.equal((await f.store.readRuns(f.task.id)).length, 0);
+});
+
+test('cancellation removes unaccepted code and keeps history and usage', async t => {
+  const f = await fixture(t); await f.start(); const ready = await f.state('ready');
+  const runs = await f.store.readRuns(ready.id), usage = await f.store.readUsage();
+  await f.store.transition(ready.id, 'cancel');
+  await until(async () => (await f.store.readEvents(ready.id)).some(e => e.type === 'worktree-removed'));
+  await assert.rejects(readdir(ready.worktree!), /ENOENT/);
+  assert.equal(f.git('branch', '--list', ready.branch!), '');
+  assert.ok(f.git('branch', '--list', 'main'));
+  assert.ok((await readdir(f.repo)).includes('answer.js'));
+  assert.deepEqual(await f.store.readRuns(ready.id), runs);
+  assert.deepEqual(await f.store.readUsage(), usage);
+});
+
+test('startup inventory cleans cancelled tasks and preserves active task folders', async t => {
+  const f = await fixture(t);
+  const folder = join(f.root, 'worktrees', 'trial', f.task.id);
+  f.git('worktree', 'add', '-b', `foreman/${f.task.id}`, folder);
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'cancelled', worktree: folder, branch: `foreman/${task.id}` }));
+  const active = await f.store.createTask('trial', { title: 'Keep this task', request: '', backlog: true });
+  const activeFolder = join(f.root, 'worktrees', 'trial', active.id);
+  f.git('worktree', 'add', '-b', `foreman/${active.id}`, activeFolder);
+  await f.store.updateTask(active.id, task => ({ ...task, worktree: activeFolder, branch: `foreman/${task.id}` }));
+  await f.start();
+  await until(async () => (await f.store.readEvents(f.task.id)).some(e => e.type === 'worktree-removed'));
+  await assert.rejects(readdir(folder), /ENOENT/);
+  assert.equal(f.git('branch', '--list', `foreman/${f.task.id}`), '');
+  assert.ok((await readdir(activeFolder)).includes('answer.js'));
+  assert.ok(f.git('branch', '--list', `foreman/${active.id}`));
 });

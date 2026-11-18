@@ -15,10 +15,10 @@ import type { Transport } from './http.ts';
 type Connection = TelegramConnection & TelegramBot & { project: string };
 interface MessageRoute {
   id: string; bot?: string; chat: number; message: number; incoming?: boolean; thread?: number; project: string;
-  proposal?: string; task?: string; chatMessage?: string; prefill?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
+  confirmCancel?: boolean; proposal?: string; task?: string; chatMessage?: string; prefill?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
 }
 interface Routing { messages: MessageRoute[]; notified: Record<string, string> }
-const labels: Record<string, string> = { 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel task', import: 'Import' };
+const labels: Record<string, string> = { 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel and clean up', import: 'Import' };
 
 export function telegramActions(task: Task): string[] {
   if (task.kind === 'research' && task.state === 'ready') return ['follow-up', 'finish'];
@@ -388,7 +388,7 @@ export class Telegram {
     const match = callback.data?.match(/^f:([a-f0-9]+):([a-z-]+)$/); if (!match) return;
     const ref = (await this.#routing()).messages.find(ref => ref.bot === connection.bot && ref.project === connection.project && ref.id === match[1] && ref.chat === callback.message.chat.id && ref.message === callback.message.message_id);
     if (!ref?.active) { await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return; }
-    const action = match[2];
+    const action = match[2] === 'confirm-cancel' && ref.confirmCancel ? 'cancel' : match[2];
     if (ref.proposal) {
       if (!['approve', 'reject'].includes(action)) return;
       await decideProposal(this.store, ref.proposal, action === 'approve');
@@ -401,7 +401,12 @@ export class Telegram {
       if (task.state !== ref.state || version !== ref.version || !telegramActions(task).includes(action)) {
         await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return;
       }
-      if (ref.prefill) await this.#apply(connection, ref, action as Action, ref.prefill);
+      if (action === 'cancel' && match[2] !== 'confirm-cancel') {
+        const id = randomBytes(5).toString('hex');
+        const details = task.worktree ? ` its working folder (${task.worktree}) and its branch (${task.branch})` : ' its working folder and branch';
+        const result = await this.#send(connection, `Cancel and clean up this task? Foreman stops all its work, then permanently deletes${details} with any code you haven't accepted. The task's history and usage are kept.`, ref.thread, { reply_markup: { inline_keyboard: [[{ text: 'Confirm cancel and clean up', callback_data: `f:${id}:confirm-cancel` }]] } });
+        await this.#updateRouting(state => state.messages.push({ ...ref, id, message: result.message_id, prefill: undefined, note: undefined, confirmCancel: true, parent: ref.id }));
+      } else if (ref.prefill) await this.#apply(connection, ref, action as Action, ref.prefill);
       else if (['follow-up', 'answer', 'change-plan', 'request-changes', 'retry-note'].includes(action)) {
         const result = await this.#send(connection, 'Send your note as a reply to this message.', ref.thread, { reply_markup: { force_reply: true, selective: true }, reply_parameters: { message_id: ref.message } });
         await this.#updateRouting(state => state.messages.push({ ...ref, id: randomBytes(5).toString('hex'), message: result.message_id, note: action === 'retry-note' ? 'retry' : action as Action, parent: ref.id }));

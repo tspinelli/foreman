@@ -27,7 +27,7 @@ const copy: Record<Action, string> = {
   'accept-anyway': 'Accepted the work with failing gates; landing it now.',
   accept: 'Accepted the work; landing it now.', 'request-changes': 'Queued the task with your requested changes.',
   retry: 'Queued the task for another try.', 'more-budget': 'Added more time and tokens and queued another try.',
-  stuck: 'The task stopped; retry to continue or cancel it.', cancel: 'Cancelled the task. Kept the worktree and branch.',
+  stuck: 'The task stopped; retry to continue or cancel it.', cancel: 'Cancelled the task. Stopping its work, then removing its working folder and unaccepted code; history and usage are kept.',
 };
 
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */

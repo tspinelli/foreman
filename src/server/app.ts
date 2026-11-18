@@ -275,15 +275,6 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       const task = await store.getTask(match[1]); const [events, runs] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id)]);
       return send(res, { task, events, runs, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
-    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/decline$/)) && method === 'POST') {
-      const task = await store.getTask(match[1]);
-      if (task.state === 'done') throw new ForemanError('Finished work cannot be declined.', 409);
-      if (task.state !== 'cancelled') {
-        const result = await store.transition(task.id, 'cancel');
-        if (!result.ok) throw new ForemanError(result.error.message, 409, result.error.code);
-      }
-      return send(res, { task: await store.updateTask(task.id, t => ({ ...t, declined: true })) });
-    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/actions\/([^/]+)$/)) && method === 'POST') {
       if (!(ownerActions as readonly string[]).includes(match[2])) throw new ForemanError('Choose one of the actions offered for this task.');
       const input = await body(req);
