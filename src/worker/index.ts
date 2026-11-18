@@ -30,6 +30,16 @@ class NoChanges extends Error {
   readonly value?: unknown;
   constructor(value?: unknown) { super('The agent finished without changing anything.'); this.value = value; }
 }
+class BuildBlocked extends Error {
+  readonly value: { step: string; error: string; verification_blocked: string[] };
+  constructor(value: BuildBlocked['value']) { super('Build blocked'); this.value = value; }
+}
+function buildBlocked(value: any): BuildBlocked['value'] | undefined {
+  if (value?.build_blocked === undefined) return;
+  const blocked = value.build_blocked;
+  if (!blocked || !['step', 'error'].every(key => typeof blocked[key] === 'string' && blocked[key].trim()) || !Array.isArray(blocked.verification_blocked) || !blocked.verification_blocked.every((check: unknown) => typeof check === 'string' && check.trim())) throw new Error('The agent did not return the failed build step, error and blocked checks.');
+  return { step: blocked.step.trim(), error: blocked.error.trim(), verification_blocked: blocked.verification_blocked.map((check: string) => check.trim()) };
+}
 function projectMismatch(value: any): Task['mismatch'] {
   if (value?.wrong_project === undefined) return;
   const mismatch = value.wrong_project;
@@ -467,6 +477,13 @@ export class Worker {
           await this.#save(ctx, task => ({ ...task, mismatch: { ...mismatch, handoff: task.mismatch?.handoff } }));
           await this.#move(ctx, 'stuck', mismatchReason(mismatch)); return;
         }
+        if (error instanceof BuildBlocked) {
+          const changed = await hasChanges(latest, AbortSignal.timeout(20000));
+          const { step, error: buildError, verification_blocked } = error.value;
+          const blockedReason = `Build blocked at ${step}: ${buildError}. Code changed: ${changed ? 'yes, implemented but not verified' : 'no, the task is unchanged'}. Could not run: ${verification_blocked.join(', ') || 'none listed'}. The task stays unresolved until the build works.`;
+          await this.#save(ctx, task => ({ ...task, result: blockedReason + (changed ? `\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`` : '') }));
+          await this.#move(ctx, 'stuck', blockedReason); return;
+        }
         if (error instanceof NoChanges && (error.value as any)?.wrong_project !== undefined) error = new Error('The agent did not return a project and reason for the project mismatch.');
         await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges ? error.message : `Couldn't finish the task: ${firstLine(error)}.`);
       } catch (failure) { this.store.changes.emit('warning', `Could not save the task outcome: ${firstLine(failure)}.`); }
@@ -836,6 +853,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (!instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
         const value = lastJson(outcome.parser.final);
         if (projectMismatch(value)) throw new NoChanges(value);
+        const blocked = buildBlocked(value);
+        if (blocked) throw new BuildBlocked(blocked);
         codeResult(value, false);
         await this.#task(ctx);
         if (step === 'code' && !continuation && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges(value);

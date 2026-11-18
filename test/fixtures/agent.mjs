@@ -68,6 +68,10 @@ if (step === 'research') {
   done({});
 } else {
   if (step === 'code' && request.includes('wrong-project-code')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
+  if (step === 'code' && request.includes('build-blocked')) {
+    if (request.includes('build-blocked-changed')) writeFileSync('answer.js', 'export const answer = 42;\n');
+    done({ build_blocked: { step: 'npm run build', error: "TS2304: Cannot find name 'x'.", verification_blocked: ['types', 'tests'] } }); process.exit(0);
+  }
   if (step === 'fix' && request.includes('pause-fix') && !existsSync('.fake-paused-fix')) {
     writeFileSync('.fake-paused-fix', '1');
     emit({ type: 'turn.failed', error: { message: 'Usage limit reached', resets_at: new Date(Date.now() + 150).toISOString() } }); process.exit(1);

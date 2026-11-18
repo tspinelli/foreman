@@ -109,6 +109,22 @@ for (const step of ['plan', 'code']) test(`wrong-project ${step} stops unresolve
   assert.equal(transition({ ...task, needs_you_reason: 'The agent finished without changing anything.' }, 'accept').ok, false);
 });
 
+for (const request of ['build-blocked', 'build-blocked-changed']) test(`${request} stops unresolved without allowing acceptance`, async t => {
+  const f = await fixture(t, request, true); await f.start();
+  const task = await f.state('stuck');
+  assert.equal(task.needs_you, true);
+  assert.match(task.needs_you_reason, /Build blocked at npm run build: TS2304: Cannot find name 'x'\./);
+  assert.match(task.needs_you_reason, /Could not run: types, tests/);
+  assert.ok(task.needs_you_reason.includes(request === 'build-blocked' ? 'Code changed: no, the task is unchanged' : 'Code changed: yes, implemented but not verified'));
+  assert.ok(task.result.includes(task.needs_you_reason));
+  if (request === 'build-blocked-changed') {
+    assert.ok(task.result.includes(`Branch: \`${task.branch}\``));
+    assert.ok(task.result.includes(`Worktree: \`${task.worktree}\``));
+  }
+  assert.equal(transition(task, 'accept').ok, false);
+  assert.equal(transition(task, 'accept-anyway').ok, false);
+});
+
 test('stuck retry always executes in the same worktree with a fresh session', async t => {
   const f = await fixture(t, 'no-change', true); await f.start(); const stuck = await f.state('stuck');
   assert.match(stuck.needs_you_reason, /without changing anything/);
