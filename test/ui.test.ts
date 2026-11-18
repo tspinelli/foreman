@@ -106,6 +106,7 @@ test('live refresh leaves selected output in place and local addresses are click
   const patch = runInNewContext(source.slice(source.indexOf('function patch('), source.indexOf('\n// ---------- actions')) + '\npatch', {
     window: { getSelection: () => selection },
     document: { activeElement: null, getElementById: () => null },
+    fitText() {},
   });
   let html = 'Open http://127.0.0.1:3000';
   const el = {
@@ -201,12 +202,50 @@ test('research pages keep the original question, details and attachments visible
   assert.match(rendered, /href="\/attachment"/);
 });
 
+test('chat repaint preserves a long draft, focus, selection and internal scroll', async () => {
+  const source = await readFile(new URL('../src/ui/chat.js', import.meta.url), 'utf8');
+  const listeners = new Map<string, Function>();
+  const document = { activeElement: null as any };
+  const draft = 'A long prompt with wrapped lines. '.repeat(200);
+  const makeTextarea = (value = '') => ({
+    tagName: 'TEXTAREA', value, style: { height: '' }, scrollHeight: 900, offsetHeight: 102, clientHeight: 100,
+    selectionStart: 0, selectionEnd: 0, scrollTop: 0,
+    focus() { document.activeElement = this; },
+    setSelectionRange(start: number, end: number) { this.selectionStart = start; this.selectionEnd = end; },
+  });
+  let textarea = makeTextarea(), html = '';
+  const host = {
+    isConnected: false, contains: (el: unknown) => el === textarea,
+    get innerHTML() { return html; },
+    set innerHTML(value: string) { html = value; textarea = makeTextarea(value.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/)![1]); },
+    querySelector: () => textarea,
+    addEventListener(event: string, callback: Function) { listeners.set(event, callback); },
+  };
+  const mount = runInNewContext(source.replace(/export /g, '') + '\nmountChat', {
+    document, sessionStorage: { getItem: () => '', removeItem() {} },
+    addEventListener() {}, removeEventListener() {}, clearTimeout() {},
+  });
+  const chat = mount(host, { scope: 'task', id: 'trial', title: 'Chat', hint: 'Message', api: async () => ({ messages: [] }) });
+  await new Promise(resolve => setImmediate(resolve));
+  textarea.value = draft;
+  listeners.get('input')!({ target: textarea });
+  textarea.focus(); textarea.setSelectionRange(1200, 1220); textarea.scrollTop = 240;
+  chat.repaint();
+  assert.equal(textarea.value, draft);
+  assert.equal(document.activeElement, textarea);
+  assert.equal(textarea.selectionStart, 1200);
+  assert.equal(textarea.selectionEnd, 1220);
+  assert.equal(textarea.scrollTop, 240);
+  assert.equal(textarea.style.height, '902px');
+  chat.unmount();
+});
+
 test('chat accepts clipboard image items when the files list is empty', async () => {
   const source = await readFile(new URL('../src/ui/chat.js', import.meta.url), 'utf8');
   const listeners = new Map<string, Function[]>();
   const host = {
     innerHTML: '', isConnected: false, contains: () => false,
-    querySelector: () => null,
+    querySelector: () => ({ style: {}, scrollHeight: 100, offsetHeight: 102, clientHeight: 100 }),
     addEventListener(event: string, callback: Function) { listeners.set(event, [...(listeners.get(event) || []), callback]); },
   };
   const mount = runInNewContext(source.replace(/export /g, '') + '\nmountChat', {

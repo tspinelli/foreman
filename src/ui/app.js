@@ -2,7 +2,7 @@
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
 import { mountDiff, commentsNote, clearComments } from "/diff.js";
-import { mountChat, chatEvent, isOpen } from "/chat.js";
+import { mountChat, chatEvent, isOpen, fitText } from "/chat.js";
 import { mountGraph } from "/graph.js";
 import { setupProject, mountSetup } from "/setup.js";
 import { insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/insights.js";
@@ -141,9 +141,11 @@ function patch(el, html) {
   const a = document.activeElement;
   const key = a && el.contains(a) ? a.getAttribute("data-keep") : null;
   const sel = key && "selectionStart" in a ? [a.selectionStart, a.selectionEnd] : null;
+  const scrollTop = key ? a.scrollTop : 0;
   const open = [...el.querySelectorAll("details[open][id]")].map((d) => d.id);
   const logs = [...el.querySelectorAll("pre[data-log]")].map((p) => [p.dataset.log, p.scrollTop, p.scrollTop + p.clientHeight >= p.scrollHeight - 4]);
   el.innerHTML = html;
+  el.querySelectorAll("textarea[data-draft]").forEach(fitText);
   if (edit) el.querySelector("#task-edit")?.replaceWith(edit);
   // Keep selected output stable without skipping updates or reusing the surrounding controls.
   if (selectedLog) {
@@ -158,7 +160,7 @@ function patch(el, html) {
   open.forEach((id) => document.getElementById(id)?.setAttribute("open", ""));
   if (key) {
     const again = el.querySelector(`[data-keep="${CSS.escape(key)}"]`);
-    if (again) { again.focus(); if (sel) try { again.setSelectionRange(sel[0], sel[1]); } catch {} }
+    if (again) { again.focus({ preventScroll: true }); if (sel) try { again.setSelectionRange(sel[0], sel[1]); } catch {} again.scrollTop = scrollTop; }
   }
 }
 
@@ -454,6 +456,7 @@ document.addEventListener("click", (e) => {
 });
 document.addEventListener("input", (e) => {
   const id = e.target.dataset?.draft;
+  if (e.target.matches("textarea[data-draft]")) fitText(e.target);
   if (id && store.drafts.has(id)) store.drafts.get(id).text = e.target.value;
   const qa = e.target.dataset?.answer;
   if (qa) { const list = store.answers.get(qa) || []; list[Number(e.target.dataset.index)] = e.target.value; store.answers.set(qa, list); }

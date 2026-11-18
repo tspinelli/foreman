@@ -6,6 +6,11 @@ const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", m
 const SUGGEST = { "change-plan": "Change the plan with this", "request-changes": "Request these changes", retry: "Try again with this note" };
 const mounted = new Set();
 
+export function fitText(t) {
+  t.style.height = 'auto';
+  t.style.height = `${t.scrollHeight + t.offsetHeight - t.clientHeight}px`;
+}
+
 // Called by the board for every `chat` event from the server.
 export function chatEvent(data) { for (const m of mounted) if (m.scope === data.scope && m.id === data.id) m.receive(data.message); }
 
@@ -78,6 +83,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   }
   function paint() {
     const hadFocus = host.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
+    const selection = hadFocus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd, document.activeElement.scrollTop] : null;
     const list = state.messages || [];
     const last = list.at(-1), waiting = last && last.role === "you" && (last.state === "sent" || last.state === "waiting");
     host.innerHTML = `<section class="chat card"><div class="sec-head"><h2>${esc(typeof title === "function" ? title() : title)}</h2></div>
@@ -98,9 +104,11 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
           <div class="actions compact"><button class="primary" ${state.sending ? "disabled" : ""}>${state.sending ? "Sending…" : "Send"}</button><span class="hint">⌘ Return to send</span></div>
           ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}</form>
       </div></section>`;
-    if (hadFocus) { const t = host.querySelector("textarea"); t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+    const t = host.querySelector("textarea");
+    fitText(t);
+    if (hadFocus) { t.focus({ preventScroll: true }); t.setSelectionRange(selection[0], selection[1]); t.scrollTop = selection[2]; }
   }
-  host.addEventListener("input", (e) => { if (e.target.tagName === "TEXTAREA") state.draft = e.target.value; });
+  host.addEventListener("input", (e) => { if (e.target.tagName === "TEXTAREA") { state.draft = e.target.value; fitText(e.target); } });
   host.addEventListener("submit", (e) => { e.preventDefault(); send(); });
   host.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } });
   host.addEventListener("click", (e) => { if (e.target.closest(".chat-jump")) jumpToReply(); const b = e.target.closest("[data-suggest]"); if (b) onSuggest(b.dataset.suggest, b.dataset.text); });
