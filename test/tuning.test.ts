@@ -113,6 +113,7 @@ test('project rule Apply/Undo restores inheritance, persists history and prevent
   const original = await store.readSettings();
   const suggestion = (await usageInsights(store)).suggestions.find(s => s.apply)!;
   assert.equal(suggestion.project, 'ibird-react');
+  assert.match(suggestion.why, /Planning on small tasks: 2 runs on opus used 1,200 new tokens; switch to sonnet\. Review on small tasks: 1 runs on opus used 600 new tokens; switch to sonnet\./);
   assert.deepEqual(suggestion.apply!.changes, ['plan', 'review'].map(step => ({ scope: 'small', step, from: claude('opus'), to: claude('sonnet') })));
   assert.equal((await json(endpoint)).data.auto, false);
   const applied = await json(endpoint + '/apply', 'POST', { key: suggestion.apply!.key });
@@ -120,7 +121,7 @@ test('project rule Apply/Undo restores inheritance, persists history and prevent
   assert.deepEqual(applied.data.applied.changes.map((c: any) => c.before), ['inherited', 'inherited']);
   assert.equal(applied.data.applied.source, 'rules'); assert.equal(applied.data.applied.by, 'you');
   assert.equal(applied.data.current.small.plan.source, 'project');
-  assert.equal((await usageInsights(store)).suggestions.find(s => s.project)?.apply, undefined);
+  assert.equal((await usageInsights(store)).suggestions.find(s => s.project), undefined);
   assert.deepEqual((await store.getTask(task.id)), task);
   assert.deepEqual(await store.readSettings(), original);
   assert.ok((await summary(store)).tuning.some(line => /was opus/.test(line)));
@@ -145,6 +146,26 @@ test('project rule Apply/Undo restores inheritance, persists history and prevent
   assert.equal(grouped.data.current.small.plan.model, 'haiku');
   assert.equal((await json(endpoint + '/undo', 'POST', { id: grouped.data.applied.id })).status, 200);
   assert.equal((await tuningState(store, task.project)).current.small.plan.model, 'opus');
+});
+
+test('lighter-model evidence counts only the step, agent and model that Apply changes', async t => {
+  const { store } = await fixture(t);
+  const task = await evidence(store);
+  const project = await store.getProject(task.project);
+  // Review shares the coding agent, so only planning can change.
+  await store.writeProject({ ...project, model_rules_small: { execute: claude('opus') } });
+  for (const [index, rule] of [codex('opus'), claude('opus-other')].entries()) {
+    const started = new Date(Date.now() - 1000).toISOString();
+    await store.recordRun(task.id, { run: index + 4, ...rule, step: 'plan', started, ended: started, exit: 0,
+      tokens: { input: 1000, output: 100, cached: 500 }, commits: [], session_id: '' });
+  }
+  const suggestion = (await usageInsights(store)).suggestions.find(s => s.apply)!;
+  assert.deepEqual(suggestion.apply!.changes, [{ scope: 'small', step: 'plan', from: claude('opus'), to: claude('sonnet') }]);
+  assert.equal(suggestion.why, "Planning on small tasks: 2 runs on opus used 1,200 new tokens; switch to sonnet. Together 40% of this project's new tokens in the period.");
+  assert.match(suggestion.saving_estimate!, /^1,200 tokens could move/);
+  const usage = (await store.readUsage()).filter(u => u.step !== 'plan' || u.agent !== 'claude' || u.model !== 'opus');
+  await writeFile(await store.path('usage.jsonl'), usage.map(u => JSON.stringify(u)).join('\n') + '\n');
+  assert.equal((await usageInsights(store)).suggestions.find(s => s.apply), undefined);
 });
 
 test('auto mode applies only rule proposals once, lists them in summaries, and validates project/global changes', async t => {

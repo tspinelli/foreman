@@ -110,20 +110,26 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     const strongTokens = smallStrong.reduce((n, u) => n + tokens(u), 0);
     if (smallStrong.length < 3 || !projectTotal || strongTokens / projectTotal < 0.1) continue;
     const changes: TuningChange[] = [];
+    const runsFor = (step: string, from: ModelRule) => smallStrong.filter(u => u.step === step && u.agent === from.agent && u.model === from.model);
     for (const step of ['plan', 'review'] as const) {
       const from = modelRule(settings, project, step, 'small');
       if (step === 'review' && from.agent === modelRule(settings, project, 'code', 'small').agent) continue;
-      if (!smallStrong.some(u => u.step === step && u.agent === from.agent)) continue;
+      if (!runsFor(step, from).length) continue;
       const list = catalog[from.agent];
       const lighter = from.agent === 'claude' && /opus/i.test(from.model) ? list.find(m => m.id === 'sonnet') :
         from.agent === 'codex' && /astra/i.test(from.model) ? list.find(m => m.id && /everyday|workhorse/i.test(m.about) && m.id !== from.model) : undefined;
       if (lighter && project.model_rules_small?.[step]?.model !== lighter.id) changes.push({ scope: 'small', step, from, to: { agent: from.agent, model: lighter.id } });
     }
+    if (!changes.length) continue;
+    const changeTokens = changes.reduce((n, change) => n + runsFor(change.step, change.from).reduce((sum, u) => sum + tokens(u), 0), 0);
     const dismissed: string[] = JSON.parse(await textFile(await store.path('projects', project.id, 'tuning.json'), '{}')).dismissed ?? [];
     if (changes.length && changes.every(c => dismissed.includes(`rules-target:${c.scope}:${c.step}:${c.to.agent}:${c.to.model}`))) continue;
     suggestions.push({ title: 'Try a lighter model for small tasks', project: project.id, project_name: project.name,
-      why: `${smallStrong.length} planning or review runs on small tasks used Opus or Astra: ${count(strongTokens)} new tokens (${percent(strongTokens / projectTotal)} of this project's period).`,
-      saving_estimate: `${count(strongTokens)} tokens could move to a lighter model. Token counts alone cannot predict the cost saving.`,
+      why: changes.map(change => {
+        const runs = runsFor(change.step, change.from);
+        return `${change.step === 'plan' ? 'Planning' : 'Review'} on small tasks: ${runs.length} runs on ${change.from.model} used ${count(runs.reduce((n, u) => n + tokens(u), 0))} new tokens; switch to ${change.to.model}.`;
+      }).join(' ') + ` Together ${percent(changeTokens / projectTotal)} of this project's new tokens in the period.`,
+      saving_estimate: `${count(changeTokens)} tokens could move to a lighter model. Token counts alone cannot predict the cost saving.`,
       action: { href: `/p/${encodeURIComponent(project.id)}/settings` },
       ...(changes.length ? { apply: { project: project.id, key: `lighter-small-v1:${days}:${createHash('sha256').update(JSON.stringify(changes)).digest('hex').slice(0, 24)}`, changes } } : {}) });
   }
