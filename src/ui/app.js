@@ -480,6 +480,10 @@ function row(t, { where = true, sub } = {}) {
 function finishedRow(t, { where = true } = {}) {
   return `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}</span>` : ""}</li>`;
 }
+function recentRows(items, render, cls, id, limit = 5) {
+  const list = (rows) => `<ul class="${cls}">${rows.map(render).join("")}</ul>`;
+  return list(items.slice(0, limit)) + (items.length > limit ? `<details class="adv" id="${id}"><summary>Show ${items.length - limit} more</summary>${list(items.slice(limit))}</details>` : "");
+}
 // Where you are, as a trail of sheets you can step back through.
 const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join(`<span aria-hidden="true">›</span>`)}</nav>`;
 const section = (title, n, body, cls = "sheet") => `<section class="${cls}"><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
@@ -564,7 +568,7 @@ const views = {
         <div class="sum-head"><div><h2>Since you were last here</h2><p class="soft">${esc(time)}</p></div><button id="summary-got-it">Got it</button></div>
         <div class="stats">${stats.map(([n, label, tone]) => `<div class="stat tone-${tone}"><b>${esc(String(n))}</b><span>${esc(label)}</span></div>`).join("")}</div>
         ${s.waiting.length || s.stuck.length ? `<div class="sum-group"><h3>Waiting for you <span class="count">${s.waiting.length + s.stuck.length}</span></h3><ul class="rows flat sum-list">${s.stuck.map((t) => item(t, "bad")).join("")}${s.waiting.map((t) => item(t, "wait")).join("")}</ul></div>` : ""}
-        ${landed.length ? `<div class="sum-group"><h3>Landed <span class="count">${landed.length}</span></h3><ul class="rows flat sum-list two-col sum-landed">${landed.map((t) => item(t, "good")).join("")}</ul></div>` : ""}
+        ${landed.length ? `<div class="sum-group"><h3>Landed <span class="count">${landed.length}</span></h3>${recentRows(landed, (t) => item(t, "good"), "rows flat sum-list two-col sum-landed", "landed-more")}</div>` : ""}
         ${s.releases.length ? `<div class="sum-group"><h3>Builds cut <span class="count">${s.releases.length}</span></h3><ul class="rows flat sum-list">${s.releases.map((r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`).join("")}</ul></div>` : ""}
         ${s.tuning_changes?.length ? `<div class="sum-group"><h3>Settings Foreman changed <span class="count">${s.tuning_changes.length}</span></h3><ul class="rows flat sum-list">${s.tuning_changes.map((change) => `<li class="sum-setting"><span class="pchip" style="${pc(change.project)}">${pdot(change.project)}${esc(projectName(change.project))}</span><span>${esc(change.text)}</span><a href="/p/${esc(change.project)}/settings">Undo in Project settings</a></li>`).join("")}</ul></div>` : ""}
         ${(s.updates || []).map(u => `<p>Foreman updated to ${esc(u.commit.slice(0, 7))}: ${u.tasks.map(t => `<a href="/t/${esc(t.id)}">${esc(t.title)}</a>`).join(", ") || "latest changes"}</p>`).join("")}
@@ -799,7 +803,7 @@ const views = {
         ${section("Working now", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`)}
         ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.map((t, i) => `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}">Start</button></div></li>`).join("")}</ul>` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
         ${waiting.length ? section("Waiting to start", waiting.length, `<ul class="rows">${waiting.map((t) => row(t, { where: false, sub: "" })).join("")}</ul>`) : ""}
-        ${finished.length ? section("Finished", finished.length, `<ul class="rows">${finished.map((t) => finishedRow(t, { where: false })).join("")}</ul>`) : ""}`);
+        ${finished.length ? section("Finished", finished.length, recentRows(finished, (t) => finishedRow(t, { where: false }), "rows", "finished-more")) : ""}`);
       body.querySelectorAll("[data-backlog-move], [data-backlog-start]").forEach(button => button.addEventListener("click", async () => {
         button.disabled = true;
         try {

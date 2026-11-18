@@ -53,12 +53,13 @@ test('task kind updates the composer wording without clearing the owner question
 test('opened research reports remain reachable on the project page until finished', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const projectSource = source.slice(source.indexOf('\n  project: {'), source.indexOf('\n  task: {'));
+  const recentRows = runInNewContext(source.slice(source.indexOf('function recentRows('), source.indexOf('// Where you are')) + '; recentRows');
   const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  },')) + '}).paint', {
     document: { getElementById: () => ({ querySelectorAll: () => [] }), title: '' },
     remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
     ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,
-    finishedRow: (t: { id: string }) => t.id, steady: (tasks: unknown[]) => tasks,
+    finishedRow: (t: { id: string }) => t.id, recentRows, steady: (tasks: unknown[]) => tasks,
     patch: (_element: unknown, html: string) => { rendered = html; },
   });
   let rendered = '';

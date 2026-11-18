@@ -26,16 +26,21 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
     if (update.state === 'applied' && recent(update.at) && (!project || update.project === project)) result.updates.push({ commit: update.current, tasks: update.tasks.map((t: Item) => ({ ...t, project: update.project })), at: update.at });
   } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
   const tasks = (await store.listTasks(project)).sort((a, b) => a.id.localeCompare(b.id));
+  const finishedAt = new Map<string, number>();
   for (const task of tasks) {
     const item = { id: task.id, title: task.title, project: task.project, ...(task.kind ? { kind: task.kind } : {}) }, events = await store.readEvents(task.id);
     const completed = events.filter(e => ['ready', 'done'].includes(e.type) || ['ready', 'done'].includes(String(e.data.to)));
-    if ((task.kind === 'research' ? task.state === 'done' : ['ready', 'done'].includes(task.state)) && (completed.length ? completed.some(e => recent(e.t)) : recent(task.updated))) result.finished.push({ ...item, ...(task.jira_key ? { jira_key: task.jira_key } : {}) });
+    if ((task.kind === 'research' ? task.state === 'done' : ['ready', 'done'].includes(task.state)) && (completed.length ? completed.some(e => recent(e.t)) : recent(task.updated))) {
+      result.finished.push({ ...item, ...(task.jira_key ? { jira_key: task.jira_key } : {}) });
+      finishedAt.set(task.id, completed.length ? Math.max(...completed.filter(e => recent(e.t)).map(e => Date.parse(e.t))) : Date.parse(task.updated));
+    }
     if (task.needs_you || task.state === 'stuck') {
       const reached = events.filter(e => e.data.to === task.state || e.type === task.state);
       if (outstanding || (reached.length ? recent(reached.at(-1)!.t) : recent(task.updated))) (task.state === 'stuck' ? result.stuck : result.waiting).push({ ...item, state: task.state, reason: task.needs_you_reason });
     }
     if (['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)) result.running++;
   }
+  result.finished.sort((a, b) => finishedAt.get(b.id)! - finishedAt.get(a.id)!);
   const usage = (await store.readUsage({ project })).filter(u => recent(u.ended ?? u.started));
   result.tokens = { new: usage.reduce((n, u) => n + u.tokens.input - u.tokens.cached + u.tokens.output, 0), runs: usage.length };
   for (const p of (await store.listProjects()).filter(p => !project || p.id === project)) {

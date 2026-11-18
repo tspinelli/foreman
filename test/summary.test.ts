@@ -40,6 +40,19 @@ test('summary derives recent completions, owner decisions, releases and new toke
   assert.equal((await json('/api/settings', 'PUT', { morning_summary: '' })).data.morning_summary, '');
 });
 
+test('summary orders finished tasks by their latest completion time', async t => {
+  const { store, json } = await fixture(t);
+  const since = new Date(Date.now() - 3600000).toISOString();
+  const newer = await store.createTask('ibird-react', { title: 'Newer completion', request: '' });
+  const older = await store.createTask('ibird-react', { title: 'Older completion', request: '' });
+  for (const task of [newer, older]) await store.updateTask(task.id, task => ({ ...task, state: 'done' }));
+  for (const [task, minutes] of [[newer, 30], [newer, 10], [older, 20]] as const) {
+    await store.appendEvent(task.id, { t: new Date(Date.now() - minutes * 60000).toISOString(), type: 'done', text: 'Finished.', data: { to: 'done' } });
+  }
+  const { data } = await json('/api/summary?since=' + encodeURIComponent(since));
+  assert.deepEqual(data.finished.map((task: { id: string }) => task.id), [newer.id, older.id]);
+});
+
 test('a busy project digest keeps decisions, stuck work and token totals within one Telegram message', async t => {
   const messages: any[] = [];
   const { store, json } = await fixture(t, store => ({ telegram: new Telegram(store, new Jira(store), { fetch: async (_url, init) => {
