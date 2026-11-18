@@ -7,12 +7,16 @@ import type { ModelRule, TaskEvent, Usage } from '../core/types.ts';
 import { ForemanError } from '../core/types.ts';
 
 export type TuningChange = { scope: 'small' | 'all'; step: 'plan' | 'execute' | 'review'; from: ModelRule; to: ModelRule };
-export type Suggestion = { title: string; why: string; project?: string; project_name?: string; saving_estimate?: string; action?: { href: string }; apply?: { project: string; key: string; changes: TuningChange[] } };
+export type Suggestion = { title: string; why: string; hint?: boolean; project?: string; project_name?: string; saving_estimate?: string; action?: { href: string }; apply?: { project: string; key: string; changes: TuningChange[] } };
 const tokens = (u: Usage) => u.tokens.input - u.tokens.cached + u.tokens.output;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 const count = (n: number) => n.toLocaleString('en-US');
 const ownerChange = (e: TaskEvent) => e.type === 'request-changes' || e.data.from === 'ready' && e.data.to === 'queued';
 const failedGate = (e: TaskEvent) => e.type === 'check-failed' || e.type === 'gate-finished' && e.data.status === 'failed';
+/** Model hints require five runs per option and success within ten percentage points.
+ * Cost tiers are a heuristic, not prices; success excludes fixes and owner rework. */
+const MIN_RUNS = 5, MARGIN = 0.1;
+const costTier = (model: string) => /haiku|mini/i.test(model) ? 0 : /sonnet/i.test(model) ? 1 : /opus|astra/i.test(model) ? 2 : -1;
 
 /** All suggestions are observations, never settings writes. Rules and thresholds:
  * - Small-task plan/review on Opus or Astra: >=3 runs and >=10% of all new tokens.
@@ -110,6 +114,26 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   if (changesTask) suggestions.push({ title: 'Stop at the plan for similar work', project: changesTask.project, project_name: names.get(changesTask.project) ?? changesTask.project, why: `“${changesTask.title}” needed ${changesTask.changes} owner change requests in this period. Agree on the expected behavior before starting similar tasks.`, action: { href: `/p/${encodeURIComponent(changesTask.project)}/settings` } });
   const helpers = usage.filter(u => u.step === 'chat' || /rule.?helper|rules?[:_-]/i.test(u.task)), helperTokens = helpers.reduce((n, u) => n + tokens(u), 0);
   if (helpers.length >= 3 && total && helperTokens / total > 0.3) suggestions.push({ title: 'Review time spent in chat and rule help', why: `${helpers.length} helper runs used ${count(helperTokens)} new tokens (${percent(helperTokens / total)} of this period). Put recurring answers in short project notes.` });
+  const models = new Map<string, { step: string; agent: string; model: string; tier: number; runs: number; successes: number }>();
+  for (const u of usage) {
+    const tier = costTier(u.model);
+    if (tier < 0) continue;
+    const step = u.step === 'chat' ? u.chat_step ?? u.step : u.step;
+    const key = JSON.stringify([step, u.agent, u.model]);
+    const group = models.get(key) ?? { step, agent: u.agent, model: u.model, tier, runs: 0, successes: 0 };
+    group.runs++;
+    if (u.exit === 0 && !flags.get(u)?.fix && !flags.get(u)?.owner) group.successes++;
+    models.set(key, group);
+  }
+  const eligible = [...models.values()].filter(m => m.runs >= MIN_RUNS).sort((a, b) => a.tier - b.tier || a.model.localeCompare(b.model));
+  const hinted = new Set<string>();
+  for (const cheaper of eligible) {
+    if (hinted.has(cheaper.step)) continue;
+    const pricier = eligible.find(m => m.step === cheaper.step && m.agent === cheaper.agent && m.tier > cheaper.tier && cheaper.successes / cheaper.runs >= m.successes / m.runs - MARGIN);
+    if (!pricier) continue;
+    suggestions.push({ title: `Try ${cheaper.model} for ${cheaper.step}`, why: `${cheaper.runs} runs at ${percent(cheaper.successes / cheaper.runs)} success vs ${pricier.runs} runs at ${percent(pricier.successes / pricier.runs)} with ${pricier.model}. Model cost tiers are estimates; settings stay unchanged.`, hint: true });
+    hinted.add(cheaper.step);
+  }
   return { totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
     by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
     by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id), tasks: taskTotals,

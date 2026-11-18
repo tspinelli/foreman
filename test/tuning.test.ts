@@ -10,9 +10,45 @@ import { AutoTuning, reviewTuning, tuningJournal, tuningState } from '../src/ser
 import { promptFor } from '../src/worker/prompts.ts';
 import { summary } from '../src/server/summary.ts';
 import { fixture } from './server-fixture.ts';
+import { suggestionHtml } from '../src/ui/insights.js';
 
 const claude = (model: string) => ({ agent: 'claude' as const, model });
 const codex = (model: string) => ({ agent: 'codex' as const, model });
+test('model hints require enough comparable successful runs and remain advice only', async t => {
+  const { store } = await fixture(t);
+  const task = await store.createTask('ibird-react', { title: 'Model comparison', request: 'A task.' });
+  for (let run = 1; run <= 20; run++) {
+    const started = new Date(Date.now() - (21 - run) * 1000).toISOString();
+    await store.recordRun(task.id, { run, agent: 'claude', model: run <= 10 ? 'sonnet' : 'opus', step: 'chat', chat_step: 'code', started, ended: started, exit: run === 1 ? 1 : 0, tokens: { input: 100, output: 10, cached: 50 }, commits: [], session_id: '' });
+  }
+  const usage = await store.readUsage(), settings = await store.readSettings();
+  const hints = async () => (await usageInsights(store)).suggestions.filter(s => s.hint);
+  const found = await hints();
+  assert.equal(found.length, 1);
+  assert.equal(found[0].title, 'Try sonnet for code');
+  assert.match(found[0].why, /10 runs at 90% success vs 10 runs at 100%/);
+  assert.equal(found[0].apply, undefined);
+  assert.equal(found[0].action, undefined);
+  const html = suggestionHtml(found[0], 0, {}, '', true);
+  assert.match(html, /<p class="hint">/);
+  assert.doesNotMatch(html, /<button|<a\s/);
+  const project = await store.getProject(task.project);
+  await store.writeProject({ ...project, auto_tune: true });
+  await new AutoTuning(store).tick();
+  assert.deepEqual((await tuningJournal(store, task.project)).history, []);
+  assert.deepEqual(await store.readSettings(), settings);
+  const replace = async (rows: typeof usage) => writeFile(await store.path('usage.jsonl'), rows.map(u => JSON.stringify(u)).join('\n') + '\n');
+  await replace(usage.filter(u => u.model !== 'sonnet' || u.run <= 4));
+  assert.deepEqual(await hints(), []);
+  await replace(usage.map(u => u.run === 2 ? { ...u, exit: 1 } : u));
+  assert.deepEqual(await hints(), []);
+  await replace(usage.map(u => u.model === 'opus' ? { ...u, agent: 'codex' as const } : u));
+  assert.deepEqual(await hints(), []);
+  await replace(usage);
+  await store.appendEvent(task.id, { t: usage.find(u => u.run === 2)!.started, type: 'check-failed', text: 'Check failed.', data: { gate: 'tests' } });
+  assert.deepEqual(await hints(), []);
+});
+
 test('small models resolve each precedence level; other sizes ignore small rules and review differs', () => {
   const settings = { model_rules: { plan: claude('opus'), execute: codex('gpt-6.1-sol'), review: claude('opus') }, model_rules_small: { plan: claude('sonnet') } } as Settings;
   const project = { model_rules: { plan: claude('fable') }, model_rules_small: { plan: claude('haiku'), execute: claude('sonnet'), review: claude('haiku') } } as Project;

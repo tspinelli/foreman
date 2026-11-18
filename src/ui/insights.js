@@ -14,6 +14,7 @@ export function changeSentence(c) {
   return `${name}${c.scope === 'small' ? ' on small tasks' : ''}: ${before === 'inherited' ? 'inherited setting' : label(before)} to ${label(after)}`;
 }
 export function suggestionHtml(s, index, state = {}, chip = '', allowDismiss = false) {
+  if (s.hint) return `<article class="card prose" data-tuning-card="${index}">${chip}<p class="hint">${esc(s.title)}. ${esc(s.why)}</p></article>`;
   return `<article class="card prose" data-tuning-card="${index}">${chip}<h3>${esc(s.title)}</h3><p>${esc(s.why)}</p>${s.saving_estimate ? `<p class="hint">${esc(s.saving_estimate)}</p>` : ''}
     ${(s.apply?.changes || []).map(c => `<p>${esc(changeSentence(c))}</p>`).join('')}
     <div class="actions">${s.apply ? state.appliedId ? `<span class="ok-line" role="status">Applied.</span><button type="button" class="quiet" data-tuning-action="undo" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Undoing…' : 'Undo'}</button>` : `<button type="button" class="primary" data-tuning-action="apply" ${state.busy ? 'disabled' : ''}>${state.busy && state.action !== 'dismiss' ? 'Applying…' : 'Apply'}</button>${allowDismiss ? `<button type="button" class="quiet" data-tuning-action="dismiss" ${state.busy ? 'disabled' : ''}>${state.busy && state.action === 'dismiss' ? 'Dismissing…' : 'Dismiss'}</button>` : ''}${state.undone ? '<span role="status">Undone.</span>' : ''}` : ''}${s.action?.href ? `<a href="${esc(s.action.href)}">Review settings</a>` : ''}</div>
