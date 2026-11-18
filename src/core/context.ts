@@ -1,7 +1,7 @@
-import { readdir, stat, rm, readFile, chmod, lstat } from 'node:fs/promises';
+import { readdir, stat, rm, readFile, chmod, lstat, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve, isAbsolute, dirname } from 'node:path';
 import { ForemanError } from './types.ts';
-import type { Project, TaskEvent } from './types.ts';
+import type { Project, Task, TaskEvent } from './types.ts';
 import type { ForemanStore } from './store.ts';
 import { atomicWrite, component, frontMatter, jsonLines, safePath, textFile, withLock, missing } from './files.ts';
 import { git } from './repositories.ts';
@@ -104,13 +104,28 @@ export async function listAgents(project: Project, root?: string) {
   }
   return result;
 }
-export async function contextIndex(store: ForemanStore, project: Project, root = project.repo, includeRules = true) {
+export async function contextIndex(store: ForemanStore, project: Project, root = project.repo, includeRules = true, notesDir = join(store.root, 'projects', project.id, 'notes')) {
   const rules = await rulesInfo(project, root), notes = await store.listNotes(project.id), skills = await listSkills(store, project, root), agents = await listAgents(project, root);
   const description = (content: string, file: string) => {
     try { const { header } = frontMatter(content); if (typeof header.description === 'string') return header.description.replace(/\s+/g, ' ').slice(0, 220); } catch {}
     return content.match(/^# ([^\r\n]+)/m)?.[1] ?? file.replace(/\.md$/, '').replaceAll('-', ' ');
   };
-  return `${includeRules ? `Project rules (${await repoPath(project, 'AGENTS.md', root)}):\n${rules.managed}\n\n` : ''}Notes index (read files when relevant):\n${notes.map(n => `${n.file}: ${description(n.content, n.file)} — ${join(store.root, 'projects', project.id, 'notes', n.file)}`).join('\n')}\n\nSkills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}${agents.length ? `\n\nAgents index (files available to read; delegation is not enabled by Foreman's launcher):\n${agents.map(a => `${a.name}: ${a.description} — ${join(root, a.path)}`).join('\n')}` : ''}`;
+  return `${includeRules ? `Project rules (${await repoPath(project, 'AGENTS.md', root)}):\n${rules.managed}\n\n` : ''}Notes index (read files when relevant):\n${notes.map(n => `${n.file}: ${description(n.content, n.file)} — ${join(notesDir, n.file)}`).join('\n')}\n\nSkills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}${agents.length ? `\n\nAgents index (files available to read; delegation is not enabled by Foreman's launcher):\n${agents.map(a => `${a.name}: ${a.description} — ${join(root, a.path)}`).join('\n')}` : ''}`;
+}
+export async function prepareTaskContext(store: ForemanStore, project: Project, task: Task, tree: string) {
+  const dir = await safePath(tree, '.foreman', 'context');
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(join(dir, 'attachments'), { recursive: true });
+  await mkdir(join(dir, 'notes'), { recursive: true });
+  await writeFile(join(dir, '.gitignore'), '*\n');
+  for (const attachment of task.attachments) {
+    await writeFile(await safePath(dir, 'attachments', attachment.name), await store.readAttachment(task.id, attachment.name));
+  }
+  for (const note of await store.listNotes(project.id)) {
+    const path = await safePath(dir, 'notes', note.file);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, note.content);
+  }
 }
 /** Runtime copies are disposable; never overwrite tracked project skills or owner aliases. */
 export async function prepareSkills(store: ForemanStore, project: Project, tree: string) {

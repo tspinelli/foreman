@@ -2,7 +2,7 @@ import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { repositoryRulesPrompt } from '../core/rules.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
-import { prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
+import { prepareTaskContext, prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
 import { shareFiles } from '../core/shared.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
@@ -17,7 +17,7 @@ import { reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from
 import { baseHead, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
 import { researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
-import { frontMatter } from '../core/files.ts';
+import { frontMatter, safePath } from '../core/files.ts';
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
 import { promptFor } from './prompts.ts';
 
@@ -763,6 +763,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     let initialSnapshot = '';
     let chatImages: string | undefined;
     try {
+      if (task.worktree && step !== 'research') await prepareTaskContext(this.store, project, task, task.worktree);
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
       if (step === 'code' && !instructionsOnly) initialSnapshot = await snapshot(task, ctx.controller.signal);
       if (continuation?.message.attachments?.length) {
@@ -820,6 +821,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       throw error;
     } finally {
       if (chatImages) await rm(chatImages, { recursive: true, force: true });
+      if (task.worktree && step !== 'research') {
+        try { await rm(await safePath(task.worktree, '.foreman', 'context'), { recursive: true, force: true }); } catch {}
+      }
       if (ctx.turnInterrupt === turnInterrupt) { delete ctx.turnInterrupt; delete ctx.chatId; }
       await activityWrites.catch(() => {});
       receipt.ended = new Date().toISOString(); receipt.exit ??= -1;

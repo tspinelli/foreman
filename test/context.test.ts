@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { Worker } from '../src/worker/index.ts';
+import { promptFor } from '../src/worker/prompts.ts';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fixture, skill } from './context-fixture.ts';
-import { managedEdit, contextIndex, prepareSkills, projectContext } from '../src/core/context.ts';
+import { managedEdit, contextIndex, prepareTaskContext, prepareSkills, projectContext } from '../src/core/context.ts';
 
 test('managed edits preserve owner bytes and enforce the block budget', () => {
   const before = 'Owner\r\n  \r\n<!-- foreman:start -->\r\nold\r\n<!-- foreman:end -->\r\nEnd\r\n';
@@ -89,4 +92,58 @@ test('cadence is weekly or ten completions; promotions need no repo change and u
   await applyProposalFile(f.store, rules, f.repo);
   assert.equal(await readFile(join(f.repo, 'CLAUDE.md'), 'utf8'), '@AGENTS.md\n');
   assert.match(await readFile(join(f.repo, 'AGENTS.md'), 'utf8'), /^Owner instructions\.\n<!-- foreman:start -->/);
+});
+
+for (const symlinkContext of [false, true]) test(`task context uses ignored worktree copies and cleanup ${symlinkContext ? 'rejects symlinked parents' : 'removes the folder'}`, async t => {
+  const f = await fixture(t), project = await f.store.getProject('trial');
+  const note = '# Build notes\nUse the project check.\n', bytes = Buffer.from([0, 1, 2, 255]);
+  await f.store.writeNote('trial', 'build.md', note);
+  await f.store.writeNote('trial', 'research/detail.md', note);
+  const task = await f.store.createTask('trial', { title: 'Read context', request: 'approval-needed', attachments: [{ name: 'screen.png', base64: bytes.toString('base64') }] });
+  const tree = join(f.root, 'tree'); f.git('worktree', 'add', '-q', '-b', 'trial-context', tree, 'main');
+  task.worktree = tree;
+  await prepareTaskContext(f.store, project, task, tree);
+  const dir = join(tree, '.foreman', 'context');
+  assert.deepEqual(await readFile(join(dir, 'attachments', 'screen.png')), bytes);
+  assert.equal(await readFile(join(dir, 'notes', 'build.md'), 'utf8'), note);
+  assert.equal(await readFile(join(dir, 'notes', 'research/detail.md'), 'utf8'), note);
+  await writeFile(join(dir, 'stale.txt'), 'old');
+  await prepareTaskContext(f.store, project, task, tree);
+  await assert.rejects(readFile(join(dir, 'stale.txt')), /ENOENT/);
+  const prompt = await promptFor(f.store, project, task, 'plan');
+  assert.ok(prompt.includes(join(dir, 'attachments', 'screen.png')));
+  assert.ok(prompt.includes(join(dir, 'notes', 'build.md')));
+  assert.ok(!prompt.includes(f.store.root));
+  assert.equal(execFileSync('git', ['-C', tree, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }), '');
+  assert.equal(execFileSync('git', ['-C', tree, 'add', '--all', '--dry-run'], { encoding: 'utf8' }), '');
+  const settings = await f.store.readSettings();
+  let executable = fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url));
+  const protectedContext = join(f.root, 'protected', 'context');
+  if (symlinkContext) {
+    await mkdir(protectedContext, { recursive: true });
+    await writeFile(join(protectedContext, 'keep.txt'), 'Owner file');
+    const wrapper = join(f.root, 'symlink-agent.mjs');
+    await writeFile(wrapper, `import { rm, symlink } from 'node:fs/promises';
+await rm(${JSON.stringify(join(tree, '.foreman'))}, { recursive: true, force: true });
+await symlink(${JSON.stringify(join(f.root, 'protected'))}, ${JSON.stringify(join(tree, '.foreman'))});
+await import(${JSON.stringify(new URL('./fixtures/agent.mjs', import.meta.url).href)});
+`);
+    executable = wrapper;
+  }
+  await f.store.writeSettings({ ...settings, model_rules: { plan: { agent: 'claude', model: '' } }, worker: { poll_ms: 25, stagger_ms: 0, executables: { claude: { command: process.execPath, args: [executable] } } } });
+  await f.store.updateTask(task.id, current => ({ ...current, worktree: tree, branch: 'trial-context', base: 'main' }));
+  const worker = new Worker(f.store);
+  try {
+    await worker.start();
+    const deadline = Date.now() + 30000;
+    let current = await f.store.getTask(task.id);
+    while (!['plan-ready', 'stuck'].includes(current.state) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      current = await f.store.getTask(task.id);
+    }
+    assert.equal(current.state, 'plan-ready', current.needs_you_reason);
+    if (symlinkContext) assert.equal(await readFile(join(protectedContext, 'keep.txt'), 'utf8'), 'Owner file');
+    else await assert.rejects(stat(dir), /ENOENT/);
+    assert.ok((await f.store.readRuns(task.id))[0].ended);
+  } finally { await worker.stop(); }
 });

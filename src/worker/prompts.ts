@@ -5,7 +5,8 @@ import type { ForemanStore, Project, Task } from '../core/index.ts';
 
 export async function promptFor(store: ForemanStore, project: Project, task: Task, step: 'research' | 'plan' | 'code' | 'fix' | 'review' | 'security', extra = ''): Promise<string> {
   const rulePrefix = await repositoryRulesPrompt(project, task.worktree ?? project.repo);
-  const index = await contextIndex(store, project, task.worktree ?? project.repo, false);
+  const local = task.worktree && step !== 'research' ? join(task.worktree, '.foreman', 'context') : undefined;
+  const index = await contextIndex(store, project, task.worktree ?? project.repo, false, local ? join(local, 'notes') : undefined);
   if (step === 'review' || step === 'security') {
     // The worker appends the authoritative criterion after the planner's markdown.
     const heading = [...task.plan.matchAll(/^#{1,6}[ \t]+Done when[ \t]*\r?\n/gim)].at(-1);
@@ -14,7 +15,7 @@ export async function promptFor(store: ForemanStore, project: Project, task: Tas
     const instruction = step === 'security' ? 'Find security problems only: secrets in code, auth or permission mistakes, unsafe data handling, injection, and new or changed dependencies and what they do.' : 'Find what is wrong: bugs, missed cases in the request, unrequested rewrites, extra scope and unnecessary tests. A change that is needed for the requested behaviour to be correct or safe is not extra scope. The smallest change that works is required: surgical edits to existing code and the fewest tests.';
     return `FOREMAN_STEP: ${step}\n${rulePrefix}\n\n${index}\n\nReview READ ONLY. Do not edit files or run commands that write. ${instruction}\nReturn STRICT JSON only: {"blocking":["specific blocking finding"],"notes":["nonblocking observation"]}. An empty blocking array means no blocking findings.\n\nRequest:\n${task.request}\n\nApproved plan:\nDone when:\n${doneWhen}\n\nOwner's later instructions (given after the plan; where they differ from the request or the plan, these win. Judge the diff against them and never flag a change the owner asked for here):\n${task.owner_notes.trim() || '(none)'}\n\n${extra}\n`;
   }
-  const attachmentDir = join(dirname(await store.taskFile(task.id)), 'attachments');
+  const attachmentDir = local ? join(local, 'attachments') : join(dirname(await store.taskFile(task.id)), 'attachments');
   const attachments = await Promise.all(task.attachments.map(async attachment => {
     const data = await store.readAttachment(task.id, attachment.name);
     const text = data.includes(0) ? '(Binary attachment; read the file if needed.)' : data.toString('utf8').slice(0, 30000);
