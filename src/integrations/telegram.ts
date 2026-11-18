@@ -36,7 +36,7 @@ export function telegramActions(task: Task): string[] {
   if (task.state === 'questions') return ['answer', 'change-plan', 'cancel'];
   if (task.state === 'plan-ready') return ['approve', 'change-plan'];
   if (task.state === 'ready') return ['accept', 'request-changes'];
-  if (task.state === 'stuck') return [...(transition(task, 'accept-anyway').ok ? ['accept-anyway'] : []), ...(/budget|time|token/i.test(task.needs_you_reason) ? ['more-budget'] : []), 'retry', 'retry-note', 'cancel'];
+  if (task.state === 'stuck') return [...(transition(task, 'accept-anyway').ok ? ['accept-anyway'] : []), ...(transition(task, 'accept').ok ? ['accept'] : []), ...(/budget|time|token/i.test(task.needs_you_reason) ? ['more-budget'] : []), 'retry', 'retry-note', 'cancel'];
   return [];
 }
 /** The commands Telegram shows when the owner types "/" (registered with each bot when its polling starts). */

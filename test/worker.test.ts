@@ -101,6 +101,7 @@ test('stuck retry always executes in the same worktree with a fresh session', as
   const f = await fixture(t, 'no-change', true); await f.start(); const stuck = await f.state('stuck');
   assert.match(stuck.needs_you_reason, /without changing anything/);
   assert.equal((await f.store.transition(stuck.id, 'accept-anyway')).ok, false);
+  assert.equal((await f.store.transition(stuck.id, 'accept')).ok, false);
   await f.store.transition(f.task.id, 'retry', 'try now'); const ready = await f.state('ready');
   assert.equal(ready.worktree, stuck.worktree); assert.equal((await f.store.readRuns(f.task.id)).length, 2);
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /try now/);
@@ -263,6 +264,7 @@ test('a no-op request-changes cannot reuse the previous diff as evidence of new 
   await f.store.transition(f.task.id, 'request-changes', 'no-op'); const stuck = await f.state('stuck');
   assert.equal(stuck.worktree, ready.worktree); assert.match(stuck.needs_you_reason, /without changing anything/);
   assert.equal(f.git('rev-parse', ready.branch), previousHead);
+  assert.equal((await f.store.transition(stuck.id, 'accept')).ok, true);
 });
 
 test('a subscription pause in the check fix resumes the unfinished fix', { timeout: 120000 }, async t => {
