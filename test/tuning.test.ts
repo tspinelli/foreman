@@ -221,6 +221,15 @@ test('agent review is one read-only turn, accounts usage and drops invalid model
   assert.equal((await store.getProject('ibird-react')).model_rules_small?.review?.model, 'sonnet');
 });
 
+test('agent settings review accepts JSON wrapped in prose and a code fence', async t => {
+  const { store } = await fixture(t); await evidence(store);
+  const result = await reviewTuning(store, 'ibird-react', async () => ({
+    exit: 0, parser: { final: 'Here is my review:\n```json\n{"proposals":[],"notes":"ok"}\n```\nNo changes needed.', tokens: { input: 10, output: 2, cached: 1 }, sessionId: 'test' },
+  } as any));
+  assert.deepEqual(result.proposals, []);
+  assert.equal(result.notes, 'ok');
+});
+
 test('Codex lighter proposals use the catalog everyday model; prompts keep rules before task text', async t => {
   const { store } = await fixture(t);
   const task = await evidence(store), p = await store.getProject('ibird-react');

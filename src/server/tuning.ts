@@ -9,6 +9,7 @@ import { modelRule as validRule, object } from '../core/validation.ts';
 import { modelCatalog } from '../core/models.ts';
 import type { ModelCatalog } from '../core/models.ts';
 import { modelRule } from '../worker/config.ts';
+import { lastJson } from '../worker/index.ts';
 import { runAgent } from '../worker/runner.ts';
 import { usageInsights } from './insights.ts';
 import type { Suggestion, TuningChange } from './insights.ts';
@@ -175,7 +176,7 @@ export async function reviewTuning(store: ForemanStore, id: string, agentTurn = 
     const { parser, exit } = await agentTurn({ ...rule, readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: resolve(project.repo, project.subdir), prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.timeout(240000), onEvent: () => {} });
     await store.appendUsage({ run: 1, agent: rule.agent, model: rule.model, step: 'chat', started, ended: new Date().toISOString(), exit, tokens: { ...parser.tokens }, commits: [], session_id: parser.sessionId, project: id, task: `tuning:${id}` });
     if (exit !== 0 || !parser.final.trim()) throw new ForemanError('The agent could not review these settings. Try again.', 502);
-    let value; try { value = JSON.parse(parser.final.trim()); } catch { throw new ForemanError('The agent did not return valid JSON. Try again.', 502); }
+    const value = lastJson(parser.final); if (!value) throw new ForemanError('The agent did not return valid JSON. Try again.', 502);
     return { proposals: reviewProposals(value, project, settings, available), notes: typeof value?.notes === 'string' ? value.notes.slice(0, 8000) : '' };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
