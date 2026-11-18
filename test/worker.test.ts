@@ -108,6 +108,15 @@ test('stuck retry always executes in the same worktree with a fresh session', as
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /try now/);
 });
 
+test('stuck retry rechecks existing branch work with fresh gates when the coder makes no changes', async t => {
+  const f = await fixture(t, 'Fix answer.js', true); await f.start(); await f.state('ready');
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'stuck', needs_you: true, needs_you_reason: 'Tests still fails after two fix attempts: x.', gates: task.gates!.map(gate => gate.key === 'tests' ? { ...gate, status: 'failed', rounds: 2 } : gate), worker: undefined }));
+  await f.store.transition(f.task.id, 'retry'); const ready = await f.state('ready');
+  assert.ok(ready.gates!.every(gate => gate.status === 'passed' || gate.status === 'skipped'));
+  assert.equal(transition(ready, 'accept').ok, true);
+  assert.ok((await f.store.readEvents(f.task.id)).some(event => event.text === 'Nothing new to change; checking the work already on the branch.'));
+});
+
 test('failed checks get one fix run and then pass', async t => {
   const f = await fixture(t, 'fix-round', true); await f.start(); const ready = await f.state('ready');
   assert.match(ready.result, /passed/); assert.equal((await f.store.readRuns(f.task.id)).length, 2);

@@ -26,7 +26,10 @@ class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunRecei
 class Recheck extends Error {}
 class BudgetStop extends Error {}
 class Paused extends Error {}
-class NoChanges extends Error { constructor() { super('The agent finished without changing anything.'); } }
+class NoChanges extends Error {
+  readonly value?: unknown;
+  constructor(value?: unknown) { super('The agent finished without changing anything.'); this.value = value; }
+}
 interface Context {
   id: string; epoch: string; controller: AbortController; started: number;
   spent: number; tokens: number; lastSave: number;
@@ -523,7 +526,14 @@ export class Worker {
       const cwd = await workdir(task.worktree!, project.subdir);
       const rechecking = Boolean(task.worker!.result);
       if (!task.worker!.result) {
-        const result = await this.#codingResult(ctx, project, 'code', cwd);
+        let result: CodeResult;
+        try {
+          result = await this.#codingResult(ctx, project, 'code', cwd);
+        } catch (error) {
+          if (!(error instanceof NoChanges) || error.value === undefined || (await this.store.readEvents(ctx.id)).findLast(event => event.data?.to === 'queued')?.type !== 'retried' || !await hasChanges(task, ctx.controller.signal)) throw error;
+          await this.#event(ctx.id, 'rechecking', 'Nothing new to change; checking the work already on the branch.');
+          result = await this.#codingResult(ctx, project, 'code', cwd, '', codeResult(error.value, false));
+        }
         task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
       }
       const files = await changedFiles(task, project.subdir, ctx.controller.signal);
@@ -805,9 +815,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.saveChat('task', ctx.id, { ...continuation.message, state: 'answered', run: receipt.run, waiting_reason: undefined });
       }
       if (!instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        codeResult(lastJson(outcome.parser.final), false);
+        const value = lastJson(outcome.parser.final);
+        codeResult(value, false);
         await this.#task(ctx);
-        if (step === 'code' && !continuation && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges();
+        if (step === 'code' && !continuation && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges(value);
         let merging = false;
         try { await git(task.worktree!, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], ctx.controller.signal); merging = true; } catch {}
         if (!merging && await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
