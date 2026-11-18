@@ -97,6 +97,10 @@ main > * + *, .stack > * + * { margin-top: var(--s6); }
 /* Page head */
 .crumb { font-size: 0.92rem; color: var(--soft); }
 .page-head > * + * { margin-top: var(--s2); }
+.page-head.pinned { position: sticky; top: 3.3rem; z-index: 4; padding-block: var(--s3);
+  background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: saturate(1.4) blur(10px); border-bottom: 1px solid var(--line); }
+/* Let task headers stick through the sibling chat, diff and tab content. */
+#task { display: contents; }
 .lede { font-size: 1.05rem; color: var(--soft); max-width: 40rem; }
 .head-row { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; justify-content: space-between; }
 
@@ -306,7 +310,7 @@ section > .attachments { margin-top: var(--s3); }
 .dv-stat { white-space: nowrap; font: 600 0.82rem/1.5 var(--mono); }
 .dv-stat .p { color: var(--good); } .dv-stat .m { color: var(--bad-ink); }
 .dv-file { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: clip; scroll-margin-top: 4.5rem; }
-.dv-head { display: flex; justify-content: space-between; gap: var(--s3); align-items: center; padding: 0.45rem var(--s4); background: var(--code-bg); position: sticky; top: 3.3rem; z-index: 2; border-bottom: 1px solid var(--code-line); }
+.dv-head { display: flex; justify-content: space-between; gap: var(--s3); align-items: center; padding: 0.45rem var(--s4); background: var(--code-bg); position: sticky; top: calc(3.3rem + var(--pin-h, 0px)); z-index: 2; border-bottom: 1px solid var(--code-line); }
 .dv-toggle { border: 0; background: transparent; padding: 0.2rem 0; border-radius: var(--r-sm); text-align: left; font-weight: 600; overflow-wrap: anywhere; }
 .dv-toggle code { font: 600 0.86rem/1.4 var(--mono); color: var(--accent); }
 .dv-scroll { overflow-x: auto; }

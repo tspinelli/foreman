@@ -10,6 +10,8 @@ import { insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/in
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
 const linkState = document.getElementById("link-state");
+const updatePinHeight = () => view.style.setProperty("--pin-h", `${view.querySelector("#task .page-head.pinned")?.offsetHeight || 0}px`);
+window.addEventListener("resize", updatePinHeight);
 
 const store = {
   overview: { needs_you: [], running: [], recent: [], projects: [] },
@@ -637,7 +639,7 @@ const views = {
     async load({ p }) {
       this.p = p; this.data = null; this.files = [];
       view.innerHTML = `
-        <div class="page-head">${trail()}<h1 class="pc-title">${pmark(p, "small")}<span id="p-name">${esc(projectName(p))}</span></h1></div><div id="p-tools"></div>
+        <div class="page-head pinned">${trail()}<h1 class="pc-title">${pmark(p, "small")}<span id="p-name">${esc(projectName(p))}</span></h1></div><div id="p-tools"></div>
         <form class="composer" id="composer" autocomplete="off">
           <h2>Start a new task</h2><fieldset class="task-kind"><legend>I'd like to</legend><div class="task-kind-options"><label><input type="radio" name="c-kind" value="change" checked> Change something</label><label><input type="radio" name="c-kind" value="research"> Research a question</label></div></fieldset>
           <p class="hint" id="c-kind-hint">Plan a change, approve it, then try it out.</p><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
@@ -852,7 +854,7 @@ const views = {
           <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`;
       if (t.kind === "research") {
         const r = t.research?.report;
-        patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
+        patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
           <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${actionsHtml(t)}${t.state === "inbox" && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
 
           ${section("Your question and details", null, `<div class="prose"><h3>${esc(t.title)}</h3>${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
@@ -885,7 +887,7 @@ const views = {
       const tab = tabList.some(([k]) => k === this.tab) ? this.tab : "overview";
       const tabBar = `<nav class="tabs" aria-label="Task sections">${tabList.map(([k, name]) => `<button type="button" data-tab="${k}" aria-pressed="${k === tab}">${name}${k === "checks" && failing ? ` <span class="count bad">${failing}</span>` : ""}</button>`).join("")}</nav>`;
       patch(root, `
-        <div class="page-head">
+        <div class="page-head pinned">
           ${trail([`/p/${t.project}`, projectName(t.project)])}
           <h1>${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${esc(this.data.research_title || t.from_research)}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>
         </div>
@@ -895,6 +897,7 @@ const views = {
         ${tryHtml(t, this.project)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
         ${tabBar}`);
+      updatePinHeight();
       // Conversation with the agent: steer it while it works, or ask about a plan or result.
       if (!this.chatView && !["done", "cancelled"].includes(t.state)) {
         const now = () => this.data.task.state;
