@@ -181,7 +181,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'GET') return send(res, await improvementStatus(store, match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'POST') { await body(req); return send(res, await requestImprovement(store, match[1])); }
     if ((match = path.match(/^\/api\/(tasks|projects)\/([^/]+)\/chat\/suggestions\/([^/]+)\/(\d+)$/)) && method === 'POST') {
-      await body(req); return send(res, await applyChatSuggestion(store, match[1] === 'tasks' ? 'task' : 'project', match[2], match[3], Number(match[4])));
+      const input = await body(req); return send(res, await applyChatSuggestion(store, match[1] === 'tasks' ? 'task' : 'project', match[2], match[3], Number(match[4]), typeof input.project === 'string' ? input.project : undefined));
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/amend$/)) && method === 'POST') return send(res, { task: await store.amendTask(match[1], (await body(req)).text) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/chat\/attachments\/([^/]+)$/)) && method === 'GET') {

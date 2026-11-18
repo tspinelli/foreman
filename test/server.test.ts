@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fixture } from './server-fixture.ts';
 import { Jira } from '../src/integrations/jira.ts';
+import { chatSuggestions } from '../src/server/chat-suggestions.ts';
 
 test('a malformed ticket import request cannot create a task', async t => {
   class StubJira extends Jira {
@@ -320,6 +321,7 @@ test('chat images, suggestions and task amendments use stored owner actions', as
   const applied = await json(route + '0', 'POST', {});
   assert.equal(applied.status, 200);
   assert.equal(applied.data.message.suggestions[0].done, applied.data.task.id);
+  assert.equal(applied.data.task.project, 'ibird-react');
   assert.equal((await json(route + '0', 'POST', {})).status, 409);
   assert.equal((await json(route + '1', 'POST', {})).status, 400);
   assert.equal((await json(route + '2', 'POST', {})).status, 400);
@@ -340,4 +342,31 @@ test('chat images, suggestions and task amendments use stored owner actions', as
   await store.saveChat('project', 'ibird-react', { ...sent.data.message, state: 'answered' });
   const converted = await json('/api/projects/ibird-react/chat/task', 'POST', { title: 'Keep image' });
   assert.equal(converted.data.task.attachments.length, 1);
+});
+
+
+test('chat suggestions preserve destinations and create only in the suggested or current project on apply', async t => {
+  const { store, json } = await fixture(t);
+  await store.writeProject({ ...await store.getProject('ibird-react'), id: 'other', name: 'Other' });
+  const suggestion = { type: 'task' as const, title: 'Elsewhere', request: 'Work for the other project.', project: 'other', reason: 'This belongs to the other project.' };
+  assert.deepEqual(chatSuggestions([suggestion], 'project'), [suggestion]);
+  assert.deepEqual(chatSuggestions([{ ...suggestion, project: '../other', reason: 'x'.repeat(501) }], 'project'), [{ type: 'task', title: suggestion.title, request: suggestion.request }]);
+  for (const type of ['task', 'research'] as const) {
+    const before = (await store.listTasks()).length;
+    await store.saveChat('project', 'ibird-react', { id: type, t: new Date().toISOString(), role: 'agent', text: 'Suggested destination', state: 'answered', suggestions: chatSuggestions([{ ...suggestion, type }, { ...suggestion, type }, { ...suggestion, type, project: 'missing' }], 'project') });
+    const route = `/api/projects/ibird-react/chat/suggestions/${type}/`;
+    assert.deepEqual((await store.readChat('project', 'ibird-react')).find(m => m.id === type)!.suggestions![0], { ...suggestion, type });
+    assert.equal((await store.listTasks()).length, before);
+    assert.equal((await json(route + '0', 'POST', { project: 'unrelated' })).status, 400);
+    assert.equal((await json(route + '2', 'POST', {})).status, 404);
+    assert.equal((await store.listTasks()).length, before);
+    const applied = await json(route + '0', 'POST', {});
+    assert.equal(applied.status, 200);
+    assert.equal(applied.data.task.project, 'other');
+    if (type === 'research') assert.equal(applied.data.task.kind, 'research');
+    assert.equal(applied.data.message.suggestions[0].reason, suggestion.reason);
+    const kept = await json(route + '1', 'POST', { project: 'ibird-react' });
+    assert.equal(kept.status, 200);
+    assert.equal(kept.data.task.project, 'ibird-react');
+  }
 });

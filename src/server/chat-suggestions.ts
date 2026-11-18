@@ -11,7 +11,7 @@ export function chatSuggestions(input: unknown, scope: 'task' | 'project'): Chat
   return input.slice(0, 3).flatMap<ChatSuggestion>(s => {
     if (!s || typeof s !== 'object') return [];
     const str = (key: string, max: number) => typeof s[key] === 'string' && s[key].trim() && s[key].length <= max;
-    if (['task', 'research'].includes(s.type) && str('title', 100) && str('request', 30000)) return [{ type: s.type, title: s.title, request: s.request }];
+    if (['task', 'research'].includes(s.type) && str('title', 100) && str('request', 30000)) return [{ type: s.type, title: s.title, request: s.request, ...(typeof s.project === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s.project) ? { project: s.project } : {}), ...(typeof s.reason === 'string' && s.reason.length <= 500 ? { reason: s.reason } : {}) }];
     if ((s.type === 'rule' || s.type === 'amend' && scope === 'task') && str('text', 30000)) return [{ type: s.type, text: s.text }];
     if (['skill', 'agent'].includes(s.type) && str('name', 100) && str('content', 30000)) return [{ type: s.type, name: s.name, content: s.content }];
     if (['project-setting', 'setting'].includes(s.type) && s.changes && typeof s.changes === 'object' && !Array.isArray(s.changes) && JSON.stringify(s.changes).length <= 30000) return [{ type: s.type, changes: s.changes }];
@@ -19,7 +19,7 @@ export function chatSuggestions(input: unknown, scope: 'task' | 'project'): Chat
   });
 }
 
-export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | 'project', id: string, messageId: string, index: number) {
+export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | 'project', id: string, messageId: string, index: number, destination?: string) {
   return withLock(await store.chatPath(scope, id, 'chat-suggestions'), async () => {
     const message = (await store.readChat(scope, id)).find(m => m.id === messageId && m.role === 'agent');
     const suggestion = message?.suggestions?.[index];
@@ -30,7 +30,10 @@ export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | '
     const projectId = scope === 'project' ? id : (await store.getTask(id)).project;
     let task, done = 'Done';
     if (s.type === 'task' || s.type === 'research') {
-      task = await store.createTask(projectId, { title: s.title, request: s.request, ...(s.type === 'research' ? { kind: 'research' as const } : {}) }); done = task.id;
+      const target = destination ?? s.project ?? projectId;
+      if (target !== projectId && target !== s.project) throw new ForemanError('Choose the suggested project or the current project.', 400);
+      await store.getProject(target);
+      task = await store.createTask(target, { title: s.title, request: s.request, ...(s.type === 'research' ? { kind: 'research' as const } : {}) }); done = task.id;
     } else if (s.type === 'amend') {
       task = await store.amendTask(id, s.text); done = task.id;
     } else if (s.type === 'setting') await updatePublicSettings(store, s.changes);

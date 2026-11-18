@@ -70,7 +70,11 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   const labels = { task: 'Create task', research: 'Start research', amend: 'Add to this task', 'project-setting': 'Apply project setting', setting: 'Apply setting', rule: 'Apply rule', skill: 'Apply skill', agent: 'Apply agent' };
   function suggestionCard(s, message, index) {
     const summary = s.title || s.text || s.name || JSON.stringify(s.changes);
-    return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.request ? `<p>${esc(s.request)}</p>` : ''}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? ` · <a href="/t/${encodeURIComponent(s.done)}">Open task</a>` : ''}</p>` : `<button type="button" class="primary" data-apply="${esc(message.id)}" data-index="${index}" ${state.applying ? 'disabled' : ''}>${esc(labels[s.type] || 'Apply')}</button>`}</div>`;
+    const current = project || id, createsTask = s.type === 'task' || s.type === 'research';
+    const elsewhere = createsTask && s.project && s.project !== current;
+    const destination = createsTask ? elsewhere ? `<p class="hint">Belongs in <b>${esc(s.project)}</b>${s.reason ? `: ${esc(s.reason)}` : ''}</p>` : `<p class="hint">Destination: ${esc(current)}</p>` : '';
+    const choices = elsewhere ? `<button type="button" class="primary" data-apply="${esc(message.id)}" data-index="${index}" data-project="${esc(s.project)}" ${state.applying ? 'disabled' : ''}>Create in ${esc(s.project)}</button> <button type="button" class="quiet" data-apply="${esc(message.id)}" data-index="${index}" data-project="${esc(current)}" ${state.applying ? 'disabled' : ''}>Keep in ${esc(current)}</button>` : `<button type="button" class="primary" data-apply="${esc(message.id)}" data-index="${index}" ${state.applying ? 'disabled' : ''}>${esc(labels[s.type] || 'Apply')}</button>`;
+    return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.request ? `<p>${esc(s.request)}</p>` : ''}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? ` · <a href="/t/${encodeURIComponent(s.done)}">Open task</a>` : ''}</p>` : `${destination}${choices}`}</div>`;
   }
   function paint() {
     const hadFocus = host.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
@@ -120,7 +124,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     try {
       if (apply) {
         state.applying = apply.dataset.apply; paint();
-        const result = await api(`${base}/suggestions/${encodeURIComponent(apply.dataset.apply)}/${apply.dataset.index}`, { method: 'POST', body: {} }); receive(result.message); onChange?.();
+        const result = await api(`${base}/suggestions/${encodeURIComponent(apply.dataset.apply)}/${apply.dataset.index}`, { method: 'POST', body: apply.dataset.project ? { project: apply.dataset.project } : {} }); receive(result.message); onChange?.();
       } else {
         const message = state.messages.find(m => m.id === work.dataset.message);
         if (work.dataset.work === 'amend') { await api(`/api/tasks/${encodeURIComponent(id)}/amend`, { method: 'POST', body: { text: message.text } }); work.textContent = 'Added'; work.disabled = true; onChange?.(); return; }
