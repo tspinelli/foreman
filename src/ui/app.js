@@ -589,13 +589,17 @@ const views = {
       };
       patch(document.getElementById("home"), `
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
-        ${(o.notices || []).map((x) => `<p class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a></p>`).join("")}
+        ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">In each project's settings, choose “Ask an agent to review these settings” then Apply, or turn on “Apply recommendations automatically”.</p>` : ""}<button type="button" class="quiet" data-dismiss-notice>Dismiss</button></div>`).join("")}
         ${selfUpdateCard(o.self_update)}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${this.summaryCard()}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
         ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><span aria-hidden="true">📁</span><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft">or drop a folder here</small></span></a></div>`, "section-group")}
         ${section("Recently finished", null, o.recent.length ? recentRows(o.recent, (t) => finishedRow(t), "rows", "recent-more") : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
+      document.querySelectorAll("[data-dismiss-notice]").forEach((b) => b.addEventListener("click", async () => {
+        try { await api("/api/models/seen", { method: "POST" }); store.overview.notices = []; this.paint(); }
+        catch (e) { alert(e.message); }
+      }));
       const nameFolder = (oldName) => {
         const dialog = document.createElement("dialog");
         dialog.className = "folder-dialog";
@@ -1364,7 +1368,7 @@ const views = {
       document.getElementById("work").addEventListener("submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
-        try { this.data = await api("/api/settings", { method: "PUT", body: { concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
+        try { this.data = await api("/api/settings", { method: "PUT", body: { concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save work settings"; }
       });
       paintTheme();
