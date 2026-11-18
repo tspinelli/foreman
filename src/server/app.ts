@@ -263,6 +263,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
         child = await store.createTask(task.mismatch.project, { title: task.title, request: `${task.request}\n\nHanded off from ${task.project}/${task.id}: ${task.mismatch.reason}` });
         return { ...task, mismatch: { ...task.mismatch, handoff: child.id } };
       });
+      await store.transition(match[1], 'cancel', `Handed off to ${child!.project} as ${child!.id}.`);
       return send(res, { task: child }, 201);
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reopen$/)) && method === 'POST') {
