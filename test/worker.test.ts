@@ -98,6 +98,17 @@ test('a code result wrapped in a JSON fence still reaches the project checks', a
   assert.match(task.result, /Corrected the answer/);
 });
 
+for (const step of ['plan', 'code']) test(`wrong-project ${step} stops unresolved without allowing acceptance`, async t => {
+  const f = await fixture(t, `wrong-project-${step}`, step === 'code'); await f.start();
+  const task = await f.state('stuck');
+  assert.match(task.needs_you_reason, /Wrong project: this work belongs in other/);
+  assert.deepEqual(task.mismatch, { project: 'other', reason: 'The implementation lives there.' });
+  assert.equal(task.needs_you, true);
+  if (step === 'plan') assert.equal(task.plan, '');
+  assert.equal(transition(task, 'accept').ok, false);
+  assert.equal(transition({ ...task, needs_you_reason: 'The agent finished without changing anything.' }, 'accept').ok, false);
+});
+
 test('stuck retry always executes in the same worktree with a fresh session', async t => {
   const f = await fixture(t, 'no-change', true); await f.start(); const stuck = await f.state('stuck');
   assert.match(stuck.needs_you_reason, /without changing anything/);

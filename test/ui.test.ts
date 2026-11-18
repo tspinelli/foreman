@@ -22,6 +22,7 @@ test('cancel buttons resolve to a runnable action', async () => {
   assert.deepEqual(Array.from(actionsFor({ state: 'ready' }), (action: { key: string }) => action.key), ['accept', 'request-changes', 'cancel']);
   assert.deepEqual(Array.from(actionsFor({ state: 'stuck', needs_you_reason: 'The agent finished without changing anything.', result: 'Earlier checked work', gates: [{ status: 'passed', name: 'tests' }] }), (action: { key: string }) => action.key), ['retry', 'retry-note', 'accept', 'cancel']);
   assert.deepEqual(Array.from(actionsFor({ state: 'stuck', needs_you_reason: 'The agent finished without changing anything.', gates: [{ status: 'passed', name: 'tests' }] }), (action: { key: string }) => action.key), ['retry', 'retry-note', 'accept', 'cancel']);
+  assert.deepEqual(Array.from(actionsFor({ state: 'stuck', needs_you_reason: 'The agent finished without changing anything.', mismatch: { project: 'other', reason: 'Implementation lives there.' } }), (action: { key: string }) => action.key), ['retry', 'retry-note', 'handoff', 'cancel']);
   for (const state of ['ready', 'stuck', 'questions', 'inbox', 'planning', 'queued', 'running']) {
     assert.equal(actionsFor({ state }).find((action: { key: string }) => action.key === 'cancel')?.action, 'cancel', state);
   }

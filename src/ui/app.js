@@ -186,7 +186,8 @@ function actionsFor(t) {
     ];
     if (/budget|time|token/i.test(t.needs_you_reason || "")) list.unshift({ key: "more-budget", action: "more-budget", label: "Give it more time", busy: "Continuing…", primary: true }), (list[1].primary = false);
     if ((t.gates || []).some((g) => g.status === "failed" && (g.rounds === 2 && (t.needs_you_reason || "").startsWith(`${g.name} still fails after two fix attempts:`) || (g.detail || "").startsWith("The check itself couldn't run:") && t.needs_you_reason === g.detail || t.landing && (t.needs_you_reason || "").startsWith("The checks failed after merging newer work:")))) list.push({ key: "accept-anyway", action: "accept-anyway", label: "Accept anyway", busy: "Accepting…", ...buildBox(t) });
-    if (t.kind !== "research" && t.needs_you_reason === "The agent finished without changing anything." && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: t.result?.trim() ? "Accept the earlier work" : "Accept as done", busy: "Accepting…", ...buildBox(t) });
+    if (t.kind !== "research" && t.needs_you_reason === "The agent finished without changing anything." && !t.mismatch && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: t.result?.trim() ? "Accept the earlier work" : "Accept as done", busy: "Accepting…", ...buildBox(t) });
+    if (t.mismatch && !t.mismatch.handoff) list.push({ key: "handoff", action: "handoff", label: `Hand off to ${t.mismatch.project}`, busy: "Handing off…" });
     list.push({ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true });
     return list;
   }
@@ -399,6 +400,10 @@ async function act(taskId, key) {
   if (a.note && !a.optional && !draft.text.trim() && !lineNotes && !files.length) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
   store.pending.set(taskId, a.busy); store.errors.delete(taskId); current.paint();
   try {
+    if (key === "handoff") {
+      await api(`/api/tasks/${encodeURIComponent(taskId)}/handoff`, { method: "POST", body: {} });
+      store.pending.delete(taskId); await refreshAll(); return;
+    }
     if (key === "reopen") {
       const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/reopen`, { method: "POST", body: { note: draft.text.trim(), attachments: files.map(f => ({ name: f.name, base64: f.base64 })) } });
       store.drafts.delete(taskId); store.pending.delete(taskId); go('/t/' + task.id); return;
@@ -900,7 +905,7 @@ const views = {
           ${trail([`/p/${t.project}`, projectName(t.project)])}
           <h1>${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${esc(this.data.research_title || t.from_research)}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>
         </div>
-        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${acts}${t.state === "inbox" && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${t.state === "stuck" && t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>; this task is still unresolved.</p>` : ""}${acts}${t.state === "inbox" && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
         ${t.state === "done" && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${tryHtml(t, this.project)}

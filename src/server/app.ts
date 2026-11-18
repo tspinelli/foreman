@@ -255,6 +255,16 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
         return { tasks: created };
       }));
     }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/handoff$/)) && method === 'POST') {
+      let child: Task | undefined;
+      await store.updateTask(match[1], async task => {
+        if (!task.mismatch || task.mismatch.handoff || ['done', 'cancelled'].includes(task.state)) throw new ForemanError('This task cannot be handed off.', 409);
+        await store.getProject(task.mismatch.project);
+        child = await store.createTask(task.mismatch.project, { title: task.title, request: `${task.request}\n\nHanded off from ${task.project}/${task.id}: ${task.mismatch.reason}` });
+        return { ...task, mismatch: { ...task.mismatch, handoff: child.id } };
+      });
+      return send(res, { task: child }, 201);
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reopen$/)) && method === 'POST') {
       const task = await store.getTask(match[1]), input = await body(req);
       if (task.state !== 'done' || task.kind === 'research') throw new ForemanError('Only a finished task can be reported as broken.', 409);

@@ -20,6 +20,28 @@ test('a malformed ticket import request cannot create a task', async t => {
   assert.equal((await store.listTasks()).length, 0);
 });
 
+test('handoff creates a task in the target project and leaves the original unresolved', async t => {
+  const { store, json } = await fixture(t);
+  await store.writeProject({ ...await store.getProject('ibird-react'), id: 'other', name: 'Other' });
+  const original = await store.createTask('ibird-react', { title: 'Implement elsewhere', request: 'Change the other app.', jira_key: 'HELP-32' });
+  const handoff = () => json(`/api/tasks/${original.id}/handoff`, 'POST', {});
+  assert.equal((await handoff()).status, 409);
+  await store.updateTask(original.id, task => ({ ...task, state: 'stuck', needs_you: true, needs_you_reason: 'Wrong project', mismatch: { project: 'other', reason: 'Implementation lives there.' } }));
+  const created = await handoff();
+  assert.equal(created.status, 201);
+  const child = await store.getTask(created.data.task.id);
+  assert.equal(child.project, 'other');
+  assert.equal(child.title, original.title);
+  assert.equal(child.jira_key, undefined);
+  assert.equal(child.request, `${original.request}\n\nHanded off from ${original.project}/${original.id}: Implementation lives there.`);
+  const unresolved = await store.getTask(original.id);
+  assert.equal(unresolved.state, 'stuck');
+  assert.equal(unresolved.needs_you, true);
+  assert.equal(unresolved.mismatch?.handoff, child.id);
+  assert.equal((await store.transition(original.id, 'accept')).ok, false);
+  assert.equal((await handoff()).status, 409);
+});
+
 test('reporting a finished task as broken creates a linked fix task without changing the original', async t => {
   const { store, json } = await fixture(t);
   const original = await store.createTask('ibird-react', { title: 'Fix headings', request: 'Keep headings visible.', jira_key: 'HELP-32' });

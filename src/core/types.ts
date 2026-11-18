@@ -70,6 +70,7 @@ export interface ResearchReport {
 export interface Task {
   backlog?: boolean; rank?: number; links?: string[];
   kind?: 'research'; from_research?: string;
+  mismatch?: { project: string; reason: string; handoff?: string };
   research?: { report?: ResearchReport; note?: string; created?: string[]; seen?: boolean; follow_up?: string };
   id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string;
   source: 'direct' | 'jira'; jira_key?: string; size: 'small' | 'medium' | 'large'; steps: Step[];

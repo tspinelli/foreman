@@ -30,6 +30,13 @@ class NoChanges extends Error {
   readonly value?: unknown;
   constructor(value?: unknown) { super('The agent finished without changing anything.'); this.value = value; }
 }
+function projectMismatch(value: any): Task['mismatch'] {
+  if (value?.wrong_project === undefined) return;
+  const mismatch = value.wrong_project;
+  if (!mismatch || !['project', 'reason'].every(key => typeof mismatch[key] === 'string' && mismatch[key].trim())) return;
+  return { project: mismatch.project.trim(), reason: mismatch.reason.trim() };
+}
+const mismatchReason = (mismatch: NonNullable<Task['mismatch']>) => `Wrong project: this work belongs in ${mismatch.project}. ${mismatch.reason} Hand it off to that project; nothing was implemented here.`;
 interface Context {
   id: string; epoch: string; controller: AbortController; started: number;
   spent: number; tokens: number; lastSave: number;
@@ -455,6 +462,12 @@ export class Worker {
         if (latest.worker?.epoch !== ctx.epoch || !activeStates.includes(latest.state)) return;
         const reason = ctx.controller.signal.reason;
         if (reason instanceof Interrupted) return;
+        const mismatch = error instanceof NoChanges ? projectMismatch(error.value) : undefined;
+        if (mismatch) {
+          await this.#save(ctx, task => ({ ...task, mismatch: { ...mismatch, handoff: task.mismatch?.handoff } }));
+          await this.#move(ctx, 'stuck', mismatchReason(mismatch)); return;
+        }
+        if (error instanceof NoChanges && (error.value as any)?.wrong_project !== undefined) error = new Error('The agent did not return a project and reason for the project mismatch.');
         await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges ? error.message : `Couldn't finish the task: ${firstLine(error)}.`);
       } catch (failure) { this.store.changes.emit('warning', `Could not save the task outcome: ${firstLine(failure)}.`); }
     }).finally(async () => {
@@ -491,6 +504,12 @@ export class Worker {
       await ensureWorktree(project, task, ctx.controller.signal);
       const cwd = await workdir(task.worktree!, project.subdir);
       const value = await this.#agent(ctx, project, 'plan', cwd);
+      const mismatch = projectMismatch(value);
+      if (mismatch) {
+        await this.#save(ctx, task => ({ ...task, plan: '', mismatch: { ...mismatch, handoff: task.mismatch?.handoff } }));
+        await this.#move(ctx, 'stuck', mismatchReason(mismatch)); return;
+      }
+      if (value?.wrong_project !== undefined) throw new Error('The agent did not return a project and reason for the project mismatch.');
       if (value?.questions !== undefined) {
         if (!Array.isArray(value.questions) || !value.questions.length || value.questions.length > 4 || !value.questions.every((question: unknown) => typeof question === 'string' && question.trim())) throw new Error('The agent did not return one to four questions.');
         await this.#save(ctx, task => ({ ...task, questions: value.questions.map((question: string) => question.trim()) }));
@@ -530,7 +549,7 @@ export class Worker {
         try {
           result = await this.#codingResult(ctx, project, 'code', cwd);
         } catch (error) {
-          if (!(error instanceof NoChanges) || error.value === undefined || (await this.store.readEvents(ctx.id)).findLast(event => event.data?.to === 'queued')?.type !== 'retried' || !await hasChanges(task, ctx.controller.signal)) throw error;
+          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || (await this.store.readEvents(ctx.id)).findLast(event => event.data?.to === 'queued')?.type !== 'retried' || !await hasChanges(task, ctx.controller.signal)) throw error;
           await this.#event(ctx.id, 'rechecking', 'Nothing new to change; checking the work already on the branch.');
           result = await this.#codingResult(ctx, project, 'code', cwd, '', codeResult(error.value, false));
         }
@@ -816,6 +835,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
       if (!instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
         const value = lastJson(outcome.parser.final);
+        if (projectMismatch(value)) throw new NoChanges(value);
         codeResult(value, false);
         await this.#task(ctx);
         if (step === 'code' && !continuation && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges(value);

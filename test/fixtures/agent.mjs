@@ -45,6 +45,7 @@ if (step === 'research') {
     done({ reply: 'Updated the answer to 42.', title: 'Fix the answer', request: 'Fix answer.js to return 42 and pass its tests.' });
   }
 } else if (step === 'plan') {
+  if (request.includes('wrong-project-plan')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
   if (request.includes('questions-needed') && !prompt.includes('Answer: 42')) { done({ questions: ['Which answer should it return?', 'Should the existing check pass?'] }); process.exit(0); }
   if (request.includes('auth-plan')) { emit({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {}, session_id: 'signed-out' }); process.exit(1); }
   done({ size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
@@ -66,6 +67,7 @@ if (step === 'research') {
 } else if (prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
   done({});
 } else {
+  if (step === 'code' && request.includes('wrong-project-code')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
   if (step === 'fix' && request.includes('pause-fix') && !existsSync('.fake-paused-fix')) {
     writeFileSync('.fake-paused-fix', '1');
     emit({ type: 'turn.failed', error: { message: 'Usage limit reached', resets_at: new Date(Date.now() + 150).toISOString() } }); process.exit(1);
