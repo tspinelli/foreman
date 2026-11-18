@@ -1264,13 +1264,13 @@ const views = {
   projectEdit: {
     async load({ p }) {
       this.p = p; document.title = "Project settings — Foreman";
-      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1></div><div id="pe"><p class="empty">Loading…</p></div>`;
+      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1></div><div id="pe" class="stack"><p class="empty">Loading…</p></div>`;
       let project; try { const data = await api(`/api/projects/${encodeURIComponent(p)}`); project = { ...data.project, shared_rules_default: data.shared_rules_default }; } catch (e) { document.getElementById("pe").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
       document.getElementById("pe").innerHTML = `<form class="form project-form" id="pf" autocomplete="off">
         <div class="card form"><h2>Project folder</h2><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
         <section class="card form" id="pf-setup-review"></section>
         ${projectFields(project)}
-        <div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="inline-error" id="pf-err" role="alert" hidden></p></div></form><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section>`;
+        <div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="hint">Saves everything above. Models are saved separately below.</p><p class="inline-error" id="pf-err" role="alert" hidden></p></div></form><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section>`;
       mountSetup(document.getElementById("pf-setup-review"), { api, folder: project.repo + (project.subdir ? "/" + project.subdir : ""), project: p });
       if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review").scrollIntoView();
       this.tuningRefresh = null; void mountProjectTuning(project).then((refresh) => { if (this.p === p) this.tuningRefresh = refresh; });
@@ -1289,7 +1289,7 @@ const views = {
     async load() {
       document.title = "Settings — Foreman";
       view.innerHTML = `<div class="page-head"><h1>Settings</h1></div>
-        <section class="card form"><h2>Appearance</h2><div>${themeControl()}<p class="hint">System follows your Mac's light or dark mode.</p></div></section>
+        <section class="card form"><h2>Appearance</h2><div>${themeControl()}<p class="hint">System follows your Mac's light or dark mode. Saved as soon as you change it.</p></div></section>
         ${replySettings()}
         <div id="set" class="stack"><p class="empty">Loading…</p></div>`;
       await this.fetch();
@@ -1306,21 +1306,20 @@ const views = {
       if (this.error) { el.innerHTML = `<p class="inline-error" role="alert">${esc(this.error)}</p>`; return; }
       const d = this.data, mr = d.model_rules || {};
       el.innerHTML = `
-        <section class="card form"><h2>Foreman updates</h2><label><input type="checkbox" id="self-update-auto" ${d.self_update_auto !== false ? "checked" : ""}> Update Foreman automatically after its tasks land</label><button type="button" data-self-update="check">Check for updates now</button></section>
-        ${selfUpdateCard(d.self_update)}
+        <section><form class="card form" id="morning-summary"><h2>Morning summary</h2>
+          <div><label for="morning-time">Local time</label><select id="morning-time" class="short-field">${timeOptions(d.morning_summary ?? "08:00")}</select><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Choose Off to stop it. Jira and Telegram are set up per project, in Project settings.</p></div>
+          <div class="actions"><button class="primary" id="morning-save">Save time</button><button type="button" id="morning-send">Send it now</button><span id="morning-ok" role="status"></span></div><p class="inline-error" id="morning-err" role="alert" hidden></p></form></section>
         <section><form class="card form" id="work"><h2>How work runs</h2>
           <div class="short-field"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
-          <p class="hint">Project settings win over global ones.</p>
+          <p class="hint">These are the defaults for every project. A project's own settings override them.</p>
           ${MODEL_STEPS.map((step) => modelRuleFields(step, step, mr[step])).join("")}
           <p class="hint">Review always uses a different agent from the coder; Foreman switches to the other agent when needed.</p>
           <details class="adv" id="global-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`small-${step}`, step, d.model_rules_small?.[step], mr[step])).join("")}</div></details>
           ${(d.model_warnings || []).map((w) => `<p class="inline-error">${esc(w)}</p>`).join("")}
           ${this.models ? `<p class="hint">Model lists checked ${esc(when(this.models.checked))}${this.models.stale ? " (couldn't reach a CLI; showing the last list)" : ""}. <button type="button" class="quiet" id="models-refresh">Check for new models</button></p>` : ""}
-          <div class="actions"><button class="primary" id="work-save">Save</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
-        <p class="hint">Jira and Telegram are set up per project, in Project settings.</p>
-        <section><form class="card form" id="morning-summary"><h2>Morning summary</h2>
-          <div><label for="morning-time">Local time</label><select id="morning-time" class="short-field">${timeOptions(d.morning_summary ?? "08:00")}</select><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Choose Off to stop it.</p></div>
-          <div class="actions"><button class="primary" id="morning-save">Save time</button><button type="button" id="morning-send">Send it now</button><span id="morning-ok" role="status"></span></div><p class="inline-error" id="morning-err" role="alert" hidden></p></form></section>
+          <div class="actions"><button class="primary" id="work-save">Save work settings</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
+        <section class="card form"><h2>Foreman updates</h2><label><input type="checkbox" id="self-update-auto" ${d.self_update_auto !== false ? "checked" : ""}> Update Foreman automatically after its tasks land</label><p class="hint">Saved as soon as you change it.</p><div class="actions"><button type="button" data-self-update="check">Check for updates now</button></div></section>
+        ${selfUpdateCard(d.self_update)}
         <section class="card form"><h2>Start when you log in</h2><div class="form">${d.login_item
           ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>
              <div class="actions flush"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
@@ -1359,7 +1358,7 @@ const views = {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
         try { this.data = await api("/api/settings", { method: "PUT", body: { concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
-        catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save"; }
+        catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save work settings"; }
       });
       paintTheme();
     },
@@ -1549,7 +1548,7 @@ async function mountProjectTuning(project) {
     if (!host.isConnected) return;
     const own = draft || overrides();
     proposals = proposals.filter((s) => states.get(suggestionKey(s))?.appliedId || s.apply.changes.every((c) => { const rule = data.current[c.scope === "small" ? "small" : "general"][c.step]; return rule.agent === c.from.agent && rule.model === c.from.model; }));
-    patch(host, `<form class="card form" id="project-models"><h2>Models for this project</h2><p class="hint">Project settings win over global ones. Changes apply to runs that start afterwards.</p>
+    patch(host, `<form class="card form" id="project-models"><h2>Models for this project</h2><p class="hint">These choices override the global ones in Settings for this project only. They are saved on their own with Save models and apply to runs that start afterwards.</p>
       ${MODEL_STEPS.map((step) => modelRuleFields(`pg-${step}`, step, own.general[step], globalRule(step), "Same as global")).join("")}
       <p class="hint">Review always uses a different agent from the coder; Foreman switches to the other agent when needed.</p>
       <details class="adv" id="project-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`ps-${step}`, step, own.small[step], own.general[step] || data.global?.small?.[step] || globalRule(step))).join("")}</div></details>
@@ -1558,7 +1557,7 @@ async function mountProjectTuning(project) {
       <div class="actions"><button type="button" id="project-models-review" ${reviewing ? "disabled" : ""}>${reviewing ? "Reviewing settings…" : "Ask an agent to review these settings"}</button></div><p class="hint">Save your model choices before asking for a review.</p>
       ${notes ? `<p class="prose">${esc(notes)}</p>` : ""}${!reviewing && notes && !proposals.length ? '<p class="soft">The agent has no model changes to suggest.</p>' : ""}
       ${error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : ""}</div>
-      <div id="project-model-proposals" class="ins-suggestions">${proposals.map((s, i) => suggestionHtml(s, i, states.get(suggestionKey(s)))).join("")}</div>
+      ${proposals.length ? `<div id="project-model-proposals" class="ins-suggestions">${proposals.map((s, i) => suggestionHtml(s, i, states.get(suggestionKey(s)))).join("")}</div>` : ""}
       <div class="card form"><h3>Changes made</h3>${data.history.length ? `<ul class="rows flat">${[...data.history].reverse().map((entry) => `<li><div class="meta-line soft"><time datetime="${esc(entry.when)}">${esc(new Date(entry.when).toLocaleString())}</time><span>${entry.by === "auto" ? "Foreman" : "You"}</span></div>${entry.changes.map((c) => `<p>${esc(changeSentence(c))}</p>`).join("")}${entry.undone ? `<span class="soft">Undone ${esc(when(entry.undone))}</span>` : `<button type="button" class="quiet" data-history-undo="${esc(entry.id)}">Undo</button>`}</li>`).join("")}</ul>` : '<p class="soft">No recommendations have been applied yet.</p>'}</div>`);
     for (const step of MODEL_STEPS) {
       wireModelRule(`pg-${step}`, step, () => globalRule(step), "Same as global");
@@ -1595,7 +1594,7 @@ async function mountProjectTuning(project) {
       catch (e) { error = e.message; }
       paint();
     }));
-    wireTuningCards(document.getElementById("project-model-proposals"), proposals, states, paint, async (s, result) => { data = result; if (draft) for (const c of s.apply.changes) { const scope = c.scope === "small" ? "small" : "general"; draft[scope][c.step] = overrides()[scope][c.step] || null; } }, true);
+    if (proposals.length) wireTuningCards(document.getElementById("project-model-proposals"), proposals, states, paint, async (s, result) => { data = result; if (draft) for (const c of s.apply.changes) { const scope = c.scope === "small" ? "small" : "general"; draft[scope][c.step] = overrides()[scope][c.step] || null; } }, true);
   }
   paint();
   return async () => {
@@ -1935,7 +1934,7 @@ function notificationStatus() {
   return !("Notification" in window) ? "This browser can't show notifications." : Notification.permission === "granted" ? "Notifications are on." : Notification.permission === "denied" ? "Your browser blocked notifications. Allow them for this site in the browser's settings." : "Turn on notifications to see replies while Foreman is in the background.";
 }
 function replySettings() {
-  return `<section class="card form"><h2>Reply alerts</h2><label><input type="checkbox" id="chat-alerts" ${alertsOn() ? "checked" : ""}> Show a pop-up and a notification when an agent replies</label><div class="actions"><button type="button" id="chat-notifications" ${!("Notification" in window) ? "hidden" : ""}>Turn on notifications</button></div><p class="hint" id="chat-notification-status">${notificationStatus()}</p></section>`;
+  return `<section class="card form"><h2>Reply alerts</h2><label><input type="checkbox" id="chat-alerts" ${alertsOn() ? "checked" : ""}> Show a pop-up when an agent replies (and a system notification if your browser allows it)</label><p class="hint">Saved as soon as you change it.</p><div class="actions"><button type="button" id="chat-notifications" ${!("Notification" in window) || Notification.permission !== "default" ? "hidden" : ""}>Turn on notifications</button></div><p class="hint" id="chat-notification-status">${notificationStatus()}</p></section>`;
 }
 document.addEventListener("change", (e) => {
   if (e.target.id !== "chat-alerts") return;
@@ -1945,6 +1944,7 @@ document.addEventListener("change", (e) => {
 document.addEventListener("click", async (e) => {
   if (!e.target.closest("#chat-notifications") || !("Notification" in window)) return;
   try { await Notification.requestPermission(); } catch {}
+  const button = document.getElementById("chat-notifications"); if (button) button.hidden = Notification.permission !== "default";
   const status = document.getElementById("chat-notification-status"); if (status) status.textContent = notificationStatus();
 });
 
