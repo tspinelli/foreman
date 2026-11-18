@@ -30,7 +30,7 @@
 
   --r-lg: 16px; --r-md: 10px; --r-sm: 6px;
   --s1: 0.25rem; --s2: 0.5rem; --s3: 0.75rem; --s4: 1rem; --s5: 1.5rem; --s6: 2.25rem; --s7: 3.5rem;
-  --measure: 60rem;
+  --measure: 96rem;
   --project-letter: #ffffff;
 }
 /* Dark: follows the system unless the owner picked a theme. Keep the two blocks identical. */
@@ -91,6 +91,7 @@ p { margin: 0; }
 @media (max-width: 40rem) { .rail { padding: var(--s2) var(--s3); gap: var(--s2); } .rail .theme { display: none; } }
 
 main { margin: 0 auto; padding: var(--s6) var(--s4) var(--s7); max-width: calc(var(--measure) + 2 * var(--s4)); outline: none; }
+@media (min-width: 80rem) { main { padding-inline: var(--s6); max-width: calc(var(--measure) + 2 * var(--s6)); } }
 main > * + *, .stack > * + * { margin-top: var(--s6); }
 
 /* Page head */
@@ -327,7 +328,7 @@ section > .attachments { margin-top: var(--s3); }
 @media (max-width: 60rem) { .dv .wide-only { display: none; } }
 
 /* Side by side needs room */
-main:has(.dv table.split) { max-width: 84rem; }
+main:has(.dv table.split) { max-width: none; }
 
 /* Conversations with agents */
 #chat-host:empty, #pc-actions:empty, #pc-diff:empty { display: none; }
