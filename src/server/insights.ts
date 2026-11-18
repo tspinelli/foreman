@@ -11,6 +11,11 @@ export type Suggestion = { title: string; why: string; hint?: boolean; project?:
 const tokens = (u: Usage) => u.tokens.input - u.tokens.cached + u.tokens.output;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 const count = (n: number) => n.toLocaleString('en-US');
+const median = (values: number[]) => {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
 const ownerChange = (e: TaskEvent) => e.type === 'request-changes' || e.data.from === 'ready' && e.data.to === 'queued';
 const failedGate = (e: TaskEvent) => e.type === 'check-failed' || e.type === 'gate-finished' && e.data.status === 'failed';
 /** Model hints require five runs per option and success within ten percentage points.
@@ -74,6 +79,23 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     if (changes >= 3 && (!changesTask || changes > changesTask.changes)) changesTask = { title: byTask.get(id)!.title, changes, project: byTask.get(id)!.project };
   }
   const reworkTokens = usage.reduce((n, u) => n + (flags.get(u)?.fix || flags.get(u)?.owner ? tokens(u) : 0), 0);
+  const stepModels = new Map<string, { step: string; model: string; effort: string | null; receipts: Usage[] }>();
+  for (const u of usage) {
+    const step = u.step === 'chat' ? u.chat_step ?? u.step : u.step, model = `${u.agent} ${u.model || 'default'}`;
+    const effort = (u.usage as (Usage['usage'] & { effort?: string }))?.effort ?? null;
+    const key = JSON.stringify([step, model, effort]);
+    const group = stepModels.get(key) ?? { step, model, effort, receipts: [] };
+    group.receipts.push(u); stepModels.set(key, group);
+  }
+  const by_step_model = [...stepModels.values()].map(({ receipts, ...group }) => {
+    const costs = receipts.map(u => u.usage?.total_cost_usd).filter((n): n is number => typeof n === 'number' && n > 0);
+    const turns = receipts.map(u => u.usage?.num_turns).filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+    const completed = receipts.filter(u => ['done', 'cancelled'].includes(byTask.get(u.task)?.state ?? ''));
+    return { ...group, runs: receipts.length, cost_runs: costs.length, median_cost: median(costs),
+      total_cost: costs.length ? costs.reduce((a, b) => a + b, 0) : null,
+      median_output: median(receipts.map(u => u.tokens.output)), median_turns: median(turns),
+      success_rate: completed.length ? completed.filter(u => byTask.get(u.task)?.state === 'done' && !flags.get(u)?.fix && !flags.get(u)?.owner).length / completed.length : null };
+  }).sort((a, b) => a.step.localeCompare(b.step) || b.runs - a.runs);
   const taskTotals = [...new Set(usage.map(u => u.task))].filter(id => byTask.has(id)).map(id => {
     const own = usage.filter(u => u.task === id);
     return { id, title: byTask.get(id)!.title, new_tokens: own.reduce((n, u) => n + tokens(u), 0), runs: own.length,
@@ -135,7 +157,7 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     hinted.add(cheaper.step);
   }
   return { totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
-    by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
+    by_step_model, by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
     by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id), tasks: taskTotals,
     rework: { fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions: [...suggestions.filter(s => s.project), ...suggestions.filter(s => !s.project).slice(0, 5)] };
 }

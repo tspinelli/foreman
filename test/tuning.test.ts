@@ -79,6 +79,34 @@ async function evidence(store: Awaited<ReturnType<typeof fixture>>['store']) {
   return store.getTask(task.id);
 }
 
+test('usage groups step, model and effort with estimated costs, turns and completed outcomes', async t => {
+  const { store } = await fixture(t);
+  const done = await store.createTask('ibird-react', { title: 'Landed task', request: 'A task.' });
+  const cancelled = await store.createTask('ibird-react', { title: 'Cancelled task', request: 'A task.' });
+  const active = await store.createTask('ibird-react', { title: 'Active task', request: 'A task.' });
+  await store.updateTask(done.id, task => ({ ...task, state: 'done' }));
+  await store.updateTask(cancelled.id, task => ({ ...task, state: 'cancelled' }));
+  const time = (offset: number) => new Date(Date.now() - 60000 + offset * 1000).toISOString();
+  const record = async (id: string, run: number, model: string, output: number, cost?: number, turns?: number, chat = false) => {
+    await store.recordRun(id, { run, agent: 'claude', model, step: chat ? 'chat' : 'code', ...(chat ? { chat_step: 'code' as const } : {}),
+      started: time(run * 2), ended: time(run * 2 + 1), exit: 0, tokens: { input: 100, cached: 0, output }, commits: [], session_id: '',
+      ...(cost === undefined ? {} : { usage: { total_cost_usd: cost, num_turns: turns, session_id: '', usage: { input_tokens: 100, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, modelUsage: {} } }) });
+  };
+  await record(done.id, 1, 'sonnet', 10, 1, 2);
+  await store.appendEvent(done.id, { t: time(3), type: 'check-failed', text: 'Check failed', data: {} });
+  await record(done.id, 2, 'sonnet', 30, 3, 6, true);
+  await store.appendEvent(done.id, { t: time(5), type: 'request-changes', text: 'Owner change', data: {} });
+  await record(done.id, 3, 'sonnet', 50, 0);
+  await record(cancelled.id, 1, 'sonnet', 70);
+  await record(active.id, 1, 'sonnet', 90);
+  await record(active.id, 2, '', 20);
+  const report = await usageInsights(store);
+  assert.deepEqual(report.by_step_model, [
+    { step: 'code', model: 'claude sonnet', effort: null, runs: 5, cost_runs: 2, median_cost: 2, total_cost: 4, median_output: 50, median_turns: 4, success_rate: 0.25 },
+    { step: 'code', model: 'claude default', effort: null, runs: 1, cost_runs: 0, median_cost: null, total_cost: null, median_output: 20, median_turns: null, success_rate: null },
+  ]);
+});
+
 test('project rule Apply/Undo restores inheritance, persists history and prevents automatic reapplication', async t => {
   const { store, json, dir } = await fixture(t);
   const task = await evidence(store), endpoint = '/api/projects/ibird-react/tuning';

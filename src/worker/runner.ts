@@ -117,6 +117,7 @@ export class EventParser {
       }
       if (event.type === 'result') {
         const snapshot: AgentUsage = {
+          ...(typeof event.num_turns === 'number' && Number.isFinite(event.num_turns) ? { num_turns: event.num_turns } : {}),
           total_cost_usd: number(event.total_cost_usd), session_id: this.sessionId,
           num_turns: number(event.num_turns), duration_ms: number(event.duration_ms), subtype: String(event.subtype ?? ''), cost_is_estimate: true,
           usage: { input_tokens: number(usage?.input_tokens), output_tokens: number(usage?.output_tokens), cache_creation_input_tokens: number(usage?.cache_creation_input_tokens), cache_read_input_tokens: number(usage?.cache_read_input_tokens) },
