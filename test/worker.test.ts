@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ForemanStore } from '../src/core/index.ts';
+import { transition } from '../src/core/transitions.ts';
 import { Worker, problemLines } from '../src/worker/index.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
 
@@ -101,7 +102,7 @@ test('stuck retry always executes in the same worktree with a fresh session', as
   const f = await fixture(t, 'no-change', true); await f.start(); const stuck = await f.state('stuck');
   assert.match(stuck.needs_you_reason, /without changing anything/);
   assert.equal((await f.store.transition(stuck.id, 'accept-anyway')).ok, false);
-  assert.equal((await f.store.transition(stuck.id, 'accept')).ok, false);
+  assert.equal(transition(stuck, 'accept').ok, true);
   await f.store.transition(f.task.id, 'retry', 'try now'); const ready = await f.state('ready');
   assert.equal(ready.worktree, stuck.worktree); assert.equal((await f.store.readRuns(f.task.id)).length, 2);
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /try now/);
