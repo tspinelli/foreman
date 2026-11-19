@@ -16,6 +16,11 @@
   <header class="rail">
     <a class="wordmark" href="/">Foreman</a>
     <nav aria-label="Main" id="nav"></nav>
+    <form class="goto" id="goto" role="search">
+      <label for="goto-id" class="hint">Go to task</label>
+      <input id="goto-id" type="text" placeholder="ibird-23" autocomplete="off" spellcheck="false" aria-describedby="goto-msg">
+      <p id="goto-msg" class="hint" role="status" aria-live="polite"></p>
+    </form>
     <p class="link-state" id="link-state" role="status" aria-live="polite"></p>
     <div class="theme" role="group" aria-label="Theme" data-theme-control>
       <button type="button" data-theme-set="system">System</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button>

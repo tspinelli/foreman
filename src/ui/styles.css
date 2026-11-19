@@ -73,6 +73,11 @@ p { margin: 0; }
 /* Top bar */
 .rail { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: var(--s4); padding: var(--s3) var(--s5);
   background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: saturate(1.4) blur(10px); border-bottom: 1px solid var(--line); }
+.goto { display: grid; gap: var(--s1); width: 12rem; min-width: 0; }
+.goto input { width: 100%; min-width: 0; padding: var(--s1) var(--s2); }
+.goto .hint { margin: 0; }
+.goto p:empty { display: none; }
+@media (max-width: 60rem) { .rail { flex-wrap: wrap; } .rail .goto { order: 1; width: 100%; } }
 .wordmark { font: 800 1.2rem/1 var(--display); color: var(--ink); display: inline-flex; align-items: center; gap: 0.5rem; letter-spacing: -0.02em; flex: none; }
 .wordmark:hover { text-decoration: none; }
 .wordmark::before { content: ""; width: 1.3rem; height: 1.3rem; border-radius: 7px; background: var(--accent); }
@@ -414,6 +419,7 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 .tool { padding: var(--s5); min-height: 9rem; }
 .tool strong { align-items: flex-start; }
 .tool span.soft { margin-top: var(--s2); line-height: 1.5; }
+.tnum { font: 0.82em/1.4 var(--mono); color: var(--soft); white-space: nowrap; font-weight: 400; }
 .jira-key { font: 600 0.84rem/1.5 var(--mono); color: var(--accent); }
 .jira-rows { background: color-mix(in srgb, var(--soft) 3%, var(--sheet)); }
 .note-nav { align-self: start; }

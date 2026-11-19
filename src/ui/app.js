@@ -34,9 +34,29 @@ async function api(path, options) {
     throw new Error("Foreman isn't answering. Check that it is running on this Mac.");
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "That didn't work. Try again.");
+  if (!res.ok) throw Object.assign(new Error(data.error || "That didn't work. Try again."), { status: res.status });
   return data;
 }
+
+function normTaskId(value) {
+  const match = value.match(/^\s*([a-z0-9]+)-0*(\d{1,4})\s*$/i);
+  return match && Number(match[2]) > 0 ? match[1].toLowerCase() + "-" + match[2].padStart(4, "0") : null;
+}
+document.getElementById("goto").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = document.getElementById("goto-id"), msg = document.getElementById("goto-msg");
+  const value = input.value, id = normTaskId(value);
+  msg.textContent = "";
+  if (!id) { msg.textContent = "No task with that number"; return; }
+  try {
+    await api("/api/tasks/" + encodeURIComponent(id));
+    if (input.value !== value) return;
+    input.value = ""; go("/t/" + id);
+  } catch (ex) {
+    if (input.value === value) msg.textContent = ex.status === 404 ? "No task with that number" : ex.message;
+  }
+});
+document.getElementById("goto-id").addEventListener("input", () => { document.getElementById("goto-msg").textContent = ""; });
 
 const sameDay = (a, b) => a.toDateString() === b.toDateString();
 function when(iso) {
@@ -280,7 +300,7 @@ document.addEventListener("click", (e) => {
 });
 // A check's full output, fetched the first time its fold is opened.
 const gateLogs = new Map();
-const selfUpdateCard = (u) => u?.message ? `<section class="card" role="status"><p>${esc(u.message)}</p>${(u.tasks || []).map(t => `<a href="/t/${esc(t.id)}">${esc(t.title)}</a>`).join(", ")}<div class="actions">${(u.actions || []).map(a => `<button data-self-update="${a}">${esc({ apply: "Update now", restart: "Restart now", "go-back": "Go back to the previous version" }[a])}</button>`).join("")}</div>${u.actions?.includes("go-back") ? `<p class="hint">Going back creates and switches to a branch at ${esc(u.previous?.slice(0, 7))}. Automatic updates pause until you switch back to the base branch.</p>` : ""}</section>` : "";
+const selfUpdateCard = (u) => u?.message ? `<section class="card" role="status"><p>${esc(u.message)}</p>${(u.tasks || []).map(t => `<a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>`).join(", ")}<div class="actions">${(u.actions || []).map(a => `<button data-self-update="${a}">${esc({ apply: "Update now", restart: "Restart now", "go-back": "Go back to the previous version" }[a])}</button>`).join("")}</div>${u.actions?.includes("go-back") ? `<p class="hint">Going back creates and switches to a branch at ${esc(u.previous?.slice(0, 7))}. Automatic updates pause until you switch back to the base branch.</p>` : ""}</section>` : "";
 document.addEventListener("click", async e => {
   const button = e.target.closest("[data-self-update]"); if (!button) return;
   button.disabled = true;
@@ -418,7 +438,7 @@ async function act(taskId, key) {
   await refreshAll();
 }
 
-document.addEventListener("click", (e) => {
+document.addEventListener("click", async (e) => {
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
   const tabBtn = e.target.closest("[data-tab]");
@@ -445,6 +465,16 @@ document.addEventListener("click", (e) => {
   if (clearPrepared) { clearPrepared.disabled = true; api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE" }).then(() => { clearPrepared.textContent = "Prepared files cleared"; }).catch(error => { clearPrepared.disabled = false; clearPrepared.textContent = error.message; }); return; }
   const tryBtn = e.target.closest("[data-try]"), tryStop = e.target.closest("[data-try-stop]");
   if (tryBtn) { tryTask(tryBtn.dataset.try, tryBtn.dataset.target, tryBtn.dataset.mode); return; }
+  const copyId = e.target.closest("[data-copy-id]");
+  if (copyId) {
+    const id = copyId.dataset.copyId;
+    try {
+      await navigator.clipboard.writeText(id);
+      copyId.textContent = "Copied";
+    } catch { copyId.textContent = "Could not copy"; }
+    setTimeout(() => { copyId.textContent = id; }, 1500);
+    return;
+  }
   const tryRun = e.target.closest("[data-try-run]"), copyBtn = e.target.closest("[data-copy]"), termBtn = e.target.closest("[data-terminal]");
   if (tryRun) { const cmd = document.getElementById("try-cmd-" + tryRun.dataset.tryRun)?.value.trim(); if (cmd) tryTask(tryRun.dataset.tryRun, cmd, "command"); return; }
   if (copyBtn) { navigator.clipboard?.writeText(copyBtn.dataset.copy).then(() => { copyBtn.textContent = "Copied"; }).catch(() => {}); return; }
@@ -499,7 +529,7 @@ document.addEventListener("input", (e) => {
 function ticket(t, { where = true } = {}) {
   return `<article class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
     ${where ? `<p class="where"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>` : t.jira_key ? `<p class="where">${esc(t.jira_key)}</p>` : ""}
-    <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>${replyMarker(t.id)}
+    <h3><a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a></h3>${replyMarker(t.id)}
     <p class="why">${esc(statusSentence(t))}</p>
     ${actionsHtml(t, { showCancelOnly: false })}
   </article>`;
@@ -512,17 +542,18 @@ const pcOf = (id) => store.overview?.projects?.find((p) => p.id === id)?.color |
 const pc = (id) => `--pc:var(--pc-${pcOf(id)});--pc-bg:var(--pc-${pcOf(id)}-bg)`;
 const pmark = (id, cls = "") => { const words = projectName(id).split(/[\s_-]+/).filter(Boolean); const text = (words.length > 1 ? words[0][0] + words[1][0] : words[0]?.slice(0, 2) || "?").toUpperCase(); return `<span class="pmark ${cls}" style="${pc(id)}" aria-hidden="true">${esc(text)}</span>`; };
 const pdot = (id) => `<span class="pdot" style="${pc(id)}" aria-hidden="true"></span>`;
+const tnum = (id) => `<span class="tnum">${esc(id)}</span>&nbsp;`;
 function row(t, { where = true, sub } = {}) {
   const live = LIVE.has(t.state);
   const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : "");
   return `<li>
-    <a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>${replyMarker(t.id)}
+    <a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}
     <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>
     <span class="sub">${where ? pdot(t.project) + esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span>
   </li>`;
 }
 function finishedRow(t, { where = true } = {}) {
-  return `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}</span>` : ""}</li>`;
+  return `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}</span>` : ""}</li>`;
 }
 function recentRows(items, render, cls, id, limit = 5) {
   const list = (rows) => `<ul class="${cls}">${rows.map(render).join("")}</ul>`;
@@ -606,7 +637,7 @@ const views = {
       ].filter(([n, , , show]) => (show === undefined ? n : show));
       if (!stats.length && !s.tuning_changes?.length && !s.updates?.length && !s.cleanup) return "";
       const what = { ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
-      const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? (t.kind === "research" ? "✓ Done" : "✓ Landed") : esc(t.kind === "research" && t.state === "ready" ? "Report ready" : what[t.state] || t.reason || "")}</span></span></a></li>`;
+      const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${tnum(t.id)}${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? (t.kind === "research" ? "✓ Done" : "✓ Landed") : esc(t.kind === "research" && t.state === "ready" ? "Report ready" : what[t.state] || t.reason || "")}</span></span></a></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
       return `<section id="home-summary" class="card summary">
         <div class="sum-head"><div><h2>Since you were last here</h2><p class="soft">${esc(time)}</p></div><button id="summary-got-it">Got it</button></div>
@@ -616,7 +647,7 @@ const views = {
         ${s.releases.length ? `<div class="sum-group"><h3>Builds cut <span class="count">${s.releases.length}</span></h3>${recentRows(s.releases, (r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`, "rows flat sum-list", "builds-more")}</div>` : ""}
         ${s.cleanup ? `<p>Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.</p>` : ""}
         ${s.tuning_changes?.length ? `<div class="sum-group"><h3>Settings Foreman changed <span class="count">${s.tuning_changes.length}</span></h3>${recentRows(s.tuning_changes, (change) => `<li class="sum-setting"><span class="pchip" style="${pc(change.project)}">${pdot(change.project)}${esc(projectName(change.project))}</span><span>${esc(change.text)}</span><a href="/p/${esc(change.project)}/settings">Undo in Project settings</a></li>`, "rows flat sum-list", "tuning-more")}</div>` : ""}
-        ${(s.updates || []).map(u => `<p>Foreman updated to ${esc(u.commit.slice(0, 7))}: ${u.tasks.map(t => `<a href="/t/${esc(t.id)}">${esc(t.title)}</a>`).join(", ") || "latest changes"}</p>`).join("")}
+        ${(s.updates || []).map(u => `<p>Foreman updated to ${esc(u.commit.slice(0, 7))}: ${u.tasks.map(t => `<a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>`).join(", ") || "latest changes"}</p>`).join("")}
       </section>`;
     },
     paint() {
@@ -778,7 +809,7 @@ const views = {
           } else waiting.push(k);
         }
         const row = (k) => `<li><button type="button" class="tk" data-ticket="${esc(k.key)}" aria-expanded="${this.openTicket === k.key}"><span class="jira-key">${esc(k.key)}</span><span>${esc(k.title)}</span></button>
-        ${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
+        ${k.task_id ? `<a href="/t/${esc(k.task_id)}">${tnum(k.task_id)}Open task</a>` : `<button data-import="${esc(k.key)}" ${this.importing === k.key ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
         <span class="sub meta-line">${k.task_id ? "" : `<label class="pick"><input type="checkbox" data-pick="${esc(k.key)}" ${this.picked?.has(k.key) ? "checked" : ""}> Add to queue</label>`}<span>${esc([k.task_state === "done" ? "Finished in Foreman; Jira is updated when its build is cut" : "", k.status, k.type, k.reporter, when(k.updated)].filter(Boolean).join(", "))}</span><a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></span>
         ${this.openTicket === k.key ? `<div class="sub tk-view">${ticketView(this.p, this.ticketData?.[k.key])}${k.task_id ? "" : markDoneHtml(this, k.key)}</div>` : ""}</li>`;
         body = (waiting.length ? `<ul class="rows jira-rows">${waiting.map(row).join("")}</ul>` : `<p class="empty">Nothing waiting for development.</p>`) +
@@ -850,7 +881,7 @@ const views = {
         ${!project.checks?.length && !["types", "lint", "tests"].some(key => project.gates?.[key]) ? `<p class="hint">This project has no checks, so tasks land without being tested. <a href="/p/${esc(this.p)}/settings#pf-setup-review">Set them up</a></p>` : ""}
         ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false })).join(""), "section-group") : ""}
         ${section("Working now", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`)}
-        ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.map((t, i) => `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}">Start</button></div></li>`).join("")}</ul>` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
+        ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.map((t, i) => `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}">Start</button></div></li>`).join("")}</ul>` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
         ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, sub: "" }), "rows", "waiting-more")) : ""}
         ${finished.length ? section("Finished", finished.length, recentRows(finished, (t) => finishedRow(t, { where: false }), "rows", "finished-more")) : ""}`);
       body.querySelectorAll("[data-backlog-move], [data-backlog-start]").forEach(button => button.addEventListener("click", async () => {
@@ -886,7 +917,7 @@ const views = {
       const root = document.getElementById("task"); if (!root) return;
       if (this.error) return patch(root, `<p class="crumb"><a href="/">Home</a></p><p class="inline-error" role="alert">${esc(this.error)}</p>`);
       if (!this.data) return;
-      const { task: t, events, runs } = this.data; remember([t]); document.title = t.title + " — Foreman";
+      const { task: t, events, runs } = this.data; remember([t]); document.title = t.id + ": " + t.title + " — Foreman";
       const live = LIVE.has(t.state) ? store.activity.get(t.id) : null;
       const log = events.slice(-60).map((e) => `<li><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time><span>${esc(e.text)}</span></li>`).join("") +
         (live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "");
@@ -900,7 +931,7 @@ const views = {
           <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`;
       if (t.kind === "research") {
         const r = t.research?.report;
-        patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
+        patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
           <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${actionsHtml(t)}${t.state === "inbox" && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
 
           ${section("Your question and details", null, `<div class="prose"><h3>${esc(t.title)}</h3>${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
@@ -909,7 +940,7 @@ const views = {
           ${r ? `<div class="card prose">${r.flags.map(x => `<p class="inline-error" role="alert">${esc(x)}</p>`).join("")}${md((t.result || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").replace(/^## Sources\r?\n[\s\S]*?(?=^## |$(?![\s\S]))/gm, "")).replaceAll('rel="noopener"', 'rel="noopener noreferrer"')}</div>
           <section class="card form"><h2>Sources</h2><ul>${r.findings.flatMap(f => f.sources).map(s => `<li>${s.url && /^https?:\/\//.test(s.url) ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a> — accessed ${esc(s.accessed)}` : `<code>${esc(s.path)}</code>`}</li>`).join("")}</ul></section>
           <section class="card form"><h2>Proposed follow-up tasks</h2>${r.proposals.map((p, i) => `<div class="card"><label class="dv-check"><input type="checkbox" data-research-pick="${i}" ${this.researchPicks?.has(i) ? "checked" : ""}> ${esc(p.title)} (${esc(p.size)}, finding ${p.finding})</label><p>${esc(p.request)}</p></div>`).join("")}<div class="actions"><button class="primary" id="research-create">Create the ticked tasks</button></div><p class="inline-error" id="research-error" role="alert" hidden></p></section>` : ""}
-          ${(t.research?.created || []).length ? `<section class="card"><h2>Tasks from this research</h2><ul>${t.research.created.map(id => { const child = this.children?.find(c => c.id === id); return `<li><a href="/t/${esc(id)}">${esc(child?.title || id)}</a> — ${esc(child ? stateWord(child) : "Loading")}</li>`; }).join("")}</ul></section>` : ""}`);
+          ${(t.research?.created || []).length ? `<section class="card"><h2>Tasks from this research</h2><ul>${t.research.created.map(id => { const child = this.children?.find(c => c.id === id); return `<li><a href="/t/${esc(id)}">${tnum(id)}${esc(child?.title || "Task")}</a> — ${esc(child ? stateWord(child) : "Loading")}</li>`; }).join("")}</ul></section>` : ""}`);
         patch(document.getElementById("task-rest"), history);
         document.getElementById("chat-host").innerHTML = "";
         document.getElementById("diff-host").hidden = true;
@@ -935,7 +966,7 @@ const views = {
       patch(root, `
         <div class="page-head pinned">
           ${trail([`/p/${t.project}`, projectName(t.project)])}
-          <h1>${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${esc(this.data.research_title || t.from_research)}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>
+          <h1>${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(this.data.research_title || "Research")}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>
         </div>
         <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "inbox" && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
         ${t.state === "done" && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
@@ -1064,7 +1095,7 @@ const views = {
       const review = `<div class="card prose"><p role="status">${esc(active || last)}</p>${active ? `<p>${esc(last)}</p>` : ""}<p class="soft">${esc(due)}</p><div class="actions"><button class="primary" data-context-action="review" ${this.busy || s.running ? "disabled" : ""}>Review this project now</button></div><p class="hint">Reviews notes, rules, agents and skills. Notes can be updated now. Repository file changes wait for your approval.</p></div>
         <div class="card prose"><h3>Rules across projects</h3><p class="hint">Uses one read-only agent run to suggest clearer shared and project rules. Each change waits for your approval.</p><div class="actions"><button data-context-action="rules-review" ${this.busy || !shared_rules ? "disabled" : ""}>${this.busy === "rules-review" ? "Reviewing rules using one agent run…" : "Ask an agent to tidy rules across projects"}</button></div>${!shared_rules ? `<p class="hint">Choose a shared rules file in Project settings first.</p>` : ""}${rules_review ? `<p>Last rules review: ${esc(date(rules_review.date))}. ${esc(rules_review.proposed)} changes proposed. ${esc(rules_review.dropped)} invalid proposals dropped.</p><p>${esc(rules_review.notes)}</p>` : ""}</div>`;
       const open = this.proposals.filter((p) => p.status === "open"), applying = this.proposals.filter((p) => p.status === "applying");
-      const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Shared rules are saved in place with a local commit when the folder is a git repository. Other repository changes use the usual task landing steps.</p>${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p>${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<p>File: <code>${esc(p.path)}</code></p>${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}<p><strong>Before</strong></p><pre><code>${esc(p.before ?? "This file does not exist yet.")}</code></pre><p><strong>After</strong></p><pre><code>${esc(p.after ?? (p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."))}</code></pre><div class="actions"><button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
+      const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Shared rules are saved in place with a local commit when the folder is a git repository. Other repository changes use the usual task landing steps.</p>${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p>${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<p>File: <code>${esc(p.path)}</code></p>${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}<p><strong>Before</strong></p><pre><code>${esc(p.before ?? "This file does not exist yet.")}</code></pre><p><strong>After</strong></p><pre><code>${esc(p.after ?? (p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."))}</code></pre><div class="actions"><button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
       const ruleBlock = `<div class="stack"><div class="card prose"><h3>What every run is given</h3><ul class="rows">${receives.map(r => `<li><strong>${esc(r.label)}</strong><span class="sub"><code>${esc(r.path || "Turned off")}</code></span><span class="sub">${esc(r.lines)} lines. ${esc(r.note)}</span></li>`).join("")}</ul><p class="hint">Hand-off files are never given to Foreman’s agents and must not be read or followed.</p></div>
         <div class="card prose"><h3>Shared rules</h3>${shared_rules ? `<p><code>${esc(shared_rules.path)}</code></p><p>${esc(shared_rules.lines)} lines. Used by ${shared_rules.projects.map(p => esc(p.name)).join(", ")}.</p>${this.fileEditor("shared", shared_rules.content, "Shared rules")}<p class="hint">Approval writes this file in place and commits only this file in its workspace repository, without pushing; outside git it just saves the file.</p>` : `<p class="hint">No shared rules are loaded. Choose a file or use the detected workspace file in <a href="/p/${esc(this.p)}/settings">Project settings</a>.</p>`}</div>
         <div class="card prose"><h3>Your rules</h3><p class="hint">These are saved in Foreman and included in agents' instructions. Edits save at once, as they do in Project settings.</p>${this.fileEditor("managed", rules.managed, "Your rules")}</div>
@@ -1252,7 +1283,7 @@ const views = {
         <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
         ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
         ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
-        ${section("Biggest tasks", null, table("Task", tasks, (g) => { const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${esc(knownTasks.get(g.k)?.title || g.k)}</a></span>`; }))}
+        ${section("Biggest tasks", null, table("Task", tasks, (g) => { const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
         <section class="sheet"><details class="adv" id="usage-by-step" ${this.stepOpen ? "open" : ""}><summary>By step, model and effort (${stepModels.length} groups)</summary>
           <p class="hint">Costs are client-side estimates from the agent SDK, not billing. Runs without a cost or turn count are left out of those columns. Success means the task landed without a fix round or owner change; only runs on done or cancelled tasks count. Few runs mean the comparison is weak.</p>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent and model</th><th>Effort</th><th class="num">Runs</th><th class="num">Median est. cost</th><th class="num">Total est. cost</th><th class="num">Median out</th><th class="num">Median turns</th><th class="num">Success</th></tr></thead><tbody>${stepModels.map((g) => `<tr><td>${esc(g.step)}</td><td>${esc(g.model)}</td><td>${esc(g.effort ?? "Not recorded")}</td><td class="num">${g.runs}</td><td class="num">${estimatedCost(g.median_cost)}</td><td class="num">${estimatedCost(g.total_cost)}</td><td class="num">${g.median_output == null ? "—" : tokens(g.median_output)}</td><td class="num">${g.median_turns ?? "—"}</td><td class="num">${g.success_rate == null ? "—" : `${Math.round(g.success_rate * 100)}%`}</td></tr>`).join("")}</tbody></table></div>
@@ -1476,7 +1507,7 @@ const views = {
       if (!this.data) return patch(el, this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : `<p class="empty">Loading…</p>`);
       const { command, next_build: n, waiting, state: s } = this.data;
       const pending = this.data.jira_pending || [];
-      const jira = pending.length ? section("Jira update pending", pending.length, `<ul class="rows">${pending.map((t) => `<li><a class="t" href="/t/${esc(t.id)}">${esc(t.jira_key)}: ${esc(t.title)}</a><p>${esc(t.jira_pending.reason)}</p><div class="actions"><button data-sync="${esc(t.id)}" data-build="${esc(t.jira_pending.build)}">Try the Jira update again</button></div></li>`).join("")}</ul>`) : "";
+      const jira = pending.length ? section("Jira update pending", pending.length, `<ul class="rows">${pending.map((t) => `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.jira_key)}: ${esc(t.title)}</a><p>${esc(t.jira_pending.reason)}</p><div class="actions"><button data-sync="${esc(t.id)}" data-build="${esc(t.jira_pending.build)}">Try the Jira update again</button></div></li>`).join("")}</ul>`) : "";
       if (!command) return patch(el, `<p class="empty">This project has no release command yet. <a href="/p/${esc(this.p)}/settings">Add one in Project settings, under Advanced</a>.</p>${jira}`);
       const build = n ? "build " + n : "the next build";
       const list = waiting.length ? `<ul class="rows">${waiting.map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Accept a task to include it in the next build.</p>`;
@@ -1938,8 +1969,9 @@ const replyMarker = (id) => unreadFor("task", id) ? '<span class="state tone-inf
 function alertsOn() { try { return localStorage.getItem("foreman-chat-alerts") !== "off"; } catch { return true; } }
 function saveChatState() { try { localStorage.setItem("foreman-chat-seen", JSON.stringify(chatSeen)); localStorage.setItem("foreman-chat-unread", JSON.stringify(chatUnread)); } catch {} }
 function replyTitle() {
-  const base = document.title.replace(/^\(\d+\) /, "");
-  const title = (!chatFocused() && unreadTotal() ? `(${unreadTotal()}) ` : "") + base;
+  const base = document.title.replace(/^\(\d+\) /, "").replace(/ \(\d+\)$/, "");
+  const count = !chatFocused() && unreadTotal() ? `(${unreadTotal()})` : "";
+  const title = current === views.task ? base + (count ? " " + count : "") : (count ? count + " " : "") + base;
   if (title !== document.title) document.title = title;
 }
 new MutationObserver(replyTitle).observe(document.querySelector("title"), { childList: true, subtree: true, characterData: true });
@@ -1958,7 +1990,7 @@ function paintToasts() {
       const resume = () => { clearTimeout(entry.timer); if (!el.matches(":hover") && !el.contains(document.activeElement)) entry.timer = setTimeout(() => dismissToast(key), 12000); };
       entry.resume = resume;
       el.addEventListener("pointerleave", resume); el.addEventListener("focusout", () => setTimeout(resume));
-      el.innerHTML = `<a href="${esc(entry.url)}"><strong>Reply in ${esc(entry.title)}</strong><span>${esc(entry.preview)}</span><span class="hint">${entry.n} new ${entry.n === 1 ? "reply" : "replies"}</span></a><button type="button">Dismiss</button>`;
+      el.innerHTML = `<a href="${esc(entry.url)}"><strong>Reply in ${entry.scope === "task" ? tnum(entry.id) + esc(knownTasks.get(entry.id)?.title || "Task") : esc(entry.title)}</strong><span>${esc(entry.preview)}</span><span class="hint">${entry.n} new ${entry.n === 1 ? "reply" : "replies"}</span></a><button type="button">Dismiss</button>`;
       el.querySelector("button").addEventListener("click", () => dismissToast(key));
       toastHost.append(el); resume();
     } else {
@@ -1982,7 +2014,7 @@ function onChatReply({ scope, id, message }) {
   if (replyIds.has(identity) || message.t <= (chatSeen[key] || "") || (chatUnread[key]?.messageIds || [chatUnread[key]?.messageId]).includes(message.id)) return;
   replyIds.add(identity);
   if (isOpen(scope, id) && chatFocused()) { markSeen(scope, id, [message]); return; }
-  const title = scope === "project" ? "Project chat, " + projectName(id) : knownTasks.get(id)?.title || "a task";
+  const title = scope === "project" ? "Project chat, " + projectName(id) : id + ": " + (knownTasks.get(id)?.title || "Task");
   const preview = message.text.replace(/!?(\[([^\]]*)\])\([^)]*\)/g, "$2").replace(/[`*_#>~]/g, "").replace(/\s+/g, " ").slice(0, 120);
   const url = scope === "project" ? `/p/${encodeURIComponent(id)}/chat` : `/t/${encodeURIComponent(id)}`;
   const entry = { t: message.t, scope, id, title, preview, n: unreadFor(scope, id) + 1, messageId: message.id, messageIds: [...(chatUnread[key]?.messageIds || [chatUnread[key]?.messageId].filter(Boolean)), message.id], url };

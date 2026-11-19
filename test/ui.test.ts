@@ -64,7 +64,7 @@ test('opened research reports remain reachable on the project page until finishe
   const recentRows = runInNewContext(source.slice(source.indexOf('function recentRows('), source.indexOf('// Where you are')) + '; recentRows');
   const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  },')) + '}).paint', {
     document: { getElementById: () => ({ querySelectorAll: () => [] }), title: '' },
-    remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
+    tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
     ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,
     finishedRow: (t: { id: string }) => t.id, recentRows, steady: (tasks: unknown[]) => tasks,
@@ -132,7 +132,7 @@ test('live refresh leaves selected output in place and local addresses are click
 test('the UI sends the selected artifact in a DELETE request body', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   let request: RequestInit | undefined;
-  const api = runInNewContext(source.slice(source.indexOf('async function api('), source.indexOf('\nconst sameDay')) + '\napi', {
+  const api = runInNewContext(source.slice(source.indexOf('async function api('), source.indexOf('\nfunction normTaskId(')) + '\napi', {
     fetch: async (_path: string, init: RequestInit) => {
       request = init;
       return { ok: true, json: async () => ({}) };
@@ -151,7 +151,7 @@ test('research page uses task styling, live history and usage without note metad
   const elements = Object.fromEntries(['task', 'task-rest', 'chat-host', 'diff-host', 'research-create'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n({' + source.slice(start, source.lastIndexOf('\n  },', end)) + '}).paint', {
     document: { getElementById: (id: string) => elements[id], querySelector: () => null },
-    remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
+    tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
     trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
@@ -268,4 +268,11 @@ test('chat accepts clipboard image items when the files list is empty', async ()
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(prevented, true);
   assert.match(host.innerHTML, /class="chip">chat-.*image\.png/);
+});
+
+test('task numbers accept short and case-insensitive input', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const normalize = runInNewContext(source.slice(source.indexOf('function normTaskId('), source.indexOf('document.getElementById("goto").addEventListener')) + '; normTaskId');
+  for (const value of ['IBIRD-23', 'ibird-0023', '  ibird-00023  ']) assert.equal(normalize(value), 'ibird-0023');
+  for (const value of ['x', 'ibird-0', 'ibird-0000', 'ibird-12345', 'ibird-23 extra']) assert.equal(normalize(value), null);
 });
