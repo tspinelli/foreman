@@ -276,3 +276,30 @@ test('task numbers accept short and case-insensitive input', async () => {
   for (const value of ['IBIRD-23', 'ibird-0023', '  ibird-00023  ']) assert.equal(normalize(value), 'ibird-0023');
   for (const value of ['x', 'ibird-0', 'ibird-0000', 'ibird-12345', 'ibird-23 extra']) assert.equal(normalize(value), null);
 });
+
+test('a stale UI shows a reload notice in place of loading or errors without clearing forms', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const helpers = source.slice(source.indexOf('let loadedUi;'), source.indexOf('addEventListener("unhandledrejection", showStale)'));
+  const loading = { textContent: 'Loading…', outerHTML: '<p>Loading…</p>', hidden: false, matches: () => true };
+  const error = { textContent: 'Request failed', outerHTML: '<p>Request failed</p>', hidden: false, matches: () => false };
+  const emptyError = { ...error, textContent: '', outerHTML: '<p hidden></p>', hidden: true };
+  const view = { innerHTML: '<form>Owner draft</form>', querySelectorAll: () => [loading, error, emptyError] };
+  const store = { overview: { ui_version: 'first' } };
+  const { showStale, uiStale } = runInNewContext(helpers + '\nloadedUi = "first"; ({ showStale, uiStale });', { store, view });
+  assert.equal(uiStale(), false);
+  showStale();
+  assert.equal(loading.outerHTML, '<p>Loading…</p>');
+  assert.equal(error.outerHTML, '<p>Request failed</p>');
+  store.overview.ui_version = 'next';
+  assert.equal(uiStale(), true);
+  showStale();
+  for (const el of [loading, error]) {
+    assert.match(el.outerHTML, /Foreman was updated\. Reload to use the new version\./);
+    assert.match(el.outerHTML, /data-reload>Reload<\/button>/);
+  }
+  assert.equal(view.innerHTML, '<form>Owner draft</form>');
+  assert.equal(emptyError.outerHTML, '<p hidden></p>');
+  view.innerHTML = '';
+  showStale();
+  assert.match(view.innerHTML, /Foreman was updated/);
+});

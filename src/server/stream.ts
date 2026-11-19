@@ -63,6 +63,9 @@ export class LiveStream {
       if (this.#clients.size) { clearTimeout(this.#timer); this.#timer = setTimeout(() => { void this.#refresh(); }, 250); }
     } finally { this.#refreshing = false; if (this.#pending) this.#change(); }
   }
+  uiUpdated(ui_version: string): void {
+    this.#broadcast('overview', { ui_version });
+  }
   async connect(res: ServerResponse): Promise<void> {
     await this.ready;
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });

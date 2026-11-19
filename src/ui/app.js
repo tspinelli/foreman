@@ -1939,12 +1939,15 @@ async function render() {
   for (const [re, v, keys] of routes) { const m = re.exec(path); if (m) { name = v; keys.forEach((k, i) => (params[k] = m[i + 1] && decodeURIComponent(m[i + 1]))); break; } }
   openChats.splice(0).forEach((c) => c.unmount());
   current.unmount?.(); current = views[name]; paintNav();
-  await current.load(params); seenOpenChats(); paintTheme();
+  try { await current.load(params); seenOpenChats(); paintTheme(); }
+  catch (error) { if (!uiStale()) throw error; }
+  finally { showStale(); }
 }
 function go(url) { if (url !== location.pathname + location.search) history.pushState(null, "", url); render().then(() => { view.focus({ preventScroll: true }); if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review")?.scrollIntoView(); else scrollTo(0, 0); }); }
 addEventListener("popstate", render);
 
 function paintNav() {
+  document.getElementById("update-notice").hidden = !uiStale();
   document.getElementById("test-copy-notice").hidden = store.overview.worker_enabled !== false;
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
@@ -2062,9 +2065,22 @@ document.addEventListener("click", async (e) => {
 });
 
 // ---------- live updates ----------
-async function loadOverview() { try { store.overview = await api("/api/overview"); remember([...store.overview.needs_you, ...store.overview.running, ...store.overview.recent]); } catch {} paintNav(); }
+let loadedUi;
+function uiStale() { return !!loadedUi && !!store.overview.ui_version && store.overview.ui_version !== loadedUi; }
+const staleHtml = () => '<div class="card notice meta-line" role="status"><span>Foreman was updated. Reload to use the new version.</span><button type="button" class="primary" data-reload>Reload</button></div>';
+function showStale() {
+  if (!uiStale()) return;
+  for (const el of view.querySelectorAll("p.empty, .inline-error")) {
+    if (el.matches("p.empty") ? el.textContent.trim() === "Loading…" : !el.hidden && el.textContent.trim()) el.outerHTML = staleHtml();
+  }
+  if (!view.innerHTML.trim()) view.innerHTML = staleHtml();
+}
+addEventListener("unhandledrejection", showStale);
+addEventListener("error", showStale);
+document.addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
+async function loadOverview() { try { store.overview = await api("/api/overview"); loadedUi ??= store.overview.ui_version; remember([...store.overview.needs_you, ...store.overview.running, ...store.overview.recent]); } catch {} paintNav(); showStale(); }
 let refreshTimer;
-async function refreshAll() { await loadOverview(); await current.refresh(); }
+async function refreshAll() { await loadOverview(); try { await current.refresh(); } finally { showStale(); } }
 function refreshSoon() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshAll, 120); }
 
 function connect() {

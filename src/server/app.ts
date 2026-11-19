@@ -24,6 +24,9 @@ import type { ModelOptions } from '../core/models.ts';
 import { createServer as httpServer } from 'node:http';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ForemanError, ownerActions } from '../core/index.ts';
 import type { ForemanStore, Action, Task } from '../core/index.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
@@ -44,6 +47,15 @@ import { LoginItem } from './login-item.ts';
 import type { LoginItemOptions } from './login-item.ts';
 import type { Worker } from '../worker/index.ts';
 
+export function uiVersion(dir: string): string {
+  const hash = createHash('sha256');
+  for (const name of readdirSync(dir).sort()) {
+    const content = readFileSync(join(dir, name));
+    hash.update(JSON.stringify([name, content.length])).update(content);
+  }
+  return hash.digest('hex').slice(0, 12);
+}
+
 export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; workerEnabled?: boolean; loginItem?: LoginItemOptions; models?: ModelOptions; selfUpdate?: SelfUpdate } = {}): Server {
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira);
@@ -52,7 +64,16 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
   const morning = new MorningSummary(store, telegram);
   const tuning = new AutoTuning(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
+  let ui_version = uiVersion(uiDir);
   const stream = new LiveStream(store);
+  const refreshUiVersion = (change: { path: string }) => {
+    if (change.path !== join(store.root, 'self-update.json')) return;
+    const version = uiVersion(uiDir);
+    if (version === ui_version) return;
+    ui_version = version;
+    stream.uiUpdated(version);
+  };
+  store.changes.on('change', refreshUiVersion);
   const trying = options.trying ?? new TryManager(store);
   const loginItem = new LoginItem(options.loginItem);
   const models = new Models(store, options.models);
@@ -82,7 +103,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       return staticFile(res, uiDir, path, method === 'HEAD');
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
-    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), worker_enabled: options.workerEnabled !== false, notices: await models.notices(), self_update: selfUpdate.view() });
+    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), ui_version, worker_enabled: options.workerEnabled !== false, notices: await models.notices(), self_update: selfUpdate.view() });
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
     if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
@@ -363,6 +384,6 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     });
   });
   server.on('listening', () => { tuning.start(); morning.start(); if (options.workerEnabled === true) cleanup.start(); });
-  server.on('close', () => { selfUpdate.stop(); cleanup.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('close', () => { store.changes.off('change', refreshUiVersion); selfUpdate.stop(); cleanup.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { uiVersion } from '../src/server/app.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fixture } from './server-fixture.ts';
@@ -397,4 +399,37 @@ test('manual cleanup is refused when the worker is disabled', async t => {
   assert.equal(response.status, 409);
   assert.match(response.data.error, /worker is disabled/);
   await assert.rejects(readFile(await store.path('cleanup.json')), { code: 'ENOENT' });
+});
+
+test('overview caches the served UI version and notifies open pages after an in-place self-update', async t => {
+  const uiDir = await mkdtemp(join(tmpdir(), 'foreman-ui-'));
+  t.after(() => rm(uiDir, { recursive: true, force: true }));
+  await writeFile(join(uiDir, 'index.html'), '<main>Foreman</main>');
+  await writeFile(join(uiDir, 'app.js'), '// first version');
+  const version = uiVersion(uiDir);
+  assert.match(version, /^[a-f0-9]{12}$/);
+  const { json, store, fetch, base, beforeClose } = await fixture(t, () => ({ uiDir, workerEnabled: false }));
+  const response = await json('/api/overview');
+  assert.equal(response.status, 200);
+  assert.equal(response.data.ui_version, version);
+  const abort = new AbortController();
+  beforeClose(() => abort.abort());
+  const stream = await fetch(base + '/api/stream', { signal: abort.signal });
+  const reader = stream.body!.getReader();
+  await writeFile(join(uiDir, 'app.js'), '// next version');
+  const updatedVersion = uiVersion(uiDir);
+  assert.notEqual(updatedVersion, version);
+  assert.equal((await json('/api/overview')).data.ui_version, version);
+  // SelfUpdate saves and emits this change after applying UI-only updates without restarting.
+  store.changes.emit('change', { path: join(store.root, 'self-update.json') });
+  assert.equal((await json('/api/overview')).data.ui_version, updatedVersion);
+  const timeout = setTimeout(() => abort.abort(), 5000);
+  try {
+    const decoder = new TextDecoder(); let buffer = '';
+    while (!buffer.includes(`event: overview\ndata: ${JSON.stringify({ ui_version: updatedVersion })}\n\n`)) {
+      const chunk = await reader.read();
+      assert.ok(!chunk.done);
+      buffer += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally { clearTimeout(timeout); abort.abort(); }
 });

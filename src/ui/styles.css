@@ -658,4 +658,6 @@ ul.rows.two-col > li + li { border-top: 0; }
 .setup-value { margin: 0; padding: 0.6rem 0.75rem; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-md); font: 0.9rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .two > div { min-width: 0; }
 
+#update-notice { margin: var(--s3) var(--s5); }
+#update-notice[hidden] { display: none; }
 #test-copy-notice { margin: var(--s3) var(--s5); padding: var(--s3); border: 1px solid var(--accent); border-radius: var(--s2); }
