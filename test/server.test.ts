@@ -390,3 +390,11 @@ test('chat suggestions preserve destinations and create only in the suggested or
     assert.equal(kept.data.task.project, 'ibird-react');
   }
 });
+
+test('manual cleanup is refused when the worker is disabled', async t => {
+  const { json, store } = await fixture(t, () => ({ workerEnabled: false }));
+  const response = await json('/api/projects/ibird-react/cleanup', 'POST', {});
+  assert.equal(response.status, 409);
+  assert.match(response.data.error, /worker is disabled/);
+  await assert.rejects(readFile(await store.path('cleanup.json')), { code: 'ENOENT' });
+});

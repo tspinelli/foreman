@@ -144,12 +144,13 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'try', 'prepare', 'release', 'exports', 'color', 'research_web', 'research_budget']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'try', 'prepare', 'release', 'exports', 'color', 'research_web', 'research_budget', 'keep_finished_days']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.auto_tune !== undefined) {
         if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
         candidate.auto_tune = input.auto_tune;
       }
+      if (candidate.keep_finished_days !== undefined && (!Number.isInteger(candidate.keep_finished_days) || candidate.keep_finished_days < 0 || candidate.keep_finished_days > 30)) throw new ForemanError('Keep finished copies must be a whole number from 0 to 30 days.');
       required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
       if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');

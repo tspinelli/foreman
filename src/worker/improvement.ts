@@ -1,3 +1,4 @@
+import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { sharedRules, agentBoundaries } from '../core/rules.ts';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -53,10 +54,10 @@ export class ImprovementRunner {
     const notes = await store.listNotes(project.id), skills = await listSkills(store, project), agents = await listAgents(project);
     const prior = await listProposals(store, project.id);
     const runDir = await store.path('projects', project.id, 'improvements', randomUUID()); await mkdir(runDir, { recursive: true });
-    const tree = join(runDir, 'tree');
+    const tree = await temporaryCopy(store, project, 'improvement');
     // A clean, detached tree also protects against agents accidentally changing the owner's checkout.
-    await git(project.repo, ['worktree', 'add', '--detach', tree, await baseHead(project.repo, signal, project.base)], signal);
     try {
+      await git(project.repo, ['worktree', 'add', '--detach', tree, await baseHead(project.repo, signal, project.base)], signal);
       await prepareSkills(store, project, tree);
       const prompt = `FOREMAN_STEP: improve
 Use the plan model to review project context READ ONLY. Smallest change that works: surgical edits, no rewrites or unrelated work. Never push, merge, deploy, install dependencies, read credentials or edit files. Read relevant notes and skills yourself using the paths in the index. Return STRICT JSON only:
@@ -116,6 +117,6 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
       const finished = new Date().toISOString();
       await withLock(path, async () => { await atomicWrite(path, JSON.stringify({ last_started: started, last_finished: finished, last_result: `${changedNotes} ${changedNotes === 1 ? 'note updated' : 'notes updated'}. ${proposed} ${proposed === 1 ? 'change waiting' : 'changes waiting'} for your approval.`, last_pass: finished, lesson_count: lessons.length, pending: false, running: false }, null, 2)); });
       store.changes.emit('change', { path, project: project.id });
-    } finally { await git(project.repo, ['worktree', 'remove', '--force', tree], AbortSignal.timeout(20000)).catch(() => {}); }
+    } finally { await removeCopy(store, project, { worktree: tree, force: true }); }
   }
 }

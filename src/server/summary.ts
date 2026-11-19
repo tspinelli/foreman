@@ -1,3 +1,4 @@
+import { lastSweep } from '../worker/cleanup.ts';
 import { tuningJournal, tuningLines } from './tuning.ts';
 import { readFile, stat } from 'node:fs/promises';
 import { atomicWrite, withLock, ForemanError } from '../core/index.ts';
@@ -9,6 +10,7 @@ import { html, type Telegram } from '../integrations/telegram.ts';
 type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
 export interface Summary {
+  cleanup?: { freed: number };
   tuning_changes: { project: string; text: string }[];
   updates: { commit: string; tasks: Item[]; at: string }[]; tuning: string[]; since: string; finished: (Item & { jira_key?: string })[]; waiting: Waiting[]; stuck: Waiting[]; running: number;
   releases: { project: string; build: string; at: string }[]; tokens: { new: number; runs: number };
@@ -25,6 +27,9 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
     const update = JSON.parse(await readFile(await store.path('self-update.json'), 'utf8'));
     if (update.state === 'applied' && recent(update.at) && (!project || update.project === project)) result.updates.push({ commit: update.current, tasks: update.tasks.map((t: Item) => ({ ...t, project: update.project })), at: update.at });
   } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
+  const cleaned = await lastSweep(store);
+  const freed = project ? cleaned.projects?.[project] ?? 0 : cleaned.freed;
+  if (cleaned.at && recent(cleaned.at) && freed > 1073741824) result.cleanup = { freed };
   const tasks = (await store.listTasks(project)).sort((a, b) => a.id.localeCompare(b.id));
   const finishedAt = new Map<string, number>();
   for (const task of tasks) {
@@ -68,6 +73,7 @@ function message(s: Summary): string {
     ...group('Waiting for you', s.waiting, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
     ...group('Stuck', s.stuck, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
     ...s.updates.map(u => html(`Foreman updated to ${u.commit.slice(0, 7)}: ${u.tasks.map(t => `${short(t.title, 140)} (http://127.0.0.1:4317/t/${encodeURIComponent(t.id)})`).join(', ') || 'latest changes'}`)),
+    ...(s.cleanup ? [`Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.`] : []),
     ...s.tuning.map(html),
     ...s.releases.map(r => `Build ${html(r.build || '(number unknown)')} cut.`),
     ...(s.tokens.new || s.tokens.runs ? [`<i>${s.tokens.new.toLocaleString('en-US')} new tokens used in ${s.tokens.runs} ${s.tokens.runs === 1 ? 'run' : 'runs'}.</i>`] : []),

@@ -4,7 +4,7 @@
 import { mountDiff, commentsNote, clearComments } from "/diff.js";
 import { mountChat, chatEvent, isOpen, fitText } from "/chat.js";
 import { mountGraph } from "/graph.js";
-import { setupProject, mountSetup } from "/setup.js";
+import { setupProject, mountSetup, buildStorageHtml, retentionField } from "/setup.js";
 import { buildErrorHtml } from "/build-errors.js";
 import { insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/insights.js";
 
@@ -432,6 +432,15 @@ document.addEventListener("click", (e) => {
     api(`/api/tasks/${encodeURIComponent(v.id)}/build/${action}`, { method: "POST", body: buildRepair ? { action: buildRepair.dataset.buildRepair } : {} }).then(result => { if (buildDiagnose && v.buildDetails) v.buildDetails.diagnosis = result; }).catch(error => { if (v.buildDetails) v.buildDetails.actionError = error.message; }).finally(async () => { v.buildBusy = false; await v.refresh(); });
     return;
   }
+  const cleanup = e.target.closest("[data-cleanup]");
+  if (cleanup) {
+    const cleanupView = current, cleanupProject = cleanup.dataset.cleanup;
+    cleanup.disabled = true; cleanup.textContent = "Cleaning up…";
+    api(`/api/projects/${encodeURIComponent(cleanup.dataset.cleanup)}/cleanup`, { method: "POST" }).then(st => {
+      cleanup.closest("[data-build-storage]").outerHTML = buildStorageHtml(cleanup.dataset.cleanup, st.builds);
+      if (current === cleanupView && current?.p === cleanupProject && current?.storage) { current.storage = st; current.paint(); }
+    }).catch(error => { cleanup.disabled = false; cleanup.textContent = error.message; }); return;
+  }
   const clearPrepared = e.target.closest("[data-clear-prepared]");
   if (clearPrepared) { clearPrepared.disabled = true; api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE" }).then(() => { clearPrepared.textContent = "Prepared files cleared"; }).catch(error => { clearPrepared.disabled = false; clearPrepared.textContent = error.message; }); return; }
   const tryBtn = e.target.closest("[data-try]"), tryStop = e.target.closest("[data-try-stop]");
@@ -595,7 +604,7 @@ const views = {
         [s.releases.length, s.releases.length === 1 ? "build cut" : "builds cut", "info"],
         [tokens, `tokens in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}`, "quiet", s.tokens.new || s.tokens.runs],
       ].filter(([n, , , show]) => (show === undefined ? n : show));
-      if (!stats.length && !s.tuning_changes?.length && !s.updates?.length) return "";
+      if (!stats.length && !s.tuning_changes?.length && !s.updates?.length && !s.cleanup) return "";
       const what = { ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
       const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? (t.kind === "research" ? "✓ Done" : "✓ Landed") : esc(t.kind === "research" && t.state === "ready" ? "Report ready" : what[t.state] || t.reason || "")}</span></span></a></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -605,6 +614,7 @@ const views = {
         ${s.waiting.length || s.stuck.length ? `<div class="sum-group"><h3>Waiting for you <span class="count">${s.waiting.length + s.stuck.length}</span></h3><ul class="rows flat sum-list">${s.stuck.map((t) => item(t, "bad")).join("")}${s.waiting.map((t) => item(t, "wait")).join("")}</ul></div>` : ""}
         ${landed.length ? `<div class="sum-group"><h3>Landed <span class="count">${landed.length}</span></h3>${recentRows(landed, (t) => item(t, "good"), "rows flat sum-list two-col sum-landed", "landed-more", 4)}</div>` : ""}
         ${s.releases.length ? `<div class="sum-group"><h3>Builds cut <span class="count">${s.releases.length}</span></h3>${recentRows(s.releases, (r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`, "rows flat sum-list", "builds-more")}</div>` : ""}
+        ${s.cleanup ? `<p>Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.</p>` : ""}
         ${s.tuning_changes?.length ? `<div class="sum-group"><h3>Settings Foreman changed <span class="count">${s.tuning_changes.length}</span></h3>${recentRows(s.tuning_changes, (change) => `<li class="sum-setting"><span class="pchip" style="${pc(change.project)}">${pdot(change.project)}${esc(projectName(change.project))}</span><span>${esc(change.text)}</span><a href="/p/${esc(change.project)}/settings">Undo in Project settings</a></li>`, "rows flat sum-list", "tuning-more")}</div>` : ""}
         ${(s.updates || []).map(u => `<p>Foreman updated to ${esc(u.commit.slice(0, 7))}: ${u.tasks.map(t => `<a href="/t/${esc(t.id)}">${esc(t.title)}</a>`).join(", ") || "latest changes"}</p>`).join("")}
       </section>`;
@@ -1490,7 +1500,8 @@ const views = {
         <p>You can still cut this build. Sharing these files adds them to Foreman's copies.</p>
         <ul class="rows">${problems.map((problem) => `<li><span class="t">${esc(problem.path)}</span><span class="sub">Mentioned in ${problem.mentioned_in.map(esc).join(", ")}</span><div class="actions"><button data-preflight-share="${esc(problem.path)}" ${this.sharing ? "disabled" : ""}>Share it</button></div></li>`).join("")}</ul>
         ${this.preflight.partial ? `<p class="hint">The check reached its time limit. There may be more files.</p>` : ""}</section>` : "";
-      const kept = !st || (!st.files.length && !st.copy && !st.prepared?.bytes && !st.prepared?.build_bytes) ? "" : section("Kept on this Mac", null, `<div class="card">
+      const kept = !st ? "" : section("Kept on this Mac", null, `<div class="card">
+        ${buildStorageHtml(this.p, st.builds)}
         ${st.prepared ? `<p>Prepared files: <strong>${esc(size(st.prepared.bytes))}</strong>. Build folder: <strong>${esc(size(st.prepared.build_bytes))}</strong>.</p><button data-clear-prepared="${esc(this.p)}">Clear prepared files</button>` : ""}
         ${st.files.length ? recentRows(st.files, (f) => `<li><span class="t">${esc(f.file.split("/").at(-1))}</span>
           <span class="actions flush">${f.exists ? `<button class="quiet" data-reveal data-file="${esc(f.file)}">Show in Finder</button>` : ""}<button class="quiet" data-kept-delete="${esc(f.file)}">${f.exists ? "Delete" : "Forget"}</button></span><span class="sub meta-line"><span>${esc(f.name)}${f.build ? ", build " + esc(f.build) : ""}</span><span>Made ${esc(when(f.at))}</span><span>${f.exists ? esc(size(f.bytes)) : "No longer on disk"}</span></span></li>`, "rows", "kept-more") : `<p class="soft">No made files are being kept.</p>`}
@@ -1681,6 +1692,7 @@ function projectFields(pr, branches) {
     <div class="two"><div><label for="pf-g-types">Type check</label><input id="pf-g-types" class="path" type="text" value="${esc(pr.gates?.types || "")}" placeholder="npx tsc --noEmit"></div><div><label for="pf-g-lint">Lint</label><input id="pf-g-lint" class="path" type="text" value="${esc(pr.gates?.lint || "")}" placeholder="npx eslint {files}"></div></div>
     <div><label for="pf-g-tests">Related tests</label><input id="pf-g-tests" class="path" type="text" value="${esc(pr.gates?.tests || "")}" placeholder="npx jest --findRelatedTests {files} --passWithNoTests"><p class="hint">{files} is replaced with the files a task changed. A task can't be marked ready until these pass.</p></div>
     <div><label for="pf-g-sens">Sensitive code</label><input id="pf-g-sens" class="path" type="text" value="${esc((pr.gates?.sensitive || []).join(", "))}" placeholder="auth, token, sync, package.json"><p class="hint">Words in file paths, separated by commas. Touching one adds an adversarial review and a security check.</p></div>
+    ${retentionField(pr)}
     <div><label for="pf-checks">Checks</label><textarea id="pf-checks" class="code" rows="3" placeholder="One command per line">${esc((pr.checks || []).join("\n"))}</textarea><p class="hint">Extra commands Foreman runs itself after every change.</p><label><input type="checkbox" id="pf-checks-serial" ${pr.checks_one_at_a_time ? "checked" : ""}> Run this project's checks one at a time</label></div>
     </section><section class="card form"><h2>Trying it yourself</h2><p class="hint">The buttons you get on a finished task.</p>
     <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast || "", x.native?.join(", ") || ""].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed | optional native paths, separated by commas. Leave the last field empty to use detected defaults. {port} is filled with a free local port when Try-it starts.</p></div>
@@ -1858,7 +1870,7 @@ function readProjectFields() {
   const keys = [...new Set(jira.split(/[\s,]+/).filter(Boolean))];
   const flowOf = (K) => { const who = document.getElementById("pf-jdone-who-" + K); return who ? { start_status: pick("pf-jstart-" + K), done_status: pick("pf-jdone-" + K), done_assignee: who.value || undefined, done_assignee_name: who.value ? who.selectedOptions[0].textContent : undefined } : (savedJiraFlows[K] || {}); };
   const flow = keys.length ? { ...flowOf(keys[0]), ...(keys.length > 1 ? { also: keys.slice(1).map((K) => ({ project: K, ...flowOf(K) })) } : {}) } : {};
-  return { checks_one_at_a_time: document.getElementById("pf-checks-serial").checked, research_web: document.getElementById("pf-research-web").checked, research_budget: { minutes: Number(v("pf-research-minutes")), tokens: Number(v("pf-research-tokens")) }, model_rules: { research: readModelRule("research") }, name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), shared_rules: v("pf-shared-mode") === "off" ? "" : v("pf-shared-mode") === "file" ? v("pf-shared-rules") : null, ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
+  return { keep_finished_days: Number(v("pf-keep-finished")), checks_one_at_a_time: document.getElementById("pf-checks-serial").checked, research_web: document.getElementById("pf-research-web").checked, research_budget: { minutes: Number(v("pf-research-minutes")), tokens: Number(v("pf-research-tokens")) }, model_rules: { research: readModelRule("research") }, name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), shared_rules: v("pf-shared-mode") === "off" ? "" : v("pf-shared-mode") === "file" ? v("pf-shared-rules") : null, ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
     prepare: { ...Object.fromEntries([["packages", "pf-packages"], ["pods", "pf-pods"], ["generated", "pf-generated"]].filter(([, id]) => v(id)).map(([key, id]) => [key, v(id).split(",").map(x => x.trim()).filter(Boolean)])), ...(v("pf-install") ? { install_command: v("pf-install") } : {}), ...(v("pf-pod-command") ? { pod_command: v("pf-pod-command") } : {}), ...(v("pf-build-dir") ? { build_dir: v("pf-build-dir") } : {}) },
     share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
     release: v("pf-release"),

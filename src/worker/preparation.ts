@@ -1,3 +1,4 @@
+import { prunePrepared } from './cleanup.ts';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, rename, chmod, utimes } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -129,7 +130,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
   try {
     return await withLock(cacheRoot, async () => {
       await mkdir(cacheRoot, { recursive: true });
-      for (const entry of await readdir(cacheRoot, { withFileTypes: true })) if (entry.isDirectory() && entry.name !== key && Date.now() - (await lstat(join(cacheRoot, entry.name))).mtimeMs > 14 * 86400000) await rm(join(cacheRoot, entry.name), { recursive: true, force: true });
+      await prunePrepared(store, project.id, key);
       let previous: any; try { previous = JSON.parse(await readFile(state, 'utf8')); } catch {}
       if (!options.force && previous?.key === key && !(await missingFiles(root, info)).length) {
         if (await exists(cache)) await utimes(cache, new Date(), new Date());

@@ -1,6 +1,14 @@
 // Suggestions stay in the form until the owner saves. Release commands always need an explicit choice.
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const lines = (items) => (items || []).map(item => typeof item === 'string' ? item : item.path || item.command).join('\n');
+export function buildStorageHtml(project, builds) {
+  if (!builds) return '';
+  const size = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.round((n || 0) / 1048576) + ' MB';
+  return `<div data-build-storage><h3>Build folders</h3><ul class="rows">${builds.copies.map(copy => `<li><span class="t">${esc(copy.name)}</span><span class="sub">Copy: ${size(copy.bytes)} · Xcode build folders: ${size(copy.build_bytes)}</span></li>`).join('')}<li>Prepared cache: ${size(builds.prepared)}</li><li>Your own checkout: ${size(builds.owner)}, not managed by Foreman</li></ul><button type="button" class="quiet" data-cleanup="${esc(project)}">Clean up now</button><p class="hint" aria-live="polite">Freed ${((builds.last?.freed || 0) / 1073741824).toFixed(2)} GB in the last sweep</p>${builds.last?.errors?.length ? `<p class="hint">Some folders were kept: ${builds.last.errors.map(esc).join('; ')}</p>` : ''}</div>`;
+}
+export function retentionField(project) {
+  return `<div><label for="pf-keep-finished">Keep finished copies for N days</label><input id="pf-keep-finished" type="number" min="0" max="30" step="1" value="${esc(project.keep_finished_days ?? 1)}"><p class="hint">Ready and Stuck copies stay available to Try. Accepted and cancelled copies are cleaned up immediately.</p></div>`;
+}
 export function setupProject(check) {
   const s = check.suggestion;
   return { name: check.name, base: s.base || check.current, setup: s.setup || '', checks: (s.checks || []).map(c => typeof c === 'string' ? c : c.command), gates: { ...s.gates, sensitive: s.sensitive || [] }, prepare: s.prepare || {}, share: (s.share || []).map(p => typeof p === 'string' ? p : p.path), try: (s.try || []).map(({ name, full, fast, native }) => ({ name, full, ...(fast ? { fast } : {}), ...(native ? { native } : {}) })), agent: 'codex', rules: '' };
@@ -34,6 +42,7 @@ export function mountSetup(host, { api, folder, project, initial, adding = false
     const out = host.querySelector('[data-preparation-info]'); if (!out || !host.isConnected) return;
     const size = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.round(n / 1048576) + ' MB';
     out.innerHTML = `<ul class="rows"><li>Package folders: ${esc(info.packages.join(', ') || 'None detected')}</li><li>CocoaPods folders: ${esc(info.pods.join(', ') || 'None detected')}</li><li>Generated output: ${esc(info.generated.join(', ') || 'None detected')}</li><li>Native inputs: <code>${esc(info.native.join(', '))}</code></li>${(info.try || []).map(target => `<li>${esc(target.name)} fast command: <code>${esc(target.fast || 'None configured')}</code></li><li>${esc(target.name)} full command: <code>${esc(target.full)}</code></li>`).join('')}<li>Build folder: <code>${esc(info.build_dir)}</code></li><li>Prepared files: ${size(info.bytes)}. Build folder: ${size(info.build_bytes)}.${info.last_full_build_ms != null ? ` Last full build took ${Math.max(1, Math.round(info.last_full_build_ms / 60000))} min.` : ''}</li></ul><p class="hint">Foreman prepares these before agents run. Each lockfile key is reused across copies; unused keys are removed after 14 days. Edit folders and commands under Advanced below. Dependency sections of package.json count as native inputs; changes to scripts or descriptions alone do not.</p><button type="button" data-clear-prepared="${esc(project)}">Clear prepared files</button>`;
+    api(`/api/projects/${encodeURIComponent(project)}/release/storage`).then(storage => { if (out.isConnected) out.insertAdjacentHTML('beforeend', buildStorageHtml(project, storage.builds)); }).catch(() => {});
   }).catch(() => {});
   const out = host.querySelector('[data-setup-result]');
   let busy = false;

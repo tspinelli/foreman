@@ -1,10 +1,9 @@
+import { folderBytes, removeCopy } from './cleanup.ts';
 import { spawn } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
 import { homedir } from 'node:os';
 import { join, resolve, relative } from 'node:path';
 import { readFile, stat, rm, realpath } from 'node:fs/promises';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { atomicWrite, safePath } from '../core/files.ts';
@@ -16,13 +15,7 @@ import type { Jira } from '../integrations/jira.ts';
 
 export interface ReleaseState { running: boolean; since: string; build: string; tasks: string[]; output: string; ok?: boolean; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
 const signal = () => AbortSignal.timeout(120000);
-const exec = promisify(execFile);
 export interface MadeFile { name: string; file: string; build: string; at: string }
-/** Disk space a folder takes, in bytes (as macOS counts it; files shared with your checkout by cloning are counted in full). */
-async function folderBytes(path: string): Promise<number | undefined> {
-  try { return Number((await exec('/usr/bin/du', ['-sk', path], { timeout: 60000 })).stdout.split('\t')[0]) * 1024; } catch { return undefined; }
-}
-
 /** Cuts one release at a time: runs the project's release command in Foreman's own copy of the base branch. */
 export class ReleaseManager {
   #state = new Map<string, ReleaseState>();
@@ -75,8 +68,7 @@ export class ReleaseManager {
       const ahead = await git(copy, ['rev-list', '--count', `refs/remotes/origin/${project.base}..HEAD`], signal());
       if (ahead !== '0') throw new ForemanError("The release copy holds a version commit that was never pushed (a release stopped part-way). Finish or retry that release first, so the commit isn't lost.", 409);
     }
-    try { await git(project.repo, ['worktree', 'remove', '--force', copy], signal()); }
-    catch { await rm(copy, { recursive: true, force: true }); await git(project.repo, ['worktree', 'prune'], signal()).catch(() => {}); } // a copy git no longer knows about is still Foreman's to remove
+    await removeCopy(this.store, project, { worktree: copy, branch: `foreman/release-${id}`, force: true, keepBranchUnlessPushed: true });
     await atomicWrite(await this.#filesPath(id), '[]'); this.#sizes.delete(id);
     return this.storage(id);
     } finally { this.#starting = false; }

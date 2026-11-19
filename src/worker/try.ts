@@ -1,3 +1,4 @@
+import { registerCleanupStop } from './cleanup.ts';
 import { stripVTControlCharacters } from 'node:util';
 import { matchesGlob, basename, dirname, join } from 'node:path';
 import { readFile, mkdir, writeFile, appendFile } from 'node:fs/promises';
@@ -29,7 +30,7 @@ export class TryManager {
   #closed = false;
   #starting = 0;
   readonly store: ForemanStore;
-  constructor(store: ForemanStore) { this.store = store; store.changes.on('before-transition', this.#action); }
+  constructor(store: ForemanStore) { this.store = store; registerCleanupStop(store, id => this.stop(id)); store.changes.on('before-transition', this.#action); }
   /** Adopt a surviving command only after checking its persisted ownership. */
   async recover(): Promise<void> {
     for (const task of await this.store.listTasks()) if (task.trying?.running) {

@@ -1,0 +1,134 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, realpath, symlink, utimes } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { ForemanStore } from '../src/core/index.ts';
+import { removeCopy, sweep, buildStorage, temporaryCopy } from '../src/worker/cleanup.ts';
+
+async function fixture(t: any) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-cleanup-')));
+  const repo = join(root, 'repo'), trees = join(root, 'copies'), dd = join(root, 'DerivedData');
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
+  await writeFile(join(repo, 'source'), 'source'); git('add', '.'); git('commit', '-qm', 'Fixture');
+  const store = await ForemanStore.open(join(root, 'data'), { watch: false });
+  const project = { id: 'trial', name: 'Trial', repo, subdir: '', setup: '', checks: [], agent: 'codex' as const, rules: '' };
+  await store.writeProject(project);
+  await store.writeSettings({ ...await store.readSettings(), worker: { worktree_root: trees, derived_data_root: dd } });
+  const prior = { data: process.env.FOREMAN_DATA, worker: process.env.FOREMAN_WORKER, dd: process.env.FOREMAN_DERIVED_DATA };
+  process.env.FOREMAN_DATA = store.root; process.env.FOREMAN_WORKER = 'off'; process.env.FOREMAN_DERIVED_DATA = dd;
+  t.after(async () => {
+    store.close(); await rm(root, { recursive: true, force: true });
+    for (const [key, value] of [['FOREMAN_DATA', prior.data], ['FOREMAN_WORKER', prior.worker], ['FOREMAN_DERIVED_DATA', prior.dd]]) { if (value === undefined) delete process.env[key!]; else process.env[key!] = value; }
+  });
+  const build = async (name: string, workspace: string) => {
+    const folder = join(dd, name); await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict><key>WorkspacePath</key><string>${workspace.replaceAll('&', '&amp;')}</string></dict></plist>`);
+    await writeFile(join(folder, 'artifact'), Buffer.alloc(8192)); return folder;
+  };
+  const copy = async (state: 'ready' | 'done' | 'cancelled' = 'cancelled', days = 2) => {
+    let task = await store.createTask(project.id, { title: 'Example', request: 'Example' });
+    const worktree = join(trees, project.id, task.id), branch = `foreman/${task.id}`;
+    git('worktree', 'add', '-qb', branch, worktree);
+    task = await store.updateTask(task.id, task => ({ ...task, worktree, branch, state, updated: new Date(Date.now() - days * 86400000).toISOString() }));
+    const file = await store.taskFile(task.id);
+    await writeFile(file, (await readFile(file, 'utf8')).replace(/^updated:.*$/m, `updated: '${new Date(Date.now() - days * 86400000).toISOString()}'`));
+    return store.getTask(task.id);
+  };
+  return { root, repo, trees, dd, store, project, git, build, copy };
+}
+const present = (path: string) => lstat(path).then(() => true, () => false);
+
+test('removing a copy removes its plist-matched build folder and preparation state, but preserves owner builds', async t => {
+  const f = await fixture(t), task = await f.copy();
+  const folder = await f.build('arbitrary-name', join(task.worktree!, 'App.xcworkspace'));
+  const owner = await f.build('same-task-name', join(f.repo, 'App.xcworkspace'));
+  const key = createHash('sha256').update(await realpath(task.worktree!)).digest('hex');
+  for (const ext of ['json', 'log']) { const file = await f.store.path('cache', 'copies', f.project.id, `${key}.${ext}`); await mkdir(dirname(file), { recursive: true }); await writeFile(file, '{}'); }
+  const removed = await removeCopy(f.store, f.project, { worktree: task.worktree!, branch: task.branch, taskId: task.id, force: true });
+  assert.equal(await present(task.worktree!), false); assert.equal(await present(folder), false); assert.equal(await present(owner), true);
+  assert.equal(f.git('branch', '--list', task.branch!), '');
+  assert.equal(removed.removed.length, 4); assert.ok(removed.removed.some(entry => entry.path === folder && entry.bytes > 0));
+  await sweep(f.store); assert.equal(await present(owner), true);
+  assert.ok((await buildStorage(f.store, f.project)).owner > 0);
+});
+
+test('sweep removes an orphan pointing at a missing copy and records its bytes', async t => {
+  const f = await fixture(t), task = await f.copy();
+  f.git('worktree', 'remove', '--force', task.worktree!);
+  const folder = await f.build('orphan', join(task.worktree!, 'App.xcworkspace'));
+  const temporary = await temporaryCopy(f.store, f.project, 'baseline');
+  await removeCopy(f.store, f.project, { worktree: temporary, force: true });
+  const temporaryBuild = await f.build('temporary-orphan', join(temporary, 'App.xcworkspace'));
+  const result = await sweep(f.store);
+  assert.equal(await present(folder), false); assert.equal(await present(temporaryBuild), false); assert.ok(result.freed > 0);
+  const entries = (await readFile(await f.store.path('cleanup.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(entries.some(entry => entry.path === folder && entry.bytes > 0 && entry.reason === 'orphaned Xcode build folder'));
+});
+
+test('sweep keeps Ready copies and their Xcode folders, even with zero-day retention', async t => {
+  const f = await fixture(t), task = await f.copy('ready', 30);
+  await f.store.writeProject({ ...f.project, keep_finished_days: 0 });
+  const folder = await f.build('ready', join(task.worktree!, 'App.xcworkspace'));
+  // Missing workspace inside an existing copy is not an orphan.
+  await sweep(f.store);
+  assert.equal(await present(task.worktree!), true); assert.equal(await present(folder), true);
+});
+
+test('cleanup refuses copy and DerivedData symlink escapes', async t => {
+  const f = await fixture(t), task = await f.copy();
+  const outside = join(f.root, 'outside'); await mkdir(outside); await writeFile(join(outside, 'keep'), 'keep');
+  const linkedCopy = join(f.trees, f.project.id, 'linked'); await symlink(outside, linkedCopy);
+  await assert.rejects(removeCopy(f.store, f.project, { worktree: linkedCopy, force: true }), /symbolic link/);
+  await mkdir(f.dd); const linkedBuild = join(f.dd, 'linked'); await symlink(outside, linkedBuild);
+  await writeFile(join(outside, 'info.plist'), `<plist><dict><key>WorkspacePath</key><string>${task.worktree}/App.xcworkspace</string></dict></plist>`);
+  const nested = join(task.worktree!, 'escape'); await symlink(outside, nested);
+  const nestedBuild = await f.build('nested', join(nested, 'App.xcworkspace'));
+  await removeCopy(f.store, f.project, { worktree: task.worktree!, force: true });
+  // While the copy exists, a workspace reached through its symlink cannot establish ownership.
+  assert.equal(await present(nestedBuild), true);
+  await sweep(f.store);
+  assert.equal((await lstat(linkedCopy)).isSymbolicLink(), true); assert.equal((await lstat(linkedBuild)).isSymbolicLink(), true);
+  assert.equal(await readFile(join(outside, 'keep'), 'utf8'), 'keep');
+});
+
+test('sweep respects finished retention and removes expired prepared keys and logs', async t => {
+  const f = await fixture(t), recent = await f.copy('done', 0), old = await f.copy('done', 3);
+  await f.store.writeProject({ ...f.project, keep_finished_days: 2 });
+  const oldBuild = await f.build('old', join(old.worktree!, 'App.xcworkspace'));
+  const cache = await f.store.path('cache', 'prepared', f.project.id, 'unused'); await mkdir(cache, { recursive: true }); await writeFile(join(cache, 'file'), 'cache');
+  const date = new Date(Date.now() - 15 * 86400000); await utimes(cache, date, date);
+  const log = join(dirname(await f.store.taskFile(old.id)), 'try.log'); await writeFile(log, 'log');
+  await sweep(f.store);
+  assert.equal(await present(recent.worktree!), true); assert.equal(await present(old.worktree!), false);
+  assert.equal(await present(oldBuild), false); assert.equal(await present(cache), false); assert.equal(await present(log), false);
+  assert.notEqual(f.git('branch', '--list', old.branch!), ''); // Unpushed accepted work stays recoverable.
+});
+
+test('sweep cannot claim another data folder’s copies or orphan builds, even with a matching task name', async t => {
+  const f = await fixture(t), task = await f.copy();
+  await writeFile(join(task.worktree!, 'untracked'), 'keep');
+  const build = await f.build('foreign-copy', join(task.worktree!, 'App.xcworkspace'));
+  const orphan = await f.build('unowned-orphan', join(f.trees, f.project.id, 'missing', 'App.xcworkspace'));
+  const other = await ForemanStore.open(join(f.root, 'other-data'), { watch: false });
+  t.after(() => other.close());
+  await other.writeProject(f.project);
+  await other.writeSettings(await f.store.readSettings());
+  assert.equal((await sweep(other)).freed, 0);
+  const collision = await other.createTask(f.project.id, { title: 'Unrelated', request: '' });
+  assert.equal(collision.id, task.id);
+  await other.updateTask(collision.id, task => ({ ...task, state: 'cancelled' }));
+  await other.writeProject({ ...f.project, keep_finished_days: 0 });
+  await sweep(other);
+  assert.equal(await readFile(join(task.worktree!, 'untracked'), 'utf8'), 'keep');
+  assert.equal(await present(build), true);
+  assert.equal(await present(orphan), true);
+  await sweep(f.store);
+  assert.equal(await present(task.worktree!), false);
+  assert.equal(await present(build), false);
+  assert.equal(await present(orphan), true);
+});

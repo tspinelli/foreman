@@ -1,3 +1,4 @@
+import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { repositoryRulesPrompt } from '../core/rules.ts';
 import { ImprovementRunner } from './improvement.ts';
@@ -11,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, relative, basename } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
@@ -170,50 +171,36 @@ export class Worker {
         if (task.state === 'cancelled' && !waiting.has(task.id) && !this.#recovering.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           const chat = this.#chats.get(`task:${task.id}`);
           if (chat) { chat.controller.abort(); await chat.promise; continue; }
-          if (task.trying?.running) continue;
           this.#cleaned.add(task.id);
           const project = await this.store.getProject(task.project);
           let part = 'folder', folderRemoved = false;
           try {
             const root = resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees'), project.id);
             const folder = task.worktree && resolve(task.worktree);
+            const adoptedChat = task.branch?.startsWith('foreman/chat-') && folder === join(root, `${task.branch.slice('foreman/'.length)}-task`);
             const inside = (path: string) => { const rel = relative(root, path); return rel !== '' && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('/'); };
-            if (folder && (!inside(folder) || folder !== join(root, task.id) || (folder === resolve(project.repo) || resolve(project.repo).startsWith(folder + '/')) || folder === join(root, 'chat') || folder.startsWith(join(root, 'chat') + '/'))) throw new Error('The task folder is outside the allowed cleanup location');
+            if (folder && (!inside(folder) || folder !== join(root, task.id) && !adoptedChat || (folder === resolve(project.repo) || resolve(project.repo).startsWith(folder + '/')) || folder === join(root, 'chat') || folder.startsWith(join(root, 'chat') + '/'))) throw new Error('The task folder is outside the allowed cleanup location');
             if (folder) {
               if (await lstat(folder).then(info => info.isSymbolicLink(), error => { if (error.code === 'ENOENT') return false; throw error; })) throw new Error('The task folder is a symbolic link');
               const parent = await realpath(dirname(folder)).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
               const actualRoot = await realpath(root).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
               if (parent && actualRoot && (parent !== actualRoot || folder === await realpath(project.repo))) throw new Error('The task folder is not directly inside the project worktree root');
             }
-            if (task.branch && task.branch !== `foreman/${task.id}`) { part = 'branch'; throw new Error('The task branch does not match its task'); }
-            let removed = false;
-            if (folder && await stat(folder).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; })) {
-              try { await git(project.repo, ['worktree', 'remove', '--force', folder], AbortSignal.timeout(20000)); }
-              catch { await rm(folder, { recursive: true, force: true }); folderRemoved = true; await git(project.repo, ['worktree', 'prune'], AbortSignal.timeout(20000)); }
-              removed = true; folderRemoved = true;
-            }
-            part = 'branch';
-            if (task.branch && await git(project.repo, ['branch', '--list', task.branch], AbortSignal.timeout(20000)).then(output => Boolean(output))) {
-              if (folder && !folderRemoved) await git(project.repo, ['worktree', 'prune'], AbortSignal.timeout(20000));
-              await git(project.repo, ['branch', '-D', task.branch], AbortSignal.timeout(20000)); removed = true;
-            }
+            if (task.branch && task.branch !== `foreman/${task.id}` && !adoptedChat) { part = 'branch'; throw new Error('The task branch does not match its task'); }
+            const result = await removeCopy(this.store, project, { worktree: folder ?? join(root, task.id), branch: task.branch, force: true, taskId: task.id });
+            folderRemoved = Boolean(result?.removed.some(entry => entry.path === folder));
+            const removed = folderRemoved || result?.branchRemoved;
             if (removed) await this.#event(task.id, 'worktree-removed', "Removed the task's working folder and its unaccepted code. History and usage are kept.");
           } catch (error) {
             await this.#event(task.id, 'cleanup-failed', `Could not finish cleaning up the ${part}. ${folderRemoved ? `Folder ${task.worktree} was removed. ` : task.worktree ? `Kept folder ${task.worktree}. ` : ''}${task.branch ? `Kept branch ${task.branch}. ` : ''} History and usage are kept. ${firstLine(error)}.`);
           }
         }
-        if (task.state === 'done' && task.worktree && !waiting.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
+        if (task.state === 'done' && task.landed_commit && task.worktree && !waiting.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           this.#cleaned.add(task.id);
           try {
             const project = await this.store.getProject(task.project);
-            if (!await stat(task.worktree).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; })) continue;
             // No force: unexpected untracked work is kept and reported.
-            await git(project.repo, ['worktree', 'remove', task.worktree], AbortSignal.timeout(20000));
-            // The branch goes too once its work is on a remote branch; otherwise it is the only copy and stays.
-            let gone = false;
-            if (task.branch) try {
-              if (await git(project.repo, ['branch', '-r', '--contains', task.branch], AbortSignal.timeout(20000))) { await git(project.repo, ['branch', '-D', task.branch], AbortSignal.timeout(20000)); gone = true; }
-            } catch {}
+            const { branchRemoved: gone } = await removeCopy(this.store, project, { worktree: task.worktree, branch: task.branch, keepBranchUnlessPushed: true, taskId: task.id });
             await this.#event(task.id, 'worktree-removed', gone ? "Removed the task's working copy and branch." : 'Removed the accepted worktree and kept the branch.');
           } catch (error) { await this.#event(task.id, 'cleanup-failed', `Kept the worktree: ${firstLine(error)}.`); }
         }
@@ -327,7 +314,7 @@ export class Worker {
     }
     let temporary: string | undefined;
     if (task && !task.worktree) {
-      temporary = join(await mkdtemp(join(tmpdir(), 'foreman-chat-read-')), 'tree');
+      temporary = await temporaryCopy(this.store, project, 'chat-read');
       await git(project.repo, ['worktree', 'add', '--detach', temporary, task.base ?? await baseHead(project.repo, signal, project.base)], signal);
     }
     const root = task?.worktree ?? temporary ?? session!.worktree;
@@ -375,7 +362,7 @@ export class Worker {
       receipt.ended = new Date().toISOString(); receipt.exit ??= -1;
       if (copiedImages) await rm(join(root, '.foreman-chat'), { recursive: true, force: true });
       await this.store.writeChatRun(scope, id, receipt, undefined, true);
-      if (temporary) { try { await git(project.repo, ['worktree', 'remove', '--force', temporary], AbortSignal.timeout(20000)); } finally { await rm(dirname(temporary), { recursive: true, force: true }); } }
+      if (temporary) await removeCopy(this.store, project, { worktree: temporary, force: true });
     }
     if (signal.aborted) return;
     if (outcome.parser.pause) {
@@ -1113,8 +1100,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   }
   async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, at = task.base!): Promise<string[]> {
     if (buildCommand(gateCommand(project, gate, files).command ?? '', project)) return [];
-    const baseline = await mkdtemp(join(tmpdir(), 'foreman-baseline-'));
-    const path = join(baseline, 'tree');
+    const path = await temporaryCopy(this.store, project, 'baseline');
     try {
       await git(project.repo, ['worktree', 'add', '--detach', path, at], ctx.controller.signal);
       const baseCwd = await workdir(path, project.subdir);
@@ -1141,7 +1127,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       // An unusable baseline can never prove the task's problems predate the change.
       return result.exit && !cannotRun(result.output) ? problemLines(result.output, [baseCwd, path, await realpath(path)]) : [];
     } finally {
-      try { await git(project.repo, ['worktree', 'remove', '--force', path], AbortSignal.timeout(10000)); } finally { await rm(baseline, { recursive: true, force: true }); }
+      await removeCopy(this.store, project, { worktree: path, force: true });
     }
   }
   async #learnings(project: string, learned: string[]): Promise<void> {
@@ -1203,8 +1189,7 @@ export async function endProjectChat(store: ForemanStore, id: string): Promise<v
     const session = await store.readChatSession(id);
     if (session) {
       const project = await store.getProject(id);
-      await git(project.repo, ['worktree', 'remove', '--force', session.worktree], AbortSignal.timeout(20000));
-      await git(project.repo, ['branch', '-D', session.branch], AbortSignal.timeout(20000));
+      await removeCopy(store, project, { worktree: session.worktree, branch: session.branch, force: true });
     }
     await store.removeChatUsage(id);
     await clearProjectChat(store, id);

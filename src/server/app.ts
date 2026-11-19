@@ -1,3 +1,4 @@
+import { buildStorage, CleanupSweep, sweep } from '../worker/cleanup.ts';
 import { applyChatSuggestion } from './chat-suggestions.ts';
 import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
@@ -44,6 +45,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira);
   const releases = options.releases ?? new ReleaseManager(store, jira);
+  const cleanup = new CleanupSweep(store);
   const morning = new MorningSummary(store, telegram);
   const tuning = new AutoTuning(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
@@ -56,6 +58,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (trying.alive || releases.alive || (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state))) return false;
     return options.worker ? options.worker.pauseWhenIdle() : true;
   }
+  const storage = async (id: string) => { const project = await store.getProject(id); return { ...await releases.storage(id), prepared: await preparationStorage(store, project), builds: await buildStorage(store, project) }; };
   let changingLoginItem = false;
   const updateExit = selfUpdate.options.exit;
   Object.assign(selfUpdate.options, { exit: () => { changingLoginItem = true; updateExit?.(); }, idle: async () => {
@@ -227,9 +230,13 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       if ((await store.listTasks()).some(task => task.project === project.id && (task.trying?.running || ['planning', 'running', 'checking', 'landing'].includes(task.state)))) throw new ForemanError('Wait until this project’s work finishes before clearing prepared files.', 409);
       await clearPrepared(store, project); return send(res, await preparationStorage(store, project));
     }
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage$/)) && method === 'GET') return send(res, { ...await releases.storage(match[1]), prepared: await preparationStorage(store, await store.getProject(match[1])) });
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/file$/)) && method === 'DELETE') return send(res, await releases.deleteFile(match[1], String((await body(req)).file ?? '')));
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/copy$/)) && method === 'DELETE') return send(res, await releases.removeCopy(match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/cleanup$/)) && method === 'POST') {
+      if (options.workerEnabled !== true || process.env.FOREMAN_WORKER === 'off') throw new ForemanError('Cleanup is unavailable while the worker is disabled.', 409);
+      await store.getProject(match[1]); await sweep(store); return send(res, await storage(match[1]));
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage$/)) && method === 'GET') return send(res, await storage(match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/file$/)) && method === 'DELETE') { await releases.deleteFile(match[1], String((await body(req)).file ?? '')); return send(res, await storage(match[1])); }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/copy$/)) && method === 'DELETE') { await releases.removeCopy(match[1]); return send(res, await storage(match[1])); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/stop$/)) && method === 'POST') { await releases.stop(); return send(res, {}); }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/sync$/)) && method === 'POST') return send(res, { task: await jira.syncDone(match[1], (await body(req)).build) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)$/)) && method === 'GET') return send(res, await jira.ticket(match[1], match[2]));
@@ -347,7 +354,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('listening', () => { tuning.start(); morning.start(); });
-  server.on('close', () => { selfUpdate.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => { tuning.start(); morning.start(); if (options.workerEnabled === true) cleanup.start(); });
+  server.on('close', () => { selfUpdate.stop(); cleanup.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

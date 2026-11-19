@@ -9,7 +9,7 @@ export interface Budget { minutes: number; tokens: number }
 export interface ModelRule { agent: Agent; model: string }
 export type ModelRules = Partial<Record<'research' | 'plan' | 'execute' | 'review', ModelRule>>;
 export interface WorkerSettings {
-  worktree_root?: string; stagger_ms?: number; poll_ms?: number;
+  worktree_root?: string; derived_data_root?: string; stagger_ms?: number; poll_ms?: number;
   executables?: Partial<Record<Agent, { command: string; args?: string[] }>>;
 }
 export interface Settings {
@@ -33,6 +33,7 @@ export interface Gate {
 }
 export interface TryTarget { name: string; full: string; fast?: string; native?: string[] }
 export interface Project {
+  keep_finished_days?: number;
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string; also?: { project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }[] }; // also: further Jira projects, each with its own workflow choices agent: Agent; rules: string;
   checks_one_at_a_time?: boolean; // serialize this project’s check suites
