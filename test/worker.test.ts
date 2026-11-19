@@ -309,6 +309,12 @@ process.exit(1);
   }
 });
 
+test('a passed test named after a failure does not make a real failure look like a check that could not run', async () => {
+  const { cannotRun } = await import('../src/worker/index.ts');
+  assert.equal(cannotRun('✔ Leftover build detection stops the group (3ms)\nok 4 - command not found is diagnosed\n✖ adds numbers (1ms)\n  AssertionError: 1 !== 2'), false);
+  assert.equal(cannotRun('✔ adds numbers (1ms)\nsh: jest: command not found'), true);
+});
+
 test('a test runner that cannot start stops without fixes and permits retry or accept-anyway', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const command = `echo 'Validation Error: missing preset'; exit 1`;
