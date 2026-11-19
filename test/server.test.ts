@@ -159,6 +159,7 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
   assert.equal((await json('/api/notes/ibird-react')).data.notes.length, 1);
   assert.equal((await json('/api/notes/ibird-react/patterns.md')).data.content, '# Scroll helpers\n');
   assert.equal((await json('/api/usage?project=ibird-react')).data.totals.input, 100);
+  assert.equal((await json('/api/usage?project=ibird-react')).data.titles[id], (await store.getTask(id)).title);
   assert.equal((await json('/api/usage?project=other')).data.usage.length, 0);
   assert.equal((await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Unsafe', request: 'No', attachments: [{ name: '../escape', base64: 'aGk=' }] })).status, 400);
   assert.equal((await json('/api/projects/ibird-react/tasks', 'POST', { title: '' })).status, 400);
