@@ -145,6 +145,8 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       // Pods and node_modules are only valid as a pair from one install (pod install writes into packages), so nothing is copied from the owner's checkout.
       if (ready) {
         for (const path of artifacts) if (!await exists(await inside(root, path)) || previous?.key !== key) {
+          // CocoaPods output holds absolute paths to the copy it was installed in, so it is installed in each copy (about half a minute), never cloned.
+          if (path.endsWith('Pods') || path.includes('build/generated')) continue;
           await rm(await inside(root, path), { recursive: true, force: true });
           await copy(join(cache, 'files', path), await inside(root, path), signal);
         }
