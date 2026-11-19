@@ -41,6 +41,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.last_full_build_ms === undefined || count(value.last_full_build_ms), 'project build duration');
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules, catalog), 'project');
   if (value.model_rules_small !== undefined) validFile(modelRules(value.model_rules_small, catalog), 'project');
+  validFile(value.keep_local_base === undefined || typeof value.keep_local_base === 'boolean', 'project');
   validFile(value.checks_one_at_a_time === undefined || typeof value.checks_one_at_a_time === 'boolean', 'project');
   validFile(value.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'project');
   validFile(value.shared_rules === undefined || typeof value.shared_rules === 'string', 'project');

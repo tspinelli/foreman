@@ -1,3 +1,4 @@
+import { keepLocalBase } from './local-base.ts';
 import { folderBytes, removeCopy } from './cleanup.ts';
 import { spawn } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
@@ -169,7 +170,10 @@ export class ReleaseManager {
     if (built !== undefined) state.build = String(built);
     const problems: string[] = [];
     if ((await git(copy, ['rev-list', '--count', 'FETCH_HEAD..HEAD'], signal())) !== '0') {
-      try { await git(copy, ['push', 'origin', `HEAD:refs/heads/${base}`], signal()); } catch { problems.push(`The release's version commit could not be pushed to ${base}; it is kept in Foreman's release copy.`); }
+      try {
+        await git(copy, ['push', 'origin', `HEAD:refs/heads/${base}`], signal());
+        await keepLocalBase(this.store, project, base, state.commit!, signal()).catch(() => {});
+      } catch { problems.push(`The release's version commit could not be pushed to ${base}; it is kept in Foreman's release copy.`); }
     }
     let tickets = 0, shipped = 0;
     for (const taskId of state.tasks) {

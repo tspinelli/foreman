@@ -1,3 +1,4 @@
+import { keepLocalBase } from './local-base.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild } from './build-copy.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { chatSuggestions } from '../server/chat-suggestions.ts';
@@ -661,6 +662,11 @@ export class Worker {
         try { await git(task.worktree!, ['push', remote, `HEAD:refs/heads/${base}`], signal); }
         catch (error) { await stop(`The push was rejected: ${firstLine(error)}.`); return; }
         await this.#event(ctx.id, 'landing-pushed', `Pushed to ${base}.`);
+        // Updating the owner's branch is best-effort and cannot fail the landing.
+        try {
+          const local = await keepLocalBase(this.store, project, base, await git(task.worktree!, ['rev-parse', 'HEAD'], signal), signal);
+          if (local.status === 'updated' || local.status === 'skipped') await this.#event(ctx.id, 'landing-local', local.reason ?? `Your local ${base} now includes this.`);
+        } catch {}
       } else await this.#event(ctx.id, 'landing-no-remote', 'This project has no remote, so nothing was pushed.');
       const landed = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
       await this.#save(ctx, task => ({ ...task, landed_commit: landed }));
