@@ -5,10 +5,12 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { Project, Task } from '../core/index.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
-export async function git(repo: string, args: string[], signal: AbortSignal): Promise<string> {
+export async function git(repo: string, args: string[], signal: AbortSignal, timeout = 20000): Promise<string> {
   let stdout = '';
-  const result = await runProcess('git', ['-C', repo, ...args], { cwd: repo, signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]), env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false' }, stdout: chunk => { stdout = args.includes('-z') ? stdout + chunk : (stdout + chunk).slice(-262144); } });
-  if (result.exit) throw new Error(result.output.trim() || `git ${args[0]} failed`);
+  let pushOutput = '';
+  const combined = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  const result = await runProcess('git', ['-C', repo, ...args], { cwd: repo, signal: combined, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false' }, stderr: chunk => { if (args[0] === 'push') pushOutput += chunk; }, stdout: chunk => { if (args[0] === 'push') pushOutput += chunk; stdout = args.includes('-z') ? stdout + chunk : (stdout + chunk).slice(-262144); } });
+  if (result.exit) throw new Error([pushOutput.trim() || result.output.trim(), combined.aborted ? String(combined.reason) : ''].filter(Boolean).join('\n') || `git ${args[0]} failed`);
   return args.includes('-z') ? stdout : stdout.trim();
 }
 // The build after the one recorded on the base branch (iOS projects); undefined when there is none.

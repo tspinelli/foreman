@@ -156,3 +156,86 @@ test('Stop kills a release ignoring TERM after ten seconds and cancels startup',
   await f.releases.stop(); await cancelled;
   assert.equal(f.releases.alive, false); await assert.rejects(readFile(pidFile), /ENOENT/);
 });
+
+const bump = "printf 'CURRENT_PROJECT_VERSION = %s;\\n' \"$FOREMAN_BUILD\" > app.pbxproj && git commit -qam bump";
+
+test('a legacy sent build survives failed cuts and restart as the build number floor', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.store.root, 'projects', 'trial', 'release.json'), JSON.stringify({ running: false, since: new Date().toISOString(), build: '235', tasks: [], output: '', ok: true }));
+  await f.store.writeProject({ ...await f.store.getProject('trial'), release: 'exit 1' });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const started = await f.releases.start('trial');
+    assert.equal(started.sent_build, '235');
+    const failed = await f.wait();
+    assert.equal(failed.ok, false); assert.equal(failed.build, '236');
+    assert.equal((await f.releases.view('trial')).next_build, '236');
+  }
+  await f.releases.close();
+  const recovered = new ReleaseManager(f.store, {} as Jira); t.after(() => recovered.close());
+  assert.equal(await recovered.nextBuild('trial'), '236');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), release: bump });
+  await recovered.start('trial'); await until(async () => !recovered.alive);
+  const state = (await recovered.view('trial')).state!;
+  assert.equal(state.ok, true); assert.equal(state.build, '236');
+  assert.equal(state.sent_build, '236');
+  assert.equal(await recovered.nextBuild('trial'), '237');
+});
+
+test('a sent build with a rejected push blocks cutting, reserves its number and can be pushed later', async t => {
+  const f = await fixture(t), hook = join(f.root, 'remote', 'hooks', 'pre-receive');
+  await writeFile(hook, '#!/bin/sh\necho "remote refuses version commit" >&2\nexit 1\n', { mode: 0o755 });
+  await f.store.writeProject({ ...await f.store.getProject('trial'), release: bump });
+  await f.releases.start('trial'); const state = await f.wait();
+  assert.equal(state.ok, true);
+  assert.equal(state.build, '2');
+  assert.ok(state.finished);
+  assert.match(state.unpushed!, /Initial push:[\s\S]*remote refuses version commit[\s\S]*Retry:[\s\S]*remote refuses version commit/);
+  await assert.rejects(f.releases.start('trial'), /Push it first/);
+  assert.equal((await f.releases.view('trial')).next_build, '3');
+  await assert.rejects(f.releases.pushNow('trial'), /remote refuses version commit/);
+  await rm(hook);
+  const recovered = new ReleaseManager(f.store, {} as Jira); t.after(() => recovered.close());
+  assert.equal(await recovered.nextBuild('trial'), '3');
+  const pushed = await recovered.pushNow('trial');
+  assert.equal(pushed.unpushed, undefined);
+  assert.equal(f.git(f.repo, 'ls-remote', 'origin', 'refs/heads/main').split('\t')[0], pushed.commit);
+  assert.match(f.git(f.repo, 'show', 'origin/main:app.pbxproj'), /VERSION = 2/);
+});
+
+test('the next successful cut resets to fresh base and uses the recorded sent build as a floor', async t => {
+  const f = await fixture(t);
+  await f.store.writeProject({ ...await f.store.getProject('trial'), release: bump });
+  await f.releases.start('trial'); assert.equal((await f.wait()).ok, true);
+  await writeFile(join(f.copy, 'stray.txt'), 'stray');
+  f.git(f.copy, 'add', '.'); f.git(f.copy, 'commit', '-qm', 'stray');
+  const stray = f.git(f.copy, 'rev-parse', 'HEAD');
+  f.git(f.repo, 'pull', '--ff-only');
+  // Simulate a base with a stale version while retaining the successful release record.
+  await writeFile(join(f.repo, 'app.pbxproj'), 'CURRENT_PROJECT_VERSION = 1;\n');
+  await writeFile(join(f.repo, 'new-task.txt'), 'newly accepted work');
+  f.git(f.repo, 'add', '.'); f.git(f.repo, 'commit', '-qm', 'new work'); f.git(f.repo, 'push');
+  const head = f.git(f.repo, 'rev-parse', 'HEAD');
+  const task = await f.store.createTask('trial', { title: 'New work', request: '' });
+  await f.store.updateTask(task.id, task => ({ ...task, state: 'done', landed_commit: head }));
+  await f.store.writeProject({ ...await f.store.getProject('trial'), release: `printf '%s' "$FOREMAN_RESUME" > resume.txt; ${bump}` });
+  await f.releases.start('trial'); const state = await f.wait();
+  assert.equal(state.ok, true); assert.equal(state.build, '3');
+  assert.equal(await readFile(join(f.copy, 'resume.txt'), 'utf8'), '');
+  assert.equal(f.git(f.copy, 'rev-parse', 'HEAD^'), head);
+  assert.throws(() => f.git(f.copy, 'merge-base', '--is-ancestor', stray, 'HEAD'));
+  await assert.rejects(readFile(join(f.copy, 'stray.txt')), /ENOENT/);
+  assert.equal((await f.store.getTask(task.id)).build, '3');
+  assert.deepEqual(state.carried, [task.id]);
+});
+
+test('release rebases its version commit when the base advances during upload', async t => {
+  const f = await fixture(t);
+  const advance = `git -C '${f.repo}' commit --allow-empty -qm 'landed during upload' && git -C '${f.repo}' push`;
+  await f.store.writeProject({ ...await f.store.getProject('trial'), release: `${bump} && ${advance}` });
+  await f.releases.start('trial'); const state = await f.wait();
+  assert.equal(state.ok, true); assert.equal(state.unpushed, undefined);
+  assert.equal(f.git(f.copy, 'log', '-1', '--format=%s', 'HEAD^'), 'landed during upload');
+  assert.equal(f.git(f.repo, 'rev-parse', 'HEAD'), state.commit); // the owner's clean local base follows the push
+  assert.equal(f.git(f.repo, 'ls-remote', 'origin', 'refs/heads/main').split('\t')[0], state.commit);
+  assert.equal(state.build, '2');
+});

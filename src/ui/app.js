@@ -506,6 +506,11 @@ document.addEventListener("click", async (e) => {
     api(`/api/projects/${encodeURIComponent(v.p)}/release/${mk ? "make" : "reveal"}`, { method: "POST", body: mk ? { name: mk.dataset.make } : (rv.dataset.file ? { file: rv.dataset.file } : {}) }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
     return;
   }
+  if (e.target.closest("[data-release-push]")) {
+    const v = views.release; v.error = null; v.busy = true; v.paint();
+    api(`/api/projects/${encodeURIComponent(v.p)}/release/push`, { method: "POST", body: {} }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
+    return;
+  }
   if (e.target.closest("[data-release-ask]")) {
     const v = views.release, out = (v.data?.state?.output || "").split("\n").slice(-60).join("\n");
     try { sessionStorage.setItem("foreman-chat-draft-project-" + v.p, `The release for this project failed. Work out why from the output below, look at the code if you need to, and tell me exactly what to change: a file in the project, the release command, or the git-ignored files Foreman copies into its working copies. Do not change anything yet.\n\nLast output of the release command:\n${out}`); } catch {}
@@ -1524,11 +1529,13 @@ const views = {
       const build = n ? "build " + n : "the next build";
       const list = waiting.length ? `<ul class="rows">${waiting.map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Accept a task to include it in the next build.</p>`;
       const log = s?.output ? `<div class="prose inset-top"><pre class="log" data-log="release"><code>${esc(s.output)}</code></pre></div>` : "";
+      const unpushed = s?.ok && s.unpushed;
       let body;
       if (s?.running) body = `<div class="card tone-card tone-info"><h2>Release in progress</h2><p><strong>Cutting ${esc(s.build ? "build " + s.build : "the release")}.</strong> ${s.result ? esc(s.result) + ". " : ""}A full build and upload takes a while. You can leave this page.</p><div class="actions"><button data-release-stop ${this.busy ? "disabled" : ""}>Stop</button></div>${log}</div>`;
-      else body = `${s?.result ? `<div class="card tone-card ${s.ok ? "tone-good" : "tone-bad"}"><h2>${s.ok ? "Release finished" : "Release needs attention"}</h2><p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : `${log}<div class="actions"><button data-release-ask>Ask an agent what went wrong</button></div><p class="hint">Opens this project's chat with the failure filled in. The agent reads the code and the output and tells you what to change. Nothing is sent until you press Send.</p>`}</div>` : ""}
+      else body = `${s?.result ? `<div class="card tone-card ${unpushed ? "tone-wait" : s.ok ? "tone-good" : "tone-bad"}"><h2>${unpushed ? `Build ${esc(s.build)} went out, but its version commit is not on ${esc(this.data.base)}` : s.ok ? `Previous release: build ${esc(s.build)}` : "Release needs attention"}</h2>${s.ok ? `<p>Finished ${when(s.finished || s.since)}</p><p>${(s.carried || s.tasks).length ? (s.carried || s.tasks).map((id) => `<a href="/t/${esc(id)}">${tnum(id)}</a>`).join(", ") : "No tasks"}</p>` : ""}${unpushed ? `<p>Push the version commit before cutting another release.</p><pre class="log"><code>${esc(s.unpushed)}</code></pre><div class="actions"><button data-release-push ${this.busy ? "disabled" : ""}>Push it now</button></div>` : ""}<p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : `${log}<div class="actions"><button data-release-ask>Ask an agent what went wrong</button></div><p class="hint">Opens this project's chat with the failure filled in. The agent reads the code and the output and tells you what to change. Nothing is sent until you press Send.</p>`}</div>` : ""}
           <div class="card form"><h2>Cut the release</h2><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="${Math.max(3, waiting.length + 1)}">${esc(this.notes ?? waiting.map((t) => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
-          <div class="actions"><button class="primary" data-release-start ${this.busy ? "disabled" : ""}>${this.busy ? "Starting…" : "Cut " + esc(build)}</button></div>
+          <div class="actions"><button class="primary" data-release-start ${this.busy || unpushed ? "disabled" : ""}>${this.busy ? "Starting…" : "Cut " + esc(build)}</button></div>
+          ${unpushed ? `<p class="hint">Push build ${esc(s.build)}'s version commit first, so the next build gets a new number and includes newly accepted tasks.</p>` : ""}
           <p class="hint">Runs this project's release command in Foreman's own copy of the code; your checkout isn't touched. When it finishes, each task above is marked with the build, and its Jira ticket gets the done status, the assignee and the build note.</p></div>`;
       const m = this.data.made, names = this.data.exports || [];
       const mlog = m?.output ? `<div class="prose inset-top"><pre class="log" data-log="made"><code>${esc(m.output)}</code></pre></div>` : "";
