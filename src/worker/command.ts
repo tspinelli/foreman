@@ -10,10 +10,12 @@ export function heldCommand(command: string, cwd: string, env: NodeJS.ProcessEnv
   child.stdin.on('error', () => {});
   return Object.assign(child, { identity });
 }
+/** One place that lists processes, so tests can stand in for ps without patching Node's child_process. */
+export const ps = { run: (args: string[], options: { timeout: number; maxBuffer?: number }) => promisify(execFile)('/bin/ps', args, options) };
 export async function ownsCommand(pid?: number, identity?: string): Promise<boolean | undefined> {
   if (!pid || !identity || !processGroupAlive(pid)) return false;
   try {
-    const { stdout } = await promisify(execFile)('/bin/ps', ['-ww', '-p', String(pid), '-o', 'command='], { timeout: 1000 });
+    const { stdout } = await ps.run(['-ww', '-p', String(pid), '-o', 'command='], { timeout: 1000 });
     const markers = stdout.split(/\s+/).filter(word => word.startsWith('foreman-cmd-'));
     return markers.length ? markers.includes('foreman-cmd-' + identity) : undefined;
   } catch { return processGroupAlive(pid) ? undefined : false; }
@@ -34,7 +36,7 @@ export async function findBuilds(folder: string, markers: { pid?: number; identi
   const found = new Map<number, BuildProcess>();
   for (const marker of markers) if (await ownsCommand(marker.pid, marker.identity)) found.set(marker.pid!, { pid: marker.pid!, command: 'A build started by Foreman', owned: true });
   let stdout: string;
-  try { ({ stdout } = await promisify(execFile)('/bin/ps', ['-axo', 'pid=,pgid=,command='], { timeout: 2000, maxBuffer: 4 * 1024 * 1024 })); }
+  try { ({ stdout } = await ps.run(['-axo', 'pid=,pgid=,command='], { timeout: 2000, maxBuffer: 4 * 1024 * 1024 })); }
   catch { return [...found.values()]; }
   const processes = stdout.split('\n').map(line => line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean);
   const ownGroup = processes.find(row => Number(row![1]) === process.pid)?.[2];

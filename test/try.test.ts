@@ -164,18 +164,16 @@ test('Leftover build detection finds the holder by folder, recognises Foreman an
   const folder = join(f.root, 'build-folder');
   const child = heldCommand('exec sleep 60', f.tree, {}); child.stdin.end('start\n');
   t.after(() => { try { process.kill(-child.pid!, 'SIGKILL'); } catch {} });
-  const original = childProcess.execFile, execute = promisify(original);
-  const ps = (...args: any[]) => original(...args as Parameters<typeof original>);
+  const commandModule = await import('../src/worker/command.ts');
+  const realPs = commandModule.ps.run;
   let owned = false;
   let referenced = folder;
-  ps[promisify.custom] = async (file: string, args: string[], options: any) => {
-    if (file !== '/bin/ps') return execute(file, args, options);
+  commandModule.ps.run = async (args: string[], options: any) => {
+    if (args[0] !== '-axo') return realPs(args, options);
     if (!processGroupAlive(child.pid!)) return { stdout: '', stderr: '' };
     return { stdout: `${child.pid} ${child.pid} ${owned ? `foreman-cmd-${child.identity}` : 'external-build'}\n${child.pid! + 1} ${child.pid} xcodebuild -derivedDataPath ${referenced}\n`, stderr: '' };
   };
-  const mock = t.mock.method(childProcess, 'execFile', ps as typeof original);
-  mock[promisify.custom] = ps[promisify.custom]; syncBuiltinESMExports();
-  t.after(() => { childProcess.execFile = original; syncBuiltinESMExports(); });
+  t.after(() => { commandModule.ps.run = realPs; });
   referenced = folder + '-other'; assert.deepEqual(await findBuilds(folder), []); referenced = folder;
   assert.deepEqual((await findBuilds(folder)).map(build => build.owned), [false]);
   owned = true;

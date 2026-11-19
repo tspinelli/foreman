@@ -24,7 +24,7 @@ export async function buildDetails(store: ForemanStore, id: string) {
   if (tryFailed && task.trying?.log) log = await read(join(folder, 'try.log'));
   if (!preparationFailed && !log && failed?.log) log = await store.readRunLog(id, failed.log);
   const preparation = await read(join(folder, 'preparation.log'));
-  if (!log) log = task.preparation?.error ? preparation : task.trying?.output || task.result || task.needs_you_reason;
+  if (!log) log = task.preparation?.error ? preparation : oldAgentBuild(task) ? [task.needs_you_reason, task.result].filter(Boolean).join('\n\n') : task.trying?.exit ? task.trying.output : task.needs_you_reason || task.result;
   const command = preparationFailed ? project.setup : tryFailed ? task.trying?.command : failed ? failed.command || gateCommand(project, failed, task.worktree ? await changedFiles(task, project.subdir, AbortSignal.timeout(20000)) : []).command : undefined;
   const reproduce = command || project.try?.find(target => target.name === task.trying?.target)?.full || project.try?.[0]?.full || project.checks[0] || '';
   const cwd = task.worktree ? await workdir(task.worktree, project.subdir) : '';
