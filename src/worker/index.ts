@@ -4,7 +4,7 @@ import { ImprovementRunner } from './improvement.ts';
 import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
 import { prepareTaskContext, prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
 import { shareFiles } from '../core/shared.ts';
-import { prepareCopy, buildDirectory } from './preparation.ts';
+import { prepareCopy, buildDirectory, copyBuildEnv } from './preparation.ts';
 import { acquireBuildSlot, markBuildPid } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
 import { randomUUID } from 'node:crypto';
@@ -751,7 +751,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
       const identityMarker = native ? randomUUID() : '';
       const args = native ? ['-c', 'read -r foreman_start || exit 1; /bin/sh -c "$1"; code=$?; exit "$code"', 'foreman-cmd-' + identityMarker, command] : ['-c', command];
-      result = await runProcess('/bin/sh', args, { cwd, signal: ctx.controller.signal, ...(native ? { input: 'start\n' } : {}), stdout: output, stderr: output, env: { ...subscriptionEnvironment(), ...(native ? { FOREMAN_COMMAND_ID: identityMarker } : {}), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' }, onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); if (native) await markBuildPid(pid, identityMarker); } });
+      result = await runProcess('/bin/sh', args, { cwd, signal: ctx.controller.signal, ...(native ? { input: 'start\n' } : {}), stdout: output, stderr: output, env: { ...subscriptionEnvironment(), ...(native ? { FOREMAN_COMMAND_ID: identityMarker, ...await copyBuildEnv(buildDir, cwd) } : {}), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' }, onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); if (native) await markBuildPid(pid, identityMarker); } });
     } catch (error) {
       if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
       const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');

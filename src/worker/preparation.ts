@@ -66,6 +66,17 @@ async function keyFor(project: Project, root: string, info: PreparationInfo) {
   return hash.digest('hex');
 }
 
+/** Xcode keeps one module cache for every copy of an app on the Mac, and copies at different paths break each other's
+ *  builds ("module … is not defined in any loaded module map file"). Give each copy its own through an xcconfig that
+ *  xcodebuild picks up from the environment, however the build command reaches it (expo, just, npm, xcodebuild). */
+export async function copyBuildEnv(buildDir: string, cwd: string): Promise<Record<string, string>> {
+  if (process.env.XCODE_XCCONFIG_FILE) return {};
+  const own = join(buildDir, 'copies', createHash('sha256').update(await realpath(cwd)).digest('hex').slice(0, 16));
+  await mkdir(own, { recursive: true });
+  const config = join(own, 'foreman.xcconfig');
+  await writeFile(config, `MODULE_CACHE_DIR = ${join(own, 'ModuleCache')}\n`);
+  return { XCODE_XCCONFIG_FILE: config };
+}
 export async function buildDirectory(store: ForemanStore, project: Project): Promise<string> {
   const cache = await store.path('cache', 'builds', project.id);
   const dir = project.prepare?.build_dir ? await inside(cache, project.prepare.build_dir) : cache;

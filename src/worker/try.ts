@@ -9,7 +9,7 @@ import { tryPort } from '../core/repositories.ts';
 import { shareFiles } from '../core/shared.ts';
 import { changedFiles, workdir, git } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
-import { prepareCopy, buildDirectory } from './preparation.ts';
+import { prepareCopy, buildDirectory, copyBuildEnv } from './preparation.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
 import { queueBuild, markBuildPid } from './build-queue.ts';
 export const nativeDefaults = ['ios/', 'android/', 'Podfile*', 'modules/', 'native/', 'app.json', 'app.config.*', 'eas.json', 'package.json', 'package-lock.json', 'patches/', 'plugins/', '*.entitlements', 'Info.plist'];
@@ -171,7 +171,7 @@ export class TryManager {
       const writer = createWriteStream(ctx.value.log!);
       const written = finished(writer); written.catch(() => {});
       const started = Date.now();
-      const child = heldCommand(command, cwd, { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: folder, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
+      const child = heldCommand(command, cwd, { ...subscriptionEnvironment(), ...(ctx.value.mode === 'full' ? await copyBuildEnv(folder, cwd) : {}), FOREMAN_BUILD_DIR: folder, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
       ctx.pid = child.pid;
       const output = (chunk: string) => {
         writer.write(chunk);
