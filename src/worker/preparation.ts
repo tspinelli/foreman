@@ -142,24 +142,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       }
       const ready = !options.force && await exists(join(cache, 'ready.json'));
       const materialized = new Set<string>();
-      if (!ready && !options.force && previous?.key !== key && artifacts.length) {
-        const source = await workdir(owner, project.subdir);
-        const locks = [...info.packages.flatMap(folder => ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'package.json'].map(name => join(folder, name))), ...info.pods.flatMap(folder => ['Podfile.lock', 'Podfile'].map(name => join(folder, name)))];
-        let matches = false;
-        try { matches = await keyFor(project, source, info) === key && !await git(source, ['status', '--porcelain', '--', ...locks], signal); } catch { /* A checkout with changed or missing lockfiles cannot seed preparation. */ }
-        if (matches) {
-          for (const path of artifacts) if (!await exists(await inside(root, path)) && await exists(await inside(source, path))) {
-            if (path.endsWith('Pods')) {
-              const folder = dirname(path);
-              if ((await missingFiles(source, { packages: [], pods: [folder], generated: [] })).length) continue;
-            }
-            await copy(await inside(source, path), await inside(root, path), signal);
-            materialized.add(path);
-            const folder = dirname(path) === '.' ? '' : dirname(path);
-            await log(path.endsWith('Pods') ? `Copied CocoaPods from your checkout in ${folder || '.'}.` : path.endsWith('build/generated') ? `Copied React Native codegen output from your checkout in ${dirname(dirname(path)) || '.'}.` : `Copied matching dependencies from your checkout in ${folder || '.'}.`);
-          }
-        }
-      }
+      // Pods and node_modules are only valid as a pair from one install (pod install writes into packages), so nothing is copied from the owner's checkout.
       if (ready) {
         for (const path of artifacts) if (!await exists(await inside(root, path)) || previous?.key !== key) {
           await rm(await inside(root, path), { recursive: true, force: true });
@@ -171,17 +154,19 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       const needs = await missingFiles(root, info);
       if ((!ready && previous?.key !== key) || !artifacts.length && previous?.key !== key || options.force || needs.length) {
         if (needs.length) await log(needs.join('\n') + '\nForeman is repairing this copy once.');
-        if (project.setup && (!ready && previous?.key !== key || !artifacts.length && previous?.key !== key || options.force === 'all')) await shell(project.setup, root);
+        let reinstalled = false;
+        if (project.setup && (!ready && previous?.key !== key || !artifacts.length && previous?.key !== key || options.force === 'all')) { await shell(project.setup, root); reinstalled = true; }
         for (const folder of info.packages) if (!await exists(await inside(root, join(folder, 'node_modules'))) || previous?.key !== key && !ready || options.force === 'dependencies' || options.force === 'all') {
           const command = project.prepare?.install_command ?? (await exists(join(root, folder, 'pnpm-lock.yaml')) ? 'pnpm install --frozen-lockfile' : await exists(join(root, folder, 'yarn.lock')) ? 'yarn install --frozen-lockfile' : 'npm ci');
           // Setup often already installed the root. Do not run it a second time.
           if (!options.force && (project.setup || materialized.has(join(folder, 'node_modules'))) && await exists(await inside(root, join(folder, 'node_modules'))) && previous?.key !== key) continue;
           await log(`Installing dependencies in ${folder}.`);
-          await shell(command.replaceAll('{folder}', quote(folder)), await inside(root, folder));
+          await shell(command.replaceAll('{folder}', quote(folder)), await inside(root, folder)); reinstalled = true;
         }
         for (const folder of info.pods) {
           const podInfo = { packages: [], pods: [folder], generated: info.generated.filter(path => path.startsWith(folder === '.' ? '' : folder + '/')) };
-          if (!['pods', 'all'].includes(options.force ?? '') && !(await missingFiles(root, podInfo)).length) continue;
+          // A fresh dependency install drops the files pod install wrote into packages, so pods must be installed again after it.
+          if (!reinstalled && !['pods', 'all'].includes(options.force ?? '') && !(await missingFiles(root, podInfo)).length) continue;
           const podRoot = await inside(root, folder);
           const tracked = (await git(podRoot, ['ls-files', '-z', '--', '.'], signal)).split('\0').filter(file => /(?:^|\/)(?:Podfile(?:\.lock)?|project\.pbxproj|contents\.xcworkspacedata|[^/]+\.xcconfig)$/.test(file));
           const snapshots = new Map<string, { bytes: Buffer; mode: number }>();
