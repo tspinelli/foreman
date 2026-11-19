@@ -67,7 +67,8 @@ test('tool activity hides shell syntax and paths outside the project', () => {
 
 test('child environment strips credential and alternate billing selectors without changing the parent', () => {
   const env = { PATH: '/bin', HOME: '/tmp/test-home', ANTHROPIC_API_KEY: 'test', ANTHROPIC_AUTH_TOKEN: 'test', OPENAI_API_KEY: 'test', CODEX_API_KEY: 'test', CLAUDE_CODE_USE_BEDROCK: '1', AWS_PROFILE: 'test', OPENAI_BASE_URL: 'test', CLAUDECODE: '1' };
-  assert.deepEqual(subscriptionEnvironment(env), { PATH: '/bin', HOME: '/tmp/test-home' });
+  assert.deepEqual(subscriptionEnvironment(env), { LANG: 'en_US.UTF-8', PATH: '/bin', HOME: '/tmp/test-home' });
+  assert.equal(subscriptionEnvironment({ ...env, LANG: 'fr_FR.UTF-8' }).LANG, 'fr_FR.UTF-8');
   assert.equal(env.OPENAI_API_KEY, 'test');
 });
 
