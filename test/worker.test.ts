@@ -151,13 +151,14 @@ for (const step of ['plan', 'code']) test(`wrong-project ${step} stops unresolve
   assert.equal(transition({ ...task, needs_you_reason: 'The agent finished without changing anything.' }, 'accept').ok, false);
 });
 
-for (const request of ['build-blocked', 'build-blocked-changed', 'build-blocked-timeout']) test(`${request} stops unresolved without allowing acceptance`, async t => {
+for (const request of ['build-blocked', 'build-blocked-changed', 'build-blocked-timeout', 'build-blocked-locked']) test(`${request} stops unresolved without allowing acceptance`, async t => {
   const f = await fixture(t, request, true); await f.start();
   const task = await f.state('stuck');
   assert.equal(task.needs_you, true);
-  const buildError = request === 'build-blocked-timeout' ? 'timed out awaiting tools/call after 300s' : "TS2304: Cannot find name 'x'.";
+  const buildError = request === 'build-blocked-timeout' ? 'timed out awaiting tools/call after 300s' : request === 'build-blocked-locked' ? "unable to attach DB build.db: database is locked. Possibly there are two concurrent builds running in the same filesystem location" : "TS2304: Cannot find name 'x'.";
   assert.ok(task.needs_you_reason.includes(`Build blocked at npm run build: ${buildError}`));
   assert.equal(task.result.includes("This was a time limit, not a compile error: the agent's build tool stopped waiting before the build finished. The build may work when run directly. That limit is set in the agent's own tool config for this project, not in Foreman."), request === 'build-blocked-timeout');
+  assert.equal(task.result.includes("This was a locked build database, not a compile error: another build was using the same build folder at the same time, usually another task building this project in parallel or Xcode itself. Try again once the other builds finish, or set Tasks at the same time to 1 in Settings."), request === 'build-blocked-locked');
   assert.ok(!task.needs_you_reason.includes('Could not run'));
   assert.ok(task.needs_you_reason.includes(request !== 'build-blocked-changed' ? 'Unchanged: no code was changed' : 'Implemented but not verified'));
   assert.ok(task.result.includes(`### Build blocked: ${request !== 'build-blocked-changed' ? 'task unchanged' : 'implemented, not verified'}`));

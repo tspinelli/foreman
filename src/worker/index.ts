@@ -486,6 +486,7 @@ export class Worker {
             `Failed step: ${step.includes('`') ? step : `\`${step}\``}`,
             `Error:\n\n\`\`\`\n${buildError}\n\`\`\``,
             ...(/timed out/i.test(buildError) ? ["This was a time limit, not a compile error: the agent's build tool stopped waiting before the build finished. The build may work when run directly. That limit is set in the agent's own tool config for this project, not in Foreman."] : []),
+            ...(/database is locked/i.test(buildError) ? ["This was a locked build database, not a compile error: another build was using the same build folder at the same time, usually another task building this project in parallel or Xcode itself. Try again once the other builds finish, or set Tasks at the same time to 1 in Settings."] : []),
             `Code changed: ${changed ? 'yes, implemented but not verified' : 'no, the task is unchanged'}`,
             `Could not run:\n${verification_blocked.length ? verification_blocked.map(item => `- ${item.replace(/[\r\n]+/g, ' ')}`).join('\n') : '- none listed'}`,
             'The task stays unresolved until the build works.',

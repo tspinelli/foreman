@@ -70,7 +70,7 @@ if (step === 'research') {
   if (step === 'code' && request.includes('wrong-project-code')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
   if (step === 'code' && request.includes('build-blocked')) {
     if (request.includes('build-blocked-changed')) writeFileSync('answer.js', 'export const answer = 42;\n');
-    done({ build_blocked: { step: 'npm run build', error: request.includes('build-blocked-timeout') ? 'timed out awaiting tools/call after 300s' : "TS2304: Cannot find name 'x'.", verification_blocked: ['types', 'tests'] } }); process.exit(0);
+    done({ build_blocked: { step: 'npm run build', error: request.includes('build-blocked-timeout') ? 'timed out awaiting tools/call after 300s' : request.includes('build-blocked-locked') ? "unable to attach DB build.db: database is locked. Possibly there are two concurrent builds running in the same filesystem location" : "TS2304: Cannot find name 'x'.", verification_blocked: ['types', 'tests'] } }); process.exit(0);
   }
   if (step === 'fix' && request.includes('pause-fix') && !existsSync('.fake-paused-fix')) {
     writeFileSync('.fake-paused-fix', '1');
