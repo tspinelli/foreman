@@ -156,9 +156,13 @@ for (const request of ['build-blocked', 'build-blocked-changed']) test(`${reques
   const task = await f.state('stuck');
   assert.equal(task.needs_you, true);
   assert.match(task.needs_you_reason, /Build blocked at npm run build: TS2304: Cannot find name 'x'\./);
-  assert.match(task.needs_you_reason, /Could not run: types, tests/);
-  assert.ok(task.needs_you_reason.includes(request === 'build-blocked' ? 'Code changed: no, the task is unchanged' : 'Code changed: yes, implemented but not verified'));
-  assert.ok(task.result.includes(task.needs_you_reason));
+  assert.ok(!task.needs_you_reason.includes('Could not run'));
+  assert.ok(task.needs_you_reason.includes(request === 'build-blocked' ? 'Unchanged: no code was changed' : 'Implemented but not verified'));
+  assert.ok(task.result.includes(`### Build blocked: ${request === 'build-blocked' ? 'task unchanged' : 'implemented, not verified'}`));
+  assert.ok(task.result.includes('Failed step: `npm run build`'));
+  assert.ok(task.result.includes("Error:\n\n```\nTS2304: Cannot find name 'x'.\n```"));
+  assert.ok(task.result.includes(request === 'build-blocked' ? 'Code changed: no, the task is unchanged' : 'Code changed: yes, implemented but not verified'));
+  assert.ok(task.result.includes('Could not run:\n- types\n- tests'));
   if (request === 'build-blocked-changed') {
     assert.ok(task.result.includes(`Branch: \`${task.branch}\``));
     assert.ok(task.result.includes(`Worktree: \`${task.worktree}\``));

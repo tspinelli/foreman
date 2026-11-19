@@ -480,8 +480,16 @@ export class Worker {
         if (error instanceof BuildBlocked) {
           const changed = await hasChanges(latest, AbortSignal.timeout(20000));
           const { step, error: buildError, verification_blocked } = error.value;
-          const blockedReason = `Build blocked at ${step}: ${buildError}. Code changed: ${changed ? 'yes, implemented but not verified' : 'no, the task is unchanged'}. Could not run: ${verification_blocked.join(', ') || 'none listed'}. The task stays unresolved until the build works.`;
-          await this.#save(ctx, task => ({ ...task, result: blockedReason + (changed ? `\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`` : '') }));
+          const blockedReason = `Build blocked at ${step}: ${buildError}. ${changed ? 'Implemented but not verified' : 'Unchanged: no code was changed'}. The task stays unresolved until the build works.`;
+          const blockedResult = [
+            `### Build blocked: ${changed ? 'implemented, not verified' : 'task unchanged'}`,
+            `Failed step: ${step.includes('`') ? step : `\`${step}\``}`,
+            `Error:\n\n\`\`\`\n${buildError}\n\`\`\``,
+            `Code changed: ${changed ? 'yes, implemented but not verified' : 'no, the task is unchanged'}`,
+            `Could not run:\n${verification_blocked.length ? verification_blocked.map(item => `- ${item.replace(/[\r\n]+/g, ' ')}`).join('\n') : '- none listed'}`,
+            'The task stays unresolved until the build works.',
+          ].join('\n\n');
+          await this.#save(ctx, task => ({ ...task, result: blockedResult + (changed ? `\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`` : '') }));
           await this.#move(ctx, 'stuck', blockedReason); return;
         }
         if (error instanceof NoChanges && (error.value as any)?.wrong_project !== undefined) error = new Error('The agent did not return a project and reason for the project mismatch.');
