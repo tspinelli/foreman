@@ -1,10 +1,12 @@
-import { readFile, writeFile, mkdir, rm, realpath } from 'node:fs/promises';
+import { buildCopyPath, verifyBuildCopy } from '../worker/build-copy.ts';
+import { acquireBuildSlot, buildSlotBusy } from '../worker/build-queue.ts';
+import { readFile, writeFile, mkdir, rm, realpath, lstat } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { ForemanError } from '../core/index.ts';
-import type { ForemanStore, Task } from '../core/index.ts';
+import type { ForemanStore, Task, Project } from '../core/index.ts';
 import { buildProblems, quoteCommand } from '../worker/build-errors.ts';
-import { prepareCopy, buildDirectory } from '../worker/preparation.ts';
+import { prepareCopy, buildDirectory, invalidatePreparationStorage } from '../worker/preparation.ts';
 import { findBuilds, stopBuild } from '../worker/command.ts';
 import { runAgent, runProcess } from '../worker/runner.ts';
 import { modelRule, gateCommand, requiredGates } from '../worker/config.ts';
@@ -69,7 +71,7 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
       await store.appendEvent(id, { t: new Date().toISOString(), type: 'check-started', text: 'Running the failed Foreman check again without another coding agent.', data: { from: 'stuck', to: 'checking' } });
       return next;
     }
-    return trying.start(id, { target: task.trying?.target || project.try?.[0]?.name, mode: 'full' });
+    return trying.start(id, { target: task.trying?.target || project.try?.[0]?.name, mode: 'full', force: true });
   }
   if ((await store.listTasks()).some(other => other.project === project.id && (other.trying?.running || ['planning', 'running', 'checking', 'landing'].includes(other.state)))) throw new ForemanError('Stop this project’s running work before repairing its files.', 409);
   if (['dependencies', 'pods'].includes(input.action)) await prepareCopy(store, project, task.worktree, { taskId: id, force: input.action, log });
@@ -79,9 +81,8 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
     else for (const build of builds) await stopBuild(folder, build.pid);
     await log('Stopped the leftover build.');
   } else if (input.action === 'clear') {
-    const folder = await buildDirectory(store, project);
-    if ((await findBuilds(folder)).length) throw new ForemanError('Stop the leftover build before clearing this folder.', 409);
-    await rm(folder, { recursive: true, force: true }); await mkdir(folder, { recursive: true }); await log('Cleared this project’s build folder.');
+    await clearBuildArtifacts(store, trying, project);
+    await log('Cleared this project’s build folder and build copy. The next build is clean.');
   } else if (input.action === 'simulator') {
     const result = await runProcess('/usr/bin/killall', ['-TERM', 'com.apple.CoreSimulator.CoreSimulatorService'], { cwd: await workdir(task.worktree, project.subdir), signal: AbortSignal.timeout(20000) });
     if (result.exit && !/No matching processes/i.test(result.output)) throw new ForemanError(result.output || 'The simulator service could not be restarted.');
@@ -115,4 +116,23 @@ export async function finishAgentBuild(store: ForemanStore, id: string) {
   const next = await store.updateTask(id, task => ({ ...task, state: pending ? 'checking' : 'ready', needs_you: !pending, needs_you_reason: pending ? '' : 'Implemented. Needs a device check using Try it.', device_check: true, worker: pending ? { epoch: randomUUID(), spent_ms: 0, tokens: 0, result } : undefined, gates, result: `### Needs a device check\nThe agent’s build was skipped. Use Try it, follow the owner check steps, and review the changes before accepting.\n\n${result.check_steps.map(step => `- ${step}`).join('\n')}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`` }));
   await store.appendEvent(id, { t: new Date().toISOString(), type: pending ? 'check-started' : 'ready', text: 'Finished without the agent’s build. Needs a device check. Foreman still runs configured checks.', data: { from: 'stuck', to: next.state } });
   return next;
+}
+
+export async function clearBuildArtifacts(store: ForemanStore, trying: TryManager, project: Project) {
+  if (buildSlotBusy() || trying.alive || (await store.listTasks()).some(other => other.trying?.running || other.state === 'checking')) throw new ForemanError('Wait for running builds to finish before clearing this folder.', 409);
+  const signal = AbortSignal.timeout(20000), release = await acquireBuildSlot(`clear:${project.id}`, signal);
+  try {
+    const folder = await buildDirectory(store, project), copy = await buildCopyPath(store, project);
+    if ((await findBuilds(folder)).length || (await findBuilds(copy)).length) throw new ForemanError('Stop the leftover build before clearing this folder.', 409);
+    if (await lstat(copy).catch(() => undefined)) {
+      await verifyBuildCopy(project, copy, signal);
+      const actual = await realpath(copy);
+      try { await git(project.repo, ['worktree', 'remove', '--force', copy], signal); }
+      catch { await rm(copy, { recursive: true, force: true }); await git(project.repo, ['worktree', 'prune'], signal); }
+      await rm(await store.path('cache', 'copies', project.id, createHash('sha256').update(actual).digest('hex') + '.json'), { force: true });
+    }
+    await rm(folder, { recursive: true, force: true });
+    await rm(await store.path('projects', project.id, 'native-builds.json'), { force: true });
+    invalidatePreparationStorage(store, project);
+  } finally { release(); }
 }

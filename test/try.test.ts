@@ -1,7 +1,7 @@
 import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, lstat, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, lstat, symlink, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -230,4 +230,67 @@ release();
   await until(() => second.output().includes('acquired:second'));
   second.child.stdin!.end('release\n');
   await until(() => second.child.exitCode === 0);
+});
+
+test('Fixed build copies preserve task trees, reuse preparation, fingerprint installed apps and stay project-specific', async t => {
+  const f = await repoFixture(t), { store } = await fixture(t);
+  const { TryManager } = await import('../src/worker/try.ts');
+  const { taskTree, buildCopyPath, nativeBuilds, buildSpeed } = await import('../src/worker/build-copy.ts');
+  const manager = new TryManager(store); t.after(() => manager.close());
+  await writeFile(join(f.repo, '.gitignore'), '.env*\nassets/db/*.db\nnode_modules/\n');
+  await mkdir(join(f.repo, 'ios'), { recursive: true });
+  await writeFile(join(f.repo, 'ios/x.m'), 'base native');
+  await writeFile(join(f.repo, 'package.json'), '{"name":"demo"}');
+  await writeFile(join(f.repo, 'package-lock.json'), '{}');
+  f.git('add', '.'); f.git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Native inputs');
+  const base = f.git('rev-parse', 'HEAD');
+  execFileSync('git', ['-C', f.tree, 'reset', '--hard', base]);
+  const tree2 = join(f.root, 'second'); f.git('worktree', 'add', '--detach', tree2, base);
+  const counter = join(f.root, 'installs');
+  const full = 'pwd; cat app.json extra.txt; mkdir -p "$FOREMAN_BUILD_DIR"; touch "$FOREMAN_BUILD_DIR/product"';
+  const project = { ...f.project, prepare: { install_command: `mkdir -p node_modules; echo install >> '${counter}'` }, try: [{ name: 'phone', full, fast: 'printf fast' }] };
+  await store.writeProject(project);
+  const makeTask = async (tree: string, projectId = 'trial') => {
+    const task = await store.createTask(projectId, { title: 'Build copy', request: '' });
+    return store.updateTask(task.id, task => ({ ...task, state: 'ready', worktree: tree, base }));
+  };
+  const first = await makeTask(f.tree), second = await makeTask(tree2);
+  const run = async (id: string, force = true) => {
+    await manager.start(id, { target: 'phone', mode: 'full', force });
+    for (let i = 0; i < 400 && manager.alive; i++) await new Promise(resolve => setTimeout(resolve, 25));
+    const result = (await store.getTask(id)).trying!;
+    assert.equal(result.running, false, result.output); assert.equal(result.exit, 0, result.output);
+    return result;
+  };
+  for (const tree of [f.tree, tree2]) {
+    await writeFile(join(tree, 'app.json'), '{"uncommitted":true}');
+    await writeFile(join(tree, 'extra.txt'), 'untracked contents');
+  }
+  const one = await run(first.id), copy = await buildCopyPath(store, project);
+  assert.equal(one.cwd, await realpath(copy)); assert.match(one.output, /untracked contents/);
+  assert.deepEqual(await taskTree(copy, AbortSignal.timeout(20000)), await taskTree(f.tree, AbortSignal.timeout(20000)));
+  assert.equal((await buildSpeed(store, project)).last.clean, true);
+  const two = await run(second.id);
+  assert.equal(two.cwd, await realpath(copy)); assert.match(two.output, /Reused packages and pods/);
+  assert.equal((await readFile(counter, 'utf8')).trim().split('\n').length, 1);
+  assert.equal((await buildSpeed(store, project)).last.clean, false);
+  await writeFile(join(tree2, 'package-lock.json'), '{"changed":true}');
+  await run(second.id);
+  assert.equal((await readFile(counter, 'utf8')).trim().split('\n').length, 2);
+  const fast = await run(second.id, false);
+  assert.equal(fast.mode, 'fast'); assert.equal(fast.cwd, await realpath(tree2)); assert.match(fast.reason, /changes nothing native/);
+  await writeFile(join(tree2, 'ios/x.m'), 'different native');
+  const changed = await run(second.id, false);
+  assert.equal(changed.mode, 'full'); assert.match(changed.reason, /ios\/x.m/);
+  assert.ok((await nativeBuilds(store, project)).phone.hash);
+  const other = { ...project, id: 'another', name: 'Another' }; await store.writeProject(other);
+  const third = await makeTask(tree2, other.id), three = await run(third.id);
+  assert.equal(three.cwd, await realpath(await buildCopyPath(store, other))); assert.notEqual(three.cwd, copy);
+  const { repairBuild } = await import('../src/server/builds.ts');
+  const { buildSlotBusy } = await import('../src/worker/build-queue.ts');
+  for (let i = 0; i < 100 && buildSlotBusy(); i++) await new Promise(resolve => setTimeout(resolve, 25));
+  await repairBuild(store, manager, second.id, { action: 'clear' });
+  assert.equal(await lstat(copy).catch(() => undefined), undefined);
+  assert.deepEqual(await nativeBuilds(store, project), {});
+  assert.equal((await buildSpeed(store, project)).next.clean, true);
 });

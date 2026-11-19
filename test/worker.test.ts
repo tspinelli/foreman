@@ -309,6 +309,21 @@ process.exit(1);
   }
 });
 
+test('native check diagnostics retain relative paths when run in the build copy', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await writeFile(join(f.repo, 'check.js'), `console.log(process.cwd() + '/ios/Foo.m:12: error: broken native input'); process.exit(1);\n`);
+  f.git('add', '.'); f.git('commit', '-qm', 'Native check fixture');
+  const command = `${process.execPath} check.js`;
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [command], try: [{ name: 'phone', full: command }] });
+  await f.start();
+  const task = await f.state('stuck');
+  const gate = task.gates!.find(g => g.key === 'check-0')!;
+  assert.match(gate.detail, /ios\/Foo\.m: error: broken native input/);
+  assert.ok(!gate.detail.includes('_build'));
+  const log = await readFile(join(dirname(await f.store.taskFile(task.id)), 'runs', gate.log!), 'utf8');
+  assert.match(log, /\/trial\/_build\/ios\/Foo\.m:12:/);
+});
+
 test('a passed test named after a failure does not make a real failure look like a check that could not run', async () => {
   const { cannotRun } = await import('../src/worker/index.ts');
   assert.equal(cannotRun('✔ Leftover build detection stops the group (3ms)\nok 4 - command not found is diagnosed\n✖ adds numbers (1ms)\n  AssertionError: 1 !== 2'), false);

@@ -1,6 +1,6 @@
 import { registerCleanupStop } from './cleanup.ts';
 import { stripVTControlCharacters } from 'node:util';
-import { matchesGlob, basename, dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { readFile, mkdir, writeFile, appendFile } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
@@ -13,11 +13,11 @@ import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
 import { queueBuild, markBuildPid } from './build-queue.ts';
-export const nativeDefaults = ['ios/', 'android/', 'Podfile*', 'modules/', 'native/', 'app.json', 'app.config.*', 'eas.json', 'package.json', 'package-lock.json', 'patches/', 'plugins/', '*.entitlements', 'Info.plist'];
-const nativeMatch = (file: string, pattern: string) => pattern.endsWith('/') ? file.startsWith(pattern) || file.includes('/' + pattern) : matchesGlob(file, pattern) || matchesGlob(basename(file), pattern) || file.includes(pattern);
+import { nativeDefaults, nativeMatch, dependencySections, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed } from './build-copy.ts';
+export { nativeDefaults } from './build-copy.ts';
 interface Trying {
   id: string; pid?: number; value: NonNullable<Task['trying']>; buffer: string; stopping: boolean;
-  controller?: AbortController;
+  controller?: AbortController; own?: boolean;
   release?: () => void;
   timer?: ReturnType<typeof setTimeout>; done: Promise<void>; pending: Promise<void>;
 }
@@ -97,15 +97,25 @@ export class TryManager {
               const rootFile = join(project.subdir || '.', file);
               const before = JSON.parse(await git(task.worktree, ['show', `${task.base}:${rootFile}`], AbortSignal.timeout(20000)));
               const after = JSON.parse(await readFile(join(cwd, file), 'utf8'));
-              const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'overrides', 'resolutions'];
+              const sections = dependencySections;
               if (sections.every(key => JSON.stringify(before[key]) === JSON.stringify(after[key]))) continue;
             } catch { /* Added, deleted or invalid package files require a full build. */ }
           }
           native = file; break;
         }
       }
-      const mode = input.mode === 'full' ? 'full' : target.fast && !native ? 'fast' : 'full';
-      const reason = own ? `Running "${own.length > 80 ? own.slice(0, 77) + '…' : own}" in this task's copy of the code.` : mode === 'fast' ? "Loading this task's code into the app already on the simulator." : input.mode === 'full' ? 'Building the app because you asked for a full build.' : native ? `Building the app because this task changed native files (${native}).` : 'Building the app because this target has no fast command.';
+      let mode: 'fast' | 'full' = input.force === true || input.mode === 'full' ? 'full' : target.fast && !native ? 'fast' : 'full';
+      let reason = own ? `Running "${own.length > 80 ? own.slice(0, 77) + '…' : own}" in this task's copy of the code.` : mode === 'fast' ? "Loading this task's code into the app already on the simulator." : input.mode === 'full' ? 'Building the app because you asked for a full build.' : native ? `Building the app because this task changed native files (${native}).` : 'Building the app because this target has no fast command.';
+      if (!own && target.fast && input.mode !== 'fast' && input.force !== true) {
+        const fingerprint = await nativeFingerprint(project, target, task.worktree, AbortSignal.timeout(30000));
+        const installed = (await nativeBuilds(this.store, project))[target.name];
+        if (installed?.hash === fingerprint.hash) {
+          mode = 'fast'; reason = `This task changes nothing native since the app on ${target.name} was built; loading its code into that app`;
+        } else if (installed) {
+          mode = 'full'; const paths = fingerprintDifferences(installed, fingerprint);
+          reason = `Building because native inputs differ from the app on ${target.name}: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` (+${paths.length - 3} more)` : ''}`;
+        }
+      }
       await shareFiles(project, task.worktree, text => this.#event(id, text));
       if (this.#active) await this.#stop(this.#active.id === id ? 'Stopped the previous Try-it command.' : 'Stopped trying this because you started trying another task.');
       if (this.#build?.id === id) await this.#stop('Stopped the previous Try-it command.', this.#build);
@@ -113,7 +123,7 @@ export class TryManager {
       let command = mode === 'fast' ? target.fast! : target.full;
       if (command.includes('{port}')) command = command.replaceAll('{port}', String(await tryPort()));
       const log = join(dirname(await this.store.taskFile(id)), 'try.log');
-      const ctx: Trying = { id, value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
+      const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
       if (mode === 'full' && this.#build) {
         ctx.value.queued = true; ctx.value.waiting_for = this.#build.id;
         ctx.value.reason = `Waiting for ${this.#build.id}'s build to finish`;
@@ -148,8 +158,6 @@ export class TryManager {
     try {
       await writeFile(ctx.value.log!, '');
       const reason = ctx.value.reason;
-      await prepareCopy(this.store, project, task.worktree!, { signal: ctx.controller?.signal, taskId: ctx.id, log: async text => { ctx.value.reason = text; await this.#save(ctx); await this.#event(ctx.id, text); } });
-      ctx.value.reason = reason;
       const folder = await buildDirectory(this.store, project);
       if (ctx.value.mode === 'full') {
         const tasks = await this.store.listTasks();
@@ -165,11 +173,28 @@ export class TryManager {
           throw new Error(`A leftover build is using this project's build folder. Stop it before building again.\n${unknown.map(build => `${build.pid}: ${build.command}`).join('\n')}`);
         }
       }
+      let copy = task.worktree!, clean = false;
+      let snapshot: Awaited<ReturnType<typeof syncBuildCopy>> | undefined;
+      if (ctx.value.mode === 'full' && !ctx.own) {
+        clean = (await buildSpeed(this.store, project)).next.clean;
+        snapshot = await syncBuildCopy(this.store, project, task, ctx.controller!.signal); copy = snapshot.copy;
+        cwd = await workdir(copy, project.subdir); ctx.value.cwd = cwd;
+      }
+      const prepared = await prepareCopy(this.store, project, copy, { signal: ctx.controller?.signal, taskId: ctx.id, log: async text => { ctx.value.reason = text; await this.#save(ctx); await this.#event(ctx.id, text); } });
+      if (snapshot) await verifyBuildTree(copy, snapshot, ctx.controller!.signal);
+      ctx.value.reason = reason;
+      if (ctx.value.mode === 'full' && !ctx.own) {
+        ctx.buffer += prepared.redone?.length ? `Redid: ${prepared.redone.join(', ')}.\n` : 'Reused packages and pods. Compiling only what changed.\n';
+        if (clean) ctx.buffer += 'Clean build: no retained build copy or build products.\n';
+        await appendFile(ctx.value.log!, ctx.buffer);
+      }
+      const target = project.try?.find(target => target.name === ctx.value.target);
+      const fingerprint = ctx.value.mode === 'full' && !ctx.own && target ? await nativeFingerprint(project, target, copy, ctx.controller!.signal) : undefined;
       await mkdir(folder, { recursive: true });
       if (ctx.value.mode === 'full' && !command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
       ctx.value.command = command;
       if (ctx.controller?.signal.aborted) throw new Error('Stopped preparing this task.');
-      const writer = createWriteStream(ctx.value.log!);
+      const writer = createWriteStream(ctx.value.log!, { flags: 'a' });
       const written = finished(writer); written.catch(() => {});
       const started = Date.now();
       const child = heldCommand(command, cwd, { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: folder, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
@@ -188,6 +213,7 @@ export class TryManager {
         ctx.value.duration_ms = Date.now() - started;
         void written.then(async () => {
           await this.#save(ctx);
+          if (code === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, clean, fingerprint);
           if (ctx.value.mode === 'full') await this.store.writeProject({ ...await this.store.getProject(project.id), last_full_build_ms: ctx.value.duration_ms });
           if (!ctx.stopping) await this.#event(ctx.id, `Try it stopped: ${ctx.value.output.split('\n').filter(Boolean).at(-1) ?? 'The command exited.'}`);
         }).finally(() => {

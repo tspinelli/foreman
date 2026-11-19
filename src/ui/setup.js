@@ -41,7 +41,20 @@ export function mountSetup(host, { api, folder, project, initial, adding = false
   if (project) api(`/api/projects/${encodeURIComponent(project)}/preparation`).then(info => {
     const out = host.querySelector('[data-preparation-info]'); if (!out || !host.isConnected) return;
     const size = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.round(n / 1048576) + ' MB';
-    out.innerHTML = `<ul class="rows"><li>Package folders: ${esc(info.packages.join(', ') || 'None detected')}</li><li>CocoaPods folders: ${esc(info.pods.join(', ') || 'None detected')}</li><li>Generated output: ${esc(info.generated.join(', ') || 'None detected')}</li><li>Native inputs: <code>${esc(info.native.join(', '))}</code></li>${(info.try || []).map(target => `<li>${esc(target.name)} fast command: <code>${esc(target.fast || 'None configured')}</code></li><li>${esc(target.name)} full command: <code>${esc(target.full)}</code></li>`).join('')}<li>Build folder: <code>${esc(info.build_dir)}</code></li><li>Prepared files: ${size(info.bytes)}. Build folder: ${size(info.build_bytes)}.${info.last_full_build_ms != null ? ` Last full build took ${Math.max(1, Math.round(info.last_full_build_ms / 60000))} min.` : ''}</li></ul><p class="hint">Foreman prepares these before agents run. Each lockfile key is reused across copies; unused keys are removed after 14 days. Edit folders and commands under Advanced below. Dependency sections of package.json count as native inputs; changes to scripts or descriptions alone do not.</p><button type="button" data-clear-prepared="${esc(project)}">Clear prepared files</button>`;
+    out.innerHTML = `<ul class="rows"><li>Package folders: ${esc(info.packages.join(', ') || 'None detected')}</li><li>CocoaPods folders: ${esc(info.pods.join(', ') || 'None detected')}</li><li>Generated output: ${esc(info.generated.join(', ') || 'None detected')}</li><li>Native inputs: <code>${esc(info.native.join(', '))}</code></li>${(info.try || []).map(target => `<li>${esc(target.name)} fast command: <code>${esc(target.fast || 'None configured')}</code></li><li>${esc(target.name)} full command: <code>${esc(target.full)}</code></li>`).join('')}<li>Build folder: <code>${esc(info.build_dir)}</code></li><li>Prepared files: ${size(info.bytes)}. Build folder: ${size(info.build_bytes)}. Build copy: ${size(info.copy_bytes || 0)}.${info.last_full_build_ms != null ? ` Last full build took ${Math.max(1, Math.round(info.last_full_build_ms / 60000))} min.` : ''}</li></ul><p class="hint">Foreman prepares these before agents run. Each lockfile key is reused across copies; unused keys are removed after 14 days. Edit folders and commands under Advanced below. Dependency sections of package.json count as native inputs; changes to scripts or descriptions alone do not.</p><button type="button" data-clear-prepared="${esc(project)}">Clear prepared files</button><button type="button" data-clear-build="${esc(project)}">Clear this project’s build folder</button>`;
+    for (const hint of info.speed_hints || []) {
+      const card = document.createElement('div'); card.className = 'card';
+      card.innerHTML = `<p class="hint">${esc(hint.text)}</p><button type="button">Create a task to change this</button>`;
+      const button = card.querySelector('button');
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          const result = await api(`/api/projects/${encodeURIComponent(project)}/tasks`, { method: 'POST', body: { title: hint.title, request: hint.request, backlog: true } });
+          location.href = `/t/${encodeURIComponent(result.task.id)}`;
+        } catch (error) { button.disabled = false; button.textContent = error.message; }
+      };
+      out.append(card);
+    }
     api(`/api/projects/${encodeURIComponent(project)}/release/storage`).then(storage => { if (out.isConnected) out.insertAdjacentHTML('beforeend', buildStorageHtml(project, storage.builds)); }).catch(() => {});
   }).catch(() => {});
   const out = host.querySelector('[data-setup-result]');

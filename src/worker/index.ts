@@ -1,3 +1,4 @@
+import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild } from './build-copy.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { repositoryRulesPrompt } from '../core/rules.ts';
@@ -10,7 +11,7 @@ import { acquireBuildSlot, markBuildPid } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve, relative, basename } from 'node:path';
+import { dirname, join, resolve, relative, basename, isAbsolute, sep } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { homedir } from 'node:os';
 import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
@@ -721,7 +722,12 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     let result;
     const task = await this.#task(ctx), project = await this.store.getProject(task.project);
     const native = buildCommand(command, project);
+    const taskRoot = native && task.worktree ? await realpath(task.worktree) : undefined;
+    const taskRelative = taskRoot ? relative(taskRoot, await realpath(cwd)) : undefined;
+    const useBuildCopy = taskRelative !== undefined && taskRelative !== '..' && !taskRelative.startsWith('..' + sep) && !isAbsolute(taskRelative);
+    let copyRoot: string | undefined;
     let release: (() => void) | undefined;
+    let clean = false, buildStarted = 0;
     const buildDir = await buildDirectory(this.store, project);
     if (native) ctx.building = Date.now();
     if (log) await mkdir(dirname(log), { recursive: true });
@@ -735,18 +741,30 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const leftovers = await findBuilds(buildDir, markers);
         for (const leftover of leftovers.filter(build => build.owned)) await stopCommand(leftover.pid);
         if (leftovers.some(build => !build.owned)) throw new Error(`A leftover build is holding this project's build folder: ${leftovers.filter(build => !build.owned).map(build => `${build.pid}: ${build.command}`).join('\n')}`);
+        if (useBuildCopy) {
+          clean = (await buildSpeed(this.store, project)).next.clean;
+          const snapshot = await syncBuildCopy(this.store, project, task, ctx.controller.signal), { copy } = snapshot;
+          await prepareCopy(this.store, project, copy, { signal: ctx.controller.signal, taskId: ctx.id, log: async text => { output(text + '\n'); } });
+          await verifyBuildTree(copy, snapshot, ctx.controller.signal);
+          copyRoot = await realpath(copy);
+          cwd = join(copyRoot, taskRelative!);
+          buildStarted = Date.now();
+        }
         if (!command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
       }
       const identityMarker = native ? randomUUID() : '';
       const args = native ? ['-c', 'read -r foreman_start || exit 1; /bin/sh -c "$1"; code=$?; exit "$code"', 'foreman-cmd-' + identityMarker, command] : ['-c', command];
       result = await runProcess('/bin/sh', args, { cwd, signal: ctx.controller.signal, ...(native ? { input: 'start\n' } : {}), stdout: output, stderr: output, env: { ...subscriptionEnvironment(), ...(native ? { FOREMAN_COMMAND_ID: identityMarker } : {}), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' }, onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); if (native) await markBuildPid(pid, identityMarker); } });
+      if (buildStarted && result.exit === 0) await saveBuild(this.store, project, 'configured check', Date.now() - buildStarted, clean);
     } catch (error) {
       if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
       const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
       result = { exit: 1, output: outputText };
     } finally { release?.(); if (ctx.building) { ctx.started += Date.now() - ctx.building; ctx.building = undefined; } await writes.finally(() => file?.close()); await this.#save(ctx, task => { delete task.worker!.process; return task; }).catch(() => {}); }
     await this.#task(ctx);
-    return log ? { ...result, output: await readFile(log, 'utf8') } : result;
+    const text = log ? await readFile(log, 'utf8') : result.output;
+    // Callers normalize diagnostics against the task roots; keep subdirectory paths intact.
+    return { ...result, output: copyRoot ? text.replaceAll(copyRoot + '/', taskRoot + '/') : text };
   }
   async #research(ctx: Context, project: Project, task: Task): Promise<void> {
     if (task.worker?.pause) task = await this.#save(ctx, t => { delete t.worker!.pause; return t; });

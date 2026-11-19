@@ -4,10 +4,11 @@ import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, r
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { ForemanError, withLock } from '../core/index.ts';
 import type { ForemanStore, Project } from '../core/index.ts';
+import { buildCopyPath } from './build-copy.ts';
 import { git, workdir } from './git.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
-export interface PreparationInfo { packages: string[]; pods: string[]; generated: string[]; key?: string; log?: string }
+export interface PreparationInfo { packages: string[]; pods: string[]; generated: string[]; key?: string; log?: string; redone?: string[] }
 export class PreparationError extends ForemanError {
   constructor(message: string) { super(message, 409, 'PREPARATION_REQUIRED'); }
 }
@@ -61,7 +62,10 @@ async function keyFor(project: Project, root: string, info: PreparationInfo) {
   const hash = createHash('sha256').update(JSON.stringify([project.subdir, project.setup, project.prepare, info]));
   for (const folder of info.packages) for (const name of ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'package.json']) {
     const path = join(folder, name);
-    try { hash.update(path).update(await readFile(await inside(root, path))); } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
+    try {
+      const bytes = await readFile(await inside(root, path));
+      hash.update(path).update(bytes);
+    } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
   }
   for (const folder of info.pods) for (const name of ['Podfile.lock', 'Podfile']) hash.update(join(folder, name)).update(await readFile(await inside(root, join(folder, name))));
   return hash.digest('hex');
@@ -99,12 +103,18 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
   signal?: AbortSignal; taskId?: string; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
 } = {}): Promise<PreparationInfo> {
+  const redone: string[] = [];
   const signal = options.signal ?? new AbortController().signal;
   const actual = await realpath(tree), owner = await realpath(project.repo);
   const ownerRelative = relative(owner, actual);
   if (!ownerRelative || ownerRelative !== '..' && !ownerRelative.startsWith('..' + sep) && !ownerRelative.startsWith(sep)) throw new PreparationError('Foreman prepares task copies only, never your own checkout.');
   const root = await workdir(actual, project.subdir), info = await inspectPreparation(project, actual);
   const key = await keyFor(project, root, info), cacheRoot = await store.path('cache', 'prepared', project.id);
+  const packageHash = createHash('sha256').update(JSON.stringify([project.subdir, project.setup, project.prepare?.install_command, info.packages]));
+  for (const folder of info.packages) for (const name of ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml']) {
+    try { packageHash.update(join(folder, name)).update(await readFile(await inside(root, join(folder, name)))); } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
+  }
+  const packageKey = packageHash.digest('hex');
   const cache = join(cacheRoot, key), stateRoot = await store.path('cache', 'copies', project.id);
   const state = join(stateRoot, createHash('sha256').update(actual).digest('hex') + '.json');
   const logFile = options.taskId ? join(dirname(await store.taskFile(options.taskId)), 'preparation.log') : join(stateRoot, createHash('sha256').update(actual).digest('hex') + '.log');
@@ -134,10 +144,11 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       let previous: any; try { previous = JSON.parse(await readFile(state, 'utf8')); } catch {}
       if (!options.force && previous?.key === key && !(await missingFiles(root, info)).length) {
         if (await exists(cache)) await utimes(cache, new Date(), new Date());
-        return { ...info, key, log: logFile };
+        return { ...info, key, log: logFile, redone };
       }
+      const retainPackages = previous?.packageKey === packageKey;
       await save(); await log('Preparing this task’s copy.');
-      if (previous?.key && previous.key !== key) for (const path of artifacts) await rm(await inside(root, path), { recursive: true, force: true });
+      if (previous?.key && previous.key !== key) for (const path of artifacts) if (!retainPackages || !path.endsWith('node_modules')) await rm(await inside(root, path), { recursive: true, force: true });
       if (options.force) {
         for (const path of artifacts) if (options.force === 'all' || options.force === 'dependencies' && path.endsWith('node_modules') || options.force === 'pods' && !path.endsWith('node_modules')) await rm(await inside(root, path), { recursive: true, force: true });
       }
@@ -145,24 +156,26 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       const materialized = new Set<string>();
       // Pods and node_modules are only valid as a pair from one install (pod install writes into packages), so nothing is copied from the owner's checkout.
       if (ready) {
-        for (const path of artifacts) if (!await exists(await inside(root, path)) || previous?.key !== key) {
+        for (const path of artifacts) if (!await exists(await inside(root, path)) || previous?.key !== key && !(retainPackages && path.endsWith('node_modules'))) {
           // CocoaPods output holds absolute paths to the copy it was installed in, so it is installed in each copy (about half a minute), never cloned.
           if (path.endsWith('Pods') || path.includes('build/generated')) continue;
           await rm(await inside(root, path), { recursive: true, force: true });
           await copy(join(cache, 'files', path), await inside(root, path), signal);
         }
         await utimes(cache, new Date(), new Date());
+        redone.push('cached packages');
         await log('Used prepared files from Foreman’s cache.');
       }
       const needs = await missingFiles(root, info);
       if ((!ready && previous?.key !== key) || !artifacts.length && previous?.key !== key || options.force || needs.length) {
         if (needs.length) await log(needs.join('\n') + '\nForeman is repairing this copy once.');
         let reinstalled = false;
-        if (project.setup && (!ready && previous?.key !== key || !artifacts.length && previous?.key !== key || options.force === 'all')) { await shell(project.setup, root); reinstalled = true; }
-        for (const folder of info.packages) if (!await exists(await inside(root, join(folder, 'node_modules'))) || previous?.key !== key && !ready || options.force === 'dependencies' || options.force === 'all') {
+        if (project.setup && (!ready && !retainPackages && previous?.key !== key || !artifacts.length && previous?.key !== key || options.force === 'all')) { redone.push('setup'); await shell(project.setup, root); reinstalled = true; }
+        for (const folder of info.packages) if (!await exists(await inside(root, join(folder, 'node_modules'))) || previous?.key !== key && !ready && !retainPackages || options.force === 'dependencies' || options.force === 'all') {
           const command = project.prepare?.install_command ?? (await exists(join(root, folder, 'pnpm-lock.yaml')) ? 'pnpm install --frozen-lockfile' : await exists(join(root, folder, 'yarn.lock')) ? 'yarn install --frozen-lockfile' : 'npm ci');
           // Setup often already installed the root. Do not run it a second time.
           if (!options.force && (project.setup || materialized.has(join(folder, 'node_modules'))) && await exists(await inside(root, join(folder, 'node_modules'))) && previous?.key !== key) continue;
+          redone.push(`packages in ${folder}`);
           await log(`Installing dependencies in ${folder}.`);
           await shell(command.replaceAll('{folder}', quote(folder)), await inside(root, folder)); reinstalled = true;
         }
@@ -178,6 +191,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
             const stat = await lstat(path).catch(() => undefined);
             if (stat?.isFile()) snapshots.set(file, { bytes: await readFile(path), mode: stat.mode });
           }
+          redone.push(`pods in ${folder}`);
           await log(`Installing CocoaPods in ${folder}.`);
           try { await shell(project.prepare?.pod_command ?? 'pod install', podRoot); }
           finally {
@@ -203,9 +217,9 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
         await rm(cache, { recursive: true, force: true }); await rename(staging, cache);
         await log('Saved prepared files in Foreman’s cache.');
       }
-      await mkdir(stateRoot, { recursive: true }); await writeFile(state, JSON.stringify({ key }));
+      await mkdir(stateRoot, { recursive: true }); await writeFile(state, JSON.stringify({ key, packageKey }));
       await log('This task’s copy is ready.'); await save();
-      return { ...info, key, log: logFile };
+      return { ...info, key, log: logFile, redone };
     });
   } catch (error: any) {
     if (error instanceof PreparationError && !error.message.startsWith("This task's copy is missing")) {
@@ -224,13 +238,14 @@ async function size(path: string): Promise<number> {
   for (const entry of await readdir(path)) total += await size(join(path, entry));
   return total;
 }
-const storageSizes = new WeakMap<ForemanStore, Map<string, { at: number; folder: string; result: Promise<{ bytes: number; build_bytes: number; build_dir: string }> }>>();
+const storageSizes = new WeakMap<ForemanStore, Map<string, { at: number; folder: string; result: Promise<{ bytes: number; build_bytes: number; build_dir: string; copy_bytes: number; copy_path: string }> }>>();
 export async function preparationStorage(store: ForemanStore, project: Project) {
   const build_dir = await buildDirectory(store, project);
   let sizes = storageSizes.get(store); if (!sizes) storageSizes.set(store, sizes = new Map());
   const previous = sizes.get(project.id);
   if (previous?.folder === build_dir && Date.now() - previous.at < 30000) return previous.result;
-  const result = Promise.all([size(await store.path('cache', 'prepared', project.id)), size(build_dir)]).then(([bytes, build_bytes]) => ({ bytes, build_bytes, build_dir }));
+  const copy_path = await buildCopyPath(store, project);
+  const result = Promise.all([size(await store.path('cache', 'prepared', project.id)), size(build_dir), size(copy_path)]).then(([bytes, build_bytes, copy_bytes]) => ({ bytes, build_bytes, build_dir, copy_bytes, copy_path }));
   sizes.set(project.id, { at: Date.now(), folder: build_dir, result });
   try { return await result; } catch (error) { sizes.delete(project.id); throw error; }
 }
@@ -239,3 +254,5 @@ export async function clearPrepared(store: ForemanStore, project: Project) {
   await withLock(path, () => rm(path, { recursive: true, force: true }));
   storageSizes.get(store)?.delete(project.id);
 }
+
+export function invalidatePreparationStorage(store: ForemanStore, project: Project) { storageSizes.get(store)?.delete(project.id); }

@@ -12,6 +12,8 @@ export async function fixture(t: test.TestContext, options: (store: ForemanStore
   const dir = await mkdtemp(join(tmpdir(), 'foreman-http-'));
   const store = await ForemanStore.open(dir);
   await store.writeProject({ ...await store.getProject('ibird-react'), repo: dir, shared_rules: '' });
+  const settings = await store.readSettings();
+  await store.writeSettings({ ...settings, worker: { ...settings.worker, worktree_root: join(dir, 'worktrees') } });
   const services = options(store);
   const server = createServer(store, { ...services, models: { codex: '/usr/bin/false', claude: '/usr/bin/false', ...services?.models }, loginItem: { home: dir, checkout: dir, launchctl: '/usr/bin/false', loginPath: '/usr/bin:/bin', exit: () => {}, ...services?.loginItem } });
   const cleanups: (() => void | Promise<void>)[] = [];

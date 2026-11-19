@@ -125,3 +125,5 @@ export async function acquireBuildSlot(id: string, signal: AbortSignal, onWait?:
   void slot.waiting.then(holder => onWait?.(holder)).catch(() => {});
   return slot.ready;
 }
+
+export function buildSlotBusy() { return Boolean(active || acquiring || holder()); }

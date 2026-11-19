@@ -219,6 +219,7 @@ function actionsFor(t) {
 
 // Try it: run the task's code the way the owner normally runs the app. One button per target.
 const tryState = { busy: null, error: new Map() };
+const formatDuration = ms => { const s = Math.round(ms / 1000); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
 function tryHtml(t, project) {
   if (t.kind === "research") return "";
   const can = ["ready", "stuck"].includes(t.state), tr = t.trying, targets = project?.try || [];
@@ -227,11 +228,15 @@ function tryHtml(t, project) {
   const err = tryState.error.get(t.id);
   let body;
   if (tr?.running) body = `<p><strong>${esc(tr.target ? "Trying on " + tr.target : "Trying it")}.</strong> ${esc(tr.reason || "")}</p>
-      <div class="actions"><button data-try-stop="${esc(t.id)}" ${tryState.busy ? "disabled" : ""}>Stop</button>${tr.mode === "fast" ? `<button class="quiet" data-try="${esc(t.id)}" data-target="${esc(tr.target || "")}" data-mode="full" ${tryState.busy ? "disabled" : ""}>Do a full build instead</button>` : ""}</div>`;
+      <div class="actions"><button data-try-stop="${esc(t.id)}" ${tryState.busy ? "disabled" : ""}>Stop</button>${tr.mode === "fast" ? `<button class="quiet" data-try="${esc(t.id)}" data-target="${esc(tr.target || "")}" data-mode="full" data-force="1" ${tryState.busy ? "disabled" : ""}>Do a full build instead</button>` : ""}</div>`;
   else if (!targets.length) body = `<p class="soft">No way to try this project is set up yet. <a href="/p/${esc(t.project)}/settings">Add a Try-it command in Project settings</a>.</p>`;
   else body = `<p class="soft">Runs this task's copy of the code. Loads into the app already installed when it can; builds when the task changed native files.</p>
       <div class="actions">${targets.map((x) => `<button data-try="${esc(t.id)}" data-target="${esc(x.name)}" ${tryState.busy ? "disabled" : ""}>${tryState.busy === t.id + x.name ? "Starting…" : "Try on " + esc(x.name)}</button><button class="quiet" data-try="${esc(t.id)}" data-target="${esc(x.name)}" data-mode="full" ${tryState.busy ? "disabled" : ""}>Full build${targets.length > 1 ? " on " + esc(x.name) : ""}</button>`).join("")}</div>`;
-  if (project?.last_full_build_ms != null || tr?.mode === "full" && tr.duration_ms != null) body += `<p class="hint">Last full build took ${Math.max(1, Math.round((tr?.mode === "full" && tr.duration_ms != null ? tr.duration_ms : project.last_full_build_ms) / 60000))} min.</p>`;
+  if (tr && !tr.running && tr.mode === 'fast') body += `<p class="hint">${esc(tr.reason)}</p><button class="quiet" data-try="${esc(t.id)}" data-target="${esc(tr.target || '')}" data-mode="full" data-force="1" ${tryState.busy ? 'disabled' : ''}>Do a full build instead</button>`;
+  if (project?.build_speed) {
+    const { last, next } = project.build_speed;
+    body += `<p class="hint">${last ? `Last full build ${formatDuration(last.ms)} (${last.clean ? 'clean' : 'incremental'}). ` : ''}Next full build: ${next.clean ? 'clean' : 'incremental'} — ${esc(next.why)}.</p>`;
+  }
   if (tr?.output) body += `<div class="prose inset-top"><pre class="log" data-log="try-${esc(t.id)}"><code>${webLinks(esc(tr.output))}</code></pre></div>`;
   if (err) body += `<p class="inline-error" role="alert">${esc(err)}</p>`;
   // Always say where this task's code is and give a way to run something there.
@@ -240,9 +245,9 @@ function tryHtml(t, project) {
       <p class="hint">The output appears above. This task's code is not in your own checkout; it is in <code class="file">${esc(t.worktree)}</code> &nbsp;<button class="quiet" data-copy="cd '${esc(t.worktree)}'">Copy cd command</button><button class="quiet" data-terminal="${esc(t.id)}">Open Terminal there</button></p></div></div>`;
   return section("Try it", null, `<div class="card">${body}</div>`);
 }
-async function tryTask(id, target, mode, stop) {
+async function tryTask(id, target, mode, stop, force) {
   tryState.busy = id + (target || ""); tryState.error.delete(id); current.paint();
-  try { await api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : mode === "command" ? { command: target } : { target, ...(mode ? { mode } : {}) } }); }
+  try { await api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : mode === "command" ? { command: target } : { target, ...(mode ? { mode } : {}), ...(force ? { force: true } : {}) } }); }
   catch (e) { tryState.error.set(id, e.message); }
   tryState.busy = null; await refreshAll();
 }
@@ -452,6 +457,12 @@ document.addEventListener("click", async (e) => {
     api(`/api/tasks/${encodeURIComponent(v.id)}/build/${action}`, { method: "POST", body: buildRepair ? { action: buildRepair.dataset.buildRepair } : {} }).then(result => { if (buildDiagnose && v.buildDetails) v.buildDetails.diagnosis = result; }).catch(error => { if (v.buildDetails) v.buildDetails.actionError = error.message; }).finally(async () => { v.buildBusy = false; await v.refresh(); });
     return;
   }
+  const clearBuild = e.target.closest('[data-clear-build]');
+  if (clearBuild) {
+    clearBuild.disabled = true;
+    api(`/api/projects/${encodeURIComponent(clearBuild.dataset.clearBuild)}/build-artifacts`, { method: 'DELETE' }).then(async () => { clearBuild.textContent = 'Build copy and build folder cleared'; await refreshAll(); }).catch(error => { clearBuild.disabled = false; clearBuild.textContent = error.message; });
+    return;
+  }
   const cleanup = e.target.closest("[data-cleanup]");
   if (cleanup) {
     const cleanupView = current, cleanupProject = cleanup.dataset.cleanup;
@@ -464,7 +475,7 @@ document.addEventListener("click", async (e) => {
   const clearPrepared = e.target.closest("[data-clear-prepared]");
   if (clearPrepared) { clearPrepared.disabled = true; api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE" }).then(() => { clearPrepared.textContent = "Prepared files cleared"; }).catch(error => { clearPrepared.disabled = false; clearPrepared.textContent = error.message; }); return; }
   const tryBtn = e.target.closest("[data-try]"), tryStop = e.target.closest("[data-try-stop]");
-  if (tryBtn) { tryTask(tryBtn.dataset.try, tryBtn.dataset.target, tryBtn.dataset.mode); return; }
+  if (tryBtn) { tryTask(tryBtn.dataset.try, tryBtn.dataset.target, tryBtn.dataset.mode, false, tryBtn.dataset.force === "1"); return; }
   const copyId = e.target.closest("[data-copy-id]");
   if (copyId) {
     const id = copyId.dataset.copyId;
@@ -903,7 +914,7 @@ const views = {
     async load({ id }) { this.id = id; this.buildDetails = null; this.buildBusy = false; this.researchPicks = new Set(); this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
-      if (this.data) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = d.project; this.nextBuild = d.next_build; } catch {}
+      if (this.data) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = { ...d.project, build_speed: d.build_speed }; this.nextBuild = d.next_build; } catch {}
       if (this.data?.task && (this.data.task.state === "stuck" && !this.data.task.mismatch || this.data.task.trying?.exit)) {
         try { const d = await api(`/api/tasks/${encodeURIComponent(this.id)}/build`); this.buildDetails = { ...d, search: this.buildDetails?.search || "", ...(this.buildDetails?.actionError ? { actionError: this.buildDetails.actionError } : {}), ...(this.buildDetails?.diagnosis ? { diagnosis: this.buildDetails.diagnosis } : {}) }; } catch {}
       } else this.buildDetails = null;
@@ -1533,7 +1544,7 @@ const views = {
         ${this.preflight.partial ? `<p class="hint">The check reached its time limit. There may be more files.</p>` : ""}</section>` : "";
       const kept = !st ? "" : section("Kept on this Mac", null, `<div class="card">
         ${buildStorageHtml(this.p, st.builds)}
-        ${st.prepared ? `<p>Prepared files: <strong>${esc(size(st.prepared.bytes))}</strong>. Build folder: <strong>${esc(size(st.prepared.build_bytes))}</strong>.</p><button data-clear-prepared="${esc(this.p)}">Clear prepared files</button>` : ""}
+        ${st.prepared ? `<p>Prepared files: <strong>${esc(size(st.prepared.bytes))}</strong>. Build folder: <strong>${esc(size(st.prepared.build_bytes))}</strong>. Build copy: <strong>${esc(size(st.prepared.copy_bytes || 0))}</strong>.</p><button data-clear-prepared="${esc(this.p)}">Clear prepared files</button><button data-clear-build="${esc(this.p)}">Clear this project’s build folder</button>` : ""}
         ${st.files.length ? recentRows(st.files, (f) => `<li><span class="t">${esc(f.file.split("/").at(-1))}</span>
           <span class="actions flush">${f.exists ? `<button class="quiet" data-reveal data-file="${esc(f.file)}">Show in Finder</button>` : ""}<button class="quiet" data-kept-delete="${esc(f.file)}">${f.exists ? "Delete" : "Forget"}</button></span><span class="sub meta-line"><span>${esc(f.name)}${f.build ? ", build " + esc(f.build) : ""}</span><span>Made ${esc(when(f.at))}</span><span>${f.exists ? esc(size(f.bytes)) : "No longer on disk"}</span></span></li>`, "rows", "kept-more") : `<p class="soft">No made files are being kept.</p>`}
         ${st.copy ? `<p class="inset-top">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>

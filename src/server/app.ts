@@ -1,3 +1,6 @@
+import { clearBuildArtifacts } from './builds.ts';
+import { buildSpeed } from '../worker/build-copy.ts';
+import { speedHints } from './speed-hints.ts';
 import { buildStorage, CleanupSweep, sweep } from '../worker/cleanup.ts';
 import { applyChatSuggestion } from './chat-suggestions.ts';
 import { withLock } from '../core/files.ts';
@@ -223,7 +226,12 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1], (await body(req)).file));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/preparation$/)) && method === 'GET') {
       const project = await store.getProject(match[1]);
-      return send(res, { ...await inspectPreparation(project, project.repo), ...await preparationStorage(store, project), try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms });
+      return send(res, { ...await inspectPreparation(project, project.repo), speed_hints: await speedHints(project), ...await preparationStorage(store, project), try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms });
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/build-artifacts$/)) && method === 'DELETE') {
+      const project = await store.getProject(match[1]);
+      await clearBuildArtifacts(store, trying, project);
+      return send(res, await preparationStorage(store, project));
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/prepared$/)) && method === 'DELETE') {
       const project = await store.getProject(match[1]);
@@ -248,7 +256,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req)).auto_plan === true) }, 201);
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
-      const project = await store.getProject(match[1]); return send(res, { project, shared_rules_default: (await sharedRules({ ...project, shared_rules: undefined }).catch(() => null))?.path ?? null, tasks: await store.listTasks(project.id), next_build: await nextBuild(project.repo, project.base) });
+      const project = await store.getProject(match[1]); return send(res, { project, build_speed: await buildSpeed(store, project), shared_rules_default: (await sharedRules({ ...project, shared_rules: undefined }).catch(() => null))?.path ?? null, tasks: await store.listTasks(project.id), next_build: await nextBuild(project.repo, project.base) });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
