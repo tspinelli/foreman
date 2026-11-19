@@ -469,6 +469,7 @@ document.addEventListener("click", async (e) => {
   }
   const clearBuild = e.target.closest('[data-clear-build]');
   if (clearBuild) {
+    if (!confirm("Clear this project's build folder and build copy? The next try or release does a full build, which is slower.")) return;
     clearBuild.disabled = true;
     api(`/api/projects/${encodeURIComponent(clearBuild.dataset.clearBuild)}/build-artifacts`, { method: 'DELETE' }).then(async () => { clearBuild.textContent = 'Build copy and build folder cleared'; await refreshAll(); }).catch(error => { clearBuild.disabled = false; clearBuild.textContent = error.message; });
     return;
@@ -483,7 +484,7 @@ document.addEventListener("click", async (e) => {
     }).catch(error => { cleanup.disabled = false; cleanup.textContent = error.message; }); return;
   }
   const clearPrepared = e.target.closest("[data-clear-prepared]");
-  if (clearPrepared) { clearPrepared.disabled = true; api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE" }).then(() => { clearPrepared.textContent = "Prepared files cleared"; }).catch(error => { clearPrepared.disabled = false; clearPrepared.textContent = error.message; }); return; }
+  if (clearPrepared) { if (!confirm("Clear prepared files? Foreman reinstalls them before the next task, which makes it slower.")) return; clearPrepared.disabled = true; api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE" }).then(() => { clearPrepared.textContent = "Prepared files cleared"; }).catch(error => { clearPrepared.disabled = false; clearPrepared.textContent = error.message; }); return; }
   const tryBtn = e.target.closest("[data-try]"), tryStop = e.target.closest("[data-try-stop]");
   if (tryBtn) { tryTask(tryBtn.dataset.try, tryBtn.dataset.target, tryBtn.dataset.mode, false, tryBtn.dataset.force === "1"); return; }
   const copyId = e.target.closest("[data-copy-id]");
