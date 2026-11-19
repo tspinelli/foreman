@@ -284,6 +284,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       const input = await body(req);
       return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links }) }, 201);
     }
+    if (method === 'GET' && path === '/api/tasks') return send(res, { tasks: (await store.listTasks()).filter(t => !['done', 'cancelled'].includes(t.state)).map(t => ({ id: t.id, title: t.title, project: t.project, state: t.state })) });
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/seen$/)) && method === 'POST') {
       return send(res, { task: await store.updateTask(match[1], task => task.kind === 'research' && task.state === 'ready' ? { ...task, needs_you: false, needs_you_reason: '', research: { ...task.research, seen: true } } : task) });
     }

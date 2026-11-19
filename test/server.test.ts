@@ -22,6 +22,18 @@ test('a malformed ticket import request cannot create a task', async t => {
   assert.equal((await store.listTasks()).length, 0);
 });
 
+test('task suggestions list open tasks and exclude finished and cancelled tasks', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  const open = await store.createTask('ibird-react', { title: 'Open work', request: '' });
+  for (const state of ['done', 'cancelled'] as const) {
+    const task = await store.createTask('ibird-react', { title: 'Closed work', request: '' });
+    await store.updateTask(task.id, task => ({ ...task, state }));
+  }
+  const result = await json('/api/tasks');
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data.tasks, [{ id: open.id, title: open.title, project: open.project, state: open.state }]);
+});
+
 test('handoff creates a task in the target project and cancels the original', async t => {
   const { store, json } = await fixture(t);
   await store.writeProject({ ...await store.getProject('ibird-react'), id: 'other', name: 'Other' });

@@ -90,8 +90,9 @@ p { margin: 0; }
 .link-state.off { color: var(--bad-ink); }
 .link-state:not(.off) { display: none; }
 
-.theme { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 2px; background: var(--sheet); flex: none; }
-.theme button { border: 0; background: transparent; padding: 0.3rem 0.65rem; border-radius: 999px; font: 500 0.82rem/1 var(--body); color: var(--soft); }
+.theme { display: inline-flex; flex: none; }
+.theme button { border: 0; background: transparent; padding: 0.4rem 0.8rem; border-radius: 999px; font: 500 1rem/1.6 var(--body); color: var(--ink); }
+.theme button:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); }
 .theme button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
 @media (max-width: 40rem) { .rail { padding: var(--s2) var(--s3); gap: var(--s2); } .rail .theme { display: none; } }
 
