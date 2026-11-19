@@ -20,7 +20,7 @@ import { atomicWrite, withLock, safePath, component, textFile, missing, json, js
 import { transition, transitionStamp } from './transitions.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
-import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, required, string } from './validation.ts';
+import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, preparationPolicy, required, string } from './validation.ts';
 
 const run = promisify(execFile);
 const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, limits: { max_parallel: 3 }, budget: { minutes: 45, tokens: 2000000 } };
@@ -57,6 +57,9 @@ export class ForemanStore {
         await this.#write(await this.path('foreman.json'), JSON.stringify(defaultSettings, null, 2) + '\n');
         await this.writeProject(seedProject);
       } else { await this.readSettings(); }
+      const ignoreFile = await this.path('.gitignore');
+      const ignores = await readFile(ignoreFile, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
+      if (!/(?:^|\n)\/?cache\/?(?:\n|$)/.test(ignores)) await this.#write(ignoreFile, ignores + (ignores.endsWith('\n') || !ignores ? '' : '\n') + 'cache/\n');
       await migrateSecrets(this);
     });
   }
@@ -72,7 +75,7 @@ export class ForemanStore {
     if (this.#watcher || this.#pollTimer) return;
     try { this.#watcher = watch(this.root, { recursive: true }, (_event, name) => {
       const file = name?.toString() ?? '';
-      if (file.startsWith('.git/') || file === '.git' || file.endsWith('.tmp')) return;
+      if (file.startsWith('.git/') || file === '.git' || file.startsWith('cache/') || file === 'cache' || file.endsWith('.tmp')) return;
       clearTimeout(this.#watchTimers.get(file));
       this.#watchTimers.set(file, setTimeout(() => { this.#watchTimers.delete(file); this.#notify(join(this.root, file), { external: true }); }, 35));
     });
@@ -90,7 +93,7 @@ export class ForemanStore {
         const next = new Map<string, string>();
         const visit = async (dir: string) => {
           for (const entry of await entries(dir)) {
-            if (entry.name.startsWith('.')) continue;
+            if (entry.name.startsWith('.') || dir === this.root && entry.name === 'cache') continue;
             const path = await this.path(relative(this.root, dir), entry.name);
             if (entry.isDirectory()) await visit(path);
             else if (entry.isFile()) {
@@ -141,7 +144,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'try', 'release', 'exports', 'color', 'research_web', 'research_budget']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'try', 'prepare', 'release', 'exports', 'color', 'research_web', 'research_budget']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.auto_tune !== undefined) {
         if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
@@ -154,6 +157,7 @@ export class ForemanStore {
       if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Gates must contain commands and an optional list of sensitive words.');
       if (candidate.share !== undefined && (!Array.isArray(candidate.share) || candidate.share.some((path: any) => typeof path !== 'string'))) throw new ForemanError('Shared paths must be a list of paths.');
       if (candidate.try !== undefined && !tryTargets(candidate.try)) throw new ForemanError('Each Try-it target needs a unique name and a full command.');
+      if (candidate.prepare !== undefined && !preparationPolicy(candidate.prepare)) throw new ForemanError('Preparation needs package, CocoaPods and generated folders inside the project, and commands as text.');
       if (!['codex', 'claude'].includes(candidate.agent)) throw new ForemanError('Choose Claude or Codex.');
       const jiraFlows = object(candidate.jira) ? [candidate.jira, ...(Array.isArray(candidate.jira.also) ? candidate.jira.also : candidate.jira.also === undefined ? [] : [null])] : [null];
       if (candidate.jira !== undefined && jiraFlows.some((flow: any) => !object(flow) || typeof flow.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(flow.project) || ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].some(key => flow[key] !== undefined && typeof flow[key] !== 'string'))) throw new ForemanError('Enter Jira project keys such as HELP, separated by commas.');

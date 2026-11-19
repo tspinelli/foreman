@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFile, mkdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fixture } from './server-fixture.ts';
+import { buildProblems } from '../src/worker/build-errors.ts';
+
+test('build errors keep the first evidence and diagnose pods, locks, nested clients and unknown failures', () => {
+  for (const [line, cause] of [
+    ["ios/App.xcodeproj:12: error: Unable to open base configuration reference file 'Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig'", 'pods'],
+    ['error: unable to attach DB: build.db: database is locked', 'leftover'],
+    ['sh: react-scripts: command not found', 'nested-package'],
+    ['src/foo.cc:17: error: unexpected purple widget', 'unknown'],
+    ["TS2304: Cannot find name 'x'.", 'unknown'],
+    ['timed out awaiting tools/call after 300s', 'unknown'],
+  ]) {
+    const result = buildProblems(`Preparing\n${line}\nBuild failed`, 'cd client && npm run build');
+    assert.equal(result.errors[0], line);
+    assert.equal(result.diagnoses[0].id, cause);
+  }
+});
+
+test('diagnose endpoint supplies log, errors, preparation and diff as text to one read-only stub', async t => {
+  const { store, dir, json } = await fixture(t);
+  const project = await store.getProject('ibird-react');
+  await store.writeProject({ ...project, checks: [], try: [{ name: 'web', full: 'cd client && npm run build' }] });
+  const task = await store.createTask(project.id, { title: 'Build failed', request: 'Small change' });
+  const folder = dirname(await store.taskFile(task.id));
+  await writeFile(join(folder, 'try.log'), 'first real error: unable to open base configuration\n');
+  await writeFile(join(folder, 'preparation.log'), 'Prepared fixture packages\n');
+  await store.updateTask(task.id, t => ({ ...t, state: 'stuck', needs_you: true, trying: { since: new Date().toISOString(), running: false, output: 'tail', target: 'web', mode: 'full', reason: 'Build failed', exit: 1, command: 'cd client && npm run build', log: 'try.log' } }));
+  const stub = join(dir, 'diagnose.mjs');
+  await writeFile(stub, `let p='';for await(const c of process.stdin)p+=c;if(!p.includes('READ ONLY')||!p.includes('unable to open base configuration')||!p.includes('Prepared fixture packages')||!p.includes('Task diff as text:')||!process.argv.some(x=>x.includes('read-only')))process.exit(3);console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({cause:'Missing pods',evidence:['unable to open base configuration'],fixes:['pod install']})}}));console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:5,output_tokens:3}}));`);
+  const settings = await store.readSettings();
+  await store.writeSettings({ ...settings, model_rules: { plan: { agent: 'codex', model: '' } }, worker: { executables: { codex: { command: process.execPath, args: [stub] } } } });
+  const response = await json(`/api/tasks/${task.id}/build/diagnose`, 'POST', {});
+  assert.equal(response.status, 200, JSON.stringify(response.data));
+  assert.equal(response.data.cause, 'Missing pods');
+  assert.equal((await store.readUsage()).filter(u => u.task === `diagnose:${project.id}`).length, 1);
+  const problem = await json(`/api/tasks/${task.id}/build`);
+  assert.match(problem.data.log, /unable to open base configuration/);
+  assert.match(problem.data.commands, /cd /);
+});
+
+test('legacy recovery protects the checkout and check repair reruns the current check without coding', async t => {
+  const { store, dir, json, beforeClose } = await fixture(t);
+  const { execFileSync } = await import('node:child_process');
+  const repo = join(dir, 'repo');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  await mkdir(repo); git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.name', 'Test'); git(repo, 'config', 'user.email', 'test@localhost');
+  await writeFile(join(repo, 'answer.js'), 'base'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'Base');
+  const project = await store.getProject('ibird-react');
+  await store.writeProject({ ...project, repo, setup: '', checks: [], gates: {}, try: [{ name: 'web', full: 'printf server' }] });
+  const base = git(repo, 'rev-parse', 'HEAD');
+  const task = await store.createTask(project.id, { title: 'Legacy build', request: 'Answer' });
+  const tree = join(dir, 'tree'), branch = `foreman/${task.id}`;
+  git(repo, 'worktree', 'add', '-qb', branch, tree);
+  await writeFile(join(tree, 'answer.js'), 'changed');
+  await store.updateTask(task.id, task => ({ ...task, size: 'small', state: 'stuck', base, branch, worktree: repo, needs_you: true, needs_you_reason: 'Build blocked at xcodebuild: timed out.', result: '### Build blocked: implemented, not verified' }));
+  assert.equal((await json(`/api/tasks/${task.id}/build/finish`, 'POST', {})).status, 409);
+  await store.updateTask(task.id, task => ({ ...task, worktree: tree }));
+  const finished = await json(`/api/tasks/${task.id}/build/finish`, 'POST', {});
+  assert.equal(finished.status, 200, JSON.stringify(finished.data));
+  assert.equal(finished.data.task.state, 'ready'); assert.equal(finished.data.task.device_check, true);
+  assert.equal(git(repo, 'show', 'main:answer.js'), 'base');
+  const folder = dirname(await store.taskFile(task.id));
+  await mkdir(join(folder, 'runs/1'), { recursive: true });
+  await writeFile(join(folder, 'runs/1/gate-check-0-0.log'), 'current-error: react-scripts: command not found');
+  await writeFile(join(folder, 'try.log'), 'old-error: database is locked');
+  await store.writeProject({ ...await store.getProject(project.id), checks: ['true'] });
+  await store.updateTask(task.id, task => ({ ...task, state: 'stuck', needs_you: true, needs_you_reason: "The check itself couldn't run: react-scripts.", trying: { since: '2020-01-01T00:00:00Z', running: false, output: 'old-error', exit: 1, target: 'web', mode: 'full', reason: 'Old error', log: 'try.log', command: 'printf server' }, gates: [{ key: 'check-0', name: 'Project check 1', why: 'Configured', status: 'failed', rounds: 0, detail: 'current-error', log: '1/gate-check-0-0.log', command: 'true' }] }));
+  await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'gate-started', text: 'Current check', data: {} });
+  const details = (await json(`/api/tasks/${task.id}/build`)).data;
+  assert.equal(details.source, 'check'); assert.match(details.log, /current-error/); assert.doesNotMatch(details.log, /old-error/);
+  const repaired = await json(`/api/tasks/${task.id}/build/repair`, 'POST', { action: 'build' });
+  assert.equal(repaired.status, 200); assert.equal(repaired.data.task.state, 'checking');
+  const { Worker } = await import('../src/worker/index.ts');
+  const settings = await store.readSettings();
+  await store.writeSettings({ ...settings, worker: { poll_ms: 25, stagger_ms: 0, executables: { codex: { command: '/usr/bin/false' }, claude: { command: '/usr/bin/false' } } } });
+  const worker = new Worker(store); beforeClose(() => worker.stop()); await worker.start();
+  for (let i = 0; i < 200 && (await store.getTask(task.id)).state !== 'ready'; i++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal((await store.getTask(task.id)).state, 'ready', JSON.stringify({ task: await store.getTask(task.id), events: await store.readEvents(task.id) }));
+  assert.equal((await store.readRuns(task.id)).length, 0);
+});

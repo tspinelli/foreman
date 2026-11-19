@@ -151,27 +151,50 @@ for (const step of ['plan', 'code']) test(`wrong-project ${step} stops unresolve
   assert.equal(transition({ ...task, needs_you_reason: 'The agent finished without changing anything.' }, 'accept').ok, false);
 });
 
-for (const request of ['build-blocked', 'build-blocked-changed', 'build-blocked-timeout', 'build-blocked-locked']) test(`${request} stops unresolved without allowing acceptance`, async t => {
-  const f = await fixture(t, request, true); await f.start();
-  const task = await f.state('stuck');
-  assert.equal(task.needs_you, true);
-  const buildError = request === 'build-blocked-timeout' ? 'timed out awaiting tools/call after 300s' : request === 'build-blocked-locked' ? "unable to attach DB build.db: database is locked. Possibly there are two concurrent builds running in the same filesystem location" : "TS2304: Cannot find name 'x'.";
-  assert.ok(task.needs_you_reason.includes(`Build blocked at npm run build: ${buildError}`));
-  assert.equal(task.result.includes("This was a time limit, not a compile error: the agent's build tool stopped waiting before the build finished. The build may work when run directly. That limit is set in the agent's own tool config for this project, not in Foreman."), request === 'build-blocked-timeout');
-  assert.equal(task.result.includes("This was a locked build database, not a compile error: another build was using the same build folder at the same time, usually another task building this project in parallel or Xcode itself. Try again once the other builds finish, or set Tasks at the same time to 1 in Settings."), request === 'build-blocked-locked');
-  assert.ok(!task.needs_you_reason.includes('Could not run'));
-  assert.ok(task.needs_you_reason.includes(request !== 'build-blocked-changed' ? 'Unchanged: no code was changed' : 'Implemented but not verified'));
-  assert.ok(task.result.includes(`### Build blocked: ${request !== 'build-blocked-changed' ? 'task unchanged' : 'implemented, not verified'}`));
-  assert.ok(task.result.includes('Failed step: `npm run build`'));
-  assert.ok(task.result.includes(`Error:\n\n\`\`\`\n${buildError}\n\`\`\``));
-  assert.ok(task.result.includes(request !== 'build-blocked-changed' ? 'Code changed: no, the task is unchanged' : 'Code changed: yes, implemented but not verified'));
-  assert.ok(task.result.includes('Could not run:\n- types\n- tests'));
-  if (request === 'build-blocked-changed') {
-    assert.ok(task.result.includes(`Branch: \`${task.branch}\``));
-    assert.ok(task.result.includes(`Worktree: \`${task.worktree}\``));
+test('planning, coding, fixing and research leave preparation and builds to Foreman', async t => {
+  const f = await fixture(t);
+  const { promptFor } = await import('../src/worker/prompts.ts');
+  const project = await f.store.getProject('trial');
+  for (const step of ['plan', 'code', 'fix', 'research'] as const) {
+    const prompt = await promptFor(f.store, project, f.task, step);
+    assert.match(prompt, /must not build, run, install or launch apps, simulators, emulators or dev servers/);
+    assert.match(prompt, /Never call build\/simulator MCP tools/);
+    assert.match(prompt, /Foreman's job and is already approved/);
+    assert.match(prompt, /Needs a device check/);
+    assert.match(prompt, /You will check/);
+    assert.doesNotMatch(prompt, /run the same build step again|derivedDataPath|switch to a folder/);
   }
-  assert.equal(transition(task, 'accept').ok, false);
-  assert.equal(transition(task, 'accept-anyway').ok, false);
+});
+
+for (const request of ['build-blocked', 'build-blocked-changed', 'build-blocked-timeout', 'build-blocked-locked']) test(`${request} finishes with an owner device check`, async t => {
+  const f = await fixture(t, request, true);
+  // A failed configured check is still a real failure, independent of the agent's device check.
+  if (request !== 'build-blocked-changed') await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [] });
+  await f.start();
+  const task = await f.state('ready');
+  assert.match(task.result, /Needs a device check/);
+  assert.doesNotMatch(task.needs_you_reason, /Build blocked/);
+  assert.match(task.result, /npm run build/);
+  assert.equal((await f.store.readRuns(task.id)).length, 1);
+  assert.equal(transition(task, 'accept').ok, true);
+  if (request === 'build-blocked-changed') {
+    assert.match(task.result, /Branch:/);
+    assert.equal(execFileSync('git', ['-C', task.worktree!, 'status', '--porcelain'], { encoding: 'utf8' }), '');
+  }
+});
+
+test('an unstructured agent result saying it could not build finishes with a device check', async t => {
+  const f = await fixture(t, 'device-check-prose', true);
+  const cli = join(f.root, 'device-check.mjs');
+  await writeFile(cli, `process.stdin.resume(); process.stdin.on('end', () => { console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'I could not build the app in the simulator. Open the app and check the answer screen.'}})); });`);
+  const settings = await f.store.readSettings();
+  await f.store.writeSettings({ ...settings, worker: { ...settings.worker, executables: { codex: { command: process.execPath, args: [cli] } } } });
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [] });
+  await f.start();
+  const task = await f.state('ready');
+  assert.match(task.result, /Needs a device check/);
+  assert.match(task.result, /Open the app and check the answer screen/);
+  assert.equal((await f.store.readRuns(task.id)).length, 1);
 });
 
 test('stuck retry always executes in the same worktree with a fresh session', async t => {
@@ -846,4 +869,21 @@ test('startup inventory cleans cancelled tasks and preserves active task folders
   assert.equal(f.git('branch', '--list', `foreman/${f.task.id}`), '');
   assert.ok((await readdir(activeFolder)).includes('answer.js'));
   assert.ok(f.git('branch', '--list', `foreman/${active.id}`));
+});
+
+test('configured full-build checks share the build slot and receive the stable folder', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const previousLock = process.env.FOREMAN_BUILD_LOCK_DIR;
+  process.env.FOREMAN_BUILD_LOCK_DIR = join(f.root, 'build-lock');
+  t.after(() => { if (previousLock === undefined) delete process.env.FOREMAN_BUILD_LOCK_DIR; else process.env.FOREMAN_BUILD_LOCK_DIR = previousLock; });
+  const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
+  const release = await acquireBuildSlot('earlier-task', new AbortController().signal); t.after(release);
+  const command = `'${process.execPath.replaceAll("'", "'\\''")}' -e 'console.log(process.env.FOREMAN_BUILD_DIR)'`;
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [command], try: [{ name: 'stub', full: command }] });
+  await f.start(); await f.state('checking');
+  await release();
+  const ready = await f.state('ready');
+  assert.equal(ready.gates!.find(gate => gate.key === 'check-0')!.status, 'passed');
+  const log = await f.store.readRunLog(ready.id, ready.gates!.find(gate => gate.key === 'check-0')!.log!);
+  assert.ok(log.includes(join(f.store.root, 'cache/builds/trial')));
 });

@@ -5,6 +5,7 @@ import { mountDiff, commentsNote, clearComments } from "/diff.js";
 import { mountChat, chatEvent, isOpen, fitText } from "/chat.js";
 import { mountGraph } from "/graph.js";
 import { setupProject, mountSetup } from "/setup.js";
+import { buildErrorHtml } from "/build-errors.js";
 import { insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/insights.js";
 
 const view = document.getElementById("view");
@@ -209,7 +210,8 @@ function tryHtml(t, project) {
       <div class="actions"><button data-try-stop="${esc(t.id)}" ${tryState.busy ? "disabled" : ""}>Stop</button>${tr.mode === "fast" ? `<button class="quiet" data-try="${esc(t.id)}" data-target="${esc(tr.target || "")}" data-mode="full" ${tryState.busy ? "disabled" : ""}>Do a full build instead</button>` : ""}</div>`;
   else if (!targets.length) body = `<p class="soft">No way to try this project is set up yet. <a href="/p/${esc(t.project)}/settings">Add a Try-it command in Project settings</a>.</p>`;
   else body = `<p class="soft">Runs this task's copy of the code. Loads into the app already installed when it can; builds when the task changed native files.</p>
-      <div class="actions">${targets.map((x) => `<button data-try="${esc(t.id)}" data-target="${esc(x.name)}" ${tryState.busy ? "disabled" : ""}>${tryState.busy === t.id + x.name ? "Starting…" : "Try on " + esc(x.name)}</button>`).join("")}</div>`;
+      <div class="actions">${targets.map((x) => `<button data-try="${esc(t.id)}" data-target="${esc(x.name)}" ${tryState.busy ? "disabled" : ""}>${tryState.busy === t.id + x.name ? "Starting…" : "Try on " + esc(x.name)}</button><button class="quiet" data-try="${esc(t.id)}" data-target="${esc(x.name)}" data-mode="full" ${tryState.busy ? "disabled" : ""}>Full build${targets.length > 1 ? " on " + esc(x.name) : ""}</button>`).join("")}</div>`;
+  if (project?.last_full_build_ms != null || tr?.mode === "full" && tr.duration_ms != null) body += `<p class="hint">Last full build took ${Math.max(1, Math.round((tr?.mode === "full" && tr.duration_ms != null ? tr.duration_ms : project.last_full_build_ms) / 60000))} min.</p>`;
   if (tr?.output) body += `<div class="prose inset-top"><pre class="log" data-log="try-${esc(t.id)}"><code>${webLinks(esc(tr.output))}</code></pre></div>`;
   if (err) body += `<p class="inline-error" role="alert">${esc(err)}</p>`;
   // Always say where this task's code is and give a way to run something there.
@@ -421,6 +423,17 @@ document.addEventListener("click", (e) => {
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
   const tabBtn = e.target.closest("[data-tab]");
   if (tabBtn && current === views.task) { current.tab = tabBtn.dataset.tab; current.paint(); return; }
+  const buildRepair = e.target.closest("[data-build-repair]"), buildDiagnose = e.target.closest("[data-build-diagnose]"), buildFinish = e.target.closest("[data-build-finish]"), buildCopy = e.target.closest("[data-build-copy]");
+  if (buildCopy) { const d = views.task.buildDetails; navigator.clipboard?.writeText(d?.[buildCopy.dataset.buildCopy] || "").then(() => { buildCopy.textContent = "Copied"; }).catch(() => {}); return; }
+  if (buildRepair || buildDiagnose || buildFinish) {
+    const v = views.task; if (v.buildBusy) return;
+    v.buildBusy = true; if (v.buildDetails) delete v.buildDetails.actionError; v.paint();
+    const action = buildRepair ? "repair" : buildDiagnose ? "diagnose" : "finish";
+    api(`/api/tasks/${encodeURIComponent(v.id)}/build/${action}`, { method: "POST", body: buildRepair ? { action: buildRepair.dataset.buildRepair } : {} }).then(result => { if (buildDiagnose && v.buildDetails) v.buildDetails.diagnosis = result; }).catch(error => { if (v.buildDetails) v.buildDetails.actionError = error.message; }).finally(async () => { v.buildBusy = false; await v.refresh(); });
+    return;
+  }
+  const clearPrepared = e.target.closest("[data-clear-prepared]");
+  if (clearPrepared) { clearPrepared.disabled = true; api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE" }).then(() => { clearPrepared.textContent = "Prepared files cleared"; }).catch(error => { clearPrepared.disabled = false; clearPrepared.textContent = error.message; }); return; }
   const tryBtn = e.target.closest("[data-try]"), tryStop = e.target.closest("[data-try-stop]");
   if (tryBtn) { tryTask(tryBtn.dataset.try, tryBtn.dataset.target, tryBtn.dataset.mode); return; }
   const tryRun = e.target.closest("[data-try-run]"), copyBtn = e.target.closest("[data-copy]"), termBtn = e.target.closest("[data-terminal]");
@@ -460,6 +473,12 @@ document.addEventListener("click", (e) => {
   if (link && link.origin === location.origin && !link.target && !e.metaKey && !e.ctrlKey && !link.pathname.startsWith("/api/")) { e.preventDefault(); go(link.pathname + link.search); }
 });
 document.addEventListener("input", (e) => {
+  if (e.target.matches("[data-build-search]")) {
+    if (views.task.buildDetails) views.task.buildDetails.search = e.target.value;
+    const text = views.task.buildDetails?.log || "", query = e.target.value.toLowerCase();
+    const out = document.querySelector("[data-build-full-text] code");
+    if (out) out.textContent = query ? text.split("\n").filter(line => line.toLowerCase().includes(query)).join("\n") || "No matching lines." : text;
+  }
   const id = e.target.dataset?.draft;
   if (e.target.matches("textarea[data-draft]")) fitText(e.target);
   if (id && store.drafts.has(id)) store.drafts.get(id).text = e.target.value;
@@ -840,10 +859,13 @@ const views = {
   },
 
   task: {
-    async load({ id }) { this.id = id; this.researchPicks = new Set(); this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
+    async load({ id }) { this.id = id; this.buildDetails = null; this.buildBusy = false; this.researchPicks = new Set(); this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
-      if (this.data && !this.project) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = d.project; this.nextBuild = d.next_build; } catch {}
+      if (this.data) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = d.project; this.nextBuild = d.next_build; } catch {}
+      if (this.data?.task && (this.data.task.state === "stuck" && !this.data.task.mismatch || this.data.task.trying?.exit)) {
+        try { const d = await api(`/api/tasks/${encodeURIComponent(this.id)}/build`); this.buildDetails = { ...d, search: this.buildDetails?.search || "", ...(this.buildDetails?.actionError ? { actionError: this.buildDetails.actionError } : {}), ...(this.buildDetails?.diagnosis ? { diagnosis: this.buildDetails.diagnosis } : {}) }; } catch {}
+      } else this.buildDetails = null;
       if (this.data?.task.kind === "research" && this.data.task.state === "ready" && !this.data.task.research?.seen) {
         try { this.data.task = (await api(`/api/tasks/${encodeURIComponent(this.id)}/seen`, { method: "POST" })).task; } catch {}
       }
@@ -908,6 +930,7 @@ const views = {
         <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "inbox" && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
         ${t.state === "done" && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
+        ${buildErrorHtml(t, this.buildDetails, this.buildBusy)}
         ${tryHtml(t, this.project)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
         ${tabBar}`);
@@ -1467,7 +1490,8 @@ const views = {
         <p>You can still cut this build. Sharing these files adds them to Foreman's copies.</p>
         <ul class="rows">${problems.map((problem) => `<li><span class="t">${esc(problem.path)}</span><span class="sub">Mentioned in ${problem.mentioned_in.map(esc).join(", ")}</span><div class="actions"><button data-preflight-share="${esc(problem.path)}" ${this.sharing ? "disabled" : ""}>Share it</button></div></li>`).join("")}</ul>
         ${this.preflight.partial ? `<p class="hint">The check reached its time limit. There may be more files.</p>` : ""}</section>` : "";
-      const kept = !st || (!st.files.length && !st.copy) ? "" : section("Kept on this Mac", null, `<div class="card">
+      const kept = !st || (!st.files.length && !st.copy && !st.prepared?.bytes && !st.prepared?.build_bytes) ? "" : section("Kept on this Mac", null, `<div class="card">
+        ${st.prepared ? `<p>Prepared files: <strong>${esc(size(st.prepared.bytes))}</strong>. Build folder: <strong>${esc(size(st.prepared.build_bytes))}</strong>.</p><button data-clear-prepared="${esc(this.p)}">Clear prepared files</button>` : ""}
         ${st.files.length ? recentRows(st.files, (f) => `<li><span class="t">${esc(f.file.split("/").at(-1))}</span>
           <span class="actions flush">${f.exists ? `<button class="quiet" data-reveal data-file="${esc(f.file)}">Show in Finder</button>` : ""}<button class="quiet" data-kept-delete="${esc(f.file)}">${f.exists ? "Delete" : "Forget"}</button></span><span class="sub meta-line"><span>${esc(f.name)}${f.build ? ", build " + esc(f.build) : ""}</span><span>Made ${esc(when(f.at))}</span><span>${f.exists ? esc(size(f.bytes)) : "No longer on disk"}</span></span></li>`, "rows", "kept-more") : `<p class="soft">No made files are being kept.</p>`}
         ${st.copy ? `<p class="inset-top">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>
@@ -1647,6 +1671,11 @@ function projectFields(pr, branches) {
     </section><details class="adv" id="pf-adv"><summary>Advanced: setup, checks and try-it commands</summary><div class="form">
     <section class="card form"><h2>Getting a copy ready</h2><p class="hint">What Foreman does to each fresh copy of the code before any work.</p>
     <div><label for="pf-setup">Get it ready</label><input id="pf-setup" class="path" type="text" value="${esc(pr.setup || "")}" placeholder="npm ci"><p class="hint">Runs once in each fresh copy, before any work. Usually the install command.</p></div>
+    <div><label for="pf-packages">Package folders</label><input id="pf-packages" class="path" value="${esc(pr.prepare?.packages?.join(", ") ?? "")}" placeholder="Detect automatically"><p class="hint">Folders with their own lockfile, separated by commas. Use . for the project root. Empty detects them.</p></div>
+    <div><label for="pf-pods">CocoaPods folders</label><input id="pf-pods" class="path" value="${esc(pr.prepare?.pods?.join(", ") ?? "")}" placeholder="Detect automatically"></div>
+    <div><label for="pf-generated">Generated native folders</label><input id="pf-generated" class="path" value="${esc(pr.prepare?.generated?.join(", ") ?? "")}" placeholder="Detect automatically"></div>
+    <div class="two"><div><label for="pf-install">Dependency install command</label><input id="pf-install" class="path" value="${esc(pr.prepare?.install_command || "")}" placeholder="Detect from each lockfile"></div><div><label for="pf-pod-command">CocoaPods command</label><input id="pf-pod-command" class="path" value="${esc(pr.prepare?.pod_command || "")}" placeholder="pod install"></div></div>
+    <div><label for="pf-build-dir">Build folder inside this project's Foreman cache</label><input id="pf-build-dir" class="path" value="${esc(pr.prepare?.build_dir || "")}" placeholder="Use this project's cache folder"><p class="hint">A relative folder inside Foreman's cache. Full commands can use FOREMAN_BUILD_DIR for incremental builds. Direct xcodebuild commands receive -derivedDataPath automatically.</p></div>
     <div><label for="pf-share">Local files each task needs</label><textarea id="pf-share" class="code" rows="3" placeholder=".env&#10;assets/db">${esc((pr.share || []).join("\n"))}</textarea><p class="hint">Files and folders git ignores that the app needs to run, one per line. Foreman copies them from your checkout into each task's copy. It never changes your originals.</p></div>
     </section><section class="card form"><h2>Checks</h2><p class="hint">A task cannot be marked ready until these pass.</p>
     <div class="two"><div><label for="pf-g-types">Type check</label><input id="pf-g-types" class="path" type="text" value="${esc(pr.gates?.types || "")}" placeholder="npx tsc --noEmit"></div><div><label for="pf-g-lint">Lint</label><input id="pf-g-lint" class="path" type="text" value="${esc(pr.gates?.lint || "")}" placeholder="npx eslint {files}"></div></div>
@@ -1654,7 +1683,7 @@ function projectFields(pr, branches) {
     <div><label for="pf-g-sens">Sensitive code</label><input id="pf-g-sens" class="path" type="text" value="${esc((pr.gates?.sensitive || []).join(", "))}" placeholder="auth, token, sync, package.json"><p class="hint">Words in file paths, separated by commas. Touching one adds an adversarial review and a security check.</p></div>
     <div><label for="pf-checks">Checks</label><textarea id="pf-checks" class="code" rows="3" placeholder="One command per line">${esc((pr.checks || []).join("\n"))}</textarea><p class="hint">Extra commands Foreman runs itself after every change.</p><label><input type="checkbox" id="pf-checks-serial" ${pr.checks_one_at_a_time ? "checked" : ""}> Run this project's checks one at a time</label></div>
     </section><section class="card form"><h2>Trying it yourself</h2><p class="hint">The buttons you get on a finished task.</p>
-    <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast].filter(Boolean).join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed. {port} is filled with a free local port when Try-it starts.</p></div>
+    <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast || "", x.native?.join(", ") || ""].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed | optional native paths, separated by commas. Leave the last field empty to use detected defaults. {port} is filled with a free local port when Try-it starts.</p></div>
     </section><section class="card form"><h2>Releases</h2><p class="hint">Cutting a build from the project's Release page.</p>
     <div><label for="pf-release">Release command</label><input id="pf-release" class="path" type="text" value="${esc(pr.release || "")}" placeholder="cd ios && bundle exec fastlane beta"><p class="hint">Builds and uploads a release. Foreman runs it in its own clean copy of the base branch, pushes the version commit it makes, then updates the Jira tickets that went out. Leave empty to update Jira at Accept instead.</p></div>
     <div><label for="pf-exports">Things to make for a release</label><textarea id="pf-exports" class="code" rows="2" placeholder="a simulator build | just sim-package | dist/sim/app.zip">${esc((pr.exports || []).map((x) => [x.name, x.command, x.file].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button on the Release page: name | command | the file it produces (a path inside the project). If the command prints the file's path as its last line, Foreman uses that.</p></div>
@@ -1830,11 +1859,12 @@ function readProjectFields() {
   const flowOf = (K) => { const who = document.getElementById("pf-jdone-who-" + K); return who ? { start_status: pick("pf-jstart-" + K), done_status: pick("pf-jdone-" + K), done_assignee: who.value || undefined, done_assignee_name: who.value ? who.selectedOptions[0].textContent : undefined } : (savedJiraFlows[K] || {}); };
   const flow = keys.length ? { ...flowOf(keys[0]), ...(keys.length > 1 ? { also: keys.slice(1).map((K) => ({ project: K, ...flowOf(K) })) } : {}) } : {};
   return { checks_one_at_a_time: document.getElementById("pf-checks-serial").checked, research_web: document.getElementById("pf-research-web").checked, research_budget: { minutes: Number(v("pf-research-minutes")), tokens: Number(v("pf-research-tokens")) }, model_rules: { research: readModelRule("research") }, name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), shared_rules: v("pf-shared-mode") === "off" ? "" : v("pf-shared-mode") === "file" ? v("pf-shared-rules") : null, ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
+    prepare: { ...Object.fromEntries([["packages", "pf-packages"], ["pods", "pf-pods"], ["generated", "pf-generated"]].filter(([, id]) => v(id)).map(([key, id]) => [key, v(id).split(",").map(x => x.trim()).filter(Boolean)])), ...(v("pf-install") ? { install_command: v("pf-install") } : {}), ...(v("pf-pod-command") ? { pod_command: v("pf-pod-command") } : {}), ...(v("pf-build-dir") ? { build_dir: v("pf-build-dir") } : {}) },
     share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
     release: v("pf-release"),
     ...(document.querySelector('input[name="pf-color"]:checked') ? { color: document.querySelector('input[name="pf-color"]:checked').value } : {}),
     exports: v("pf-exports").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1] && x[2]).map(([name, command, file]) => ({ name, command, file })),
-    try: v("pf-try").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1]).map(([name, full, fast]) => ({ name, full, ...(fast ? { fast } : {}) })),
+    try: v("pf-try").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1]).map(([name, full, fast, native]) => ({ name, full, ...(fast ? { fast } : {}), ...(native ? { native: native.split(",").map(x => x.trim()).filter(Boolean) } : {}) })),
     gates: { ...(v("pf-g-types") ? { types: v("pf-g-types") } : {}), ...(v("pf-g-lint") ? { lint: v("pf-g-lint") } : {}), ...(v("pf-g-tests") ? { tests: v("pf-g-tests") } : {}), sensitive: v("pf-g-sens").split(",").map((x) => x.trim()).filter(Boolean) } };
 }
 

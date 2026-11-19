@@ -29,6 +29,9 @@ import { reviewRules } from './rules-review.ts';
 import { sharedRules } from '../core/rules.ts';
 import { draftRule } from './rules.ts';
 import { draftSetup } from './setup.ts';
+import { buildDetails, diagnoseBuild, repairBuild, finishAgentBuild } from './builds.ts';
+import { inspectPreparation, preparationStorage, clearPrepared } from '../worker/preparation.ts';
+import { nativeDefaults } from '../worker/try.ts';
 import { fileHash } from '../core/skill-files.ts';
 import { fetchSkill } from './skill-link.ts';
 import { evaluateContext, readEvaluation, proposeEvaluated, evaluatedFiles } from './context-evaluation.ts';
@@ -215,7 +218,16 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') return send(res, { state: await releases.start(match[1], (await body(req)).notes) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/make$/)) && method === 'POST') return send(res, { made: await releases.make(match[1], String((await body(req)).name ?? '')) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1], (await body(req)).file));
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage$/)) && method === 'GET') return send(res, await releases.storage(match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/preparation$/)) && method === 'GET') {
+      const project = await store.getProject(match[1]);
+      return send(res, { ...await inspectPreparation(project, project.repo), ...await preparationStorage(store, project), try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms });
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/prepared$/)) && method === 'DELETE') {
+      const project = await store.getProject(match[1]);
+      if ((await store.listTasks()).some(task => task.project === project.id && (task.trying?.running || ['planning', 'running', 'checking', 'landing'].includes(task.state)))) throw new ForemanError('Wait until this project’s work finishes before clearing prepared files.', 409);
+      await clearPrepared(store, project); return send(res, await preparationStorage(store, project));
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage$/)) && method === 'GET') return send(res, { ...await releases.storage(match[1]), prepared: await preparationStorage(store, await store.getProject(match[1])) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/file$/)) && method === 'DELETE') return send(res, await releases.deleteFile(match[1], String((await body(req)).file ?? '')));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/copy$/)) && method === 'DELETE') return send(res, await releases.removeCopy(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/stop$/)) && method === 'POST') { await releases.stop(); return send(res, {}); }
@@ -285,6 +297,12 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       const input = await body(req);
       if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
       return send(res, { task: match[2] ? await trying.stop(match[1]) : await trying.start(match[1], input) });
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/build(?:\/(diagnose|repair|finish))?$/))) {
+      if (!match[2] && method === 'GET') return send(res, await buildDetails(store, match[1]));
+      if (match[2] === 'diagnose' && method === 'POST') return send(res, await diagnoseBuild(store, match[1]));
+      if (match[2] === 'repair' && method === 'POST') return send(res, { task: await repairBuild(store, trying, match[1], await body(req)) });
+      if (match[2] === 'finish' && method === 'POST') return send(res, { task: await finishAgentBuild(store, match[1]) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'PUT') return send(res, { task: await store.editTask(match[1], await body(req)) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/backlog$/)) && method === 'PUT') {

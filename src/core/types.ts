@@ -29,7 +29,7 @@ export interface GatePolicy { types?: string; lint?: string; tests?: string; sen
 export interface Gate {
   key: string; name: string; why: string;
   status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'overridden';
-  detail: string; rounds: number; log?: string;
+  detail: string; rounds: number; log?: string; command?: string;
 }
 export interface TryTarget { name: string; full: string; fast?: string; native?: string[] }
 export interface Project {
@@ -38,6 +38,8 @@ export interface Project {
   checks_one_at_a_time?: boolean; // serialize this project’s check suites
   gates?: GatePolicy;
   share?: string[]; try?: TryTarget[];
+  prepare?: { packages?: string[]; pods?: string[]; generated?: string[]; pod_command?: string; install_command?: string; build_dir?: string };
+  last_full_build_ms?: number;
   last_build?: string;
   disabled_skills?: string[];
   shared_rules?: string; // omitted: detect ../AGENTS.md; empty: off
@@ -83,7 +85,9 @@ export interface Task {
   declined?: boolean;
   auto_plan?: boolean; // the owner queued this without wanting to approve its plan
   check_steps?: string[]; watch_for?: string[];
-  trying?: { pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; reason: string };
+  trying?: { pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; reason: string; queued?: boolean; waiting_for?: string; log?: string; exit?: number; duration_ms?: number; command?: string; cwd?: string; leftovers?: { pid: number; command: string; owned: boolean }[] };
+  preparation?: { log: string; error?: string; key?: string };
+  device_check?: boolean;
   gates?: Gate[]; requested_gates?: string[];
   landed_commit?: string;
   jira_pending?: { build: string; reason: string };

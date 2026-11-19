@@ -3,7 +3,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 const lines = (items) => (items || []).map(item => typeof item === 'string' ? item : item.path || item.command).join('\n');
 export function setupProject(check) {
   const s = check.suggestion;
-  return { name: check.name, base: s.base || check.current, setup: s.setup || '', checks: (s.checks || []).map(c => typeof c === 'string' ? c : c.command), gates: { ...s.gates, sensitive: s.sensitive || [] }, share: (s.share || []).map(p => typeof p === 'string' ? p : p.path), try: (s.try || []).map(({ name, full, fast }) => ({ name, full, ...(fast ? { fast } : {}) })), agent: 'codex', rules: '' };
+  return { name: check.name, base: s.base || check.current, setup: s.setup || '', checks: (s.checks || []).map(c => typeof c === 'string' ? c : c.command), gates: { ...s.gates, sensitive: s.sensitive || [] }, prepare: s.prepare || {}, share: (s.share || []).map(p => typeof p === 'string' ? p : p.path), try: (s.try || []).map(({ name, full, fast, native }) => ({ name, full, ...(fast ? { fast } : {}), ...(native ? { native } : {}) })), agent: 'codex', rules: '' };
 }
 function fields(s) {
   const r = s.reasons || {}, fallback = 'The agent suggested this after reading the project files. See its notes below.';
@@ -11,9 +11,10 @@ function fields(s) {
     ['pf-name', 'Name', s.name, r.name],
     ['pf-base', 'Start new work from', s.base || undefined, r.base],
     ['pf-setup', 'Get it ready', s.setup, r.setup],
+    ...['packages', 'pods', 'generated'].filter(key => s.prepare?.[key]).map(key => [`pf-${key}`, { packages: 'Package folders', pods: 'CocoaPods folders', generated: 'Generated native folders' }[key], s.prepare[key].join(', '), 'Detected from lockfiles and native dependencies.']),
     ['pf-checks', 'Checks', lines(s.checks), (s.checks || []).map(c => typeof c === 'string' ? r[c] : c.why).filter(Boolean).join(' ')],
     ...['types', 'lint', 'tests'].map(key => [`pf-g-${key}`, { types: 'Type check', lint: 'Lint', tests: 'Tests' }[key], s.gates?.[key] || '', r[`gates.${key}`]]),
-    ['pf-try', 'Try it', (s.try || []).map(t => [t.name, t.full, t.fast].filter(Boolean).join(' | ')).join('\n'), (s.try || []).map(t => [t.why || r[`try.${t.name}`], t.needs].filter(Boolean).join(' ')).join(' ')],
+    ['pf-try', 'Try it', (s.try || []).map(t => [t.name, t.full, t.fast || '', t.native?.join(', ') || ''].join(' | ')).join('\n'), (s.try || []).map(t => [t.why || r[`try.${t.name}`], t.needs].filter(Boolean).join(' ')).join(' ')],
     ['pf-share', 'Local files each task needs', lines(s.share), [...new Set((s.share || []).map(p => typeof p === 'string' ? r[`share.${p}`] : p.why))].join(' ')],
     ['pf-g-sens', 'Sensitive code', (s.sensitive || []).join(', '), [...new Set((s.sensitive || []).map(p => r[`sensitive.${p}`]).filter(Boolean))].join(' ')],
     ['pf-release', 'Release command', s.release?.command, s.release?.why],
@@ -28,7 +29,12 @@ function hint(field, changed = false) {
   input.insertAdjacentElement('afterend', p);
 }
 export function mountSetup(host, { api, folder, project, initial, adding = false }) {
-  host.innerHTML = `<h2>${adding ? 'What Foreman found' : "Check this project's setup"}</h2><p class="hint">Looking again is free. Asking an agent uses one read-only agent run. Nothing is saved until you save the project.</p><div class="actions"><button type="button" data-setup="look">Look again</button><button type="button" data-setup="agent">${adding ? 'Ask an agent to work out the setup' : 'Ask an agent'}</button></div><div data-setup-result aria-live="polite"></div>`;
+  host.innerHTML = `<h2>${adding ? 'What Foreman found' : "Check this project's setup"}</h2><p class="hint">Looking again is free. Asking an agent uses one read-only agent run. Nothing is saved until you save the project.</p><div class="actions"><button type="button" data-setup="look">Look again</button><button type="button" data-setup="agent">${adding ? 'Ask an agent to work out the setup' : 'Ask an agent'}</button></div><div data-preparation-info></div><div data-setup-result aria-live="polite"></div>`;
+  if (project) api(`/api/projects/${encodeURIComponent(project)}/preparation`).then(info => {
+    const out = host.querySelector('[data-preparation-info]'); if (!out || !host.isConnected) return;
+    const size = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.round(n / 1048576) + ' MB';
+    out.innerHTML = `<ul class="rows"><li>Package folders: ${esc(info.packages.join(', ') || 'None detected')}</li><li>CocoaPods folders: ${esc(info.pods.join(', ') || 'None detected')}</li><li>Generated output: ${esc(info.generated.join(', ') || 'None detected')}</li><li>Native inputs: <code>${esc(info.native.join(', '))}</code></li>${(info.try || []).map(target => `<li>${esc(target.name)} fast command: <code>${esc(target.fast || 'None configured')}</code></li><li>${esc(target.name)} full command: <code>${esc(target.full)}</code></li>`).join('')}<li>Build folder: <code>${esc(info.build_dir)}</code></li><li>Prepared files: ${size(info.bytes)}. Build folder: ${size(info.build_bytes)}.${info.last_full_build_ms != null ? ` Last full build took ${Math.max(1, Math.round(info.last_full_build_ms / 60000))} min.` : ''}</li></ul><p class="hint">Foreman prepares these before agents run. Each lockfile key is reused across copies; unused keys are removed after 14 days. Edit folders and commands under Advanced below. Dependency sections of package.json count as native inputs; changes to scripts or descriptions alone do not.</p><button type="button" data-clear-prepared="${esc(project)}">Clear prepared files</button>`;
+  }).catch(() => {});
   const out = host.querySelector('[data-setup-result]');
   let busy = false;
   const show = (s, agent = false) => {

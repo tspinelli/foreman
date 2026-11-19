@@ -106,6 +106,8 @@ test('research CLI tool arguments are read-only and web access stays out of codi
         assert.deepEqual(settings.permissions.deny, [`Edit(/${join(dir, 'notes')}/**)`, `Write(/${join(dir, 'notes')}/**)`]);
       }
     } else {
+      assert.ok(args.includes('--ignore-user-config'));
+      assert.equal(args[args.indexOf('plugins') - 1], '--disable');
       assert.ok(!args.includes('--search'));
       assert.equal(args.includes('web_search="live"'), web);
       if (web) {

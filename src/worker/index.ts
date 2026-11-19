@@ -4,6 +4,9 @@ import { ImprovementRunner } from './improvement.ts';
 import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
 import { prepareTaskContext, prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
 import { shareFiles } from '../core/shared.ts';
+import { prepareCopy, buildDirectory } from './preparation.ts';
+import { acquireBuildSlot, markBuildPid } from './build-queue.ts';
+import { findBuilds, stopCommand } from './command.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, relative, basename } from 'node:path';
@@ -19,7 +22,7 @@ import { researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
-import { promptFor } from './prompts.ts';
+import { promptFor, agentBuildBoundary } from './prompts.ts';
 
 class Interrupted extends Error {}
 class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunReceipt) { super('Owner steering'); this.receipt = receipt; } }
@@ -34,11 +37,13 @@ class BuildBlocked extends Error {
   readonly value: { step: string; error: string; verification_blocked: string[] };
   constructor(value: BuildBlocked['value']) { super('Build blocked'); this.value = value; }
 }
-function buildBlocked(value: any): BuildBlocked['value'] | undefined {
-  if (value?.build_blocked === undefined) return;
-  const blocked = value.build_blocked;
-  if (!blocked || !['step', 'error'].every(key => typeof blocked[key] === 'string' && blocked[key].trim()) || !Array.isArray(blocked.verification_blocked) || !blocked.verification_blocked.every((check: unknown) => typeof check === 'string' && check.trim())) throw new Error('The agent did not return the failed build step, error and blocked checks.');
-  return { step: blocked.step.trim(), error: blocked.error.trim(), verification_blocked: blocked.verification_blocked.map((check: string) => check.trim()) };
+const needsDeviceCheck = (value: any) => /Needs a device check/i.test(`${value?.summary ?? ''}\n${value?.how_to_test ?? ''}`);
+function agentResult(value: any, text: string): any {
+  const blocked = value?.build_blocked;
+  const cannotBuild = /\b(?:could not|couldn't|cannot|can't|unable to|did not|was not able to)\b[^\n.!?]{0,100}\b(?:build|xcodebuild|gradle|simulator|emulator|device)\b/i.test(value ? `${value.summary ?? ''}\n${value.how_to_test ?? ''}` : text);
+  if (!blocked && !cannotBuild) return value;
+  const detail = blocked ? `${blocked.step ?? 'Device build'}: ${blocked.error ?? 'The agent could not build the app.'}` : value?.how_to_test || text;
+  return { ...value, summary: `${value?.summary || 'The agent left device verification to the owner.'}\n\nNeeds a device check\n${detail}`, how_to_test: `Needs a device check. Use Try it for this task and check the requested behaviour.\n${detail}`, learned: value?.learned ?? [], check_steps: value?.check_steps?.length ? value.check_steps : ['Press Try it for this task, open the changed screen and check the requested behaviour.'], watch_for: value?.watch_for ?? [] };
 }
 function projectMismatch(value: any): Task['mismatch'] {
   if (value?.wrong_project === undefined) return;
@@ -49,10 +54,11 @@ function projectMismatch(value: any): Task['mismatch'] {
 const mismatchReason = (mismatch: NonNullable<Task['mismatch']>) => `Wrong project: this work belongs in ${mismatch.project}. ${mismatch.reason} Hand it off to that project; nothing was implemented here.`;
 interface Context {
   id: string; epoch: string; controller: AbortController; started: number;
-  spent: number; tokens: number; lastSave: number;
+  spent: number; tokens: number; lastSave: number; building?: number;
   promise: Promise<void>; turnInterrupt?: AbortController; chatId?: string;
 }
 interface Check { command: string; exit: number; output: string }
+const buildCommand = (command: string, project?: Project) => project?.try?.some(target => target.full === command) || /\b(?:xcodebuild|gradlew?|pod)\b|\b(?:expo|react-native)\s+(?:run:|run-)|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build[\w:-]*|ios|android|sim[-\w]*)\b|\bjust\s+(?:sim[-\w]*|ios|android|build[-\w]*)/.test(command);
 const busyChecks = new Map<string, number>();
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
 const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
@@ -78,7 +84,7 @@ function failingTestNames(output: string): string[] {
   return [...stripVTControlCharacters(output).matchAll(/^\s*not ok \d+\s*-\s*(.+)$/gm)].map(match => match[1].trim());
 }
 function cannotRun(output: string): boolean {
-  return /(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output));
+  return /database is locked|leftover build|CoreSimulatorService|No space left on device|ENOTCACHED|(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output));
 }
 const hasCheckSteps = (value: any) => Array.isArray(value?.check_steps) && value.check_steps.length > 0 && value.check_steps.every((step: any) => typeof step === 'string' && step.trim()) && Array.isArray(value.watch_for) && value.watch_for.every((step: any) => typeof step === 'string' && step.trim());
 const ownerChecks = (result: CodeResult) => `How to check it:\n${result.check_steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}\n\nAlso watch for:\n${result.watch_for.length ? result.watch_for.map(step => `- ${step}`).join('\n') : 'No nearby behaviour identified.'}`;
@@ -315,11 +321,8 @@ export class Worker {
     }
     if (!task && session && !session.prepared) {
       await ensureWorktree(project, session as Task, signal);
-      if (project.setup) {
-        const result = await runProcess('/bin/sh', ['-c', project.setup], { cwd: await workdir(session.worktree, project.subdir), signal: AbortSignal.any([signal, AbortSignal.timeout(settings.budget.minutes * 60000)]) });
-        if (result.exit) throw new Error(`Couldn't get the project ready: ${firstLine(result.output)}`);
-      }
       await shareFiles(project, session.worktree);
+      await prepareCopy(this.store, project, session.worktree, { signal });
       session.prepared = true; await this.store.writeChatSession(id, session);
     }
     let temporary: string | undefined;
@@ -334,6 +337,7 @@ export class Worker {
     const suggestionInstruction = 'Return STRICT JSON with reply and optional suggestions (at most 3): {type:task|research,title,request,project?,reason?}, {type:amend,text} (task only), {type:project-setting|setting,changes:object}, {type:rule,text}, {type:skill|agent,name,content}. Suggestions are only applied when the owner clicks Apply; never apply them yourself. Project settings may only change gates, base, model_rules, model_rules_small, research_web, research_budget, checks_one_at_a_time. For gates only sensitive patterns may change; never suggest gate commands. If the request belongs in another Foreman project, set project to that project’s id and reason to a short plain explanation of the mismatch; do not read or change that project’s code.' + '\nAvailable Foreman projects (ids and names): ' + JSON.stringify((await this.store.listProjects()).map(({ id, name }) => ({ id, name })));
     const instruction = task ? `Discuss READ ONLY. Answer only. Do not change files, plans or task state. ${message.suggest_action ? `This is an instruction to change work. Reply that the owner should use the "${actionLabel}" button with this message as its note.` : ''}` : 'Project conversation: answer questions and make SMALL edits when asked. Return STRICT JSON: {"reply":"plain answer","title":"task title from this conversation","request":"what the owner asked for and how to tell it is right, in plain terms; never mention commits, branches or worktrees"}. Do not run git commit; Foreman commits for you.';
     let prompt = `FOREMAN_STEP: chat\n${instruction}\n${suggestionInstruction}\nSmallest change that works: surgical edits to existing code, no rewrites or refactors, minimum work and fewest related tests. Boundaries: no push, no merge, no deploy. Stay inside this worktree; never touch the owner checkout. No dependency changes without saying so. Never read or print credentials.\n${await repositoryRulesPrompt(project, root)}\n\n${await contextIndex(this.store, project, root, false)}\n${task ? `Request:\n${task.request}\n\nApproved plan:\n${task.plan}\n\nResult:\n${task.result}` : ''}\n\nConversation:\n${history}\nThe owner says: ${message.text}`;
+    prompt += `\n\n${agentBuildBoundary}`;
     const numbers = task ? runs.map(r => r.run) : (await readdir(await this.store.chatPath(scope, id, 'chat-runs')).catch(() => [])).map(Number).filter(Number.isFinite);
     const receipt: RunReceipt = { ...rule, run: Math.max(0, ...numbers) + 1, step: 'chat', ...(task ? { chat_step: ['plan-ready', 'questions'].includes(task.state) ? 'plan' as const : 'code' as const } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
     const transcript = await this.store.writeChatRun(scope, id, receipt, prompt);
@@ -432,7 +436,7 @@ export class Worker {
     return true;
   }
   #budgetReason(ctx: Context, task: Task): string | undefined {
-    if (task.state === 'landing') return;
+    if (task.state === 'landing' || ctx.building) return;
     if (ctx.spent + Date.now() - ctx.started >= task.budget.minutes * 60000) return 'Ran out of its time budget.';
     if (ctx.tokens >= task.budget.tokens) return 'Ran out of its token budget.';
   }
@@ -440,7 +444,7 @@ export class Worker {
     return this.store.updateTask(ctx.id, task => {
       if (task.worker?.epoch !== ctx.epoch) throw new Interrupted('The owner changed the task.');
       const next = update(task);
-      next.worker = { ...next.worker!, spent_ms: ctx.spent + Date.now() - ctx.started, tokens: ctx.tokens };
+      next.worker = { ...next.worker!, spent_ms: ctx.spent + (ctx.building ?? Date.now()) - ctx.started, tokens: ctx.tokens };
       return next;
     });
   }
@@ -478,21 +482,9 @@ export class Worker {
           await this.#move(ctx, 'stuck', mismatchReason(mismatch)); return;
         }
         if (error instanceof BuildBlocked) {
-          const changed = await hasChanges(latest, AbortSignal.timeout(20000));
           const { step, error: buildError, verification_blocked } = error.value;
-          const blockedReason = `Build blocked at ${step}: ${buildError}. ${changed ? 'Implemented but not verified' : 'Unchanged: no code was changed'}. The task stays unresolved until the build works.`;
-          const blockedResult = [
-            `### Build blocked: ${changed ? 'implemented, not verified' : 'task unchanged'}`,
-            `Failed step: ${step.includes('`') ? step : `\`${step}\``}`,
-            `Error:\n\n\`\`\`\n${buildError}\n\`\`\``,
-            ...(/timed out/i.test(buildError) ? ["This was a time limit, not a compile error: the agent's build tool stopped waiting before the build finished. The build may work when run directly. That limit is set in the agent's own tool config for this project, not in Foreman."] : []),
-            ...(/database is locked/i.test(buildError) ? ["This was a locked build database, not a compile error: another build was using the same build folder at the same time, usually another task building this project in parallel or Xcode itself. Try again once the other builds finish, or set Tasks at the same time to 1 in Settings."] : []),
-            `Code changed: ${changed ? 'yes, implemented but not verified' : 'no, the task is unchanged'}`,
-            `Could not run:\n${verification_blocked.length ? verification_blocked.map(item => `- ${item.replace(/[\r\n]+/g, ' ')}`).join('\n') : '- none listed'}`,
-            'The task stays unresolved until the build works.',
-          ].join('\n\n');
-          await this.#save(ctx, task => ({ ...task, result: blockedResult + (changed ? `\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`` : '') }));
-          await this.#move(ctx, 'stuck', blockedReason); return;
+          await this.#save(ctx, task => ({ ...task, result: `### What went wrong\n\nForeman's check: ${step}\n\n${buildError}\n\nCould not run:\n${verification_blocked.map(item => `- ${item}`).join('\n')}` }));
+          await this.#move(ctx, 'stuck', `Foreman's check failed at ${step}: ${buildError}`); return;
         }
         if (error instanceof NoChanges && (error.value as any)?.wrong_project !== undefined) error = new Error('The agent did not return a project and reason for the project mismatch.');
         await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges ? error.message : `Couldn't finish the task: ${firstLine(error)}.`);
@@ -559,12 +551,8 @@ export class Worker {
         await ensureWorktree(project, task, ctx.controller.signal);
         const cwd = await workdir(task.worktree!, project.subdir);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
-        if (project.setup) {
-          const setup = await this.#shell(ctx, project.setup, cwd);
-          if (setup.exit) throw new Error(setup.output.trim() || `Setup exited with status ${setup.exit}`);
-        }
-        await this.#cocoaPods(ctx, project, cwd);
         await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
+        await prepareCopy(this.store, project, task.worktree!, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
       } catch (error) {
         if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
         await this.#event(ctx.id, 'setup-failed', `Couldn't get the project ready: ${firstLine(error)}.`);
@@ -601,7 +589,7 @@ export class Worker {
     }
     await this.#verify(ctx, project, cwd);
     task = await this.#task(ctx);
-    if (!await hasChanges(task, ctx.controller.signal)) { await this.#move(ctx, 'stuck', 'The agent finished without changing anything.'); return; }
+    if (!needsDeviceCheck(task.worker!.result) && !await hasChanges(task, ctx.controller.signal)) { await this.#move(ctx, 'stuck', 'The agent finished without changing anything.'); return; }
     const result = task.worker!.result;
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
     const outcomes = gateOutcomes(task);
@@ -740,52 +728,35 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await run(['commit', '--no-edit']);
     return true;
   }
-  async #cocoaPods(ctx: Context, project: Project, cwd: string) {
-    const podsCurrent = async (dir: string) => {
-      try { return (await readFile(join(dir, 'Podfile.lock'))).equals(await readFile(join(dir, 'Pods/Manifest.lock'))); }
-      catch { return false; }
-    };
-    const children = await readdir(cwd, { withFileTypes: true });
-    const dirs = [cwd, ...children.filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !['node_modules', 'Pods'].includes(entry.name)).map(entry => join(cwd, entry.name))];
-    for (const dir of dirs) {
-      if (!await stat(join(dir, 'Podfile')).then(s => s.isFile(), () => false) || !await stat(join(dir, 'Podfile.lock')).then(s => s.isFile(), () => false)) continue;
-      const rel = relative(cwd, dir);
-      const source = join(resolve(project.repo, project.subdir), rel);
-      if (!await podsCurrent(dir) && !await lstat(join(dir, 'Pods')).then(() => true, () => false)) {
-        try {
-          if ((await readFile(join(source, 'Podfile.lock'))).equals(await readFile(join(dir, 'Podfile.lock'))) && await podsCurrent(source) && (await stat(join(source, 'Pods'))).isDirectory()) {
-            const copied = await runProcess('/bin/cp', ['-Rc', join(source, 'Pods'), join(dir, 'Pods')], { signal: ctx.controller.signal });
-            if (copied.exit === 0) await this.#event(ctx.id, 'setup-started', `Copied CocoaPods from your checkout in ${rel || '.'}.`);
-          }
-        } catch { /* An unavailable checkout or failed clone copy falls back to pod install. */ }
-      }
-      if (await podsCurrent(dir)) {
-        try {
-          if (!await lstat(join(dir, 'build/generated')).then(() => true, () => false) &&
-              (await readFile(join(source, 'Podfile.lock'))).equals(await readFile(join(dir, 'Podfile.lock'))) &&
-              (await stat(join(source, 'build/generated'))).isDirectory()) {
-            await mkdir(join(dir, 'build'), { recursive: true });
-            const copied = await runProcess('/bin/cp', ['-Rc', join(source, 'build/generated'), join(dir, 'build/generated')], { signal: ctx.controller.signal });
-            if (copied.exit === 0) await this.#event(ctx.id, 'setup-started', `Copied React Native codegen output from your checkout in ${rel || '.'}.`);
-          }
-        } catch { /* Codegen output is optional when the checkout is unavailable or the clone copy fails. */ }
-        continue;
-      }
-      await this.#event(ctx.id, 'setup-started', `Installing CocoaPods in ${rel || '.'}.`);
-      const result = await this.#shell(ctx, 'pod install', dir);
-      if (result.exit) throw new Error(result.output.trim() || `pod install exited with status ${result.exit}`);
-    }
-  }
   async #shell(ctx: Context, command: string, cwd: string, log?: string): Promise<{ exit: number; output: string }> {
     await this.#task(ctx);
     let result;
+    const task = await this.#task(ctx), project = await this.store.getProject(task.project);
+    const native = buildCommand(command, project);
+    let release: (() => void) | undefined;
+    const buildDir = await buildDirectory(this.store, project);
+    if (native) ctx.building = Date.now();
     if (log) await mkdir(dirname(log), { recursive: true });
     const file = log ? await open(log, 'w') : undefined;
     let writes = Promise.resolve();
     const output = (chunk: string) => { if (file) writes = writes.then(async () => { await file.write(chunk); }); };
     try {
-      result = await runProcess('/bin/sh', ['-c', command], { cwd, signal: ctx.controller.signal, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' }, onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); } });
-    } finally { await writes.finally(() => file?.close()); await this.#save(ctx, task => { delete task.worker!.process; return task; }).catch(() => {}); }
+      if (native) {
+        release = await acquireBuildSlot(ctx.id, ctx.controller.signal, async holder => { await this.store.activity(ctx.id, `Waiting for ${holder}'s build to finish`, true); });
+        const markers = (await this.store.listTasks()).filter(other => other.project === project.id && other.id !== task.id).map(other => other.trying ?? {});
+        const leftovers = await findBuilds(buildDir, markers);
+        for (const leftover of leftovers.filter(build => build.owned)) await stopCommand(leftover.pid);
+        if (leftovers.some(build => !build.owned)) throw new Error(`A leftover build is holding this project's build folder: ${leftovers.filter(build => !build.owned).map(build => `${build.pid}: ${build.command}`).join('\n')}`);
+        if (!command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
+      }
+      const identityMarker = native ? randomUUID() : '';
+      const args = native ? ['-c', 'read -r foreman_start || exit 1; /bin/sh -c "$1"; code=$?; exit "$code"', 'foreman-cmd-' + identityMarker, command] : ['-c', command];
+      result = await runProcess('/bin/sh', args, { cwd, signal: ctx.controller.signal, ...(native ? { input: 'start\n' } : {}), stdout: output, stderr: output, env: { ...subscriptionEnvironment(), ...(native ? { FOREMAN_COMMAND_ID: identityMarker } : {}), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' }, onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); if (native) await markBuildPid(pid, identityMarker); } });
+    } catch (error) {
+      if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
+      const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
+      result = { exit: 1, output: outputText };
+    } finally { release?.(); if (ctx.building) { ctx.started += Date.now() - ctx.building; ctx.building = undefined; } await writes.finally(() => file?.close()); await this.#save(ctx, task => { delete task.worker!.process; return task; }).catch(() => {}); }
     await this.#task(ctx);
     return log ? { ...result, output: await readFile(log, 'utf8') } : result;
   }
@@ -838,6 +809,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const paused = (chatPause && chatPause.until > Date.now() ? chatPause : undefined) ?? (await this.store.listTasks()).map(t => t.worker?.pause).find(pause => pause?.agent === rule.agent && pause.until > Date.now());
     if (paused) await this.#pause(ctx, rule.agent, paused);
     if (step === 'research' || step === 'code' || step === 'fix') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
+    if (task.worktree) await shareFiles(project, task.worktree, text => this.#event(ctx.id, 'share', text));
+    if (task.worktree) await prepareCopy(this.store, project, task.worktree, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
     if (task.worktree && step !== 'research') await prepareSkills(this.store, project, task.worktree);
     let prompt = await promptFor(this.store, project, task, step, extra);
     if (continuation) {
@@ -898,13 +871,11 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.saveChat('task', ctx.id, { ...continuation.message, state: 'answered', run: receipt.run, waiting_reason: undefined });
       }
       if (!instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        const value = lastJson(outcome.parser.final);
+        const value = agentResult(lastJson(outcome.parser.final), outcome.parser.final);
         if (projectMismatch(value)) throw new NoChanges(value);
-        const blocked = buildBlocked(value);
-        if (blocked) throw new BuildBlocked(blocked);
         codeResult(value, false);
         await this.#task(ctx);
-        if (step === 'code' && !continuation && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges(value);
+        if (step === 'code' && !continuation && !needsDeviceCheck(value) && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges(value);
         let merging = false;
         try { await git(task.worktree!, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], ctx.controller.signal); merging = true; } catch {}
         if (!merging && await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
@@ -933,7 +904,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#task(ctx);
     if (outcome.parser.pause) await this.#pause(ctx, rule.agent, outcome.parser.pause);
     if (outcome.exit !== 0 || outcome.parser.error) throw new Error(outcome.parser.error || 'The agent exited before finishing.');
-    const value = lastJson(outcome.parser.final);
+    const value = step === 'code' || step === 'fix' ? agentResult(lastJson(outcome.parser.final), outcome.parser.final) : lastJson(outcome.parser.final);
     if (value === undefined) throw new Error('The agent finished without the structured answer Foreman asked for.');
     if ((step === 'code' || step === 'fix') && Array.isArray(value.learned)) for (const text of new Set(value.learned as string[])) await appendLesson(this.store, project.id, { task: task.id, kind: 'learned', text, key: `learned:${task.id}:${receipt.run}:${text}` });
     return value;
@@ -966,7 +937,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (remaining) busyChecks.set(key, remaining); else busyChecks.delete(key);
     }
   }
-  async #confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[]) {
+  async #confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project?: Project) {
+    if (buildCommand(command, project)) return { confirmed: added.length ? added : problemLines(output, roots), flaky: [] };
     const names = failingTestNames(output);
     const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = names.map(escape).join('|');
@@ -989,9 +961,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (!command) continue;
       const log = `${Math.max(0, ...runs.map(run => run.run))}/landing-${gate.key}.log`;
       const recorded = task.gates?.some(g => g.key === gate.key);
-      if (recorded) await this.#gateSave(ctx, gate.key, { status: 'running' });
+      if (recorded) await this.#gateSave(ctx, gate.key, { status: 'running', ...(command ? { command } : {}) });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()} after merging newer work.`, { gate: gate.key });
       await this.#checkSlot(ctx, project, async () => {
+        await prepareCopy(this.store, project, task.worktree!, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
         const result = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
         // Same rule as the gates: only problems that are not already on the newer base count.
         let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '';
@@ -1002,7 +975,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
           const added = problems.filter(line => !before.includes(line));
           known = problems.length - added.length;
           if (added.length || !problems.length) {
-            const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)], added, before);
+            const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)], added, before, project);
             output = rerun.confirmed.join('\n'); flaky = rerun.flaky.length;
             if (!rerun.confirmed.length) exit = 0;
           }
@@ -1075,7 +1048,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const model = gate.key === 'review' || gate.key === 'security';
       const files = await changedFiles(task, project.subdir, ctx.controller.signal);
       const { command, reason } = model ? {} : gateCommand(project, gate, files);
-      await this.#gateSave(ctx, gate.key, { status: 'running' });
+      await this.#gateSave(ctx, gate.key, { status: 'running', ...(command ? { command } : {}) });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, { gate: gate.key });
       let detail = ''; let failure = ''; let log: string | undefined; let projectProblem = false; let unrelated = false;
       if (model) {
@@ -1095,6 +1068,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.#checkSlot(ctx, project, async () => {
           const runs = await this.store.readRuns(ctx.id);
           log = `${Math.max(0, ...runs.map(run => run.run))}/gate-${gate.key}-${gate.rounds}.log`;
+          await prepareCopy(this.store, project, task.worktree!, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
           const output = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
           if (output.exit) {
             const roots = [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)];
@@ -1108,7 +1082,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
               const added = problems.filter(line => !baseline.includes(line));
               unrelated ||= problems.length > added.length;
               if (added.length || !problems.length) {
-                const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline);
+                const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline, project);
                 unrelated ||= rerun.flaky.length > 0;
                 failure = rerun.confirmed.join('\n');
                 detail = failure ? `${rerun.confirmed.length} new problem${rerun.confirmed.length === 1 ? '' : 's'}: ${firstLine(failure)}` : `No new problems (${problems.length - added.length} were already there before this change).`;
@@ -1138,6 +1112,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     }
   }
   async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, at = task.base!): Promise<string[]> {
+    if (buildCommand(gateCommand(project, gate, files).command ?? '', project)) return [];
     const baseline = await mkdtemp(join(tmpdir(), 'foreman-baseline-'));
     const path = join(baseline, 'tree');
     try {

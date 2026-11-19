@@ -1,7 +1,7 @@
 # Foreman
 
 Foreman is a local board for coding work. You describe a task (or pick a Jira ticket); headless Claude and
-Codex plan it, change the code in their own copy of the repository, and run the project's checks; you try
+Codex plan it and change the code in their own copy of the repository. Foreman runs the project's checks; you try
 the result, accept it, and Foreman lands it as one commit. It also cuts releases, keeps per-project notes,
 rules and skills for the agents, and tracks token use. Everything it knows is plain files under `data/`.
 
@@ -93,7 +93,7 @@ Code runs in `~/Development/foreman-worktrees/<project>/<task-id>` on `foreman/<
 default branch's current local commit (origin/HEAD selects its name; its local remote-tracking ref is
 used if the local branch is absent, with main/master fallbacks).
 The source checkout is never switched. Set a local main/master branch or origin/HEAD before queueing.
-The project subdirectory must resolve inside the worktree. Setup runs before the code agent, so a setup
+The project subdirectory must resolve inside the worktree. Foreman prepares dependencies, nested packages, CocoaPods and generated files before any task agent runs. A preparation
 failure creates no code-run folder. An earlier planning run, if any, remains recorded.
 
 The worker runs every project check itself, gives failing checks one fix attempt, and compares remaining
@@ -151,13 +151,17 @@ project and local settings and external MCP servers are excluded. Planning/revie
 `Read,Glob,Grep` (no shell or edit tools). Execution also pre-approves `Edit,Write,Bash`, with Claude's
 shell sandbox enabled and unsandboxed fallback disabled. Its write allowance includes the worktree,
 CLI temporary locations and the repository's shared git metadata for local commits. Codex uses
-`-a never exec --json --ephemeral --ignore-user-config`, with `-s read-only` for planning/review and
+`-a never exec --json --ignore-user-config --disable plugins`, with `-s read-only` for planning/review and
 `-s workspace-write` for execution; shared git metadata is added as a writable directory. Neither CLI
 can ask the owner an interactive question. The agent prompt prohibits pushes, merges, deployments,
 credential access and work outside the worktree (except local git metadata). Those behavioral rules
 are instructions to the agent; a pre-approved Bash tool is not a command-by-command security filter.
+Task prompts prohibit agents from building, installing or launching apps, simulators and dev servers. Device verification is a normal “Needs a device check” result for the owner’s Try it.
+
 Project setup/check commands are trusted owner-configured shell commands, run with closed stdin,
 CI mode and credential-stripped environments; Foreman does not add a separate OS sandbox to them.
+
+Prepared files are cached under `data/cache/prepared/<project>/<input-hash>` and cloned into task copies. Project settings show the detected folders, editable commands and native inputs, storage size and a clear button. Try it chooses the fast command for non-native changes. Full builds queue, keep complete logs and duration, and receive `FOREMAN_BUILD_DIR` under `data/cache/builds/<project>`. Direct xcodebuild commands receive `-derivedDataPath` when absent; wrapper scripts must use `FOREMAN_BUILD_DIR` themselves. Build failures show the error evidence, full log, repairs, Terminal reproduction commands and an optional read-only agent diagnosis.
 
 Run the isolated end-to-end trial outside a restricted sandbox after signing in:
 

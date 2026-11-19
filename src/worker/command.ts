@@ -27,3 +27,29 @@ export async function stopCommand(pid: number, grace = 10000): Promise<void> {
   while (processGroupAlive(pid) && Date.now() < killed) await new Promise(r => setTimeout(r, 25));
   if (processGroupAlive(pid)) throw new Error('The command could not be stopped.');
 }
+
+export interface BuildProcess { pid: number; command: string; owned: boolean }
+/** Inspect process groups, so a child xcodebuild is found even if its launcher has exited. */
+export async function findBuilds(folder: string, markers: { pid?: number; identity?: string }[] = []): Promise<BuildProcess[]> {
+  const found = new Map<number, BuildProcess>();
+  for (const marker of markers) if (await ownsCommand(marker.pid, marker.identity)) found.set(marker.pid!, { pid: marker.pid!, command: 'A build started by Foreman', owned: true });
+  let stdout: string;
+  try { ({ stdout } = await promisify(execFile)('/bin/ps', ['-axo', 'pid=,pgid=,command='], { timeout: 2000, maxBuffer: 4 * 1024 * 1024 })); }
+  catch { return [...found.values()]; }
+  const processes = stdout.split('\n').map(line => line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean);
+  const ownGroup = processes.find(row => Number(row![1]) === process.pid)?.[2];
+  for (const process of processes) {
+    const [, , group, command] = process!;
+    const escaped = folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!new RegExp(`(?:^|[\\s='\"])${escaped}(?=$|[\\s/'\"])`).test(command) || group === ownGroup) continue;
+    const leader = processes.find(row => row![1] === group)?.[3] ?? '';
+    found.set(Number(group), { pid: Number(group), command, owned: found.get(Number(group))?.owned || /(?:^|\s)foreman-cmd-[\w-]+(?:\s|$)/.test(leader) });
+  }
+  return [...found.values()];
+}
+/** Called only by an owner action; recheck the folder reference before signalling. */
+export async function stopBuild(folder: string, pid: number): Promise<void> {
+  const builds = await findBuilds(folder);
+  if (!builds.some(build => build.pid === pid)) throw new Error('That build is no longer using this project’s build folder.');
+  await stopCommand(pid);
+}

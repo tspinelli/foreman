@@ -196,6 +196,7 @@ export async function repoCheck(path: unknown): Promise<any> {
   const release = /['"]fastlane['"]/.test(gemfile) && lane ? { command: `bundle exec fastlane ${platform ? platform + ' ' : ''}${lane}`, why: 'Gemfile includes fastlane and Fastfile defines this lane; review it before using it for a release.' } : undefined;
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   if (deps['expo-dev-client']) for (const target of targets.values()) target.fast = 'npx expo start --dev-client --port {port}';
+  else if (deps['react-native']) for (const target of targets.values()) target.fast = 'npx react-native start --port {port}';
   const names = await readdir(folder);
   const appConfig = names.some(name => /^(?:app.json|app.config\.[\w.]+)$/.test(name)) && Boolean(deps.expo || deps['react-native']);
   const share: string[] = [];
@@ -221,6 +222,16 @@ export async function repoCheck(path: unknown): Promise<any> {
   }
   const inventory = await setupInventory(folder);
   for (const path of inventory) if (!path.endsWith('/') && /(?:(?:^|\/)\.env[^/]*$|\.xcconfig$|(?:^|\/)Podfile\.local$|\.(?:mobileprovision|provisionprofile|p12|keystore|jks)$|(?:^|\/)(?:signing|config)[^/]*\.(?:json|plist|ya?ml)$)/i.test(path) && await ignored(folder, path) && !share.includes(path)) share.push(path);
+  const packageFolders = inventory.filter(path => /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(path)).map(path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.');
+  const podFolders = inventory.filter(path => /(?:^|\/)Podfile\.lock$/.test(path)).map(path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.');
+  const prepare = { packages: [...new Set(packageFolders)], pods: [...new Set(podFolders)], generated: deps['react-native'] ? podFolders.map(path => (path === '.' ? '' : path + '/') + 'build/generated') : [] };
+  for (const dir of prepare.packages.filter(path => path !== '.')) {
+    try {
+      const nested = JSON.parse(await setupSource(folder, dir + '/package.json'));
+      if (nested.scripts?.build && !checks.length) { const command = `cd '${dir.replaceAll("'", "'\\''")}' && npm run build`; checks.push(command); reasons[command] = `${dir} has its own package and build script.`; }
+      if (nested.dependencies?.['react-scripts'] && nested.scripts?.start) targets.set(dir, { name: dir, full: `cd '${dir.replaceAll("'", "'\\''")}' && PORT={port} npm start` });
+    } catch { /* Invalid nested manifests are reported during preparation. */ }
+  }
   const sensitive = inventory.filter(path => /(?:lock(?:b|\.json|\.yaml)?$|Package\.resolved$|Cargo\.lock$|Gemfile\.lock$|(?:^|\/)\.env[^/]*$|(?:^|[/_.-])(?:auth|secrets?|tokens?|credentials?)(?:[/_.-]|$)|^\.github\/|^\.circleci\/|(?:^|\/)(?:\.gitlab-ci\.yml|azure-pipelines\.yml|Jenkinsfile)$|(?:\.xcodeproj|\.xcworkspace)\/|\.pbxproj$|\.entitlements$|(?:^|\/)(?:Podfile|Info\.plist)$)/i.test(path)).slice(0, 20).map(path => path.replace(/\/$/, ''));
   for (const path of sensitive) reasons[`sensitive.${path}`] = 'This existing path affects dependencies, security, automation or native builds.';
   for (const path of share) reasons[`share.${path}`] = 'This local build input exists and git ignores it; only its name was inspected.';
@@ -229,7 +240,7 @@ export async function repoCheck(path: unknown): Promise<any> {
   if (!checks.length && !Object.keys(gates).length) notes.push('No checks could be worked out.');
   if (!targets.size) notes.push('No Try-it command could be worked out.');
   if (!share.length) notes.push('No local files to share were found.');
-  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, share, try: [...targets.values()], base, sensitive, ...(release ? { release } : {}), reasons, notes } };
+  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, share, prepare, try: [...targets.values()], base, sensitive, ...(release ? { release } : {}), reasons, notes } };
 }
 export async function validateRepo(repo: unknown, subdir: unknown, base: unknown) {
   const inspected = await repoCheck(repo);

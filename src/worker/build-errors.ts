@@ -1,0 +1,29 @@
+import { stripVTControlCharacters } from 'node:util';
+
+export const repairNames: Record<string, string> = {
+  dependencies: "Install this copy's dependencies again", pods: 'Reinstall CocoaPods here',
+  leftover: 'Stop the leftover build', clear: "Clear this project's build folder",
+  simulator: 'Restart the simulator service', build: 'Build again',
+};
+const causes = [
+  { id: 'pods', pattern: /Unable to open base configuration|Pods.*(?:not found|missing)|missing CocoaPods|CocoaPods.*(?:missing|not installed)|Manifest.lock|could not find compatible versions for pod/i, meaning: "This task's copy is missing CocoaPods files, or they do not match its lockfile.", fixes: ['pods', 'build'] },
+  { id: 'codegen', pattern: /(?:codegen|generated.*(?:ios|native)).*(?:missing|not found|does not exist)|Build input file cannot be found.*(?:generated|codegen)/i, meaning: "Generated native files are missing from this task's copy. Preparing CocoaPods generates them.", fixes: ['pods', 'build'] },
+  { id: 'leftover', pattern: /database is locked|build\.db.*lock|leftover build|build.*holding.*folder/i, meaning: 'Another build still holds this project’s build folder. Stop it before building again.', fixes: ['leftover', 'build', 'clear'] },
+  { id: 'simulator', pattern: /CoreSimulatorService|simulator service.*(?:invalid|unreachable|not reachable)/i, meaning: 'The build cannot reach the simulator service on this Mac.', fixes: ['simulator', 'build'] },
+  { id: 'nested-package', pattern: /react-scripts.*(?:command not found|not found)/i, meaning: 'The web client’s package folder has not had its dependencies installed.', fixes: ['dependencies', 'build'] },
+  { id: 'offline', pattern: /ENOTCACHED|offline.*cache.*(?:miss|fail)|cache mode is.*only-if-cached/i, meaning: 'A required package is missing from the offline cache. Foreman needs an online dependency installation in this copy.', fixes: ['dependencies', 'build'] },
+  { id: 'dependencies', pattern: /Cannot find module|ERR_MODULE_NOT_FOUND|Module not found|missing node_modules|Cannot find package|dependencies.*(?:missing|not installed)/i, meaning: "This task's copy is missing a required package.", fixes: ['dependencies', 'build'] },
+  { id: 'path', pattern: /command not found|(?:sh|bash|zsh): .*not found|ENOENT.*spawn/i, meaning: 'A command is not installed or is not on Foreman’s PATH. Install that tool or correct the command in Project settings.', fixes: ['build'] },
+  { id: 'signing', pattern: /provisioning|signing.*(?:error|failed|requires)|No signing certificate|requires a development team|CodeSign.*failed/i, meaning: 'Xcode needs a signing certificate, team or provisioning profile. Check signing in this task’s copy using Xcode.', fixes: ['build'] },
+  { id: 'disk', pattern: /No space left on device|disk (?:is )?full|ENOSPC/i, meaning: 'This Mac has run out of disk space. Clear this project’s build folder or free space, then build again.', fixes: ['clear', 'build'] },
+];
+export function buildProblems(output: string, command = '') {
+  const lines = stripVTControlCharacters(output).replaceAll('\r', '\n').split('\n').map(line => line.trim()).filter(Boolean);
+  const real = /(?:\berror(?:\[\w+\])?:|error [A-Z]+\d+|\bTS\d+:|timed out|fatal error|undefined symbols|ld: |Unable to open base configuration|Build input file cannot be found|database is locked|CoreSimulatorService|command not found|ENOTCACHED|Cannot find (?:module|package)|Module not found|ERR_MODULE_NOT_FOUND|provisioning|signing|No space left|ENOSPC|missing (?:CocoaPods|node_modules)|not found)/i;
+  const errors = [...new Set(lines.filter(line => real.test(line) && !/^(?:error|fatal error|build failed):?$/i.test(line)))].slice(0, 12);
+  if (!errors.length) errors.push(...lines.slice(-12));
+  const diagnoses = causes.filter(cause => cause.pattern.test(output)).map(({ id, meaning, fixes }) => ({ id, meaning, fixes }));
+  if (!diagnoses.length) diagnoses.push({ id: 'unknown', meaning: 'Foreman does not recognize this error yet. The log and commands below show what failed.', fixes: ['build'] });
+  return { errors, diagnoses };
+}
+export const quoteCommand = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";

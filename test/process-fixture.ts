@@ -2,6 +2,14 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
 import { processIdentity, processGroupAlive } from '../src/worker/runner.ts';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after } from 'node:test';
+
+const buildLock = await mkdtemp(join(tmpdir(), 'foreman-machine-build-test-'));
+process.env.FOREMAN_BUILD_LOCK_DIR = buildLock;
+after(() => rm(buildLock, { recursive: true, force: true }));
 
 // The managed test sandbox denies ps. Stub only that OS lookup; commands and signals stay real.
 if (!await processIdentity(process.pid)) {
