@@ -8,6 +8,7 @@ export const repairNames: Record<string, string> = {
 const causes = [
   { id: 'pods', pattern: /Unable to open base configuration|Pods.*(?:not found|missing)|missing CocoaPods|CocoaPods.*(?:missing|not installed)|Manifest.lock|could not find compatible versions for pod/i, meaning: "This task's copy is missing CocoaPods files, or they do not match its lockfile.", fixes: ['pods', 'build'] },
   { id: 'codegen', pattern: /(?:codegen|generated.*(?:ios|native)).*(?:missing|not found|does not exist)|Build input file cannot be found.*(?:generated|codegen)/i, meaning: "Generated native files are missing from this task's copy. Preparing CocoaPods generates them.", fixes: ['pods', 'build'] },
+  { id: 'pods-not-installed', pattern: /cannot find '[^']+' in scope[\s\S]{0,400}node_modules\/[^\n]*\/ios\/|node_modules\/[^\n]*\/ios\/[^\n]*\n?[^\n]*(?:no such module|file not found)/i, meaning: "A package's native code did not compile in this task's copy. That usually means CocoaPods was copied in instead of installed here, so files that installing generates inside the packages are missing.", fixes: ['pods', 'build'] },
   { id: 'leftover', pattern: /database is locked|build\.db.*lock|leftover build|build.*holding.*folder/i, meaning: 'Another build still holds this project’s build folder. Stop it before building again.', fixes: ['leftover', 'build', 'clear'] },
   { id: 'simulator', pattern: /CoreSimulatorService|simulator service.*(?:invalid|unreachable|not reachable)/i, meaning: 'The build cannot reach the simulator service on this Mac.', fixes: ['simulator', 'build'] },
   { id: 'nested-package', pattern: /react-scripts.*(?:command not found|not found)/i, meaning: 'The web client’s package folder has not had its dependencies installed.', fixes: ['dependencies', 'build'] },
@@ -20,7 +21,8 @@ const causes = [
 export function buildProblems(output: string, command = '') {
   const lines = stripVTControlCharacters(output).replaceAll('\r', '\n').split('\n').map(line => line.trim()).filter(Boolean);
   const real = /(?:\berror(?:\[\w+\])?:|error [A-Z]+\d+|\bTS\d+:|timed out|fatal error|undefined symbols|ld: |Unable to open base configuration|Build input file cannot be found|database is locked|CoreSimulatorService|command not found|ENOTCACHED|Cannot find (?:module|package)|Module not found|ERR_MODULE_NOT_FOUND|provisioning|signing|No space left|ENOSPC|missing (?:CocoaPods|node_modules)|not found)/i;
-  const errors = [...new Set(lines.filter(line => real.test(line) && !/^(?:error|fatal error|build failed):?$/i.test(line)))].slice(0, 12);
+  const marked = lines.flatMap((line, i) => /^(?:❌|✖|⚠️?\s*error)/.test(line) ? [line.replace(/^❌\s*/, '') + (/^└─/.test(lines[i + 1] ?? '') ? '  (' + lines[i + 1].replace(/^└─/, '') + ')' : '')] : []);
+  const errors = [...new Set([...marked, ...lines.filter(line => real.test(line) && !/^(?:error|fatal error|build failed):?$/i.test(line) && !/^└─/.test(line))])].slice(0, 12);
   if (!errors.length) errors.push(...lines.slice(-12));
   const diagnoses = causes.filter(cause => cause.pattern.test(output)).map(({ id, meaning, fixes }) => ({ id, meaning, fixes }));
   if (!diagnoses.length) diagnoses.push({ id: 'unknown', meaning: 'Foreman does not recognize this error yet. The log and commands below show what failed.', fixes: ['build'] });
