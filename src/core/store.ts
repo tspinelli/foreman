@@ -457,11 +457,13 @@ export class ForemanStore {
     const receipt = json<RunReceipt>(await textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'receipt.json')), 'run receipt'); receiptFile(receipt); return receipt;
   }
   async readRuns(id: string): Promise<RunReceipt[]> {
-    const dir = await this.#insideTask(id, 'runs'); const receipts: RunReceipt[] = [];
-    for (const entry of (await entries(dir)).filter(entry => entry.isDirectory() && /^[1-9]\d*$/.test(entry.name)).sort((a, b) => Number(a.name) - Number(b.name))) {
-      try { receipts.push(await this.readRunReceipt(id, Number(entry.name))); } catch (error) { if (!(error instanceof ForemanError && error.status === 404)) throw error; }
-    }
-    return receipts;
+    const dir = await this.#insideTask(id, 'runs');
+    const receipts = await Promise.all((await entries(dir)).filter(entry => entry.isDirectory() && /^[1-9]\d*$/.test(entry.name)).sort((a, b) => Number(a.name) - Number(b.name)).map(async entry => {
+      try {
+        const receipt = json<RunReceipt>(await textFile(await safePath(dir, entry.name, 'receipt.json')), 'run receipt'); receiptFile(receipt); return receipt;
+      } catch (error) { if (!(error instanceof ForemanError && error.status === 404)) throw error; }
+    }));
+    return receipts.filter((receipt): receipt is RunReceipt => receipt !== undefined);
   }
   async readRunFiles(id: string, n: number): Promise<RunFiles> {
     return { prompt: await textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'prompt.md'), ''), transcript: await textFile(await this.#insideTask(id, 'runs', this.#runNumber(n), 'transcript.jsonl'), '') };

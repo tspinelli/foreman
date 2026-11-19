@@ -51,13 +51,20 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     return [...groups].map(([key, new_tokens]) => ({ label: labelFor(key), new_tokens, share: total ? new_tokens / total : 0 })).sort((a, b) => b.new_tokens - a.new_tokens || a.label.localeCompare(b.label));
   };
   const flags = new Map<Usage, { fix: boolean; retry: boolean; owner: boolean }>(), gates = new Map<string, number>();
+  const usageByTask = new Map<string, Usage[]>();
+  for (const u of usage) {
+    const own = usageByTask.get(u.task) ?? [];
+    own.push(u); usageByTask.set(u.task, own);
+  }
+  const ids = [...usageByTask.keys()].filter(id => byTask.has(id));
+  const history = new Map(await Promise.all(ids.map(async id => [id, { events: await store.readEvents(id), runs: await store.readRuns(id) }] as const)));
   let changesTask: { title: string; changes: number; project: string } | undefined;
-  for (const id of new Set(usage.map(u => u.task))) {
-    const own = usage.filter(u => u.task === id).sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run);
-    if (!byTask.has(id)) continue;
-    const events = (await store.readEvents(id)).sort((a, b) => a.t.localeCompare(b.t));
+  for (const id of ids) {
+    const own = [...usageByTask.get(id)!].sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run);
+    const { events, runs } = history.get(id)!;
+    events.sort((a, b) => a.t.localeCompare(b.t));
     // Include earlier runs so a failure consumed before the date window is not attributed twice.
-    const starts = new Map((await store.readRuns(id)).map(r => [`${r.run}:${r.started}`, { ...r, selected: undefined as Usage | undefined }]));
+    const starts = new Map(runs.map(r => [`${r.run}:${r.started}`, { ...r, selected: undefined as Usage | undefined }]));
     for (const u of own) starts.set(`${u.run}:${u.started}`, { ...u, selected: u });
     let cursor = 0, owner = false, retry = false, pending: string | undefined;
     for (const u of [...starts.values()].sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run)) {
@@ -96,8 +103,8 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
       median_output: median(receipts.map(u => u.tokens.output)), median_turns: median(turns),
       success_rate: completed.length ? completed.filter(u => byTask.get(u.task)?.state === 'done' && !flags.get(u)?.fix && !flags.get(u)?.owner).length / completed.length : null };
   }).sort((a, b) => a.step.localeCompare(b.step) || b.runs - a.runs);
-  const taskTotals = [...new Set(usage.map(u => u.task))].filter(id => byTask.has(id)).map(id => {
-    const own = usage.filter(u => u.task === id);
+  const taskTotals = ids.map(id => {
+    const own = usageByTask.get(id)!;
     return { id, title: byTask.get(id)!.title, new_tokens: own.reduce((n, u) => n + tokens(u), 0), runs: own.length,
       fix_rounds: own.filter(u => flags.get(u)?.fix).length, retries: own.filter(u => flags.get(u)?.retry).length,
       reviews: own.filter(u => u.step === 'review' || u.step === 'security' || u.step === 'chat' && ['review', 'security'].includes(u.chat_step ?? '')).length };
