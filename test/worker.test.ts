@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, readdir, rm, chmod } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, readdir, rm, chmod, mkdir, lstat, symlink } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
@@ -90,6 +90,44 @@ test('setup failure stops before any agent run folder', async t => {
   const f = await fixture(t, 'Fix answer.js', true, 'exit 19'); await f.start();
   const task = await f.state('stuck'); assert.match(task.needs_you_reason, /Couldn't get the project ready/);
   await assert.rejects(readdir(join(dirname(await f.store.taskFile(task.id)), 'runs')), /ENOENT/);
+});
+
+for (const copy of [false, true]) test(`CocoaPods setup ${copy ? 'copies matching checkout Pods with symlinks' : 'installs missing Pods'}`, { skip: copy && process.platform !== 'darwin' }, async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const ios = join(f.repo, 'ios');
+  await mkdir(ios);
+  await writeFile(join(ios, 'Podfile'), '# Fixture\n');
+  await writeFile(join(ios, 'Podfile.lock'), 'LOCK-A');
+  await writeFile(join(f.repo, '.gitignore'), '.fake-*\nios/Pods/\n');
+  f.git('add', '.'); f.git('commit', '-qm', 'CocoaPods fixture');
+  const bin = join(f.root, 'bin');
+  const calls = join(f.root, 'pod-calls');
+  await mkdir(bin);
+  await writeFile(join(bin, 'pod'), `#!/bin/sh\npwd >> '${calls.replaceAll("'", "'\"'\"'")}'\nmkdir -p Pods && cp Podfile.lock Pods/Manifest.lock\n`);
+  await chmod(join(bin, 'pod'), 0o755);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin}:${oldPath ?? ''}`;
+  t.after(() => { if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath; });
+  if (copy) {
+    await mkdir(join(ios, 'Pods'));
+    await writeFile(join(ios, 'Pods/Manifest.lock'), 'LOCK-A');
+    await writeFile(join(ios, 'Pods/marker'), 'checkout pods');
+    await symlink('marker', join(ios, 'Pods/Headers'));
+  }
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(await readFile(join(ready.worktree, 'ios/Pods/Manifest.lock'), 'utf8'), 'LOCK-A');
+  const events = await f.store.readEvents(f.task.id);
+  if (copy) {
+    await assert.rejects(readFile(calls), /ENOENT/);
+    assert.equal(await readFile(join(ready.worktree, 'ios/Pods/marker'), 'utf8'), 'checkout pods');
+    assert.ok((await lstat(join(ready.worktree, 'ios/Pods/Headers'))).isSymbolicLink());
+    assert.ok(events.some(e => e.text === 'Copied CocoaPods from your checkout in ios.'));
+  } else {
+    assert.ok((await readFile(calls, 'utf8')).trim().endsWith('/ios'));
+    assert.ok(events.some(e => e.text === 'Installing CocoaPods in ios.'));
+  }
+  assert.equal(f.git('status', '--porcelain'), '');
 });
 
 test('a code result wrapped in a JSON fence still reaches the project checks', async t => {

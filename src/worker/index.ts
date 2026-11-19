@@ -553,6 +553,7 @@ export class Worker {
           const setup = await this.#shell(ctx, project.setup, cwd);
           if (setup.exit) throw new Error(setup.output.trim() || `Setup exited with status ${setup.exit}`);
         }
+        await this.#cocoaPods(ctx, project, cwd);
         await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
       } catch (error) {
         if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
@@ -728,6 +729,32 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     }
     await run(['commit', '--no-edit']);
     return true;
+  }
+  async #cocoaPods(ctx: Context, project: Project, cwd: string) {
+    const podsCurrent = async (dir: string) => {
+      try { return (await readFile(join(dir, 'Podfile.lock'))).equals(await readFile(join(dir, 'Pods/Manifest.lock'))); }
+      catch { return false; }
+    };
+    const children = await readdir(cwd, { withFileTypes: true });
+    const dirs = [cwd, ...children.filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !['node_modules', 'Pods'].includes(entry.name)).map(entry => join(cwd, entry.name))];
+    for (const dir of dirs) {
+      if (!await stat(join(dir, 'Podfile')).then(s => s.isFile(), () => false) || !await stat(join(dir, 'Podfile.lock')).then(s => s.isFile(), () => false)) continue;
+      if (await podsCurrent(dir)) continue;
+      const rel = relative(cwd, dir);
+      if (!await lstat(join(dir, 'Pods')).then(() => true, () => false)) {
+        try {
+          const source = join(resolve(project.repo, project.subdir), rel);
+          if ((await readFile(join(source, 'Podfile.lock'))).equals(await readFile(join(dir, 'Podfile.lock'))) && await podsCurrent(source) && (await stat(join(source, 'Pods'))).isDirectory()) {
+            const copied = await runProcess('/bin/cp', ['-Rc', join(source, 'Pods'), join(dir, 'Pods')], { signal: ctx.controller.signal });
+            if (copied.exit === 0) await this.#event(ctx.id, 'setup-started', `Copied CocoaPods from your checkout in ${rel || '.'}.`);
+          }
+        } catch { /* An unavailable checkout or failed clone copy falls back to pod install. */ }
+        if (await podsCurrent(dir)) continue;
+      }
+      await this.#event(ctx.id, 'setup-started', `Installing CocoaPods in ${rel || '.'}.`);
+      const result = await this.#shell(ctx, 'pod install', dir);
+      if (result.exit) throw new Error(result.output.trim() || `pod install exited with status ${result.exit}`);
+    }
   }
   async #shell(ctx: Context, command: string, cwd: string, log?: string): Promise<{ exit: number; output: string }> {
     await this.#task(ctx);
