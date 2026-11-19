@@ -98,7 +98,7 @@ for (const copy of [false, true]) test(`CocoaPods setup ${copy ? 'copies matchin
   await mkdir(ios);
   await writeFile(join(ios, 'Podfile'), '# Fixture\n');
   await writeFile(join(ios, 'Podfile.lock'), 'LOCK-A');
-  await writeFile(join(f.repo, '.gitignore'), '.fake-*\nios/Pods/\n');
+  await writeFile(join(f.repo, '.gitignore'), '.fake-*\nios/Pods/\nios/build/\n');
   f.git('add', '.'); f.git('commit', '-qm', 'CocoaPods fixture');
   const bin = join(f.root, 'bin');
   const calls = join(f.root, 'pod-calls');
@@ -113,6 +113,8 @@ for (const copy of [false, true]) test(`CocoaPods setup ${copy ? 'copies matchin
     await writeFile(join(ios, 'Pods/Manifest.lock'), 'LOCK-A');
     await writeFile(join(ios, 'Pods/marker'), 'checkout pods');
     await symlink('marker', join(ios, 'Pods/Headers'));
+    await mkdir(join(ios, 'build/generated/ios/ReactCodegen'), { recursive: true });
+    await writeFile(join(ios, 'build/generated/ios/ReactCodegen/marker'), 'checkout codegen');
   }
   await f.start();
   const ready = await f.state('ready');
@@ -123,6 +125,8 @@ for (const copy of [false, true]) test(`CocoaPods setup ${copy ? 'copies matchin
     assert.equal(await readFile(join(ready.worktree, 'ios/Pods/marker'), 'utf8'), 'checkout pods');
     assert.ok((await lstat(join(ready.worktree, 'ios/Pods/Headers'))).isSymbolicLink());
     assert.ok(events.some(e => e.text === 'Copied CocoaPods from your checkout in ios.'));
+    assert.equal(await readFile(join(ready.worktree, 'ios/build/generated/ios/ReactCodegen/marker'), 'utf8'), 'checkout codegen');
+    assert.ok(events.some(e => e.text === 'Copied React Native codegen output from your checkout in ios.'));
   } else {
     assert.ok((await readFile(calls, 'utf8')).trim().endsWith('/ios'));
     assert.ok(events.some(e => e.text === 'Installing CocoaPods in ios.'));

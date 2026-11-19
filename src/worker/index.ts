@@ -739,17 +739,27 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const dirs = [cwd, ...children.filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !['node_modules', 'Pods'].includes(entry.name)).map(entry => join(cwd, entry.name))];
     for (const dir of dirs) {
       if (!await stat(join(dir, 'Podfile')).then(s => s.isFile(), () => false) || !await stat(join(dir, 'Podfile.lock')).then(s => s.isFile(), () => false)) continue;
-      if (await podsCurrent(dir)) continue;
       const rel = relative(cwd, dir);
-      if (!await lstat(join(dir, 'Pods')).then(() => true, () => false)) {
+      const source = join(resolve(project.repo, project.subdir), rel);
+      if (!await podsCurrent(dir) && !await lstat(join(dir, 'Pods')).then(() => true, () => false)) {
         try {
-          const source = join(resolve(project.repo, project.subdir), rel);
           if ((await readFile(join(source, 'Podfile.lock'))).equals(await readFile(join(dir, 'Podfile.lock'))) && await podsCurrent(source) && (await stat(join(source, 'Pods'))).isDirectory()) {
             const copied = await runProcess('/bin/cp', ['-Rc', join(source, 'Pods'), join(dir, 'Pods')], { signal: ctx.controller.signal });
             if (copied.exit === 0) await this.#event(ctx.id, 'setup-started', `Copied CocoaPods from your checkout in ${rel || '.'}.`);
           }
         } catch { /* An unavailable checkout or failed clone copy falls back to pod install. */ }
-        if (await podsCurrent(dir)) continue;
+      }
+      if (await podsCurrent(dir)) {
+        try {
+          if (!await lstat(join(dir, 'build/generated')).then(() => true, () => false) &&
+              (await readFile(join(source, 'Podfile.lock'))).equals(await readFile(join(dir, 'Podfile.lock'))) &&
+              (await stat(join(source, 'build/generated'))).isDirectory()) {
+            await mkdir(join(dir, 'build'), { recursive: true });
+            const copied = await runProcess('/bin/cp', ['-Rc', join(source, 'build/generated'), join(dir, 'build/generated')], { signal: ctx.controller.signal });
+            if (copied.exit === 0) await this.#event(ctx.id, 'setup-started', `Copied React Native codegen output from your checkout in ${rel || '.'}.`);
+          }
+        } catch { /* Codegen output is optional when the checkout is unavailable or the clone copy fails. */ }
+        continue;
       }
       await this.#event(ctx.id, 'setup-started', `Installing CocoaPods in ${rel || '.'}.`);
       const result = await this.#shell(ctx, 'pod install', dir);
