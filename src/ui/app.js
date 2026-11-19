@@ -56,12 +56,13 @@ document.getElementById("goto").addEventListener("submit", async (e) => {
     if (input.value === value) msg.textContent = ex.status === 404 ? "No task with that number" : ex.message;
   }
 });
-document.getElementById("goto-id").addEventListener("focus", async () => {
+async function loadGotoList() {
   try {
     const { tasks } = await api("/api/tasks");
     document.getElementById("goto-list").innerHTML = tasks.map(t => `<option value="${esc(t.id)}">${esc(t.title)} · ${esc(projectName(t.project))}</option>`).join("");
   } catch {}
-});
+}
+document.getElementById("goto-id").addEventListener("focus", loadGotoList);
 document.getElementById("goto-id").addEventListener("input", (e) => {
   document.getElementById("goto-msg").textContent = "";
   if (Array.from(document.getElementById("goto-list").options).some(option => option.value === e.target.value)) e.target.form.requestSubmit();
@@ -2118,5 +2119,6 @@ function connect() {
 }
 
 await loadOverview();
+loadGotoList();
 await render();
 connect();
