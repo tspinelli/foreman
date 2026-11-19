@@ -485,6 +485,7 @@ export class Worker {
             `### Build blocked: ${changed ? 'implemented, not verified' : 'task unchanged'}`,
             `Failed step: ${step.includes('`') ? step : `\`${step}\``}`,
             `Error:\n\n\`\`\`\n${buildError}\n\`\`\``,
+            ...(/timed out/i.test(buildError) ? ["This was a time limit, not a compile error: the agent's build tool stopped waiting before the build finished. The build may work when run directly. That limit is set in the agent's own tool config for this project, not in Foreman."] : []),
             `Code changed: ${changed ? 'yes, implemented but not verified' : 'no, the task is unchanged'}`,
             `Could not run:\n${verification_blocked.length ? verification_blocked.map(item => `- ${item.replace(/[\r\n]+/g, ' ')}`).join('\n') : '- none listed'}`,
             'The task stays unresolved until the build works.',

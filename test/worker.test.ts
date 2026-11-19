@@ -151,17 +151,19 @@ for (const step of ['plan', 'code']) test(`wrong-project ${step} stops unresolve
   assert.equal(transition({ ...task, needs_you_reason: 'The agent finished without changing anything.' }, 'accept').ok, false);
 });
 
-for (const request of ['build-blocked', 'build-blocked-changed']) test(`${request} stops unresolved without allowing acceptance`, async t => {
+for (const request of ['build-blocked', 'build-blocked-changed', 'build-blocked-timeout']) test(`${request} stops unresolved without allowing acceptance`, async t => {
   const f = await fixture(t, request, true); await f.start();
   const task = await f.state('stuck');
   assert.equal(task.needs_you, true);
-  assert.match(task.needs_you_reason, /Build blocked at npm run build: TS2304: Cannot find name 'x'\./);
+  const buildError = request === 'build-blocked-timeout' ? 'timed out awaiting tools/call after 300s' : "TS2304: Cannot find name 'x'.";
+  assert.ok(task.needs_you_reason.includes(`Build blocked at npm run build: ${buildError}`));
+  assert.equal(task.result.includes("This was a time limit, not a compile error: the agent's build tool stopped waiting before the build finished. The build may work when run directly. That limit is set in the agent's own tool config for this project, not in Foreman."), request === 'build-blocked-timeout');
   assert.ok(!task.needs_you_reason.includes('Could not run'));
-  assert.ok(task.needs_you_reason.includes(request === 'build-blocked' ? 'Unchanged: no code was changed' : 'Implemented but not verified'));
-  assert.ok(task.result.includes(`### Build blocked: ${request === 'build-blocked' ? 'task unchanged' : 'implemented, not verified'}`));
+  assert.ok(task.needs_you_reason.includes(request !== 'build-blocked-changed' ? 'Unchanged: no code was changed' : 'Implemented but not verified'));
+  assert.ok(task.result.includes(`### Build blocked: ${request !== 'build-blocked-changed' ? 'task unchanged' : 'implemented, not verified'}`));
   assert.ok(task.result.includes('Failed step: `npm run build`'));
-  assert.ok(task.result.includes("Error:\n\n```\nTS2304: Cannot find name 'x'.\n```"));
-  assert.ok(task.result.includes(request === 'build-blocked' ? 'Code changed: no, the task is unchanged' : 'Code changed: yes, implemented but not verified'));
+  assert.ok(task.result.includes(`Error:\n\n\`\`\`\n${buildError}\n\`\`\``));
+  assert.ok(task.result.includes(request !== 'build-blocked-changed' ? 'Code changed: no, the task is unchanged' : 'Code changed: yes, implemented but not verified'));
   assert.ok(task.result.includes('Could not run:\n- types\n- tests'));
   if (request === 'build-blocked-changed') {
     assert.ok(task.result.includes(`Branch: \`${task.branch}\``));
