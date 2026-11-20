@@ -20,10 +20,28 @@ export function suggestionHtml(s, index, state = {}, chip = '', allowDismiss = f
     <div class="actions">${s.apply ? state.appliedId ? `<span class="ok-line" role="status">Applied.</span><button type="button" class="quiet" data-tuning-action="undo" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Undoing…' : 'Undo'}</button>` : `<button type="button" class="primary" data-tuning-action="apply" ${state.busy ? 'disabled' : ''}>${state.busy && state.action !== 'dismiss' ? 'Applying…' : 'Apply'}</button>${allowDismiss ? `<button type="button" class="quiet" data-tuning-action="dismiss" ${state.busy ? 'disabled' : ''}>${state.busy && state.action === 'dismiss' ? 'Dismissing…' : 'Dismiss'}</button>` : ''}${state.undone ? '<span role="status">Undone.</span>' : ''}` : ''}${s.action?.href ? `<a href="${esc(s.action.href)}">Review settings</a>` : ''}</div>
     ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ''}</article>`;
 }
+function projectMapHtml(map) {
+  if (!map) return '';
+  const figures = (a) => {
+    const c = a.comparison;
+    if (!c) return `not enough tasks yet (n=${a.n})`;
+    const steps = c.exploration === null ? 'not enough tasks yet' : number(c.exploration);
+    return `Median exploration steps ${steps} (n=${c.exploration_n}) · Median new tokens ${number(c.tokens)} (n=${a.n}) · Median minutes ${number(c.minutes)} (n=${a.n}) · Fix rounds ${c.fixes} (n=${a.n}) · Got stuck ${share(c.stuck)} (n=${a.n})`;
+  };
+  return `<section class="card"><details class="adv" id="usage-project-map"><summary>Project map</summary>
+    <p class="hint">A comparison, not a controlled test. Research and chat runs are excluded. The period selects tasks by the date of their first run, using the first mapping run as the dividing date. Exploration counts reads and searches before each run’s first edit.</p>
+    ${map.pending ? '<p class="hint">Backfilling stored transcripts. Refresh to see updated counts.</p>' : ''}
+    ${map.groups.map(g => `<h3>${esc(g.size)} tasks</h3><ul class="rows">${[['Before',g.before], ['After',g.after], ['After with a note opened',g.opened], ['After without a note opened',g.unopened]].map(([label,a]) => `<li><strong>${label}</strong> ${figures(a)}${a.backfilled ? ` · ${a.backfilled} backfilled runs` : ''}</li>`).join('')}</ul>`).join('')}
+    <h3 class="sec-head">Mapping cost and estimated savings</h3><p>Mapping used ${number(map.mapping_tokens)} new tokens and ${number(map.mapping_minutes)} minutes across ${map.mapping_runs} mapping runs (0 task runs).</p>
+    <p>Estimated net tokens saved: ${map.net === null ? 'not enough tasks yet' : number(map.net)}. Eligible size groups contributed ${map.before_n} tasks before and ${map.after_n} after, including ${map.backfilled} backfilled runs.</p>
+    <p class="hint">For each eligible size, the drop in median new tokens is multiplied by its after-task count. The estimate subtracts all mapping tokens in the period.</p>
+    <h3>Map notes</h3>${map.notes.length ? `<ul class="rows">${map.notes.map(n => `<li><strong>${esc(n.id)}</strong> · Opened in ${n.opens} runs (n=${n.n} tasks) · ${number(n.tokens)} new tokens across ${n.runs} mapping runs${n.not_used ? ' · not used in 30 days' : ''}</li>`).join('')}</ul>` : '<p class="empty">No map notes recorded.</p>'}</details></section>`;
+}
 export function insightsHtml(data, options = {}) {
   if (!data) return '';
   const r = data.rework;
   return `<section class="stack insights" aria-label="Where the tokens went"><div class="card form"><h2>Where the tokens went</h2><p>${number(data.totals.new_tokens)} new tokens over ${number(data.totals.runs)} runs. ${share(data.totals.cached_share)} of input was cached.</p></div>
     ${data.totals.runs ? `<div class="ins-breakdowns">${[['By step', data.by_step, true], ['By model', data.by_model], ['By project', data.by_project]].map(([title, rows, steps]) => `<div class="card"><h3>${title}</h3>${bars(rows, steps)}</div>`).join('')}</div><div class="card"><h3>First pass and rework</h3>${bars([{ label: 'First pass', share: r.first_pass_share, new_tokens: r.first_pass_tokens }, { label: 'Fixes and owner changes', share: r.share, new_tokens: r.new_tokens }])}<p class="hint">Fixes follow recorded check failures. Owner changes count until the task is ready again. Retries alone do not count as rework.</p></div>` : '<p class="empty">Start a task to see its token breakdowns here.</p>'}
+    ${projectMapHtml(data.project_map)}
     <h2>Suggestions</h2>${data.suggestions.length ? `<div class="ins-suggestions">${data.suggestions.map((s, i) => suggestionHtml(s, i, options.states?.get(suggestionKey(s)), options.projectChip?.(s) || '', options.allowDismiss)).join('')}</div>` : '<p class="empty">Suggestions appear here once agent runs provide enough evidence.</p>'}</section>`;
 }

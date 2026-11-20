@@ -2,6 +2,7 @@ import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
 import { listProposals } from './proposals.ts';
 import { appendLesson, eventLesson } from './context.ts';
+import { recordMapUsage } from './map-usage.ts';
 import { detectSkillsUsed } from './skill-usage.ts';
 import { randomUUID } from 'node:crypto';
 import { sharedEntries } from './shared.ts';
@@ -506,7 +507,15 @@ export class ForemanStore {
   }
   async writeRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>): Promise<void> { await withLock(join(this.root, id), () => this.#writeRun(id, receipt, files)); }
   async recordRun(id: string, receipt: RunReceipt, files?: Partial<RunFiles>): Promise<void> {
-    if (receipt.ended && receipt.skills_used === undefined) receipt.skills_used = detectSkillsUsed(files?.transcript ?? (await this.readRunFiles(id, receipt.run)).transcript);
+    if (receipt.ended) {
+      const saved = { ...await this.readRunFiles(id, receipt.run), ...files };
+      receipt.skills_used ??= detectSkillsUsed(saved.transcript);
+      if (receipt.step !== 'chat' && receipt.step !== 'research') {
+        const evidence = recordMapUsage(saved);
+        receipt.map_index = evidence.map_index;
+        if (saved.transcript.trim()) Object.assign(receipt, evidence);
+      }
+    }
     await withLock(join(this.root, id), async () => { const task = await this.getTask(id); await this.#writeRun(id, receipt, files); await this.appendUsage({ ...receipt, project: task.project, task: id }); await appendLesson(this, task.project, { key: `run:${id}:${receipt.run}`, task: id, kind: 'run', tokens: receipt.tokens.input + receipt.tokens.output, run: receipt.run, exit: receipt.exit }); });
   }
   async appendUsage(usage: Usage): Promise<void> {

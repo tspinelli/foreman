@@ -1339,7 +1339,10 @@ const views = {
     async refresh() {
       const version = this.version = (this.version || 0) + 1;
       const q = new URLSearchParams(); if (this.project) q.set("project", this.project);
-      if (this.days) q.set("from", new Date(Date.now() - this.days * 864e5).toISOString().slice(0, 10));
+      if (this.days) {
+        const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - this.days + 1);
+        q.set("from", start.toISOString());
+      }
       try { const [data, insights] = await Promise.all([api(`/api/usage?${q}`), api(`/api/insights?${new URLSearchParams({ project: this.project, days: String(this.days) })}`)]); if (version !== this.version) return; this.data = data; this.insights = insights; this.error = null; } catch (e) { if (version !== this.version) return; this.error = e.message; }
       this.paint();
     },

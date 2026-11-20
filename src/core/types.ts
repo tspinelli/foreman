@@ -111,11 +111,13 @@ export interface AgentUsage {
   modelUsage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; costUSD: number }>;
 }
 export interface RunReceipt {
-  run: number; agent: Agent; model: string; step: Step | 'chat'; started: string; ended: string | null;
+  run: number; agent: Agent; model: string; step: Step | 'chat' | 'mapping'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
   commits: string[]; session_id: string;
   process_pid?: number; process_identity?: string;
   budget_epoch?: string; chat_step?: Step;
+  exploration?: { reads: number; searches: number };
+  map_notes_opened?: string[]; map_index?: boolean;
   skills_used?: string[];
   usage?: AgentUsage;
 }

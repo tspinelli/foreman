@@ -60,6 +60,7 @@ test('insights aggregates new tokens and suggests better cache reuse with measur
   const { status, data } = await json('/api/insights?project=ibird-react');
   assert.equal(status, 200);
   assert.deepEqual(data.totals, { runs: 3, new_tokens: 33000, cached_share: 0.1 });
+  assert.equal(data.project_map.pending, false);
   assert.deepEqual(data.by_step, [{ label: 'code', new_tokens: 33000, share: 1 }]);
   assert.equal(data.tasks[0].title, 'Bird names');
   assert.equal(data.tasks[0].fix_rounds, 1);

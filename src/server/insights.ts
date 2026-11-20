@@ -1,3 +1,4 @@
+import { projectMapSummary } from '../core/map-usage.ts';
 import { createHash } from 'node:crypto';
 import type { ForemanStore } from '../core/store.ts';
 import { textFile } from '../core/files.ts';
@@ -40,7 +41,9 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   const days = filters.days == null || filters.days === '' ? 14 : Number(filters.days);
   if (!Number.isInteger(days) || days < 0 || days > 36500) throw new ForemanError('Choose a whole number of days from 0 to 36500. Use 0 for all time.');
   if (filters.project) await store.getProject(filters.project);
-  const until = Date.now(), since = days ? until - days * 86400000 : -Infinity;
+  const until = Date.now(), localStart = new Date(until);
+  localStart.setHours(0, 0, 0, 0); localStart.setDate(localStart.getDate() - days + 1);
+  const since = days ? +localStart : -Infinity;
   const usage = await store.readUsage({ project: filters.project, ...(days ? { from: new Date(since).toISOString() } : {}), to: new Date(until).toISOString() });
   const tasks = await store.listTasks(filters.project), projects = await store.listProjects();
   const byTask = new Map(tasks.map(t => [t.id, t])), names = new Map(projects.map(p => [p.id, p.name]));
@@ -169,7 +172,8 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     suggestions.push({ title: `Try ${cheaper.model} for ${cheaper.step}`, why: `${cheaper.runs} runs at ${percent(cheaper.successes / cheaper.runs)} success vs ${pricier.runs} runs at ${percent(pricier.successes / pricier.runs)} with ${pricier.model}. Model cost tiers are estimates; settings stay unchanged.`, hint: true });
     hinted.add(cheaper.step);
   }
-  return { totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
+  const fixKeys = new Set([...flags].filter(([, f]) => f.fix).map(([u]) => JSON.stringify([u.task, u.run, u.started])));
+  return { ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
     by_step_model, by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
     by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id), tasks: taskTotals,
     rework: { fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions: [...suggestions.filter(s => s.project), ...suggestions.filter(s => !s.project).slice(0, 5)] };
