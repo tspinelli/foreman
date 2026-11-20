@@ -183,6 +183,17 @@ export class Worker {
             if (proposal.status === 'applying') await saveProposal(this.store, { ...proposal, status: 'approved' });
           }
         }
+        if (task.state === 'cancelled' && task.proposal_id && !this.#active.has(task.id)) {
+          for (const id of task.proposal_ids ?? [task.proposal_id]) {
+            const proposal = await getProposal(this.store, id).catch(error => {
+              if (error instanceof ForemanError && error.status === 404) return undefined;
+              throw error;
+            });
+            if (proposal?.status === 'applying' && proposal.task === task.id) {
+              await saveProposal(this.store, { ...proposal, status: 'open', task: undefined });
+            }
+          }
+        }
         if (task.state === 'cancelled' && !waiting.has(task.id) && !this.#recovering.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           const chat = this.#chats.get(`task:${task.id}`);
           if (chat) { chat.controller.abort(); await chat.promise; continue; }

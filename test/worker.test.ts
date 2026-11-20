@@ -606,6 +606,23 @@ test('fake improvement creates proposals, edits notes and approved rules land th
   assert.equal((await listProposals(f.store, 'trial')).length, 1);
 });
 
+test('a cancelled context landing task returns its proposal to open', async t => {
+  const f = await fixture(t);
+  const { propose, decideProposal, getProposal } = await import('../src/core/proposals.ts');
+  const proposal = await propose(f.store, 'trial', { kind: 'agent-new', name: 'helper', title: 'Add helper', why: 'Add an agent.',
+    after: '---\nname: helper\ndescription: A fixture agent.\n---\nInstructions.\n' });
+  const applying = await decideProposal(f.store, proposal.id, true);
+  assert.equal(applying.status, 'applying');
+  assert.ok(applying.task);
+  await f.store.updateTask(applying.task, task => ({ ...task, state: 'cancelled' }));
+  await f.start();
+  const reopened = await until(async () => {
+    const current = await getProposal(f.store, proposal.id);
+    return current.status === 'open' && current;
+  });
+  assert.equal(Object.hasOwn(reopened, 'task'), false);
+});
+
 test('two selected context proposals land in one commit while the third stays open', async t => {
   const f = await fixture(t), remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
