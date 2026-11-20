@@ -28,7 +28,10 @@ import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { stat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { ForemanError, ownerActions } from '../core/index.ts';
 import type { ForemanStore, Action, Task } from '../core/index.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
@@ -39,7 +42,7 @@ import { sharedRules } from '../core/rules.ts';
 import { draftRule } from './rules.ts';
 import { draftSetup } from './setup.ts';
 import { buildDetails, diagnoseBuild, repairBuild, finishAgentBuild } from './builds.ts';
-import { inspectPreparation, preparationStorage, clearPrepared } from '../worker/preparation.ts';
+import { buildDirectoryPath, inspectPreparation, preparationStorage, clearPrepared } from '../worker/preparation.ts';
 import { nativeDefaults } from '../worker/try.ts';
 import { fileHash } from '../core/skill-files.ts';
 import { fetchSkill } from './skill-link.ts';
@@ -250,6 +253,19 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/preparation$/)) && method === 'GET') {
       const project = await store.getProject(match[1]);
       return send(res, { ...await inspectPreparation(project, project.repo), speed_hints: await speedHints(project), ...await preparationStorage(store, project), try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms });
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/open-folder$/)) && method === 'POST') {
+      const project = await store.getProject(match[1]);
+      const { folder } = await body(req);
+      if (folder !== 'project' && folder !== 'build') throw new ForemanError('Pick the project folder or the build folder.', 400);
+      const directory = folder === 'project' ? resolve(project.repo, project.subdir || '') : await buildDirectoryPath(store, project);
+      if (!(await stat(directory, { throwIfNoEntry: false }))?.isDirectory()) {
+        throw new ForemanError(folder === 'build' ? 'This folder does not exist yet. Foreman makes it during the first build.' : 'The project folder is missing. Check its location on this Mac.', 404);
+      }
+      const opener = spawn('/usr/bin/open', [directory], { detached: true, stdio: 'ignore' });
+      const [code] = await once(opener, 'exit');
+      if (code !== 0) throw new ForemanError('Finder could not open this folder. Check its location on this Mac.', 500);
+      return send(res, { folder: directory });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/build-artifacts$/)) && method === 'DELETE') {
       const project = await store.getProject(match[1]);

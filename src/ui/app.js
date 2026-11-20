@@ -509,6 +509,16 @@ document.addEventListener("click", async (e) => {
     api(`/api/tasks/${encodeURIComponent(v.id)}/build/${action}`, { method: "POST", body: buildRepair ? { action: buildRepair.dataset.buildRepair } : {} }).then(result => { if (buildDiagnose && v.buildDetails) v.buildDetails.diagnosis = result; }).catch(error => { if (v.buildDetails) v.buildDetails.actionError = error.message; }).finally(async () => { v.buildBusy = false; await v.refresh(); });
     return;
   }
+  const openFolder = e.target.closest('[data-open-folder]');
+  if (openFolder) {
+    openFolder.disabled = true;
+    try {
+      await api(`/api/projects/${encodeURIComponent(openFolder.dataset.openFolder)}/open-folder`, { method: 'POST', body: { folder: openFolder.dataset.folder } });
+      openFolder.textContent = 'Open in Finder';
+    } catch (error) { openFolder.textContent = error.message; }
+    finally { openFolder.disabled = false; }
+    return;
+  }
   const clearBuild = e.target.closest('[data-clear-build]');
   if (clearBuild) {
     if (!confirm("Clear this project's build folder and build copy? The next try or release does a full build, which is slower.")) return;
@@ -1453,7 +1463,7 @@ const views = {
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1></div><div id="pe" class="stack"><p class="empty">Loading…</p></div>`;
       let project; try { const data = await api(`/api/projects/${encodeURIComponent(p)}`); project = { ...data.project, shared_rules_default: data.shared_rules_default }; } catch (e) { document.getElementById("pe").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
       document.getElementById("pe").innerHTML = `<form class="form project-form" id="pf" autocomplete="off">
-        <div class="card form"><h2>Project folder</h2><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
+        <div class="card form"><h2>Project folder</h2><div class="prose actions flush"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code><button type="button" class="quiet" data-open-folder="${esc(p)}" data-folder="project">Open in Finder</button></div><p class="hint">Open in Finder shows this folder on this Mac.</p></div>
         <section class="card form" id="pf-setup-review"></section>
         ${projectFields(project)}
         <section class="card form"><h2>Project map</h2><label><input id="pf-map" type="checkbox" ${(project.project_map ?? ["ibird-react", "db"].includes(p)) ? "checked" : ""}> Keep a project map</label><div id="project-map"></div></section>

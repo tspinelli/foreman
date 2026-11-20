@@ -71,9 +71,13 @@ async function keyFor(project: Project, root: string, info: PreparationInfo) {
   return hash.digest('hex');
 }
 
-export async function buildDirectory(store: ForemanStore, project: Project): Promise<string> {
+export async function buildDirectoryPath(store: ForemanStore, project: Project): Promise<string> {
   const cache = await store.path('cache', 'builds', project.id);
-  const dir = project.prepare?.build_dir ? await inside(cache, project.prepare.build_dir) : cache;
+  return project.prepare?.build_dir ? inside(cache, project.prepare.build_dir) : cache;
+}
+
+export async function buildDirectory(store: ForemanStore, project: Project): Promise<string> {
+  const dir = await buildDirectoryPath(store, project);
   await mkdir(dir, { recursive: true });
   return dir;
 }
@@ -240,7 +244,7 @@ async function size(path: string): Promise<number> {
 }
 const storageSizes = new WeakMap<ForemanStore, Map<string, { at: number; folder: string; result: Promise<{ bytes: number; build_bytes: number; build_dir: string; copy_bytes: number; copy_path: string }> }>>();
 export async function preparationStorage(store: ForemanStore, project: Project) {
-  const build_dir = await buildDirectory(store, project);
+  const build_dir = await buildDirectoryPath(store, project);
   let sizes = storageSizes.get(store); if (!sizes) storageSizes.set(store, sizes = new Map());
   const previous = sizes.get(project.id);
   if (previous?.folder === build_dir && Date.now() - previous.at < 30000) return previous.result;
