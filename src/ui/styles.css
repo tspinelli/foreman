@@ -151,17 +151,20 @@ button[disabled] { opacity: 0.6; cursor: progress; }
 /* Forms */
 label { font-weight: 600; font-size: 0.9rem; display: block; margin-bottom: var(--s1); }
 .hint { font-size: 0.86rem; color: var(--soft); margin-top: var(--s1); }
-input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="search"], input[type="url"], textarea, select {
+input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="search"], input[type="url"], textarea, select, details.multi > summary {
   width: 100%; min-width: 0; font: inherit; color: inherit; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-md); padding: 0.6rem 0.75rem; }
 input[type="search"] { -webkit-appearance: none; appearance: none; }
 /* One height for every single-line field, and a drawn arrow so menus match text fields in both themes. */
-input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="search"], input[type="url"], select { min-height: 2.95rem; }
-select { -webkit-appearance: none; appearance: none; padding-right: 2.3rem; cursor: pointer; text-overflow: ellipsis;
+input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="search"], input[type="url"], select, details.multi > summary { min-height: 2.95rem; }
+select, details.multi > summary { -webkit-appearance: none; appearance: none; padding-right: 2.3rem; cursor: pointer; text-overflow: ellipsis;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%238a90a0' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 6 6l4.5-4.5'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 0.85rem center; background-size: 0.7rem; }
+details.multi > summary { list-style: none; display: flex; align-items: center; overflow-wrap: anywhere; }
+details.multi > summary::-webkit-details-marker { display: none; }
+.multi-list { margin-top: var(--s1); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--sheet); padding: var(--s2) var(--s3); max-height: 16rem; overflow: auto; }
 select + input, input + select { margin-top: 0.5rem; }
 input[type="checkbox"] { accent-color: var(--accent); width: 1.05rem; height: 1.05rem; margin: 0; flex: none; cursor: pointer; }
-input:hover, textarea:hover, select:hover { border-color: var(--soft); }
+input:hover, textarea:hover, select:hover, details.multi > summary:hover { border-color: var(--soft); }
 textarea { resize: vertical; min-height: 5.5rem; line-height: 1.5; }
 input.path, textarea.code { font: 0.9rem/1.5 var(--mono); }
 .composer { padding: var(--s5); display: grid; gap: var(--s3); }
@@ -263,6 +266,7 @@ label.attach { cursor: pointer; color: var(--accent); }
 details { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 0 var(--s5); }
 details > summary { cursor: pointer; font-weight: 600; padding: var(--s3) 0; }
 details[open] { padding-bottom: var(--s4); }
+details.multi { background: transparent; border: 0; padding: 0; }
 details .table-wrap { box-shadow: none; border: 0; border-radius: 0; padding: 0; }
 .diff { font: 0.8rem/1.55 var(--mono); overflow-x: auto; border: 1px solid var(--code-line); border-radius: var(--r-md); background: var(--sheet); }
 .diff div { white-space: pre; padding: 0 var(--s3); min-width: max-content; }

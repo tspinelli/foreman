@@ -797,7 +797,12 @@ const views = {
           <h2>Start a new task</h2><fieldset class="task-kind"><legend>I'd like to</legend><div class="task-kind-options"><label><input type="radio" name="c-kind" value="change" checked> Change something</label><label><input type="radio" name="c-kind" value="research"> Research a question</label></div></fieldset>
           <p class="hint" id="c-kind-hint">Plan a change, approve it, then try it out.</p><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
-          <div><label for="c-after">Starts after</label><input id="c-after" aria-describedby="c-after-hint"><p class="hint" id="c-after-hint">Task numbers to wait for, e.g. foreman-0075. Separate several with commas.</p></div>
+          <div><label id="c-after-label">Starts after</label>
+            <details class="multi" id="c-after">
+              <summary aria-labelledby="c-after-label c-after-sum" aria-describedby="c-after-hint"><span id="c-after-sum">None</span></summary>
+              <div class="multi-list" id="c-after-list" role="group" aria-labelledby="c-after-label"><p class="empty">Loading…</p></div>
+            </details>
+            <p class="hint" id="c-after-hint">This task waits until the chosen tasks land.</p></div>
           <div><label for="c-links">Links</label><textarea id="c-links" rows="2"></textarea><p class="hint">One http(s) website per line, up to 20.</p></div>
           <div class="files" id="c-files"></div>
           <div class="composer-foot">
@@ -815,6 +820,20 @@ const views = {
     },
     wireComposer() {
       const form = document.getElementById("composer"), err = document.getElementById("c-err"), filesEl = document.getElementById("c-files");
+      const after = document.getElementById("c-after"), afterList = document.getElementById("c-after-list");
+      const selectedAfter = () => [...afterList.querySelectorAll("input:checked")];
+      const updateAfter = () => {
+        const selected = selectedAfter();
+        document.getElementById("c-after-sum").textContent = selected.map(input => input.value).join(", ") || "None";
+        afterList.querySelectorAll("input").forEach(input => { input.disabled = selected.length >= 10 && !input.checked; });
+      };
+      afterList.addEventListener("change", updateAfter);
+      after.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || !after.open) return;
+        e.preventDefault();
+        after.open = false;
+        after.querySelector("summary").focus();
+      });
       const researchSelected = () => form.querySelector('input[name="c-kind"]:checked').value === "research";
       const updateKind = () => {
         const research = researchSelected();
@@ -854,8 +873,10 @@ const views = {
         if (!title.value.trim()) return;
         btn.disabled = true; document.getElementById("c-backlog").disabled = true; btn.textContent = "Adding…"; err.hidden = true;
         try {
-          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { title: title.value.trim(), request: req.value.trim(), attachments: this.files, backlog: e.submitter?.id === "c-backlog", after: document.getElementById("c-after").value.split(/[\s,]+/).filter(Boolean), links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
-          title.value = ""; req.value = ""; document.getElementById("c-after").value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles(); title.focus();
+          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { title: title.value.trim(), request: req.value.trim(), attachments: this.files, backlog: e.submitter?.id === "c-backlog", after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
+          selectedAfter().forEach(input => { input.checked = false; });
+          updateAfter(); after.open = false;
+          title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles(); title.focus();
           await this.refresh();
         } catch (ex) { err.textContent = ex.message; err.hidden = false; }
         btn.disabled = false; document.getElementById("c-backlog").disabled = false; updateKind();
@@ -953,6 +974,15 @@ const views = {
       document.getElementById("p-tools").innerHTML = `${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">
         ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => t.kind !== "research" && t.state === "done" && !t.build).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
       const by = (f) => tasks.filter((t) => !t.declined && f(t)).sort((a, b) => b.updated.localeCompare(a.updated));
+      const afterList = document.getElementById("c-after-list");
+      const candidates = by((t) => !["done", "cancelled", "declined"].includes(t.state));
+      const candidateIds = candidates.map(t => t.id).sort().join(" ");
+      if (afterList.dataset.ids !== candidateIds) {
+        const selected = new Set([...afterList.querySelectorAll("input:checked")].map(input => input.value));
+        afterList.dataset.ids = candidateIds;
+        afterList.innerHTML = candidates.map(t => `<label class="pick"><input type="checkbox" value="${esc(t.id)}" ${selected.has(t.id) ? "checked" : ""}> ${tnum(t.id)}${esc(t.title)}</label>`).join("") || `<p class="empty">No open tasks to wait for.</p>`;
+        afterList.dispatchEvent(new Event("change"));
+      }
       const needs = by((t) => t.needs_you), working = by((t) => !t.backlog && !t.needs_you && (["planning", "queued", "running", "checking", "landing"].includes(t.state) || (t.kind === "research" && t.state === "ready")));
       const priority = (a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.created.localeCompare(b.created);
       const backlog = tasks.filter(t => ["inbox", "queued"].includes(t.state) && t.backlog).sort(priority);
@@ -2195,6 +2225,10 @@ function showStale() {
 addEventListener("unhandledrejection", showStale);
 addEventListener("error", showStale);
 document.addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
+document.addEventListener("click", (e) => {
+  const after = document.querySelector("#c-after[open]");
+  if (after && !after.contains(e.target)) after.open = false;
+}, { capture: true });
 async function loadOverview() { try { store.overview = await api("/api/overview"); loadedUi ??= store.overview.ui_version; remember([...store.overview.needs_you, ...store.overview.running, ...store.overview.recent]); } catch {} paintNav(); showStale(); }
 let refreshTimer;
 async function refreshAll() { await loadOverview(); try { await current.refresh(); } finally { showStale(); } }

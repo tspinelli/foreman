@@ -31,7 +31,7 @@ test('cancel buttons resolve to a runnable action', async () => {
 test('task kind updates the composer wording without clearing the owner question', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const listeners = new Map<string, () => void>();
-  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-go', 'c-file'].map(id => [id, { value: '', textContent: '', placeholder: '', addEventListener() {} }]));
+  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-go', 'c-file', 'c-after', 'c-after-list'].map(id => [id, { value: '', textContent: '', placeholder: '', addEventListener() {} }]));
   const titleLabel = { textContent: 'Title' };
   let kind = 'change';
   const form = {
@@ -62,8 +62,10 @@ test('opened research reports remain reachable on the project page until finishe
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const projectSource = source.slice(source.indexOf('\n  project: {'), source.indexOf('\n  task: {'));
   const recentRows = runInNewContext(source.slice(source.indexOf('function recentRows('), source.indexOf('// Where you are')) + '; recentRows');
+  const afterList = { dataset: { ids: '' }, innerHTML: '', querySelectorAll: () => [], dispatchEvent() {} };
   const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  },')) + '}).paint', {
-    document: { getElementById: () => ({ querySelectorAll: () => [] }), title: '' },
+    document: { getElementById: (id: string) => id === 'c-after-list' ? afterList : { querySelectorAll: () => [] }, title: '' },
+    Event,
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
     ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,
@@ -71,10 +73,11 @@ test('opened research reports remain reachable on the project page until finishe
     patch: (_element: unknown, html: string) => { rendered = html; },
   });
   let rendered = '';
-  const task = { id: 'research-report', kind: 'research', state: 'ready', needs_you: true, updated: '2026-11-16' };
+  const task = { id: 'research-report', title: 'Research report', kind: 'research', state: 'ready', needs_you: true, updated: '2026-11-16' };
   const page = { p: 'trial', data: { project: { name: 'Trial', checks: ['test'] }, tasks: [task] } };
   paint.call(page);
   assert.match(rendered, /Needs you:research-report/);
+  assert.match(afterList.innerHTML, /type="checkbox" value="research-report"[^>]*> research-report Research report/);
   task.needs_you = false;
   paint.call(page);
   assert.match(rendered, /Working now:<ul class="rows">research-report<\/ul>/);
@@ -83,6 +86,7 @@ test('opened research reports remain reachable on the project page until finishe
   paint.call(page);
   assert.match(rendered, /Finished:<ul class="rows">research-report<\/ul>/);
   assert.doesNotMatch(rendered, /Working now:<ul/);
+  assert.match(afterList.innerHTML, /No open tasks to wait for/);
   let jiraPainted = false;
   Object.assign(page.data.project, { jira: { project: 'TRIAL' } });
   Object.assign(page, { paintTickets() { jiraPainted = true; } });
