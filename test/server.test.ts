@@ -340,6 +340,23 @@ test('research proposals create ordinary tasks with reports and links in both di
   assert.equal((await store.getTask(task.id)).needs_you, false);
 });
 
+test('task options create one follow-up task with the source plan', async t => {
+  const { store, json } = await fixture(t);
+  const { task } = (await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Audit answer', request: 'Give options' })).data;
+  await store.updateTask(task.id, t => ({ ...t, state: 'done', plan: '# Options\nImplement the answer.', options: [{ title: 'Fix answer (recommended)', request: 'Return 42', size: 'medium' }] }));
+  const path = `/api/tasks/${task.id}/option-task`;
+  const created = await json(path, 'POST', { index: 0 });
+  assert.equal(created.status, 200);
+  const child = created.data.task;
+  assert.equal(child.title, 'Fix answer (recommended)');
+  assert.equal(child.state, 'inbox');
+  assert.equal(child.size, 'medium');
+  assert.equal(child.request, `Return 42\n\nChosen option from: Audit answer (${task.id})`);
+  assert.equal((await store.readAttachment(child.id, 'options-source-plan.md')).toString(), '# Options\nImplement the answer.');
+  assert.equal((await store.getTask(task.id)).options[0].task, child.id);
+  assert.equal((await json(path, 'POST', { index: 0 })).status, 409);
+});
+
 test('overview identifies a copy with agents disabled', async t => {
   const { json } = await fixture(t, () => ({ workerEnabled: false }));
   assert.equal((await json('/api/overview')).data.worker_enabled, false);

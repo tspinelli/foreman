@@ -83,6 +83,7 @@ export interface Task {
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; worktree?: string;
   questions?: string[];
+  options?: { title: string; request: string; size: Task['size']; task?: string }[];
   proposal_id?: string; proposal_applied?: boolean;
   declined?: boolean;
   auto_plan?: boolean; // the owner queued this without wanting to approve its plan

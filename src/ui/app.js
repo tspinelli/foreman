@@ -1039,7 +1039,15 @@ const views = {
         ${buildErrorHtml(t, this.buildDetails, this.buildBusy)}
         ${tryHtml(t, this.project)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
+        ${t.options?.length ? section("Choose an option", t.options.length, `<div class="stack">${t.options.map((o, i) => `<div class="card"><h3>${esc(o.title)}</h3><p class="soft">${esc(o.size)}</p><div class="prose">${md(o.request)}</div><div class="actions">${o.task ? `Task created: <a href="/t/${esc(o.task)}">${esc(o.task)}</a>` : `<button type="button" data-option-task="${i}">Create a task for this option</button>`}</div></div>`).join("")}</div><p class="inline-error" id="option-error" role="alert" hidden></p>`) : ""}
         ${tabBar}`);
+      root.querySelectorAll("[data-option-task]").forEach(button => button.addEventListener("click", async () => {
+        button.disabled = true;
+        const error = document.getElementById("option-error");
+        error.hidden = true;
+        try { await api(`/api/tasks/${encodeURIComponent(t.id)}/option-task`, { method: "POST", body: { index: Number(button.dataset.optionTask) } }); await this.refresh(); }
+        catch (ex) { error.textContent = ex.message; error.hidden = false; button.disabled = false; }
+      }));
       updatePinHeight();
       // Conversation with the agent: steer it while it works, or ask about a plan or result.
       if (!this.chatView && !["done", "cancelled"].includes(t.state)) {

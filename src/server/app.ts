@@ -305,6 +305,17 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
         return { tasks: created };
       }));
     }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/option-task$/)) && method === 'POST') {
+      const id = match[1], input = await body(req);
+      return send(res, await withLock(`task-options:${id}`, async () => {
+        const task = await store.getTask(id), o = task.options?.[input.index];
+        if (!Number.isInteger(input.index) || input.index < 0 || !o) throw new ForemanError('Choose an option from this task.');
+        if (o.task) throw new ForemanError('A task has already been created for this option.', 409);
+        const child = await store.createTask(task.project, { title: o.title, request: `${o.request}\n\nChosen option from: ${task.title} (${task.id})`, attachments: [{ name: 'options-source-plan.md', base64: Buffer.from(task.plan).toString('base64') }] }, t => ({ ...t, size: o.size }));
+        await store.updateTask(id, t => ({ ...t, options: t.options?.map((option, index) => index === input.index ? { ...option, task: child.id } : option) }));
+        return { task: child };
+      }));
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/handoff$/)) && method === 'POST') {
       let child: Task | undefined;
       await store.updateTask(match[1], async task => {
