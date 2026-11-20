@@ -673,7 +673,7 @@ test('a small sensitive change runs ordered command gates, full logs and isolate
   assert.deepEqual((await f.store.readEvents(ready.id)).filter(e => e.type === 'gate-started').map(e => e.data.gate), ['types', 'lint', 'tests', 'review', 'security']);
 });
 
-test('chat steers the same running session and the task still passes its gates', async t => {
+test('chat steers a running task and the task still passes its gates', async t => {
   const f = await fixture(t, 'hang chat-steer', true); await f.start();
   await until(async () => (await f.store.readRunFiles(f.task.id, 1)).transcript.includes('hanging-session'));
   await f.store.sendChat('task', f.task.id, 'Please continue with 42. verify-continuation-image', [{ name: 'screen.png', base64: Buffer.from('chat image').toString('base64') }]);
@@ -682,14 +682,14 @@ test('chat steers the same running session and the task still passes its gates',
   assert.ok(messages.some(m => m.role === 'agent' && /42/.test(m.text)));
   assert.equal(messages[0].state, 'answered');
   const runs = await f.store.readRuns(ready.id);
-  assert.equal(runs.at(-1)!.step, 'chat'); assert.equal(runs.at(-1)!.session_id, 'hanging-session');
+  assert.equal(runs.at(-1)!.step, 'chat'); assert.notEqual(runs.at(-1)!.session_id, 'hanging-session');
   assert.match((await f.store.readRunFiles(ready.id, runs.at(-1)!.run)).prompt, /The owner says: Please continue with 42/);
   assert.ok(ready.gates!.some(g => g.status === 'passed'));
   assert.equal((await readdir(ready.worktree!)).some(name => name.startsWith('.foreman-chat')), false);
   assert.equal(execFileSync('git', ['-C', ready.worktree!, 'ls-files'], { encoding: 'utf8' }).includes('.foreman-chat'), false);
 });
 
-test('steering during checking resumes the coder and restarts gates without fix rounds', async t => {
+test('steering during checking continues coding and restarts gates without fix rounds', async t => {
   const f = await fixture(t, 'steer-checking review-needed', true);
   await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review', 'security'] }));
   await f.start();
@@ -703,7 +703,7 @@ test('steering during checking resumes the coder and restarts gates without fix 
   const runs = await f.store.readRuns(ready.id);
   assert.deepEqual(runs.map(r => [r.step, r.chat_step]), [['code', undefined], ['review', undefined], ['chat', 'code'], ['review', undefined], ['security', undefined]]);
   assert.equal(runs[2].agent, runs[0].agent);
-  assert.equal(runs[2].session_id, runs[0].session_id);
+  assert.notEqual(runs[2].session_id, runs[0].session_id);
   for (const run of runs.slice(2)) {
     const { prompt } = await f.store.readRunFiles(ready.id, run.run);
     assert.ok(prompt.includes(run.step === 'chat' ? `Owner notes:\n${text}` : `Owner's later instructions (given after the plan; where they differ from the request or the plan, these win. Judge the diff against them and never flag a change the owner asked for here):\n${text}`));
@@ -740,8 +740,12 @@ test('project chat edits its copy and hands it to a task through every gate', as
   await until(async () => (await f.store.readChat('project', 'trial')).some(m => m.role === 'agent'));
   const firstSession = (await f.store.readChatSession('trial'))!.session_id;
   await f.store.sendChat('project', 'trial', 'Explain the change.');
-  await until(async () => (await f.store.readChat('project', 'trial')).filter(m => m.role === 'agent').length === 2);
-  assert.equal((await f.store.readChatSession('trial'))!.session_id, firstSession);
+  const replies = await until(async () => {
+    const replies = (await f.store.readChat('project', 'trial')).filter(m => m.role === 'agent');
+    return replies.length === 2 && replies;
+  });
+  assert.equal(replies[1].text, 'I changed answer.js to return 42.');
+  assert.notEqual((await f.store.readChatSession('trial'))!.session_id, firstSession);
   const { projectChatInfo, projectChatTask, endProjectChat } = await import('../src/worker/index.ts');
   assert.equal((await projectChatInfo(f.store, 'trial')).changes, true);
   const task = await projectChatTask(f.store, 'trial');
@@ -775,7 +779,7 @@ test('missing check steps get one instruction-only agent reply without a gate fi
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /FOREMAN_CHECK_STEPS_ONLY/);
 });
 
-for (const missing of [false, true]) test(`research stores and indexes a report, flags source gaps=${missing}, and resumes follow-ups`, async t => {
+for (const missing of [false, true]) test(`research stores and indexes a report, flags source gaps=${missing}, and answers follow-ups`, async t => {
   const f = await fixture(t);
   if (missing) await f.store.writeProject({ ...await f.store.getProject('trial'), research_web: false, model_rules: { research: { agent: 'codex', model: '' } } });
   await f.store.updateTask(f.task.id, task => ({ ...task, kind: 'research', steps: ['research'], request: missing ? 'missing-sources' : 'How does answer.js work?' }));

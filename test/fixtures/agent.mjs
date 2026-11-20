@@ -22,7 +22,10 @@ if (prompt.includes('The owner says:') && prompt.includes('verify-continuation-i
 }
 if (step === 'research') {
   const web = !prompt.includes('You have no web access');
-  if (prompt.includes('Follow-up question:') && !(args.includes('--resume') || args.includes('resume'))) throw new Error('Follow-up did not resume the research session');
+  if (prompt.includes('Follow-up question:')) {
+    if (claude && !args.includes('--resume')) throw new Error('Follow-up did not resume the Claude research session');
+    if (!claude && !/^Previous report: .*"short_answer":"It returns zero\."/m.test(prompt)) throw new Error('Follow-up did not include the previous research report');
+  }
   if (claude && args[args.indexOf('--tools') + 1] !== (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep')) throw new Error('Wrong research tools');
   done({ question: 'How does answer.js work?', short_answer: 'It returns zero.', findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: prompt.includes('missing-sources') ? [] : [{ title: 'Answer source', path: 'answer.js' }] }], options: [{ name: 'Change it', tradeoffs: 'Would satisfy the test.' }], recommendation: 'Return 42.', uncertain: web ? [] : ['Web access is disabled.'], proposals: [{ title: 'Fix answer', request: 'Return 42 from answer.js.', size: 'small', finding: 1 }], flags: [] });
 } else if (step === 'map') {
@@ -43,8 +46,10 @@ if (step === 'research') {
   if (args.includes('read-only') || args.some(arg => arg.includes('sandbox_mode="read-only"')) || claude) {
     done('The answer is 42 because the existing test requires it.');
   } else {
-    if (/Fix answer.js to return 42/.test(prompt)) writeFileSync('answer.js', 'export const answer = 42;\n');
-    done({ reply: 'Updated the answer to 42.', title: 'Fix the answer', request: 'Fix answer.js to return 42 and pass its tests.' });
+    if (prompt.includes('The owner says: Fix answer.js to return 42.')) writeFileSync('answer.js', 'export const answer = 42;\n');
+    const reply = prompt.includes('The owner says: Explain the change.') && prompt.includes('Conversation:\nyou: Fix answer.js to return 42.')
+      ? 'I changed answer.js to return 42.' : 'Updated the answer to 42.';
+    done({ reply, title: 'Fix the answer', request: 'Fix answer.js to return 42 and pass its tests.' });
   }
 } else if (step === 'plan') {
   if (request.includes('wrong-project-plan')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }

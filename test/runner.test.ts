@@ -145,6 +145,8 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       }
     } else {
       assert.ok(args.includes('--ignore-user-config'));
+      assert.ok(args.includes('--ephemeral'));
+      assert.ok(!args.includes('resume'));
       assert.equal(args[args.indexOf('plugins') - 1], '--disable');
       assert.ok(!args.includes('--search'));
       assert.equal(args.includes('web_search="live"'), web);
@@ -152,9 +154,6 @@ test('research CLI tool arguments are read-only and web access stays out of codi
         const search = args.indexOf('web_search="live"');
         assert.equal(args[search - 1], '-c');
         assert.ok(search > args.indexOf('exec'));
-        if (sessionId) {
-          assert.deepEqual(args.slice(args.indexOf('exec') + 1, search - 1), ['resume', sessionId]);
-        }
       }
       assert.equal(args.some(a => a.includes('mcp_servers.research_files.command')), research);
       if (research) { assert.ok(args.includes('shell_tool')); assert.ok(args.includes('sandbox_mode="read-only"')); }

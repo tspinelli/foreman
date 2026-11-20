@@ -197,15 +197,20 @@ export async function runAgent(options: {
   gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
 }): Promise<{ parser: EventParser; exit: number }> {
   const research = options.research || options.readonly && options.web;
+  // Ephemeral Codex runs stay out of desktop history and cannot be resumed. Replay the full prompt instead.
+  if (options.agent === 'codex' && options.sessionId) {
+    options = { ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt };
+  }
   const parser = new EventParser(options.agent, options.cwd, options.worktree); parser.sessionId = options.sessionId ?? '';
   // codex-cli 0.169.0 `codex exec --help` (also `exec resume --help`) lists:
   // "-c, --config <key=value>" / "Override a configuration value".
+  // `codex exec --help` lists --ephemeral to run without persisting session files to disk.
   // Pass web_search="live" to exec itself; the root --search option is interactive-only.
   // Config values: https://developers.openai.com/codex/config-reference/
   // 0.169.0 exec/resume help documents --disable FEATURE; features list marks plugins stable.
   // Exclude plugin-provided build/simulator MCP tools from Foreman's Codex runs.
   const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: options.readDirectories ?? [], ...(!options.readonly ? { deny: (options.readDirectories ?? []).flatMap(dir => [`Edit(/${dir}/**)`, `Write(/${dir}/**)`]) } : {}) }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash'] :
-    ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), ...(research && options.readonly && options.web ? ['-c', 'web_search="live"'] : []), '--json', '--ignore-user-config', '--disable', 'plugins', '-c', `sandbox_mode="${options.readonly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
+    ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), ...(research && options.readonly && options.web ? ['-c', 'web_search="live"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', '-c', `sandbox_mode="${options.readonly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
   if (research && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec',
     '-c', `mcp_servers.research_files.command=${JSON.stringify(process.execPath)}`,
     '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)), options.worktree ?? options.cwd, ...options.readDirectories ?? []])}`);
