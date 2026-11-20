@@ -1628,11 +1628,15 @@ const views = {
           const state = await api(mapUrl);
           const titles = { layout: "Layout", assets: "Assets", database: "Database", "how-to-work": "How to work here" };
           patch(mapPanel, `<button type="button" data-map="" ${!enabled || state.status === "running" ? "disabled" : ""}>${state.status === "running" ? "Mapping…" : "Map this project"}</button>
+            <p class="hint">${!enabled ? "Tick Keep a project map and save to turn mapping on."
+              : state.status === "running" ? "Mapping is running in the background. You can leave this page. Come back here to review the map when it finishes."
+              : state.status === "review" ? "Open each section below to read it, then choose Use this map so agents can use it."
+              : "Map this project has an agent describe the project's layout, assets, database and how to work in it. It runs in the background, so you can leave this page and come back."}</p>
             ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}
-            ${Object.entries(state.notes || {}).map(([key, note]) => `<p>${esc(titles[key])}${note.refreshed ? ` · ${esc(date(note.refreshed))} · <code>${esc(note.commit.slice(0, 9))}</code>` : ""}${note.error ? ` <span class="inline-error">${esc(note.error)}</span>` : ""}</p>`).join("")}
+            ${Object.entries(state.notes || {}).map(([key, note]) => `<p>${esc(titles[key])}${note.refreshed ? ` · ${esc(when(note.refreshed))} · <code>${esc(note.commit.slice(0, 9))}</code>` : ""}${note.error ? ` <span class="inline-error">${esc(note.error)}</span>` : ""}</p>`).join("")}
             ${Object.entries(state.drafts || {}).map(([key, body]) => `<details class="adv" id="map-draft-${esc(key)}"><summary>${esc(titles[key])}</summary><div class="prose">${md(body)}</div></details>`).join("")}
             ${state.status === "review" && enabled ? '<button type="button" class="primary" data-map="/approve">Use this map</button>' : ""}`);
-        } catch (e) { mapPanel.textContent = e.message; }
+        } catch (e) { patch(mapPanel, `<p class="inline-error" role="alert">${esc(e.message)} Reload the page to try again.</p>`); }
       };
       mapPanel.onclick = async e => {
         const button = e.target.closest("button[data-map]"); if (!button) return;
