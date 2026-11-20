@@ -256,7 +256,7 @@ export class ForemanStore {
   async editTask(id: string, input: { title?: string; request?: string; links?: string[]; backlog?: boolean }): Promise<Task> {
     let released = false;
     const task = await this.updateTask(id, task => {
-      if (task.state !== 'inbox') throw new ForemanError('Only tasks that have not started can be edited.', 409);
+      if (task.state !== 'inbox' && !(task.state === 'queued' && task.backlog && input.backlog === false && Object.keys(input).length === 1)) throw new ForemanError('Only tasks that have not started can be edited.', 409);
       if (input.title !== undefined) { required(input.title, 'a title'); task.title = input.title.trim(); }
       if (input.request !== undefined) { string(input.request, 'request'); task.request = input.request; }
       if (input.links !== undefined) task.links = this.#links(input.links);

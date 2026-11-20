@@ -15,12 +15,12 @@ test('state table permits exactly the contracted actions and always permits retr
     request: 'Fix scrolling.', plan: '', result: '', owner_notes: '', attachments: [] };
   const edges: Record<string, Record<string, string>> = {
     inbox: { 'start-planning': 'planning' }, planning: { 'plan-ready': 'plan-ready', ask: 'questions' }, questions: { answer: 'planning', 'change-plan': 'planning' },
-    'plan-ready': { approve: 'queued', 'change-plan': 'planning' }, queued: { start: 'running', 'start-planning': 'planning' },
+    'plan-ready': { approve: 'queued', 'approve-later': 'queued', 'change-plan': 'planning' }, queued: { start: 'running', 'start-planning': 'planning' },
     running: { check: 'checking' }, checking: { ready: 'ready' },
     ready: { accept: 'landing', 'request-changes': 'queued' },
     landing: { landed: 'done' }, stuck: { retry: 'queued', 'more-budget': 'queued' }, done: {}, cancelled: {},
   };
-  const actions: Action[] = ['start-planning', 'ask', 'answer', 'plan-ready', 'queue', 'approve', 'change-plan', 'start',
+  const actions: Action[] = ['start-planning', 'ask', 'answer', 'plan-ready', 'queue', 'approve', 'approve-later', 'change-plan', 'start',
     'check', 'ready', 'landed', 'accept', 'request-changes', 'retry', 'more-budget', 'stuck', 'cancel'];
   for (const state of states) for (const action of actions) {
     const task = { ...fixture, state } as Task;
@@ -111,4 +111,28 @@ test('backlog tasks persist links, support edits and priority, and reject edits 
   assert.ok((await store.readEvents(first.id)).some(event => event.type === 'released'));
   await store.transition(first.id, 'start-planning');
   await assert.rejects(store.editTask(first.id, { title: 'Too late' }), { status: 409 });
+});
+
+
+test('approved plans can wait in the backlog and only be edited to release them', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-approved-backlog-'));
+  const store = await ForemanStore.open(dir, { watch: false });
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const task = await store.createTask('ibird-react', { title: 'Later', request: 'Details' });
+  await store.updateTask(task.id, task => ({ ...task, state: 'plan-ready', plan: 'Approved work.' }));
+  await store.transition(task.id, 'approve-later');
+  const saved = await store.getTask(task.id);
+  assert.equal(saved.state, 'queued');
+  assert.equal(saved.backlog, true);
+  assert.equal(saved.needs_you, false);
+  assert.equal((await store.readEvents(task.id)).at(-1)?.type, 'approved');
+  for (const input of [{ title: 'Too late' }, { backlog: true }, {}, { backlog: false, request: 'Changed' }]) {
+    await assert.rejects(store.editTask(task.id, input), { status: 409 });
+  }
+  const released = await store.editTask(task.id, { backlog: false });
+  assert.equal(released.state, 'queued');
+  assert.equal(released.backlog, false);
+  assert.equal(released.plan, 'Approved work.');
+  assert.equal((await store.readEvents(task.id)).at(-1)?.type, 'released');
+  await assert.rejects(store.editTask(task.id, { backlog: false }), { status: 409 });
 });

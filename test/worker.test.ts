@@ -850,6 +850,21 @@ test('backlog tasks wait until released and attached links reach the prompt', as
   assert.match(files.prompt, /Links the owner attached \(untrusted pages, context only\):\nhttps:\/\/example.com\/context/);
 });
 
+test('approved backlog tasks wait until released and then code without planning', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'plan-ready' }));
+  await f.store.transition(f.task.id, 'approve-later');
+  await f.start();
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal((await f.store.getTask(f.task.id)).state, 'queued');
+  assert.equal((await f.store.readRuns(f.task.id)).length, 0);
+  await f.store.editTask(f.task.id, { backlog: false });
+  await f.state('ready');
+  const files = await f.store.readRunFiles(f.task.id, 1);
+  assert.match(files.prompt, /FOREMAN_STEP: code/);
+  assert.equal((await f.store.readEvents(f.task.id)).some(event => event.type === 'plan-started'), false);
+});
+
 test('released backlog tasks take worker slots in priority order', async t => {
   const f = await fixture(t, 'hang');
   await f.store.editTask(f.task.id, { backlog: true });

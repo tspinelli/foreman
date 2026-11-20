@@ -5,14 +5,14 @@ const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   research: { inbox: 'running', queued: 'running' }, 'report-ready': { running: 'ready' }, 'follow-up': { ready: 'running' }, finish: { ready: 'done' },
   'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
   ask: { planning: 'questions' }, answer: { questions: 'planning' },
-  approve: { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning', questions: 'planning' },
+  approve: { 'plan-ready': 'queued' }, 'approve-later': { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning', questions: 'planning' },
   start: { queued: 'running' }, check: { running: 'checking' }, ready: { checking: 'ready' },
   'accept-anyway': { stuck: 'landing' }, accept: { ready: 'landing' }, landed: { landing: 'done' }, 'request-changes': { ready: 'queued' }, retry: { stuck: 'queued' },
   'more-budget': { stuck: 'queued' },
 };
 const eventTypes: Record<Action, string> = {
   research: 'research-started', 'report-ready': 'report-ready', 'follow-up': 'research-started', finish: 'done',
-  ask: 'questions', answer: 'plan-started', 'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved',
+  ask: 'questions', answer: 'plan-started', 'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved', 'approve-later': 'approved',
   'change-plan': 'plan-started', start: 'run-started', check: 'check-started', ready: 'ready',
   landed: 'done', 'accept-anyway': 'landing', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
 };
@@ -21,6 +21,7 @@ const copy: Record<Action, string> = {
   ask: 'Foreman has questions before it can plan this.', answer: 'Saved your answers and resumed planning.',
   'start-planning': 'Started planning the task.', 'plan-ready': 'The plan is ready for you to approve.',
   queue: 'Queued the task for work.', approve: 'Approved the plan and queued the task.',
+  'approve-later': 'Approved the plan and saved the task to the backlog. It starts when you start it.',
   'change-plan': 'Sent your feedback back for a new plan.', start: 'Started working on the task.',
   check: 'Started checking the work.', ready: 'Finished. Review the result and accept it or send it back.',
   landed: 'Landed the accepted work and marked the task done.',
@@ -33,7 +34,7 @@ const copy: Record<Action, string> = {
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
 export function transition(task: Task, action: Action, note?: string): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
-  if (task.kind === 'research' && ['accept', 'accept-anyway', 'request-changes', 'approve', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || task.kind !== 'research' && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
+  if (task.kind === 'research' && ['accept', 'accept-anyway', 'request-changes', 'approve', 'approve-later', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || task.kind !== 'research' && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
   if (action === 'queue' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued';
   if (action === 'accept' && task.state === 'stuck' && task.kind !== 'research' && task.needs_you_reason === 'The agent finished without changing anything.' && !task.mismatch && !task.landing && (task.gates || []).every(g => ['passed', 'skipped'].includes(g.status))) state = 'landing';
   if (action === 'plan-ready' && task.state === 'planning' && (task.size === 'small' && !task.jira_key && !task.from_research || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
@@ -47,12 +48,13 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   const ownerNote = note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
     ...(action === 'follow-up' ? { research: { ...task.research, follow_up: note!.trim(), seen: false }, worker: undefined } : {}),
+    ...(action === 'approve-later' ? { backlog: true } : {}),
     owner_notes: ownerNote ? [task.owner_notes, ownerNote].filter(Boolean).join('\n\n') : task.owner_notes,
     budget: action === 'more-budget' ? { minutes: task.budget.minutes + 45, tokens: task.budget.tokens + 2000000 } : { ...task.budget },
     ...(['answer', 'change-plan'].includes(action) ? { questions: undefined } : {}),
     ...(['accept', 'accept-anyway'].includes(action) ? { landing: { checks_pending: false } } : {}),
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
-    ...(['answer', 'accept', 'accept-anyway', 'approve', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
+    ...(['answer', 'accept', 'accept-anyway', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
     // A broken project command needs setup and checks again, not another no-op coding run.
     ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };

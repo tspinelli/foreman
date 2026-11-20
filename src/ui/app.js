@@ -109,7 +109,7 @@ const LIVE = new Set(["planning", "running", "checking", "landing"]);
 const stateWord = (t) => (t.kind === "research" ? { running: "Researching", ready: "Report ready" }[t.state] : "") || STATE_WORDS[t.state] || t.state;
 const stateClass = (t) => (LIVE.has(t.state) ? "live tone-info" : t.state === "stuck" ? "bad tone-bad" : t.needs_you ? "wait tone-wait" : t.state === "done" ? "tone-good" : "tone-quiet");
 function statusSentence(t) {
-  if (t.state === "inbox" && t.backlog) return "In the backlog. It starts when you start it.";
+  if (["inbox", "queued"].includes(t.state) && t.backlog) return t.state === "queued" ? "Plan approved and in the backlog. It starts when you start it." : "In the backlog. It starts when you start it.";
   if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
   if (t.kind === "research" && t.state === "running") return "Investigating the question.";
   if (t.needs_you && t.needs_you_reason) return t.needs_you_reason;
@@ -203,6 +203,7 @@ function actionsFor(t) {
   ];
   if (t.state === "plan-ready") return [
     { key: "approve", action: "approve", label: "Approve plan", busy: "Approving…", primary: true },
+    { key: "approve-later", action: "approve-later", label: "Approve and save to backlog", busy: "Saving…", quiet: true },
     { key: "change-plan", action: "change-plan", label: "Change the plan", busy: "Sending…", note: "What should change in the plan?", send: "Send changes" },
   ];
   if (t.state === "ready") return [
@@ -937,9 +938,9 @@ const views = {
       document.getElementById("p-tools").innerHTML = `${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">
         ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => t.kind !== "research" && t.state === "done" && !t.build).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
       const by = (f) => tasks.filter((t) => !t.declined && f(t)).sort((a, b) => b.updated.localeCompare(a.updated));
-      const needs = by((t) => t.needs_you), working = by((t) => !t.needs_you && (["planning", "queued", "running", "checking", "landing"].includes(t.state) || (t.kind === "research" && t.state === "ready")));
+      const needs = by((t) => t.needs_you), working = by((t) => !t.backlog && !t.needs_you && (["planning", "queued", "running", "checking", "landing"].includes(t.state) || (t.kind === "research" && t.state === "ready")));
       const priority = (a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.created.localeCompare(b.created);
-      const backlog = tasks.filter(t => t.state === "inbox" && t.backlog).sort(priority);
+      const backlog = tasks.filter(t => ["inbox", "queued"].includes(t.state) && t.backlog).sort(priority);
       const waiting = by((t) => t.state === "inbox" && !t.backlog).sort(priority), finished = by((t) => ["done", "cancelled"].includes(t.state));
       patch(body, `
         ${this.data.local_base ? `<div class="card notice tone-card tone-info" role="status">${esc(this.data.local_base.text)}</div>` : ""}
@@ -997,7 +998,7 @@ const views = {
       if (t.kind === "research") {
         const r = t.research?.report;
         patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
-          <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${actionsHtml(t)}${t.state === "inbox" && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+          <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${actionsHtml(t)}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
 
           ${section("Your question and details", null, `<div class="prose"><h3>${esc(t.title)}</h3>${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${taskLinks(t)}${taskEditor(t)}
@@ -1033,7 +1034,7 @@ const views = {
           ${trail([`/p/${t.project}`, projectName(t.project)])}
           <h1>${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(this.data.research_title || "Research")}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>
         </div>
-        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "inbox" && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
         ${t.state === "done" && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrorHtml(t, this.buildDetails, this.buildBusy)}

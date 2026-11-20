@@ -2,9 +2,9 @@ export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued',
 export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
-export type Action = 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'change-plan' | 'start' |
+export type Action = 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
   'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
-export const ownerActions = ['follow-up', 'finish', 'answer', 'approve', 'change-plan', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
+export const ownerActions = ['follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
 export interface ModelRule { agent: Agent; model: string }
 export type ModelRules = Partial<Record<'research' | 'plan' | 'execute' | 'review', ModelRule>>;
