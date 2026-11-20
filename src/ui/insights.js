@@ -3,6 +3,10 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 const number = (n) => Number(n || 0).toLocaleString();
 const share = (n) => `${Math.round((n || 0) * 100)}%`;
 const stepName = (s) => ({ code: 'Coding', plan: 'Planning', check: 'Checks', review: 'Review', security: 'Security review', research: 'Research', chat: 'Chat' })[s] || s;
+export function outcomeText(group) {
+  if (!group.tasks) return '0 finished tasks. Waiting for results.';
+  return `${number(group.tasks)} finished tasks · ${share(group.accepted)} accepted · ${group.fixes.toFixed(2)} fix rounds per task · ${number(group.median_tokens)} median tokens per task`;
+}
 function bars(rows, steps = false) {
   return `<ul class="ins-bars">${rows.map(r => `<li><div><span>${esc(steps ? stepName(r.label) : r.label)}</span><span>${share(r.share)}, ${number(r.new_tokens)} tokens</span></div><div class="ins-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, r.share * 100))}%"></span></div></li>`).join('')}</ul>`;
 }

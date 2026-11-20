@@ -6,7 +6,7 @@ import { mountChat, chatEvent, isOpen, fitText } from "/chat.js";
 import { mountGraph } from "/graph.js";
 import { setupProject, mountSetup, buildStorageHtml, retentionField } from "/setup.js";
 import { buildErrorHtml } from "/build-errors.js";
-import { insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/insights.js";
+import { outcomeText, insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/insights.js";
 
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
@@ -1135,7 +1135,7 @@ const views = {
           <ul class="rows"><li><span>Input</span><span>${tokens(cache.input)}</span></li><li><span>Cache read</span><span>${tokens(cache.read)}</span></li><li><span>Cache write</span><span>${tokens(cache.write)}</span></li><li><span>Cache-hit ratio</span><span>${(cache.ratio * 100).toFixed(1)}%</span></li><li><span>Tokens saved</span><span>${tokens(cache.saved)}</span></li>${cache.dollars !== null ? `<li><span>Estimated saving</span><span>≈ $${cache.dollars.toFixed(2)}</span></li>` : ""}</ul>
           <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th>Effort</th><th class="num">In</th><th class="num">Cached</th><th class="num">Cache write</th><th class="num">Out</th></tr></thead>
-          <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td>${r.effort_requested ? `${esc(r.effort_requested)} (${r.effort_source === "auto" ? "auto" : "you"})` : "Agent default"}<br>Reported: ${esc(r.effort_reported || "unknown")}${r.effort_reason ? `<br><span class="hint">${esc(r.effort_reason)}</span>` : ""}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div><p class="hint">Requested is what Foreman asked for. Reported is what the agent said it used, or unknown if it didn’t say.</p></details>` : ""}`;
+          <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td>${r.effort_requested ? `${esc(r.effort_requested)} (${r.effort_source === "trial" ? "trial" : r.effort_source === "auto" ? "auto" : "you"})` : "Agent default"}<br>Reported: ${esc(r.effort_reported || "unknown")}${r.effort_reason ? `<br><span class="hint">${esc(r.effort_reason)}</span>` : ""}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div><p class="hint">Requested is what Foreman asked for. Reported is what the agent said it used, or unknown if it didn’t say.</p></details>` : ""}`;
       if (t.kind === "research") {
         const r = t.research?.report;
         patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
@@ -1536,6 +1536,10 @@ const views = {
         ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
         ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
         ${section("Biggest tasks", null, table("Task", tasks, (g) => { if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
+        <section class="sheet"><details class="adv" id="effort-outcomes"><summary>Effort outcomes by task</summary>
+          <p class="hint">Each task counts once per step, using its first effort for that step. Accepted tasks finished without owner changes or review and check fixes. Tokens include every run, including retries and fixes.</p>
+          ${this.insights.effort_outcomes?.length ? `<ul class="rows">${this.insights.effort_outcomes.map(g => `<li><div><strong>${esc(g.size)} · ${esc(g.step)} · ${esc(g.agent)} ${esc(g.model || "default")} · ${esc(g.effort || "Agent default")}</strong><p>${outcomeText(g)}</p>${g.enough ? "" : '<p class="hint">Not enough evidence yet. Five finished tasks are needed.</p>'}</div></li>`).join("")}</ul>` : '<p class="empty">Not enough evidence yet. Finish tasks or choose a longer period to see outcomes.</p>'}
+        </details></section>
         <section class="sheet"><details class="adv" id="usage-by-step" ${this.stepOpen ? "open" : ""}><summary>By step, model and effort (${stepModels.length} groups)</summary>
           <p class="hint">Costs are client-side estimates from the agent SDK, not billing. Runs without a cost or turn count are left out of those columns. Success means the task landed without a fix round or owner change; only runs on done or cancelled tasks count. Few runs mean the comparison is weak.</p>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent and model</th><th>Effort</th><th class="num">Runs</th><th class="num">Median est. cost</th><th class="num">Total est. cost</th><th class="num">Median out</th><th class="num">Median turns</th><th class="num">Success</th></tr></thead><tbody>${stepModels.map((g) => `<tr><td>${esc(g.step)}</td><td>${esc(g.model)}</td><td>${esc(g.effort ?? "Not recorded")}</td><td class="num">${g.runs}</td><td class="num">${estimatedCost(g.median_cost)}</td><td class="num">${estimatedCost(g.total_cost)}</td><td class="num">${g.median_output == null ? "—" : tokens(g.median_output)}</td><td class="num">${g.median_turns ?? "—"}</td><td class="num">${g.success_rate == null ? "—" : `${Math.round(g.success_rate * 100)}%`}</td></tr>`).join("")}</tbody></table></div>
@@ -1920,6 +1924,8 @@ async function mountProjectTuning(project) {
   const smallFallback = (step) => readModelRule(`pg-${step}`) || data.global?.small?.[step] || globalRule(step);
   function paint() {
     if (!host.isConnected) return;
+    const trialStep = host.querySelector("#trial-step")?.value || "plan";
+    const trialEffort = host.querySelector("#trial-effort")?.value || "low";
     const own = draft || overrides();
     proposals = proposals.filter((s) => states.get(suggestionKey(s))?.appliedId || s.apply.changes.every((c) => { const rule = data.current[c.scope === "small" ? "small" : "general"][c.step]; return rule.agent === c.from.agent && rule.model === c.from.model; }));
     patch(host, `<form class="card form" id="project-models"><h2>Models for this project</h2><p class="hint">These choices override the global ones in Settings for this project only. They are saved on their own with Save models and apply to runs that start afterwards.</p>
@@ -1927,12 +1933,20 @@ async function mountProjectTuning(project) {
       <p class="hint">Review always uses a different agent from the coder; Foreman switches to the other agent when needed.</p>
       <details class="adv" id="project-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`ps-${step}`, step, own.small[step], own.general[step] || data.global?.small?.[step] || globalRule(step))).join("")}</div></details>
       <div class="actions"><button class="primary" id="project-models-save" ${saving ? "disabled" : ""}>${saving ? "Saving…" : "Save models"}</button><span role="status" class="ok-line">${esc(saved)}</span></div></form>
+      <section class="card form"><h3>Effort trial for small tasks</h3><p class="hint">Choose one step and effort for new small tasks. Planning trials apply when a task is already sized small before its first plan, such as a small follow-up created from research or a small option chosen from a plan. Foreman checks hourly and stops the trial if acceptance falls or fix rounds rise beyond the allowed margin.</p>
+      ${data.trial ? `<strong>${esc(data.trial.step)} · ${esc(data.trial.effort)} effort</strong>
+        <ul class="rows"><li>Trial · ${outcomeText(data.trial.evaluation.trial)}</li><li>Normal · ${outcomeText(data.trial.evaluation.normal)}</li></ul>
+        <p class="hint">Normal counts comparable small tasks whose first run for this step used the regular setting during the trial.</p>
+        <p class="hint">${data.trial.evaluation.verdict === "not-enough" ? "Not enough evidence yet (needs 5 finished tasks each); the current setting stays." : data.trial.evaluation.verdict === "worse" ? "Quality fell outside the margin. Foreman will stop this trial at its next check." : "Quality is within the margin. Keep this effort to use it for small tasks."} Stop trial returns new runs to the normal setting.</p>
+        <div class="actions"><button type="button" data-trial="stop">Stop trial</button>${data.trial.evaluation.verdict === "ok" ? '<button type="button" data-trial="keep">Keep this effort</button>' : ""}</div>` :
+        `<label for="trial-step">Step to try</label><select id="trial-step"><option value="plan">Planning</option><option value="code">Coding</option><option value="review">Review</option></select>
+        <label for="trial-effort">Effort to try</label><select id="trial-effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select><button type="button" data-trial="start">Start trial</button>`}</section>
       <div class="card form"><h3>Recommendations</h3><div><button type="button" role="switch" aria-checked="${data.auto}" id="project-auto-tune">Apply recommendations automatically: ${data.auto ? "On" : "Off"}</button><p class="hint">Foreman checks rule recommendations hourly and applies them to this project's models; every change is listed below and can be undone. Agent proposals are only applied when you choose Apply.</p></div>
       <div class="actions"><button type="button" id="project-models-review" ${reviewing ? "disabled" : ""}>${reviewing ? "Reviewing settings…" : "Ask an agent to review these settings"}</button></div><p class="hint">Save your model choices before asking for a review.</p>
       ${notes ? `<p class="prose">${esc(notes)}</p>` : ""}${!reviewing && notes && !proposals.length ? '<p class="soft">The agent has no model changes to suggest.</p>' : ""}
       ${error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : ""}</div>
       ${proposals.length ? `<div id="project-model-proposals" class="ins-suggestions">${proposals.map((s, i) => suggestionHtml(s, i, states.get(suggestionKey(s)))).join("")}</div>` : ""}
-      <div class="card form"><h3>Changes made</h3>${data.history.length ? `<ul class="rows flat">${[...data.history].reverse().map((entry) => `<li><div class="meta-line soft"><time datetime="${esc(entry.when)}">${esc(new Date(entry.when).toLocaleString())}</time><span>${entry.by === "auto" ? "Foreman" : "You"}</span></div>${entry.changes.map((c) => `<p>${esc(changeSentence(c))}</p>`).join("")}${entry.undone ? `<span class="soft">Undone ${esc(when(entry.undone))}</span>` : `<button type="button" class="quiet" data-history-undo="${esc(entry.id)}">Undo</button>`}</li>`).join("")}</ul>` : '<p class="soft">No recommendations have been applied yet.</p>'}</div>`);
+      <div class="card form"><h3>Changes made</h3>${data.history.length ? `<ul class="rows flat">${[...data.history].reverse().map((entry) => `<li><div class="meta-line soft"><time datetime="${esc(entry.when)}">${esc(new Date(entry.when).toLocaleString())}</time><span>${entry.by === "auto" ? "Foreman" : "You"}</span></div>${entry.trial ? `<p>${esc(entry.title)} ${esc(entry.why)}</p>` : ""}${entry.changes.map((c) => `<p>${esc(changeSentence(c))}</p>`).join("")}${entry.trial ? "" : entry.undone ? `<span class="soft">Undone ${esc(when(entry.undone))}</span>` : `<button type="button" class="quiet" data-history-undo="${esc(entry.id)}">Undo</button>`}</li>`).join("")}</ul>` : '<p class="soft">No recommendations have been applied yet.</p>'}</div>`);
     for (const step of MODEL_STEPS) {
       wireModelRule(`pg-${step}`, step, () => globalRule(step), "Same as global");
       wireModelRule(`ps-${step}`, step, () => smallFallback(step));
@@ -1950,6 +1964,23 @@ async function mountProjectTuning(project) {
       catch (e) { error = e.message; }
       finally { saving = false; paint(); }
     });
+    if (!data.trial) {
+      host.querySelector("#trial-step").value = trialStep;
+      host.querySelector("#trial-effort").value = trialEffort;
+    }
+    host.querySelectorAll("[data-trial]").forEach(button => button.addEventListener("click", async () => {
+      button.disabled = true; error = "";
+      const action = button.dataset.trial;
+      try {
+        data = await api(`/api/projects/${encodeURIComponent(p)}/tuning/trial`, { method: "POST", body: { action, step: host.querySelector("#trial-step")?.value, effort: host.querySelector("#trial-effort")?.value } });
+        if (draft && action === "keep") {
+          const step = data.history.at(-1).trial.step;
+          const name = step === "code" ? "execute" : step;
+          draft.small[name] = overrides().small[name];
+        }
+      } catch (e) { error = e.message; }
+      paint();
+    }));
     document.getElementById("project-auto-tune").addEventListener("click", async (e) => {
       e.target.disabled = true; error = "";
       try { data = await api(`/api/projects/${encodeURIComponent(p)}/tuning`, { method: "PUT", body: { auto: !data.auto } }); }

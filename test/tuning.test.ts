@@ -295,3 +295,41 @@ test('a failed history write restores project settings instead of leaving an unr
   await rm(historyPath, { recursive: true });
   assert.deepEqual((await tuningJournal(store, before.id)).history, []);
 });
+
+test('small-task trials retain sparse evidence, count all runs, and revert worse outcomes hourly', async t => {
+  const { store, json } = await fixture(t);
+  const id = 'ibird-react', endpoint = '/api/projects/' + id + '/tuning/trial';
+  const rule = (await tuningState(store, id)).current.small.execute;
+  async function finishTasks(trial: boolean) {
+    for (let i = 0; i < 5; i++) {
+      const task = await store.createTask(id, { title: 'Small edit', request: 'Update the footer.' });
+      await store.updateTask(task.id, task => ({ ...task, size: 'small', state: 'done' }));
+      for (let run = 1; run <= (trial ? 3 : 1); run++) {
+        const at = new Date().toISOString();
+        if (run > 1) await store.appendEvent(task.id, { t: at, type: run === 2 ? 'retried' : 'check-failed', text: 'Another pass', data: {} });
+        await store.recordRun(task.id, { run, agent: rule.agent, model: rule.model, step: 'code', started: at, ended: at, exit: 0,
+          effort_requested: trial ? 'low' : 'high', effort_source: trial ? 'trial' : 'owner',
+          tokens: { input: 20, cached: 5, output: 10 }, commits: [], session_id: '' });
+      }
+    }
+  }
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  await finishTasks(false);
+  t.mock.timers.tick(1000);
+  const start = await json(endpoint, 'POST', { action: 'start', step: 'code', effort: 'low' });
+  assert.equal(start.status, 200);
+  const started = start.data.trial.started;
+  const tick = new AutoTuning(store);
+  await tick.tick(new Date(started));
+  assert.equal((await tuningState(store, id)).trial?.evaluation.verdict, 'not-enough');
+  assert.equal((await json(endpoint, 'POST', { action: 'keep' })).status, 409);
+  await finishTasks(true);
+  const evaluation = (await tuningState(store, id)).trial!.evaluation;
+  assert.deepEqual(evaluation.trial, { tasks: 5, enough: true, accepted: 0, fixes: 1, median_tokens: 75 });
+  assert.deepEqual(evaluation.normal, { tasks: 5, enough: true, accepted: 1, fixes: 0, median_tokens: 25 });
+  await tick.tick(new Date(Date.parse(started) + 3600000));
+  assert.equal((await store.getProject(id)).effort_trial, undefined);
+  const entry = (await tuningJournal(store, id)).history.at(-1);
+  assert.equal(entry?.trial?.action, 'reverted');
+  assert.equal(entry?.by, 'auto');
+});

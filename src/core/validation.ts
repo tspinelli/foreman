@@ -44,6 +44,8 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   if (value.model_rules_small !== undefined) validFile(modelRules(value.model_rules_small, catalog), 'project');
   validFile(value.keep_local_base === undefined || typeof value.keep_local_base === 'boolean', 'project');
   validFile(value.checks_one_at_a_time === undefined || typeof value.checks_one_at_a_time === 'boolean', 'project');
+  const trial = value.effort_trial;
+  validFile(trial === undefined || object(trial) && ['plan', 'code', 'review'].includes(trial.step) && ['low', 'medium', 'high'].includes(trial.effort) && date(trial.started), 'effort trial');
   validFile(value.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'project');
   validFile(value.shared_rules === undefined || typeof value.shared_rules === 'string', 'project');
   validFile(value.disabled_skills === undefined || strings(value.disabled_skills), 'project');
@@ -76,7 +78,7 @@ export function taskFile(value: any): asserts value is Task {
 }
 export function receiptFile(value: any): asserts value is RunReceipt {
   validFile((value?.effort_requested == null || ['low', 'medium', 'high'].includes(value.effort_requested))
-    && (value?.effort_source === undefined || ['auto', 'owner', 'default'].includes(value.effort_source))
+    && (value?.effort_source === undefined || ['auto', 'owner', 'default', 'trial'].includes(value.effort_source))
     && (value?.effort_reason === undefined || typeof value.effort_reason === 'string')
     && (value?.effort_reported == null || typeof value.effort_reported === 'string'), 'run effort');
   validFile(value?.exploration === undefined || object(value.exploration) && count(value.exploration.reads) && count(value.exploration.searches), 'run exploration');

@@ -896,7 +896,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
     const receipts = await this.store.readRuns(ctx.id);
-    const effort = resolveEffort(rule, project, task, step === 'fix' ? 'code' : step);
+    const effort = resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
     const receipt: RunReceipt = { effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: step === 'fix' ? 'code' as const : step } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });

@@ -3,13 +3,13 @@ import { createHash } from 'node:crypto';
 import type { ForemanStore } from '../core/store.ts';
 import { textFile } from '../core/files.ts';
 import { modelCatalog } from '../core/models.ts';
-import { modelRule } from '../worker/config.ts';
-import type { ModelRule, TaskEvent, Usage } from '../core/types.ts';
+import { modelRule, reviewRule } from '../worker/config.ts';
+import type { ModelRule, Project, RunReceipt, Task, TaskEvent, Usage } from '../core/types.ts';
 import { ForemanError } from '../core/types.ts';
 
 export type TuningChange = { scope: 'small' | 'all'; step: 'plan' | 'execute' | 'review'; from: ModelRule; to: ModelRule };
 export type Suggestion = { title: string; why: string; hint?: boolean; project?: string; project_name?: string; saving_estimate?: string; action?: { href: string }; apply?: { project: string; key: string; changes: TuningChange[] } };
-const tokens = (u: Usage) => u.tokens.input - u.tokens.cached + u.tokens.output;
+const tokens = (u: RunReceipt) => u.tokens.input - u.tokens.cached + u.tokens.output;
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 const count = (n: number) => n.toLocaleString('en-US');
 const median = (values: number[]) => {
@@ -23,6 +23,61 @@ const failedGate = (e: TaskEvent) => e.type === 'check-failed' || e.type === 'ga
  * Cost tiers are a heuristic, not prices; success excludes fixes and owner rework. */
 const MIN_RUNS = 5, MARGIN = 0.1;
 const costTier = (model: string) => /haiku|mini/i.test(model) ? 0 : /sonnet/i.test(model) ? 1 : /opus|astra/i.test(model) ? 2 : -1;
+
+function* flaggedRuns<R extends RunReceipt>(runs: R[], events: TaskEvent[]) {
+  events.sort((a, b) => a.t.localeCompare(b.t));
+  let cursor = 0, owner = false, retry = false, pending: string | undefined;
+  for (const u of [...runs].sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run)) {
+    while (cursor < events.length && events[cursor].t <= u.started) {
+      const e = events[cursor++];
+      if (['ready', 'done', 'cancelled'].includes(e.type)) { owner = false; retry = false; pending = undefined; }
+      if (ownerChange(e)) owner = true;
+      if (e.type === 'retried') { retry = true; pending = undefined; }
+      if (failedGate(e)) pending = typeof e.data.gate === 'string' ? e.data.gate : 'Project checks';
+    }
+    const fix = !!pending && (u.step === 'code' || u.step === 'chat' && u.chat_step === 'code');
+    yield { run: u, fix, owner, retry, gate: pending };
+    if (fix) pending = undefined;
+  }
+}
+
+function taskSamples(task: Task, runs: RunReceipt[], events: TaskEvent[]) {
+  const first = new Map<string, RunReceipt>();
+  let total = 0, fixes = 0;
+  for (const { run, fix } of flaggedRuns(runs, events)) {
+    total += tokens(run);
+    if (fix) fixes++;
+    const step = run.step === 'chat' ? run.chat_step : run.step;
+    const name = step === 'security' ? 'review' : step;
+    if (name && !first.has(name)) first.set(name, run);
+  }
+  const accepted = task.state === 'done' && !fixes && !events.some(ownerChange);
+  return [...first].map(([step, run]) => ({ size: task.size, step, agent: run.agent, model: run.model,
+    effort: run.effort_requested ?? null, source: run.effort_source, started: run.started, total, fixes, accepted }));
+}
+type Sample = ReturnType<typeof taskSamples>[number];
+function metrics(samples: Sample[]) {
+  const tasks = samples.length;
+  return { tasks, enough: tasks >= MIN_RUNS, accepted: tasks ? samples.filter(s => s.accepted).length / tasks : 0,
+    fixes: tasks ? samples.reduce((sum, s) => sum + s.fixes, 0) / tasks : 0, median_tokens: median(samples.map(s => s.total)) };
+}
+type Metrics = ReturnType<typeof metrics>;
+const worse = (trial: Metrics, normal: Metrics) => trial.accepted + MARGIN + Number.EPSILON < normal.accepted || trial.fixes > normal.fixes + MARGIN + Number.EPSILON;
+
+export async function trialEvaluation(store: ForemanStore, project: Project) {
+  const active = project.effort_trial!;
+  const tasks = (await store.listTasks(project.id)).filter(t => t.size === 'small' && ['done', 'cancelled'].includes(t.state));
+  const samples = (await Promise.all(tasks.map(async t => {
+    const sample = taskSamples(t, await store.readRuns(t.id), await store.readEvents(t.id)).find(s => s.step === active.step);
+    return sample && (sample.source !== 'trial' || sample.started >= active.started && t.created >= active.started && sample.effort === active.effort) ? [sample] : [];
+  }))).flat();
+  const settings = await store.readSettings();
+  const configured = modelRule(settings, project, active.step, 'small');
+  const rule = active.step === 'review' ? reviewRule(configured, modelRule(settings, project, 'code', 'small').agent) : configured;
+  const comparable = samples.filter(s => s.agent === rule.agent && s.model === rule.model);
+  const trial = metrics(comparable.filter(s => s.source === 'trial')), normal = metrics(comparable.filter(s => s.source !== 'trial'));
+  return { trial, normal, verdict: !trial.enough || !normal.enough ? 'not-enough' : worse(trial, normal) ? 'worse' : 'ok' };
+}
 
 /** All suggestions are observations, never settings writes. Rules and thresholds:
  * - Small-task plan/review on Opus or Astra: >=3 runs and >=10% of all new tokens.
@@ -65,25 +120,14 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   for (const id of ids) {
     const own = [...usageByTask.get(id)!].sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run);
     const { events, runs } = history.get(id)!;
-    events.sort((a, b) => a.t.localeCompare(b.t));
+
     // Include earlier runs so a failure consumed before the date window is not attributed twice.
     const starts = new Map(runs.map(r => [`${r.run}:${r.started}`, { ...r, selected: undefined as Usage | undefined }]));
     for (const u of own) starts.set(`${u.run}:${u.started}`, { ...u, selected: u });
-    let cursor = 0, owner = false, retry = false, pending: string | undefined;
-    for (const u of [...starts.values()].sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run)) {
-      while (cursor < events.length && events[cursor].t <= u.started) {
-        const e = events[cursor++];
-        if (['ready', 'done', 'cancelled'].includes(e.type)) { owner = false; retry = false; pending = undefined; }
-        if (ownerChange(e)) owner = true;
-        if (e.type === 'retried') { retry = true; pending = undefined; }
-        if (failedGate(e)) pending = typeof e.data.gate === 'string' ? e.data.gate : 'Project checks';
-      }
-      const fix = !!pending && (u.step === 'code' || u.step === 'chat' && u.chat_step === 'code');
-      if (u.selected) {
-        flags.set(u.selected, { fix, owner, retry });
-        if (fix) gates.set(pending!, (gates.get(pending!) ?? 0) + 1);
-      }
-      if (fix) pending = undefined;
+    for (const { run, fix, owner, retry, gate } of flaggedRuns([...starts.values()], events)) {
+      if (!run.selected) continue;
+      flags.set(run.selected, { fix, owner, retry });
+      if (fix) gates.set(gate!, (gates.get(gate!) ?? 0) + 1);
     }
     const changes = events.filter(e => ownerChange(e) && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length;
     if (changes >= 3 && (!changesTask || changes > changesTask.changes)) changesTask = { title: byTask.get(id)!.title, changes, project: byTask.get(id)!.project };
@@ -113,6 +157,28 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
       reviews: own.filter(u => u.step === 'review' || u.step === 'security' || u.step === 'chat' && ['review', 'security'].includes(u.chat_step ?? '')).length };
   }).sort((a, b) => b.new_tokens - a.new_tokens || a.title.localeCompare(b.title)).slice(0, 10);
   const suggestions: Suggestion[] = [];
+  const groups = new Map<string, Sample[]>();
+  for (const [id, { events, runs }] of history) {
+    const task = byTask.get(id)!;
+    if (!['done', 'cancelled'].includes(task.state)) continue;
+    for (const sample of taskSamples(task, runs, events)) {
+      const key = JSON.stringify([sample.size, sample.step, sample.agent, sample.model, sample.effort]);
+      const group = groups.get(key) ?? [];
+      group.push(sample); groups.set(key, group);
+    }
+  }
+  const effort_outcomes = [...groups.values()].map(group => {
+    const { size, step, agent, model, effort } = group[0];
+    return { size, step, agent, model, effort, ...metrics(group) };
+  });
+  const levels = ['low', 'medium', 'high'];
+  for (const lower of effort_outcomes) {
+    if (lower.size !== 'small' || !['plan', 'code', 'review'].includes(lower.step) || !lower.effort || !lower.enough) continue;
+    const higher = effort_outcomes.find(h => h.size === lower.size && h.step === lower.step && h.agent === lower.agent && h.model === lower.model &&
+      h.enough && h.effort && levels.indexOf(h.effort) > levels.indexOf(lower.effort!) && !worse(lower, h) && h.median_tokens! > lower.median_tokens!);
+    if (higher) suggestions.push({ hint: true, title: `Try ${lower.effort} effort for small-task ${lower.step} with ${lower.agent} ${lower.model || 'default'}`,
+      why: `${lower.effort}: ${lower.tasks} tasks, ${percent(lower.accepted)} accepted, ${lower.fixes.toFixed(2)} fixes per task. ${higher.effort}: ${higher.tasks} tasks, ${percent(higher.accepted)} accepted, ${higher.fixes.toFixed(2)} fixes per task. Median saving: ${count(higher.median_tokens! - lower.median_tokens!)} tokens per task. Start an effort trial in Project settings to test it.` });
+  }
   const settings = await store.readSettings(), catalog = await modelCatalog(store);
   for (const project of projects.filter(p => !filters.project || p.id === filters.project)) {
     const own = usage.filter(u => u.project === project.id), projectTotal = own.reduce((n, u) => n + tokens(u), 0);
@@ -174,7 +240,7 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   }
   const fixKeys = new Set([...flags].filter(([, f]) => f.fix).map(([u]) => JSON.stringify([u.task, u.run, u.started])));
   return { ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
-    by_step_model, by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
+    by_step_model, effort_outcomes, by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
     by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id), tasks: taskTotals,
     rework: { fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions: [...suggestions.filter(s => s.project), ...suggestions.filter(s => !s.project).slice(0, 5)] };
 }

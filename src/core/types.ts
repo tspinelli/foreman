@@ -55,6 +55,7 @@ export interface Project {
   model_rules?: ModelRules;
   model_rules_small?: ModelRules;
   research_web?: boolean; research_budget?: Budget;
+  effort_trial?: { step: 'plan' | 'code' | 'review'; effort: Effort; started: string };
   auto_tune?: boolean;
 }
 export interface CodeResult { summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
@@ -116,7 +117,7 @@ export interface RunReceipt {
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
   commits: string[]; session_id: string;
   effort_requested?: Effort | null; effort_reported?: string | null;
-  effort_source?: 'auto' | 'owner' | 'default'; effort_reason?: string;
+  effort_source?: 'auto' | 'owner' | 'default' | 'trial'; effort_reason?: string;
   process_pid?: number; process_identity?: string;
   budget_epoch?: string; chat_step?: Step;
   exploration?: { reads: number; searches: number };

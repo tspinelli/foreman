@@ -11,11 +11,12 @@ import type { ModelCatalog } from '../core/models.ts';
 import { modelRule } from '../worker/config.ts';
 import { lastJson } from '../worker/index.ts';
 import { runAgent } from '../worker/runner.ts';
-import { usageInsights } from './insights.ts';
+import { trialEvaluation, usageInsights } from './insights.ts';
 import type { Suggestion, TuningChange } from './insights.ts';
 
 interface Entry {
   id: string; key: string; when: string; title: string; why: string; by: 'you' | 'auto'; source: 'rules' | 'agent';
+  trial?: Pick<NonNullable<Project['effort_trial']>, 'step' | 'effort'> & { action: 'started' | 'stopped' | 'kept' | 'reverted'; why: string };
   changes: { scope: 'small' | 'all'; step: TuningChange['step']; before: ModelRule | 'inherited'; after: ModelRule; was?: ModelRule }[]; undone?: string;
 }
 interface Journal { history: Entry[]; remembered: string[]; dismissed?: string[]; checked?: string }
@@ -46,7 +47,8 @@ export async function tuningState(store: ForemanStore, id: string) {
     return [step, { ...resolveRule(settings, p, scope, step), source: p.id && source ? 'project' : 'global',
       scope: small && (p.model_rules_small?.[step] || !p.model_rules?.[step] && settings.model_rules_small?.[step]) ? 'small' : 'all' }];
   }));
-  return { auto: project.auto_tune === true, current: { general: currentFor(project, 'all'), small: currentFor(project, 'small') },
+  return { trial: project.effort_trial ? { ...project.effort_trial, evaluation: await trialEvaluation(store, project) } : null,
+    auto: project.auto_tune === true, current: { general: currentFor(project, 'all'), small: currentFor(project, 'small') },
     overrides: { general: project.model_rules ?? {}, small: project.model_rules_small ?? {} },
     global: { general: currentFor({} as Project, 'all'), small: currentFor({} as Project, 'small') },
     suggestions: (await usageInsights(store, { project: id })).suggestions, history: (await tuningJournal(store, id)).history };
@@ -131,7 +133,7 @@ export async function undoTuning(store: ForemanStore, id: string, input: any) {
     const project = await store.getProject(id), journal = await tuningJournal(store, id);
     const before = structuredClone(project);
     const entry = journal.history.find(h => h.id === input?.id);
-    if (!entry || entry.undone) throw new ForemanError('That change is missing or has already been undone.', 409);
+    if (!entry || entry.trial || entry.undone) throw new ForemanError('That change is missing or has already been undone.', 409);
     for (const c of entry.changes) {
       const rules = project[field(c.scope)] ??= {};
       if (!rules[c.step] || !equal(rules[c.step]!, c.after)) throw new ForemanError('This model was changed again. Choose its setting directly instead.', 409);
@@ -141,6 +143,45 @@ export async function undoTuning(store: ForemanStore, id: string, input: any) {
     for (const key of [entry.key, ...entry.changes.map(c => targetKey({ ...c, to: c.after }))]) if (!journal.remembered.includes(key)) journal.remembered.push(key);
     await saveChange(store, before, project, journal);
     return tuningState(store, id);
+  }));
+}
+
+export async function changeTrial(store: ForemanStore, id: string, input: any, automatic = false) {
+  await withLock(store.root + '/project-input', () => withLock(store.root + '/tuning-' + id, async () => {
+    const project = await store.getProject(id), before = structuredClone(project);
+    const journal = await tuningJournal(store, id), when = new Date().toISOString();
+    let trial = project.effort_trial, action: NonNullable<Entry['trial']>['action'], why: string;
+    if (input?.action === 'start') {
+      if (trial) throw new ForemanError('Stop the current trial before starting another.', 409);
+      if (!['plan', 'code', 'review'].includes(input.step) || !['low', 'medium', 'high'].includes(input.effort)) throw new ForemanError('Choose a trial step and effort.');
+      trial = project.effort_trial = { step: input.step, effort: input.effort, started: when };
+      action = 'started'; why = 'New small tasks use this effort for the selected step.';
+    } else {
+      if (!trial) {
+        if (automatic) return;
+        throw new ForemanError('There is no active trial. Refresh Project settings.', 409);
+      }
+      if (automatic || input?.action === 'keep') {
+        const evaluation = await trialEvaluation(store, project);
+        if (automatic) {
+          if (evaluation.verdict !== 'worse') return;
+          const describe = (m: typeof evaluation.trial) => `${m.tasks} tasks, ${Math.round(m.accepted * 100)}% accepted and ${m.fixes.toFixed(2)} fix rounds per task`;
+          action = 'reverted'; why = `Trial had ${describe(evaluation.trial)}. Normal had ${describe(evaluation.normal)}.`;
+        } else {
+          if (evaluation.verdict !== 'ok') throw new ForemanError('Keeping this effort requires five finished tasks on each side and comparable quality.', 409);
+          const name = trial.step === 'code' ? 'execute' : trial.step;
+          const rule = modelRule(await store.readSettings(), project, trial.step, 'small');
+          (project.model_rules_small ??= {})[name] = { ...rule, effort: trial.effort };
+          action = 'kept'; why = 'This is now the project setting for small tasks.';
+        }
+      } else if (input?.action === 'stop') {
+        action = 'stopped'; why = 'Small tasks use the normal setting again.';
+      } else throw new ForemanError('Choose Start, Stop or Keep for this trial.');
+      delete project.effort_trial;
+    }
+    journal.history.push({ id: randomUUID(), key: 'effort-trial', when, title: `Small-task ${trial.step} trial at ${trial.effort} effort ${action}.`,
+      why, by: automatic ? 'auto' : 'you', source: 'rules', changes: [], trial: { step: trial.step, effort: trial.effort, action, why } });
+    await saveChange(store, before, project, journal);
   }));
 }
 
@@ -182,6 +223,7 @@ export async function reviewTuning(store: ForemanStore, id: string, agentTurn = 
 }
 
 export function tuningLines(name: string, entry: Entry) {
+  if (entry.trial) return [`${name}: ${entry.title} ${entry.why}`];
   return entry.changes.map(c => `${name}: ${{ plan: 'planning', execute: 'coding', review: 'review' }[c.step]}${c.scope === 'small' ? ' on small tasks' : ''} now uses ${c.after.model || c.after.agent + "'s default"}${c.was || c.before !== 'inherited' ? ` (was ${(c.was ?? c.before as ModelRule).model || (c.was ?? c.before as ModelRule).agent + "'s default"})` : ''}. Undo in Project settings.`);
 }
 
@@ -195,13 +237,15 @@ export class AutoTuning {
   async tick(now = new Date()) {
     if (this.#busy) return; this.#busy = true;
     try {
-      for (const p of (await this.store.listProjects()).filter(p => p.auto_tune)) {
+      for (const p of (await this.store.listProjects()).filter(p => p.auto_tune || p.effort_trial)) {
         const shouldCheck = await withLock(this.store.root + '/tuning-' + p.id, async () => {
           const journal = await tuningJournal(this.store, p.id);
           if (journal.checked && now.getTime() - Date.parse(journal.checked) < 3600000) return false;
           journal.checked = now.toISOString(); await saveJournal(this.store, p.id, journal); return true;
         });
         if (!shouldCheck) continue;
+        if (p.effort_trial) await changeTrial(this.store, p.id, {}, true);
+        if (!p.auto_tune) continue;
         for (const s of (await usageInsights(this.store, { project: p.id })).suggestions) {
           if (s.apply) await applyTuning(this.store, p.id, { key: s.apply.key }, 'auto');
         }

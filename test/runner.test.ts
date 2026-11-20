@@ -3,7 +3,25 @@ import assert from 'node:assert/strict';
 import { EventParser, subscriptionEnvironment, classifyFailure } from '../src/worker/runner.ts';
 
 import { resolveEffort } from '../src/worker/config.ts';
-import type { Project, Task } from '../src/core/index.ts';
+import type { Project, RunReceipt, Task } from '../src/core/index.ts';
+
+test('effort trials cover only the selected step on new small tasks', () => {
+  const started = '2026-11-20T12:00:00.000Z';
+  const project = { effort_trial: { started, step: 'review', effort: 'low' } } as Project;
+  const task = { size: 'small', created: started } as Task;
+  const rule = { agent: 'claude', model: 'opus', effort: 'high' } as const;
+  for (const step of ['review', 'security'] as const) {
+    const effort = resolveEffort(rule, project, task, step);
+    assert.equal(effort.source, 'trial');
+    assert.equal(effort.requested, 'low');
+  }
+  const planning = { ...project, effort_trial: { started, step: 'plan', effort: 'low' } } as Project;
+  assert.equal(resolveEffort(rule, planning, task, 'plan').source, 'trial');
+  assert.equal(resolveEffort(rule, planning, task, 'plan', [{ step: 'plan', effort_source: 'owner' } as RunReceipt]).source, 'owner');
+  assert.equal(resolveEffort(rule, project, task, 'code').source, 'owner');
+  assert.equal(resolveEffort(rule, project, { ...task, size: 'medium' }, 'review').source, 'owner');
+  assert.equal(resolveEffort(rule, project, { ...task, created: '2026-11-19' }, 'review').source, 'owner');
+});
 
 test('small coding tasks choose effort from the request and acceptance criteria unless overridden', () => {
   const project = {} as Project;

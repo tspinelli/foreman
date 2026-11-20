@@ -7,7 +7,7 @@ import { applyChatSuggestion } from './chat-suggestions.ts';
 import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
 import { projectGraph } from './graph.ts';
-import { tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dismissTuning, AutoTuning } from './tuning.ts';
+import { changeTrial, tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dismissTuning, AutoTuning } from './tuning.ts';
 import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
 import { releasePreflight } from './preflight.ts';
@@ -158,10 +158,11 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       return send(res, await reviewRules(store, input.project));
     }
     let match: RegExpMatchArray | null;
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/tuning(?:\/(apply|undo|review|dismiss))?$/))) {
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/tuning(?:\/(apply|undo|review|dismiss|trial))?$/))) {
       const id = match[1], action = match[2];
       if (!action && method === 'GET') return send(res, await tuningState(store, id));
       if (!action && method === 'PUT') return send(res, await setTuningAuto(store, id, await body(req)));
+      if (method === 'POST' && action === 'trial') { await changeTrial(store, id, await body(req)); return send(res, await tuningState(store, id)); }
       if (method === 'POST' && action === 'apply') return send(res, await applyTuning(store, id, await body(req)));
       if (method === 'POST' && action === 'dismiss') return send(res, await dismissTuning(store, id, await body(req)));
       if (method === 'POST' && action === 'undo') return send(res, await undoTuning(store, id, await body(req)));

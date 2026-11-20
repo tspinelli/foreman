@@ -1,4 +1,4 @@
-import type { Effort, Gate, ModelRule, Project, Settings, Step, Task } from '../core/index.ts';
+import type { Effort, Gate, ModelRule, Project, RunReceipt, Settings, Step, Task } from '../core/index.ts';
 
 export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size']): ModelRule {
   if (step === 'research') return project.model_rules?.research ?? (Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === 'research') : settings.model_rules.research) ?? modelRule(settings, project, 'plan', size);
@@ -38,7 +38,14 @@ export function chooseEffort(project: Project, task: Task, step: Step): { level:
   return { level: 'medium', reason: 'Planning and research use medium effort for small routine tasks.' };
 }
 
-export function resolveEffort(rule: ModelRule, project: Project, task: Task, step: Step) {
+export function resolveEffort(rule: ModelRule, project: Project, task: Task, step: Step, receipts: RunReceipt[] = []) {
+  const trial = project.effort_trial;
+  if (trial && task.size === 'small' && task.created >= trial.started && trial.step === (step === 'security' ? 'review' : step)) {
+    // A replan must stay in the cohort established by its first planning run.
+    const firstPlan = step === 'plan' ? receipts.find(r => r.step === 'plan' || r.step === 'chat' && r.chat_step === 'plan') : undefined;
+    if (!firstPlan || firstPlan.effort_source === 'trial' && firstPlan.effort_requested === trial.effort && firstPlan.started >= trial.started)
+      return { requested: trial.effort, source: 'trial', reason: 'Effort trial for small tasks in this project.' } as const;
+  }
   if (rule.effort === 'auto') {
     const { level, reason } = chooseEffort(project, task, step);
     return { requested: level, source: 'auto', reason } as const;
