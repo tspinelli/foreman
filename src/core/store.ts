@@ -218,7 +218,7 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; kind?: 'research'; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string }, prepare?: (task: Task) => Task): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; kind?: 'research'; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[] }, prepare?: (task: Task) => Task): Promise<Task> {
     if (input.kind !== undefined && input.kind !== 'research') throw new ForemanError('Choose a task kind.');
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
@@ -239,7 +239,9 @@ export class ForemanStore {
       if (after.length) task.after = after;
       if (input.backlog) { task.backlog = true; task.rank = Math.max(0, ...all.filter(t => t.project === project).map(t => t.rank ?? 0)) + 1; }
       if (input.kind === 'research') task = { ...task, kind: 'research', steps: ['research'], ...(after.length ? { state: 'queued' as const } : {}), research: {}, budget: { ...(p.research_budget ?? settings.budget) } };
-      if (input.proposal_id) { task.state = 'landing'; task.proposal_id = input.proposal_id; task.landing = { checks_pending: false }; task.plan = 'Apply the owner-approved file change and land it.'; }
+      const proposalId = input.proposal_ids?.[0] ?? input.proposal_id;
+      if (input.proposal_ids?.length) task.proposal_ids = input.proposal_ids;
+      if (proposalId) { task.state = 'landing'; task.proposal_id = proposalId; task.landing = { checks_pending: false }; task.plan = 'Apply the owner-approved file change and land it.'; }
       if (prepare) task = prepare(task);
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
       return withLock(join(this.root, id), async () => {

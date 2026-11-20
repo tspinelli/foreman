@@ -189,6 +189,41 @@ export async function decideProposal(store: ForemanStore, id: string, approve: b
     return saveProposal(store, { ...proposal, status: 'applying', task: task.id });
   });
 }
+export async function approveProposals(store: ForemanStore, project: string, ids: string[]) {
+  const visible = new Map((await listProposals(store, project)).map(p => [p.id, p]));
+  const selected = [...new Set(ids)];
+  if (selected.some(id => !visible.has(id))) throw new ForemanError('A selected change could not be found in this project.', 404);
+  const proposals: Proposal[] = [], left_open: string[] = [], repo: string[] = [];
+  const sharedPaths = new Set<string>();
+  for (const id of selected) {
+    const p = visible.get(id)!;
+    if (p.status !== 'open') continue;
+    if (p.kind === 'shared-rules-file' || p.scope === 'shared' || p.kind === 'skill-promote') {
+      if (sharedPaths.has(p.path)) { left_open.push(p.title); continue; }
+      proposals.push(await decideProposal(store, id, true));
+      sharedPaths.add(p.path);
+    } else repo.push(id);
+  }
+  const locks = [...repo].sort();
+  async function queue(index: number): Promise<void> {
+    if (index < locks.length) return withLock(store.root + '/proposal/' + locks[index], () => queue(index + 1));
+    const batch: Proposal[] = [], paths = new Set<string>();
+    for (const id of repo) {
+      const p = await getProposal(store, id);
+      if (p.status !== 'open') continue;
+      if (paths.has(p.path)) { left_open.push(p.title); continue; }
+      paths.add(p.path); batch.push(p);
+    }
+    if (!batch.length) return;
+    const task = await store.createTask(project, batch.length === 1
+      ? { title: batch[0].title, request: batch[0].why, proposal_id: batch[0].id }
+      : { title: `Apply ${batch.length} approved context changes`, request: batch.map(p => p.title + '\n' + p.why).join('\n\n'), proposal_ids: batch.map(p => p.id) });
+    for (const p of batch) proposals.push(await saveProposal(store, { ...p, status: 'applying', task: task.id }));
+  }
+  if (repo.length === 1) proposals.push(await decideProposal(store, repo[0], true));
+  else if (repo.length) await queue(0);
+  return { proposals, left_open };
+}
 /** The sole external write: the selected shared file, with no checkout or network commands. */
 async function applySharedRules(store: ForemanStore, proposal: Proposal) {
   const users = await sharedProjects(await store.listProjects(), proposal.path);

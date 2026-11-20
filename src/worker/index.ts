@@ -168,8 +168,10 @@ export class Worker {
       for (const task of tasks) {
         if (this.#closed) break;
         if (task.state === 'done' && task.proposal_id && !this.#active.has(task.id)) {
-          const proposal = await getProposal(this.store, task.proposal_id);
-          if (proposal.status === 'applying') await saveProposal(this.store, { ...proposal, status: 'approved' });
+          for (const id of task.proposal_ids ?? [task.proposal_id]) {
+            const proposal = await getProposal(this.store, id);
+            if (proposal.status === 'applying') await saveProposal(this.store, { ...proposal, status: 'approved' });
+          }
         }
         if (task.state === 'cancelled' && !waiting.has(task.id) && !this.#recovering.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           const chat = this.#chats.get(`task:${task.id}`);
@@ -527,7 +529,7 @@ export class Worker {
       if (task.proposal_id && !task.proposal_applied) task = await this.#prepareProposal(ctx, project, task);
       await this.#land(ctx, project, task);
       const latest = await this.store.getTask(task.id);
-      if (latest.proposal_id && latest.state === 'done') await saveProposal(this.store, { ...await getProposal(this.store, latest.proposal_id), status: 'approved' });
+      if (latest.proposal_id && latest.state === 'done') for (const id of latest.proposal_ids ?? [latest.proposal_id]) await saveProposal(this.store, { ...await getProposal(this.store, id), status: 'approved' });
       return;
     }
     if (task.worker?.pause) {
@@ -639,12 +641,16 @@ export class Worker {
     const candidate = { ...task, base, branch: `foreman/${task.id}`, worktree: join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) };
     await this.#save(ctx, task => ({ ...task, base, branch: candidate.branch, worktree: candidate.worktree }));
     await ensureWorktree(project, candidate, ctx.controller.signal);
-    const proposal = await getProposal(this.store, task.proposal_id!);
-    await applyProposalFile(this.store, proposal, candidate.worktree);
-    const paths = [proposal.path, ...(proposal.files?.map(file => join(dirname(proposal.path), file.path)) ?? []).filter(path => path !== proposal.path), ...(proposal.kind.startsWith('rule-') ? [join(project.subdir, 'CLAUDE.md')] : [])];
-    await git(candidate.worktree, ['add', '--all', ...(proposal.files ? ['--force'] : []), '--', ...paths], ctx.controller.signal);
+    const proposals = await Promise.all((task.proposal_ids ?? [task.proposal_id!]).map(id => getProposal(this.store, id)));
+    const paths: string[] = [];
+    for (const proposal of proposals) {
+      await applyProposalFile(this.store, proposal, candidate.worktree);
+      paths.push(proposal.path, ...(proposal.files ?? []).map(file => join(dirname(proposal.path), file.path)));
+      if (proposal.kind.startsWith('rule-')) paths.push(join(project.subdir, 'CLAUDE.md'));
+    }
+    await git(candidate.worktree, ['add', '--all', ...(proposals.some(p => p.files) ? ['--force'] : []), '--', ...new Set(paths)], ctx.controller.signal);
     for (const mode of [0o644, 0o755]) {
-      const files = proposal.files?.filter(file => file.mode === mode).map(file => join(dirname(proposal.path), file.path)) ?? [];
+      const files = proposals.flatMap(p => (p.files ?? []).filter(file => file.mode === mode).map(file => join(dirname(p.path), file.path)));
       if (files.length) await git(candidate.worktree, ['update-index', `--chmod=${mode === 0o755 ? '+x' : '-x'}`, '--', ...files], ctx.controller.signal);
     }
     const staged = (await git(candidate.worktree, ['diff', '--cached', '--name-only'], ctx.controller.signal)).split('\n').filter(Boolean);

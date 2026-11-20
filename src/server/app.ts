@@ -13,7 +13,7 @@ import { usageInsights } from './insights.ts';
 import { releasePreflight } from './preflight.ts';
 import { summary, MorningSummary } from './summary.ts';
 import { projectContext, listSkills, readSkill, improvementStatus } from '../core/context.ts';
-import { listProposals, getProposal, proposalFiles, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
+import { listProposals, getProposal, proposalFiles, approveProposals, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
 import { projectChatInfo, projectChatDiff, projectChatTask, endProjectChat } from '../worker/index.ts';
 import { TryManager } from '../worker/try.ts';
 import { ReleaseManager } from '../worker/release.ts';
@@ -207,6 +207,11 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/skills\/([^/]+)\/enabled$/)) && method === 'POST') return send(res, await enableSkill(store, match[1], match[2], (await body(req)).enabled));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules$/)) && method === 'PUT') return send(res, { proposal: await propose(store, match[1], { kind: 'rule-add', title: 'Update project rules', why: 'Owner edit.', after: (await body(req)).managed }) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/proposals$/)) && method === 'GET') return send(res, { proposals: await listProposals(store, match[1]) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/proposals\/approve$/)) && method === 'POST') {
+      const ids = (await body(req))?.ids;
+      if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string')) throw new ForemanError('Select at least one change to approve.');
+      return send(res, await approveProposals(store, match[1], ids));
+    }
     if ((match = path.match(/^\/api\/proposals\/([^/]+)\/files$/)) && method === 'GET') {
       const proposal = await getProposal(store, match[1]);
       return send(res, { files: (await proposalFiles(store, proposal)).map(({ base64, ...file }) => file) });

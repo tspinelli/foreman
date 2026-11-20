@@ -86,7 +86,7 @@ export interface Task {
   branch?: string; base?: string; worktree?: string;
   questions?: string[];
   options?: { title: string; request: string; size: Task['size']; task?: string }[];
-  proposal_id?: string; proposal_applied?: boolean;
+  proposal_id?: string; proposal_ids?: string[]; proposal_applied?: boolean;
   declined?: boolean;
   after?: string[];
   after_hint?: string[];

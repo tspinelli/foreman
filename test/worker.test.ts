@@ -604,6 +604,33 @@ test('fake improvement creates proposals, edits notes and approved rules land th
   assert.equal((await listProposals(f.store, 'trial')).length, 1);
 });
 
+test('two selected context proposals land in one commit while the third stays open', async t => {
+  const f = await fixture(t), remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'cancelled' }));
+  const base = f.git('rev-parse', 'main');
+  const { propose, approveProposals, getProposal } = await import('../src/core/proposals.ts');
+  const changes = [];
+  for (const name of ['first', 'second', 'third']) {
+    changes.push(await propose(f.store, 'trial', { kind: 'agent-new', name, title: name, why: 'Add an agent.',
+      after: `---\nname: ${name}\ndescription: A fixture agent.\n---\nInstructions.\n` }));
+  }
+  const [first, second, third] = changes;
+  const { proposals } = await approveProposals(f.store, 'trial', [first.id, second.id]);
+  const tasks = (await f.store.listTasks('trial')).filter(task => task.id !== f.task.id);
+  assert.equal(tasks.length, 1);
+  assert.deepEqual(proposals.map(p => p.task), [tasks[0].id, tasks[0].id]);
+  await f.start();
+  await until(async () => (await f.store.getTask(tasks[0].id)).state === 'done');
+  await until(async () => (await getProposal(f.store, second.id)).status === 'approved');
+  assert.equal((await getProposal(f.store, first.id)).status, 'approved');
+  assert.equal((await getProposal(f.store, third.id)).status, 'open');
+  const remoteGit = (...args: string[]) => execFileSync('git', ['--git-dir', remote, ...args], { encoding: 'utf8' }).trim();
+  assert.equal(remoteGit('rev-list', '--count', base + '..main'), '1');
+  assert.deepEqual(remoteGit('diff', '--name-only', base, 'main').split('\n'), [first.path, second.path]);
+});
+
 test('project policy requires cheap gates, medium review and sensitive security without matching author', () => {
   const project: any = { checks: ['echo legacy'], gates: { types: 'tsc', lint: 'eslint {files}', tests: 'jest {files}' } };
   const task: any = { size: 'small', steps: ['code', 'check'] };

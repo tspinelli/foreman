@@ -1165,7 +1165,7 @@ const views = {
   context: {
     async load({ p }) {
       clearTimeout(this.timer);
-      this.p = p; this.data = null; this.status = null; this.proposals = []; this.skillTexts = new Map(); this.filePreviews = {}; this.busy = null; this.error = null; this.fetchError = null; this.notice = null;
+      this.p = p; this.data = null; this.status = null; this.proposals = []; this.picked = new Set(); this.skillTexts = new Map(); this.filePreviews = {}; this.busy = null; this.error = null; this.fetchError = null; this.notice = null;
       this.editor = null; this.expanded = new Set(); this.evaluation = null; this.selected = new Set(); this.evaluationLoaded = false; this.linkUrl = ""; this.linkSkill = null; this.linkError = null; this.linkBusy = null;
       this.pageToken = {};
       document.title = "Context — " + projectName(p);
@@ -1173,6 +1173,12 @@ const views = {
       document.getElementById("context-body").addEventListener("click", (e) => {
         const b = e.target.closest("[data-context-action]"); if (!b) return;
         this.act(b.dataset.contextAction, b.dataset.id, b.dataset.enabled === "true");
+      });
+      document.getElementById("context-body").addEventListener("change", (e) => {
+        const id = e.target.dataset.pickProposal;
+        if (!id) return;
+        if (e.target.checked) this.picked.add(id); else this.picked.delete(id);
+        this.paint();
       });
       document.getElementById("context-body").addEventListener("toggle", async (e) => {
         const d = e.target, name = d.dataset?.skill;
@@ -1190,6 +1196,8 @@ const views = {
         const [data, status, proposals] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/context`), api(`/api/projects/${encodeURIComponent(p)}/improve`), api(`/api/projects/${encodeURIComponent(p)}/proposals`)]);
         if (current !== this || this.p !== p) return;
         this.data = data; this.status = status; this.proposals = proposals.proposals; this.fetchError = null;
+        const open = new Set(this.proposals.filter(p => p.status === "open").map(p => p.id));
+        for (const id of this.picked) if (!open.has(id)) this.picked.delete(id);
         if (!this.evaluationLoaded) {
           const { evaluation } = await api(`/api/projects/${encodeURIComponent(p)}/context/evaluate`);
           if (current !== this || this.p !== p) return;
@@ -1201,6 +1209,11 @@ const views = {
     },
     async act(action, id, enabled) {
       if (this.busy) return;
+      if (action === "pick-all") {
+        const open = this.proposals.filter(p => p.status === "open");
+        this.picked = new Set(this.picked.size === open.length ? [] : open.map(p => p.id));
+        this.paint(); return;
+      }
       if (action === "expand") { this.expanded.has(id) ? this.expanded.delete(id) : this.expanded.add(id); this.paint(); return; }
       if (action === "edit") {
         const content = id === "managed" ? this.data.rules.managed : id === "whole" ? this.data.rules.whole : id === "shared" ? this.data.shared_rules.content : this.data.agents.find(a => "agent:" + a.id === id)?.content;
@@ -1214,6 +1227,12 @@ const views = {
           const { id, content } = this.editor;
           await api(id === "managed" ? `/api/projects/${p}` : id === "whole" ? `/api/projects/${p}/context/rules-file` : id === "shared" ? `/api/projects/${p}/context/shared-rules-file` : `/api/projects/${p}/context/agents/${encodeURIComponent(id.slice(6))}`, { method: "PUT", body: id === "managed" ? { rules: content } : { content } });
           this.editor = null; this.notice = id === "managed" ? "Your rules are saved. Agents will use them on their next run." : "Your file edit is waiting for approval under Waiting for you.";
+        } else if (action === "approve-selected") {
+          const { proposals, left_open } = await api(`/api/projects/${p}/proposals/approve`, { method: "POST", body: { ids: [...this.picked] } });
+          this.picked.clear();
+          this.notice = `Approved ${proposals.length} ${proposals.length === 1 ? "change" : "changes"}.`;
+          if (proposals.some(p => p.task)) this.notice += " The selected repository file changes will land in one task.";
+          if (left_open.length) this.notice += ` These change the same file as another approved change and are still waiting: ${left_open.join(", ")}. Review them after the first change lands.`;
         } else if (action === "rules-review") {
           const result = await api("/api/context/rules-review", { method: "POST", body: { project: this.p } });
           this.notice = `${result.proposals.length} rules changes waiting for approval. ${result.dropped} invalid proposals dropped.`;
@@ -1241,7 +1260,8 @@ const views = {
       const review = `<div class="card prose"><p role="status">${esc(active || last)}</p>${active ? `<p>${esc(last)}</p>` : ""}<p class="soft">${esc(due)}</p><div class="actions"><button class="primary" data-context-action="review" ${this.busy || s.running ? "disabled" : ""}>Review this project now</button></div><p class="hint">Reviews notes, rules, agents and skills. Notes can be updated now. Repository file changes wait for your approval.</p></div>
         <div class="card prose"><h3>Rules across projects</h3><p class="hint">Uses one read-only agent run to suggest clearer shared and project rules. Each change waits for your approval.</p><div class="actions"><button data-context-action="rules-review" ${this.busy || !shared_rules ? "disabled" : ""}>${this.busy === "rules-review" ? "Reviewing rules using one agent run…" : "Ask an agent to tidy rules across projects"}</button></div>${!shared_rules ? `<p class="hint">Choose a shared rules file in Project settings first.</p>` : ""}${rules_review ? `<p>Last rules review: ${esc(date(rules_review.date))}. ${esc(rules_review.proposed)} changes proposed. ${esc(rules_review.dropped)} invalid proposals dropped.</p><p>${esc(rules_review.notes)}</p>` : ""}</div>`;
       const open = this.proposals.filter((p) => p.status === "open"), applying = this.proposals.filter((p) => p.status === "applying");
-      const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Shared rules are saved in place with a local commit when the folder is a git repository. Other repository changes use the usual task landing steps.</p>${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p>${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<p>File: <code>${esc(p.path)}</code></p>${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}<p><strong>Before</strong></p><pre><code>${esc(p.before ?? "This file does not exist yet.")}</code></pre><p><strong>After</strong></p><pre><code>${esc(p.after ?? (p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."))}</code></pre><div class="actions"><button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
+      const bulk = open.length > 1 ? `<div class="actions"><button class="primary" data-context-action="approve-selected" ${this.busy || !this.picked.size ? "disabled" : ""}>Approve selected (${this.picked.size})</button><button class="quiet" data-context-action="pick-all" data-keep="pick-all" ${this.busy ? "disabled" : ""}>${this.picked.size === open.length ? "Clear selection" : "Select all"}</button></div><p class="hint">Tick the changes you want, then choose Approve selected. Selected repository file changes are combined into one commit and merged once. Shared rules and shared skills are saved in place. Changes you leave unticked stay here.</p>` : "";
+      const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Shared rules are saved in place with a local commit when the folder is a git repository. Other repository changes use the usual task landing steps.</p>${bulk}${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p>${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<p>File: <code>${esc(p.path)}</code></p>${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}<details class="adv" id="proposal-diff-${esc(p.id)}"><summary>Read the proposed edits</summary><p><strong>Before</strong></p><pre><code>${esc(p.before ?? "This file does not exist yet.")}</code></pre><p><strong>After</strong></p><pre><code>${esc(p.after ?? (p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."))}</code></pre></details><div class="actions">${open.length > 1 ? `<label class="pick"><input type="checkbox" data-pick-proposal="${esc(p.id)}" data-keep="pick-${esc(p.id)}" ${this.picked.has(p.id) ? "checked" : ""} ${this.busy ? "disabled" : ""}> Include in “Approve selected”</label>` : ""}<button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
       const ruleBlock = `<div class="stack"><div class="card prose"><h3>What every run is given</h3><ul class="rows">${receives.map(r => `<li><strong>${esc(r.label)}</strong><span class="sub"><code>${esc(r.path || "Turned off")}</code></span><span class="sub">${esc(r.lines)} lines. ${esc(r.note)}</span></li>`).join("")}</ul><p class="hint">Hand-off files are never given to Foreman’s agents and must not be read or followed.</p></div>
         <div class="card prose"><h3>Shared rules</h3>${shared_rules ? `<p><code>${esc(shared_rules.path)}</code></p><p>${esc(shared_rules.lines)} lines. Used by ${shared_rules.projects.map(p => esc(p.name)).join(", ")}.</p>${this.fileEditor("shared", shared_rules.content, "Shared rules")}<p class="hint">Approval writes this file in place and commits only this file in its workspace repository, without pushing; outside git it just saves the file.</p>` : `<p class="hint">No shared rules are loaded. Choose a file or use the detected workspace file in <a href="/p/${esc(this.p)}/settings">Project settings</a>.</p>`}</div>
         <div class="card prose"><h3>Your rules</h3><p class="hint">These are saved in Foreman and included in agents' instructions. Edits save at once, as they do in Project settings.</p>${this.fileEditor("managed", rules.managed, "Your rules")}</div>
@@ -1300,7 +1320,7 @@ const views = {
         ${[["useful", "Useful"], ["maybe", "Maybe"], ["skip", "Not needed"]].map(([verdict, label]) => {
           const items = evaluation.verdicts.filter(v => v.verdict === verdict);
           return items.length ? `<div class="stack"><h3>${label}</h3>${items.map(item => `<div class="card prose tone-card tone-${verdict === "useful" ? "good" : verdict === "maybe" ? "wait" : "quiet"}"><label class="dv-check"><input type="checkbox" data-candidate="${esc(item.id)}" ${item.installable === false ? "disabled" : ""} ${this.selected.has(item.id) ? "checked" : ""}> <strong>${esc(item.name)}</strong></label><p class="soft">${item.kind === "skill" ? "Skill" : "Agent"}</p><p>${esc(item.why)}</p>${item.installable === false ? `<p class="inline-error">Too large to install here.</p>` : ""}${this.companionFiles(item.files, "candidate:" + item.id, `/api/projects/${encodeURIComponent(this.p)}/context/evaluation-files?id=${encodeURIComponent(item.id)}`)}${list("Recent work it could help", item.evidence)}${list("Overlaps with", item.overlaps)}${list("Cautions", item.cautions)}<details id="candidate-${esc(item.id)}"><summary>${item.needs_clone && !this.filePreviews?.["candidate:" + item.id] ? "Read instruction preview" : "Read the full file"}</summary><p class="soft">${esc(item.path)}</p>${item.needs_clone ? `<p class="hint">This saved result keeps a preview. Load text previews to read the pinned files; a moved repository needs re-evaluation.</p>` : ""}${this.fileViewer("candidate:" + item.id, this.filePreviews?.["candidate:" + item.id]?.find(f => f.path === "SKILL.md")?.text ?? item.content, item.name)}</details></div>`).join("")}</div>` : "";
-        }).join("")}<div class="actions"><button class="primary" id="context-propose" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "propose" ? "Proposing…" : "Propose the ticked ones"}</button></div><p class="hint">Each item becomes its own proposal under Waiting for you. Approve each one there.</p>`;
+        }).join("")}<div class="actions"><button class="primary" id="context-propose" ${this.linkBusy ? "disabled" : ""}>${this.linkBusy === "propose" ? "Proposing…" : "Propose the ticked ones"}</button></div><p class="hint">Each item becomes its own proposal under Waiting for you. Choose which ones to approve there.</p>`;
     },
     async linkEvaluate() {
       if (this.linkBusy) return;
