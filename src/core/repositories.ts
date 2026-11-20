@@ -27,23 +27,22 @@ export async function findFolder(input: any): Promise<{ matches: string[] }> {
     const { stdout } = await run('/usr/bin/mdfind', ['-onlyin', home, `kMDItemFSName == "${name.replaceAll('\\', '').replaceAll('"', '')}"c`], { timeout: 8000, maxBuffer: 8 * 1024 * 1024 });
     for (const path of stdout.split('\n').filter(Boolean)) if (basename(path).toLowerCase() === name.toLowerCase() && !skip(path)) found.add(path);
   } catch { /* Spotlight may be off; the shallow look below still runs */ }
-  if (!found.size) {
-    let level = [home, ...['Development', 'Developer', 'Projects', 'Code', 'Documents', 'Desktop', 'src'].map(dir => join(home, dir))];
-    for (let depth = 0; depth < 3 && found.size < 5; depth++) {
-      const next: string[] = [];
-      for (const dir of level) {
-        let names: string[] = []; try { names = await readdir(dir); } catch { continue; }
-        for (const entry of names) {
-          if (entry.startsWith('.') || entry === 'node_modules' || entry === 'Library') continue;
-          const path = join(dir, entry);
-          if (entry.toLowerCase() === name.toLowerCase()) found.add(path); else if (next.length < 4000) next.push(path);
-        }
+  let level = [home, ...['Development', 'Developer', 'Projects', 'Code', 'Documents', 'Desktop', 'src'].map(dir => join(home, dir))];
+  for (let depth = 0; depth < 3 && found.size < 5; depth++) {
+    const next: string[] = [];
+    for (const dir of level) {
+      let names: string[] = []; try { names = await readdir(dir); } catch { continue; }
+      for (const entry of names) {
+        const path = join(dir, entry);
+        if (skip(path)) continue;
+        if (entry.toLowerCase() === name.toLowerCase()) found.add(path); else if (next.length < 4000) next.push(path);
       }
-      level = next;
     }
+    level = next;
   }
+  const exact = [...found].filter(path => basename(path) === name);
   const scored: { path: string; score: number }[] = [];
-  for (const path of found) {
+  for (const path of exact.length ? exact : found) {
     try { if (!(await stat(path)).isDirectory()) continue; } catch { continue; }
     let inside: string[] = []; try { inside = await readdir(path); } catch {}
     scored.push({ path, score: children.filter(child => inside.includes(child)).length });

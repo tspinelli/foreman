@@ -1406,8 +1406,9 @@ const views = {
         const msg = document.getElementById("pf-check-msg"), init = document.getElementById("pf-init"), input = document.getElementById("pf-path");
         if (dropped.matches.length === 1) { input.value = dropped.matches[0]; run(); }
         else if (dropped.matches.length) {
-          msg.textContent = `There are ${dropped.matches.length} folders called ${dropped.name} on this Mac. Which one did you drop?`;
+          msg.textContent = `Foreman found ${dropped.matches.length} folders called ${dropped.name}. Which one did you drop?`;
           init.innerHTML = `<div class="actions" style="flex-direction:column;align-items:flex-start">${dropped.matches.map((m) => `<button type="button" class="quiet" data-folder-choice="${esc(m)}"><code class="file">${esc(m)}</code></button>`).join("")}</div>`;
+          init.insertAdjacentHTML("beforeend", '<p class="hint">If none of these is right, use Choose a folder or type the path.</p>');
           init.querySelectorAll("[data-folder-choice]").forEach((b) => b.addEventListener("click", () => { input.value = b.dataset.folderChoice; run(); }));
         } else { msg.className = "inline-error"; msg.textContent = `Foreman couldn't find a folder called ${dropped.name} under your home folder. Use Choose a folder, or type its path.`; }
       }
