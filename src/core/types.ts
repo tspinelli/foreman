@@ -32,7 +32,9 @@ export interface Gate {
   detail: string; rounds: number; log?: string; command?: string;
 }
 export interface TryTarget { name: string; full: string; fast?: string; native?: string[] }
+export const mapOn = (project: Project) => project.project_map ?? ['ibird-react', 'db'].includes(project.id);
 export interface Project {
+  project_map?: boolean;
   keep_finished_days?: number;
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string; also?: { project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }[] }; // also: further Jira projects, each with its own workflow choices agent: Agent; rules: string;

@@ -144,7 +144,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'try', 'prepare', 'release', 'exports', 'color', 'research_web', 'research_budget', 'keep_finished_days']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'try', 'prepare', 'release', 'exports', 'color', 'project_map', 'research_web', 'research_budget', 'keep_finished_days']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.auto_tune !== undefined) {
         if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
@@ -154,6 +154,7 @@ export class ForemanStore {
       required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
       if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');
+      if (candidate.project_map !== undefined && typeof candidate.project_map !== 'boolean') throw new ForemanError('Choose whether to keep a project map.');
       if (candidate.keep_local_base !== undefined && typeof candidate.keep_local_base !== 'boolean') throw new ForemanError('Choose whether to keep your local branch up to date.');
       if (candidate.checks_one_at_a_time !== undefined && typeof candidate.checks_one_at_a_time !== 'boolean') throw new ForemanError('Choose whether to run checks one at a time.');
       if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Gates must contain commands and an optional list of sensitive words.');
@@ -503,7 +504,7 @@ export class ForemanStore {
     const usage = jsonLines<Usage>(await textFile(await this.path('usage.jsonl'), '')); usage.forEach(receiptFile);
     return usage.filter(line => (!filters.project || line.project === filters.project) && Date.parse(line.started) >= from && Date.parse(line.started) <= to);
   }
-  #noteName(file: string) { component(file.startsWith('research/') ? file.slice(9) : file, 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }
+  #noteName(file: string) { component(file.replace(/^(?:research|map)\//, ''), 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }
   async readNote(project: string, file: string): Promise<Note> {
     await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
     const content = await textFile(path); return { file, content, updated: (await stat(path)).mtime.toISOString() };
@@ -511,7 +512,7 @@ export class ForemanStore {
   async listNotes(project: string): Promise<Note[]> {
     await this.getProject(project); const dir = await this.path('projects', project, 'notes');
     const names = (await entries(dir)).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => e.name);
-    names.push(...(await entries(join(dir, 'research'))).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => `research/${e.name}`));
+    for (const folder of ['research', 'map']) names.push(...(await entries(join(dir, folder))).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => `${folder}/${e.name}`));
     return Promise.all(names.sort().map(name => this.readNote(project, name)));
   }
   async writeNote(project: string, file: string, content: string, expected?: string): Promise<Note> {

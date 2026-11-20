@@ -108,7 +108,7 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
         try { const proposal = await propose(store, project.id, item); count++; if (proposal.status === 'open' && !prior.some(p => p.id === proposal.id)) proposed++; } catch (e) { if ((e as any).status !== 400 && (e as any).status !== 409) throw e; }
       }
       for (const note of value.notes) {
-        if (!note || typeof note.file !== 'string' || note.content !== null && typeof note.content !== 'string') continue;
+        if (!note || typeof note.file !== 'string' || note.file.startsWith('map/') || note.content !== null && typeof note.content !== 'string') continue;
         const original = notes.find(n => n.file === note.file)?.content ?? '';
         if (note.content !== original && (note.content !== null || original)) changedNotes++;
         if (note.content === null) await store.deleteNote(project.id, note.file, original);

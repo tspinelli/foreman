@@ -1284,7 +1284,10 @@ const views = {
       const list = this.list || [];
       const cur = list.find((n) => n.file === this.file) || (this.file ? null : list[0]);
       const href = (f) => `/p/${esc(this.p)}/notes/${encodeURIComponent(f)}`;
-      const side = `<nav class="card note-nav" aria-label="Notes"><h2>Project notes</h2>${[...list.filter(n => !n.file.startsWith("research/")), ...(list.some(n => n.file.startsWith("research/")) ? [null] : []), ...list.filter(n => n.file.startsWith("research/"))].map((n) => n === null ? "<h2>Research</h2>" : `<a href="${href(n.file)}" ${cur && n.file === cur.file ? 'aria-current="true"' : ""}>${esc(n.file.replace(/\.md$/, ""))}</a>`).join("")}
+      const side = `<nav class="card note-nav" aria-label="Notes"><h2>Project notes</h2>${[["", ""], ["research/", "Research"], ["map/", "Project map"]].map(([prefix, heading]) => {
+        const notes = list.filter(n => prefix ? n.file.startsWith(prefix) : !n.file.includes("/"));
+        return (heading && notes.length ? `<h2>${heading}</h2>` : "") + notes.map(n => `<a href="${href(n.file)}" ${cur && n.file === cur.file ? 'aria-current="true"' : ""}>${esc(n.file.slice(prefix.length).replace(/\.md$/, ""))}</a>`).join("");
+      }).join("")}
         <form id="new-note" class="form inset-top"><label for="nn">New note</label><input id="nn" type="text" placeholder="Name" required><button>Create</button></form></nav>`;
       let main;
       if (!cur) main = `<p class="empty">${list.length ? "That note doesn't exist; choose a note or create one." : "No notes yet. Create the first one, or let a finished task write it."}</p>`;
@@ -1357,7 +1360,7 @@ const views = {
         <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
         ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
         ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
-        ${section("Biggest tasks", null, table("Task", tasks, (g) => { const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
+        ${section("Biggest tasks", null, table("Task", tasks, (g) => { if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
         <section class="sheet"><details class="adv" id="usage-by-step" ${this.stepOpen ? "open" : ""}><summary>By step, model and effort (${stepModels.length} groups)</summary>
           <p class="hint">Costs are client-side estimates from the agent SDK, not billing. Runs without a cost or turn count are left out of those columns. Success means the task landed without a fix round or owner change; only runs on done or cancelled tasks count. Few runs mean the comparison is weak.</p>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent and model</th><th>Effort</th><th class="num">Runs</th><th class="num">Median est. cost</th><th class="num">Total est. cost</th><th class="num">Median out</th><th class="num">Median turns</th><th class="num">Success</th></tr></thead><tbody>${stepModels.map((g) => `<tr><td>${esc(g.step)}</td><td>${esc(g.model)}</td><td>${esc(g.effort ?? "Not recorded")}</td><td class="num">${g.runs}</td><td class="num">${estimatedCost(g.median_cost)}</td><td class="num">${estimatedCost(g.total_cost)}</td><td class="num">${g.median_output == null ? "—" : tokens(g.median_output)}</td><td class="num">${g.median_turns ?? "—"}</td><td class="num">${g.success_rate == null ? "—" : `${Math.round(g.success_rate * 100)}%`}</td></tr>`).join("")}</tbody></table></div>
@@ -1437,19 +1440,40 @@ const views = {
         <div class="card form"><h2>Project folder</h2><div class="prose"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code></div></div>
         <section class="card form" id="pf-setup-review"></section>
         ${projectFields(project)}
+        <section class="card form"><h2>Project map</h2><label><input id="pf-map" type="checkbox" ${(project.project_map ?? ["ibird-react", "db"].includes(p)) ? "checked" : ""}> Keep a project map</label><div id="project-map"></div></section>
         <div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="hint">Saves everything above. Models are saved separately below.</p><p class="inline-error" id="pf-err" role="alert" hidden></p></div></form><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section>`;
+      const mapPanel = document.getElementById("project-map"), mapUrl = `/api/projects/${encodeURIComponent(p)}/map`;
+      let enabled = document.getElementById("pf-map").checked;
+      this.mapRefresh = async () => {
+        try {
+          const state = await api(mapUrl);
+          const titles = { layout: "Layout", assets: "Assets", database: "Database", "how-to-work": "How to work here" };
+          patch(mapPanel, `<button type="button" data-map="" ${!enabled || state.status === "running" ? "disabled" : ""}>${state.status === "running" ? "Mapping…" : "Map this project"}</button>
+            ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}
+            ${Object.entries(state.notes || {}).map(([key, note]) => `<p>${esc(titles[key])}${note.refreshed ? ` · ${esc(date(note.refreshed))} · <code>${esc(note.commit.slice(0, 9))}</code>` : ""}${note.error ? ` <span class="inline-error">${esc(note.error)}</span>` : ""}</p>`).join("")}
+            ${Object.entries(state.drafts || {}).map(([key, body]) => `<details class="adv" id="map-draft-${esc(key)}"><summary>${esc(titles[key])}</summary><div class="prose">${md(body)}</div></details>`).join("")}
+            ${state.status === "review" && enabled ? '<button type="button" class="primary" data-map="/approve">Use this map</button>' : ""}`);
+        } catch (e) { mapPanel.textContent = e.message; }
+      };
+      mapPanel.onclick = async e => {
+        const button = e.target.closest("button[data-map]"); if (!button) return;
+        button.disabled = true;
+        try { await api(mapUrl + button.dataset.map, { method: "POST" }); await this.mapRefresh(); }
+        catch (err) { button.disabled = false; mapPanel.append(err.message); }
+      };
+      void this.mapRefresh();
       mountSetup(document.getElementById("pf-setup-review"), { api, folder: project.repo + (project.subdir ? "/" + project.subdir : ""), project: p });
       if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review").scrollIntoView();
       this.tuningRefresh = null; void mountProjectTuning(project).then((refresh) => { if (this.p === p) this.tuningRefresh = refresh; });
       paintJiraOptions(p, project.jira); paintJiraPicker(p); wireRuleHelp(p); await paintProjectConnections(p);
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
-        try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: readProjectFields() }); await loadOverview(); ok.textContent = "Saved"; }
+        try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { ...readProjectFields(), project_map: document.getElementById("pf-map").checked } }); enabled = document.getElementById("pf-map").checked; await this.mapRefresh(); await loadOverview(); ok.textContent = "Saved"; }
         catch (ex) { err.textContent = ex.message; err.hidden = false; }
         btn.disabled = false; btn.textContent = "Save project settings";
       });
     },
-    async refresh() { await paintProjectConnections(this.p); await this.tuningRefresh?.(); }, paint() {},
+    async refresh() { await paintProjectConnections(this.p); await this.mapRefresh?.(); await this.tuningRefresh?.(); }, paint() {},
   },
 
   settings: {

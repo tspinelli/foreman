@@ -1,6 +1,6 @@
 import { readdir, stat, rm, readFile, chmod, lstat, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve, isAbsolute, dirname } from 'node:path';
-import { ForemanError } from './types.ts';
+import { ForemanError, mapOn } from './types.ts';
 import type { Project, Task, TaskEvent } from './types.ts';
 import type { ForemanStore } from './store.ts';
 import { atomicWrite, component, frontMatter, jsonLines, safePath, textFile, withLock, missing } from './files.ts';
@@ -105,7 +105,7 @@ export async function listAgents(project: Project, root?: string) {
   return result;
 }
 export async function contextIndex(store: ForemanStore, project: Project, root = project.repo, includeRules = true, notesDir = join(store.root, 'projects', project.id, 'notes')) {
-  const rules = await rulesInfo(project, root), notes = await store.listNotes(project.id), skills = await listSkills(store, project, root), agents = await listAgents(project, root);
+  const rules = await rulesInfo(project, root), notes = (await store.listNotes(project.id)).filter(n => mapOn(project) || !n.file.startsWith('map/')), skills = await listSkills(store, project, root), agents = await listAgents(project, root);
   const description = (content: string, file: string) => {
     try { const { header } = frontMatter(content); if (typeof header.description === 'string') return header.description.replace(/\s+/g, ' ').slice(0, 220); } catch {}
     return content.match(/^# ([^\r\n]+)/m)?.[1] ?? file.replace(/\.md$/, '').replaceAll('-', ' ');
@@ -122,6 +122,7 @@ export async function prepareTaskContext(store: ForemanStore, project: Project, 
     await writeFile(await safePath(dir, 'attachments', attachment.name), await store.readAttachment(task.id, attachment.name));
   }
   for (const note of await store.listNotes(project.id)) {
+    if (!mapOn(project) && note.file.startsWith('map/')) continue;
     const path = await safePath(dir, 'notes', note.file);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, note.content);

@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { ForemanStore } from '../src/core/store.ts';
+import { contextIndex } from '../src/core/context.ts';
+import { startMap, mapState, approveMap } from '../src/worker/project-map.ts';
+
+test('review gates the map index and a source edit only refreshes layout', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-map-test-'));
+  const repo = join(root, 'repo'), data = join(root, 'data');
+  const prior = { data: process.env.FOREMAN_DATA, worker: process.env.FOREMAN_WORKER };
+  process.env.FOREMAN_DATA = data; process.env.FOREMAN_WORKER = 'off';
+  t.after(() => {
+    if (prior.data === undefined) delete process.env.FOREMAN_DATA; else process.env.FOREMAN_DATA = prior.data;
+    if (prior.worker === undefined) delete process.env.FOREMAN_WORKER; else process.env.FOREMAN_WORKER = prior.worker;
+  });
+  await mkdir(repo);
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args]);
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Map test'); git('config', 'user.email', 'test@example.invalid');
+  for (const folder of ['assets/db/na', 'config', 'node_modules', 'src']) await mkdir(join(repo, folder), { recursive: true });
+  for (const path of ['src/index.js', '.env.local', 'node_modules/hidden.js', 'config/secrets.json', 'ignored.js']) await writeFile(join(repo, path), '');
+  await writeFile(join(repo, '.gitignore'), 'assets/db/\nignored.js\n');
+  const db = new DatabaseSync(join(repo, 'assets/db/na/WingedExplorer.db'));
+  db.exec("CREATE TABLE birds(id INTEGER PRIMARY KEY, species TEXT); INSERT INTO birds VALUES(1,'private-row-marker')");
+  db.close();
+  git('add', '.'); git('commit', '-qm', 'fixture');
+  const store = await ForemanStore.open(data, { watch: false });
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+  const project = { id: 'ibird-react', name: 'Birds', agent: 'codex' as const, repo, subdir: '', setup: '', checks: [], rules: '', share: ['assets/db'] };
+  await store.writeProject(project);
+  const settings = await store.readSettings();
+  const executable = { command: process.execPath, args: [join(import.meta.dirname, 'fixtures', 'agent.mjs')] };
+  await store.writeSettings({ ...settings, projects: [project.id], worker: { ...settings.worker, worktree_root: join(root, 'worktrees'), derived_data_root: join(root, 'derived'), executables: { claude: executable, codex: executable } } });
+  const scan = async () => {
+    await startMap(store, project);
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      const state = await mapState(store, project);
+      if (state.status !== 'running') return state;
+      await new Promise(r => setTimeout(r, 25));
+    }
+    throw new Error('Map did not finish');
+  };
+  const draft = await scan();
+  assert.equal(draft.status, 'review', JSON.stringify(draft.notes));
+  assert.match(draft.drafts.database, /birds \(1 rows\).*id INTEGER PK1, species TEXT/);
+  assert.doesNotMatch(JSON.stringify(draft.drafts), /private-row-marker|node_modules|\.env\.local|secrets\.json|ignored\.js|config: /);
+  assert.doesNotMatch(await contextIndex(store, project), /map\/layout.md/);
+  await approveMap(store, project);
+  const index = await contextIndex(store, project);
+  assert.match(index, /map\/layout.md/); assert.doesNotMatch(index, /Fixture map description/);
+  assert.doesNotMatch(await contextIndex(store, { ...project, project_map: false }), /map\/layout.md/);
+  const updated = new DatabaseSync(join(repo, 'assets/db/na/WingedExplorer.db'));
+  updated.exec("INSERT INTO birds VALUES(2,'another-private-marker')"); updated.close();
+  await writeFile(join(repo, 'src/index.js'), 'export default 1;');
+  git('commit', '-qam', 'edit source');
+  assert.equal((await scan()).status, 'approved');
+  const usage = await store.readUsage({ project: project.id });
+  assert.equal(usage.length, 5);
+  assert.equal(usage.filter(u => u.task.endsWith(':layout')).length, 2);
+  const approved = await store.readNote(project.id, 'map/database.md');
+  await rm(join(repo, 'assets/db/na/WingedExplorer.db'));
+  assert.match((await scan()).notes.database.error, /Could not find/);
+  assert.equal((await store.readNote(project.id, 'map/database.md')).content, approved.content);
+});

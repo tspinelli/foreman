@@ -8,6 +8,7 @@ import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
 import { projectGraph } from './graph.ts';
 import { tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dismissTuning, AutoTuning } from './tuning.ts';
+import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
 import { releasePreflight } from './preflight.ts';
 import { summary, MorningSummary } from './summary.ts';
@@ -377,15 +378,24 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(match[2])}` });
       return res.end(bytes);
     }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/map(\/approve)?$/))) {
+      const project = await store.getProject(match[1]);
+      if (method === 'POST') { await body(req); return send(res, match[2] ? await approveMap(store, project) : await startMap(store, project)); }
+      if (method === 'GET' && !match[2]) return send(res, await mapState(store, project));
+    }
     if ((match = path.match(/^\/api\/notes\/([^/]+)$/)) && method === 'GET') return send(res, { notes: await store.listNotes(match[1]) });
-    if ((match = path.match(/^\/api\/notes\/([^/]+)\/((?:research\/)?[^/]+)$/))) {
+    if ((match = path.match(/^\/api\/notes\/([^/]+)\/((?:(?:research|map)\/)?[^/]+)$/))) {
       if (method === 'GET') return send(res, await store.readNote(match[1], match[2]));
-      if (method === 'PUT') { const input = await body(req); return send(res, await store.writeNote(match[1], match[2], input.content)); }
+      if (method === 'PUT') {
+        if (match[2].startsWith('map/')) await store.readNote(match[1], match[2]);
+        const input = await body(req); return send(res, await store.writeNote(match[1], match[2], input.content));
+      }
     }
     if (path === '/api/usage' && method === 'GET') {
       const usage = await store.readUsage({ project: url.searchParams.get('project') || undefined, from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined });
       const taskIds = new Set(usage.map(line => line.task));
       const titles = Object.fromEntries((taskIds.size ? await store.listTasks(url.searchParams.get('project') || undefined) : []).filter(task => taskIds.has(task.id)).map(task => [task.id, task.title]));
+      for (const id of taskIds) if (id.startsWith('map:')) titles[id] = 'Project map (mapping)';
       return send(res, { usage, titles, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
     }
     const known = /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
