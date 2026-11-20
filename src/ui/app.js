@@ -797,18 +797,24 @@ const views = {
           <h2>Start a new task</h2><fieldset class="task-kind"><legend>I'd like to</legend><div class="task-kind-options"><label><input type="radio" name="c-kind" value="change" checked> Change something</label><label><input type="radio" name="c-kind" value="research"> Research a question</label></div></fieldset>
           <p class="hint" id="c-kind-hint">Plan a change, approve it, then try it out.</p><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
-          <div><label id="c-after-label">Starts after</label>
-            <details class="multi" id="c-after">
-              <summary aria-labelledby="c-after-label c-after-sum" aria-describedby="c-after-hint"><span id="c-after-sum">None</span></summary>
-              <div class="multi-list" id="c-after-list" role="group" aria-labelledby="c-after-label"><p class="empty">Loading…</p></div>
-            </details>
-            <p class="hint" id="c-after-hint">This task waits until the chosen tasks land.</p></div>
-          <div><label for="c-links">Links</label><textarea id="c-links" rows="2"></textarea><p class="hint">One http(s) website per line, up to 20.</p></div>
+          <details class="adv">
+            <summary>Starts after and links</summary>
+            <p class="hint">Optional. Wait for other tasks to finish first, or add websites the agent should look at.</p>
+            <div><label id="c-after-label">Starts after</label>
+              <details class="multi" id="c-after">
+                <summary aria-labelledby="c-after-label c-after-sum" aria-describedby="c-after-hint"><span id="c-after-sum">None</span></summary>
+                <div class="multi-list" id="c-after-list" role="group" aria-labelledby="c-after-label"><p class="empty">Loading…</p></div>
+              </details>
+              <p class="hint" id="c-after-hint">This task waits until the chosen tasks land.</p></div>
+            <div><label for="c-links">Links</label><textarea id="c-links" rows="2"></textarea><p class="hint">One http(s) website per line, up to 20.</p></div>
+          </details>
           <div class="files" id="c-files"></div>
+          <p class="hint" id="c-files-hint" hidden>These files will be attached to the task. Press × to remove one.</p>
           <div class="composer-foot">
             <label class="btn attach-button">Attach files<input id="c-file" type="file" multiple hidden></label>
-            <button class="primary" id="c-go">Add task</button><button class="quiet" id="c-backlog">Save to backlog</button>
+            <span class="actions flush"><button class="primary" id="c-go">Add task</button><button id="c-backlog" aria-describedby="c-backlog-hint">Save to backlog</button></span>
           </div>
+          <p class="hint" id="c-backlog-hint">Save to backlog keeps the task without starting it.</p>
           <p class="inline-error" id="c-err" role="alert" hidden></p>
         </form>
         <div id="p-body" class="stack"><p class="empty">Loading…</p></div>
@@ -854,11 +860,23 @@ const views = {
           updateKind();
         }
       } catch {}
-      const showFiles = () => { filesEl.innerHTML = this.files.map((f) => `<span>${esc(f.name)}</span>`).join(""); };
+      const showFiles = () => {
+        filesEl.innerHTML = this.files.map((f, i) => `<span class="chip">${f.preview ? `<img src="${esc(f.preview)}" alt="${esc(f.name)}">` : esc(f.name)} <button type="button" class="quiet" data-remove-file="${i}" aria-label="Remove ${esc(f.name)}">×</button></span>`).join("");
+        form.querySelector("#c-files-hint").hidden = !this.files.length;
+      };
+      filesEl.addEventListener("click", (e) => {
+        const button = e.target.closest("[data-remove-file]");
+        if (!button) return;
+        const index = Number(button.dataset.removeFile);
+        this.files.splice(index, 1);
+        showFiles();
+        const next = filesEl.querySelectorAll("[data-remove-file]")[Math.min(index, this.files.length - 1)];
+        (next || form.querySelector("#c-go")).focus();
+      });
       const add = async (list) => {
         for (const f of list) {
-          const base64 = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] || ""); r.readAsDataURL(f); });
-          this.files.push({ name: f.name || `pasted-${this.files.length + 1}.png`, base64 });
+          const dataUrl = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.readAsDataURL(f); });
+          this.files.push({ name: f.name || `pasted-${this.files.length + 1}.png`, base64: dataUrl.split(",")[1] || "", preview: f.type.startsWith("image/") ? dataUrl : "" });
         }
         showFiles();
       };
@@ -873,10 +891,11 @@ const views = {
         if (!title.value.trim()) return;
         btn.disabled = true; document.getElementById("c-backlog").disabled = true; btn.textContent = "Adding…"; err.hidden = true;
         try {
-          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { title: title.value.trim(), request: req.value.trim(), attachments: this.files, backlog: e.submitter?.id === "c-backlog", after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
+          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { title: title.value.trim(), request: req.value.trim(), attachments: this.files.map(({ name, base64 }) => ({ name, base64 })), backlog: e.submitter?.id === "c-backlog", after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
           selectedAfter().forEach(input => { input.checked = false; });
           updateAfter(); after.open = false;
           title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles(); title.focus();
+          form.querySelector("details.adv").open = false;
           await this.refresh();
         } catch (ex) { err.textContent = ex.message; err.hidden = false; }
         btn.disabled = false; document.getElementById("c-backlog").disabled = false; updateKind();
