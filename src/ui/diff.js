@@ -11,6 +11,45 @@ export function commentsNote(taskId) {
 }
 export function clearComments(taskId) { comments.delete(taskId); }
 
+export function textDiffHtml(before, after) {
+  const lines = (text) => text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
+  const old = lines(before), next = lines(after);
+  if (!old.length && !next.length) return '<p class="hint">There are no lines to show.</p>';
+  const rows = [];
+  function row(sign, line) {
+    const cls = sign === "+" ? "a" : sign === "-" ? "d" : "";
+    rows.push(`<tr class="${cls}"><td class="sign">${sign}</td><td class="code">${esc(line)}</td></tr>`);
+  }
+  let i = 0, j = 0, endOld = old.length, endNext = next.length;
+  while (i < endOld && j < endNext && old[i] === next[j]) {
+    row("", old[i++]); j++;
+  }
+  while (endOld > i && endNext > j && old[endOld - 1] === next[endNext - 1]) {
+    endOld--; endNext--;
+  }
+  const height = endOld - i, width = endNext - j, stride = width + 1;
+  // Bound the LCS table for large whole-file replacements.
+  if (height && width && height * width <= 2000000) {
+    const lengths = new Uint32Array((height + 1) * stride);
+    for (let a = height - 1; a >= 0; a--) {
+      for (let b = width - 1; b >= 0; b--) {
+        const k = a * stride + b;
+        lengths[k] = old[i + a] === next[j + b] ? 1 + lengths[k + stride + 1] : Math.max(lengths[k + stride], lengths[k + 1]);
+      }
+    }
+    let k = 0;
+    while (i < endOld && j < endNext) {
+      if (old[i] === next[j]) { row("", old[i++]); j++; k += stride + 1; }
+      else if (lengths[k + stride] >= lengths[k + 1]) { row("-", old[i++]); k += stride; }
+      else { row("+", next[j++]); k++; }
+    }
+  }
+  while (i < endOld) row("-", old[i++]);
+  while (j < endNext) row("+", next[j++]);
+  while (i < old.length) row("", old[i++]);
+  return `<div class="dv"><div class="dv-scroll"><table class="unified wrap"><tbody>${rows.join("")}</tbody></table></div></div>`;
+}
+
 function parse(diff) {
   const files = []; let f = null, o = 0, n = 0;
   for (const l of diff.replace(/\n$/, "").split("\n")) {

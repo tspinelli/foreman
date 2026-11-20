@@ -338,6 +338,7 @@ section > .attachments { margin-top: var(--s3); }
 .dv td.ln button:hover { background: var(--accent); color: var(--accent-ink); }
 .dv td.sign { width: 1.4ch; text-align: center; color: var(--soft); user-select: none; }
 .dv td.code { padding: 0 0.6rem; width: 99%; }
+.dv table.wrap td.code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv table.split td.code { width: 49%; border-left: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv tr.a td.code, .dv tr.a td.sign, .dv td.code.a { background: var(--add); }
 .dv tr.d td.code, .dv tr.d td.sign, .dv td.code.d { background: var(--del); }

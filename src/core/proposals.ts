@@ -207,12 +207,12 @@ export async function approveProposals(store: ForemanStore, project: string, ids
   const locks = [...repo].sort();
   async function queue(index: number): Promise<void> {
     if (index < locks.length) return withLock(store.root + '/proposal/' + locks[index], () => queue(index + 1));
-    const batch: Proposal[] = [], paths = new Set<string>();
+    const batch: Proposal[] = [];
     for (const id of repo) {
       const p = await getProposal(store, id);
       if (p.status !== 'open') continue;
-      if (paths.has(p.path)) { left_open.push(p.title); continue; }
-      paths.add(p.path); batch.push(p);
+      if (batch.some(other => other.path === p.path && !(other.kind.startsWith('rule-') && p.kind.startsWith('rule-')))) { left_open.push(p.title); continue; }
+      batch.push(p);
     }
     if (!batch.length) return;
     const task = await store.createTask(project, batch.length === 1
@@ -264,6 +264,17 @@ async function applySharedRules(store: ForemanStore, proposal: Proposal) {
     }
   } finally { await handle.close(); }
 }
+function rebaseRules(before: string, after: string, now: string): string | null {
+  const lines = (text: string) => text ? text.split('\n') : [];
+  const original = lines(before), proposed = lines(after.replace(/\r\n/g, '\n').replace(/\n$/, '')), current = lines(now);
+  const removed = original.filter(line => !proposed.includes(line));
+  if (removed.some(line => !current.includes(line))) return null;
+  const merged = current.filter(line => !removed.includes(line));
+  for (const line of proposed) {
+    if (!original.includes(line) && !merged.includes(line)) merged.push(line);
+  }
+  return merged.join('\n');
+}
 /** Called by the landing worker after making its isolated branch. No agent edits are involved. */
 export async function applyProposalFile(store: ForemanStore, proposal: Proposal, tree: string) {
   const project = await store.getProject(proposal.project);
@@ -292,8 +303,10 @@ export async function applyProposalFile(store: ForemanStore, proposal: Proposal,
     const claude = await repoPath(project, 'CLAUDE.md', tree);
     const claudeSource = await textFile(claude, '\x00');
     if (claudeSource !== '\x00' && !/@(?:\.\/)?AGENTS\.md\b/.test(claudeSource)) throw new ForemanError('Existing CLAUDE.md does not reference AGENTS.md. Both files were left alone; add the reference and retry.', 409);
-    if (managedRules(current ?? '') !== proposal.before && managedRules(current ?? '') !== proposal.after) throw new ForemanError('The managed rules changed since this proposal; review a new proposal.', 409);
-    await atomicWrite(path, managedEdit(current ?? '', proposal.after!));
+    const now = managedRules(current ?? '');
+    const merged = now === proposal.before || now === proposal.after ? proposal.after : rebaseRules(proposal.before!, proposal.after!, now);
+    if (merged === null) throw new ForemanError('The managed rules changed since this proposal; review a new proposal.', 409);
+    await atomicWrite(path, managedEdit(current ?? '', merged));
     if (claudeSource === '\x00') await atomicWrite(claude, '@AGENTS.md\n');
   } else {
     if (current !== proposal.before && current !== proposal.after) throw new ForemanError('The file changed since this proposal; review a new proposal.', 409);

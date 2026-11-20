@@ -94,6 +94,25 @@ test('cadence is weekly or ten completions; promotions need no repo change and u
   assert.match(await readFile(join(f.repo, 'AGENTS.md'), 'utf8'), /^Owner instructions\.\n<!-- foreman:start -->/);
 });
 
+test('selected rules share a task and merge onto current rules while conflicting removals fail', async t => {
+  const f = await fixture(t);
+  const { propose, approveProposals, applyProposalFile } = await import('../src/core/proposals.ts');
+  const rule = (after: string, kind: 'rule-add' | 'rule-remove' = 'rule-add') => propose(f.store, 'trial', { kind, title: after || 'Remove rule', why: 'Owner edit.', after });
+  const first = await rule('First rule.'), second = await rule('Second rule.');
+  const batch = await approveProposals(f.store, 'trial', [first.id, second.id]);
+  assert.deepEqual(batch.left_open, []);
+  const task = await f.store.getTask(batch.proposals[0].task!);
+  assert.deepEqual(task.proposal_ids, [first.id, second.id]);
+  await applyProposalFile(f.store, first, f.repo);
+  const removal = await rule('', 'rule-remove');
+  await applyProposalFile(f.store, second, f.repo);
+  const file = join(f.repo, 'AGENTS.md');
+  assert.match(await readFile(file, 'utf8'), /First rule\.\nSecond rule\./);
+  await applyProposalFile(f.store, removal, f.repo);
+  assert.match(await readFile(file, 'utf8'), /<!-- foreman:start -->\nSecond rule\.\n<!-- foreman:end -->/);
+  await assert.rejects(applyProposalFile(f.store, removal, f.repo), /managed rules changed/);
+});
+
 for (const symlinkContext of [false, true]) test(`task context uses ignored worktree copies and cleanup ${symlinkContext ? 'rejects symlinked parents' : 'removes the folder'}`, async t => {
   const f = await fixture(t), project = await f.store.getProject('trial');
   const note = '# Build notes\nUse the project check.\n', bytes = Buffer.from([0, 1, 2, 255]);
