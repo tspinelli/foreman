@@ -155,7 +155,7 @@ test('research page uses task styling, live history and usage without note metad
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
     trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
-    stateClass: () => 'tone-info', stateWord: () => 'Researching', statusSentence: () => 'Investigating', actionsHtml: () => '',
+    stateClass: () => 'tone-info', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => 'Investigating', actionsHtml: () => '',
     md: (s: string) => s, patch: (el: { innerHTML: string }, html: string) => { el.innerHTML = html; },
   });
   paint.call({ data: { task: { id: 'r', kind: 'research', project: 'trial', title: 'Question', state: 'running', result: '---\ndescription: private metadata\n---\n## Short answer\nAnswer\n## Sources\nDuplicate URL\n\n## Follow-up: More\nMore answer\n## Sources\nOther duplicate', research: { report: { flags: [], findings: [], proposals: [{ title: 'Next', request: 'Do it', size: 'small', finding: 1 }] } } }, events: [{ t: 'today', text: 'Started' }], runs: [{ step: 'research', tokens: { input: 10 } }] } });
@@ -193,7 +193,7 @@ test('research pages keep the original question, details and attachments visible
   runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n' + source.slice(start, end) + '\n}', {
     t: { kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial', attachments: [{ name: 'context.txt', url: '/attachment' }] },
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
-    stateClass: () => '', stateWord: () => 'Researching', statusSentence: () => '', actionsHtml: () => '',
+    stateClass: () => '', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => '', actionsHtml: () => '',
     section: (title: string, _count: unknown, body: string) => `${title}:${body}`,
     patch: (_element: unknown, html: string) => { rendered = html; },
   });
@@ -302,4 +302,14 @@ test('a stale UI shows a reload notice in place of loading or errors without cle
   view.innerHTML = '';
   showStale();
   assert.match(view.innerHTML, /Foreman was updated/);
+});
+
+test('the stuck card shows the agent explanation under the no-change headline', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const reason = 'The agent finished without changing anything.';
+  const ticket = runInNewContext(source.slice(source.indexOf('function agentNote('), source.indexOf('function taskLinks(')) +
+    source.slice(source.indexOf('function ticket('), source.indexOf('// Running work keeps')) + '\nticket', {
+    esc: String, md: String, tnum: () => '', replyMarker: () => '', statusSentence: () => reason, actionsHtml: () => '',
+  });
+  assert.match(ticket({ state: 'stuck', needs_you_reason: reason, agent_note: 'Already implemented.' }, { where: false }), /anything\.<\/p><div class="hint">Already implemented\./);
 });

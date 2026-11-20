@@ -6,7 +6,7 @@ import { repositoryRulesPrompt } from '../core/rules.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
 import { prepareTaskContext, prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
-import { shareFiles } from '../core/shared.ts';
+import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
 import { acquireBuildSlot, markBuildPid } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
@@ -20,7 +20,7 @@ import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
 import { reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
-import { baseHead, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
+import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
 import { object, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
@@ -215,8 +215,27 @@ export class Worker {
       const capacity = settings.concurrency ?? settings.limits.max_parallel ?? 3;
       // Priority, then oldest first; a paused CLI never occupies a slot needed by the other CLI.
       for (const task of [...tasks].reverse().sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity))) {
-        if (this.#closed || this.#paused || this.#active.size + this.#improvements.active.size >= capacity || Date.now() < this.#nextStart) break;
+        if (this.#closed || this.#paused) break;
         if (task.backlog && ['inbox', 'queued'].includes(task.state) || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
+        if (task.after?.length && task.state === 'queued' && (task.plan.trim() || task.kind === 'research')) {
+          const states = task.after.map(id => tasks.find(other => other.id === id)?.state);
+          const cancelled = task.after.filter((_, i) => !states[i] || states[i] === 'cancelled');
+          if (cancelled.length) {
+            await this.store.transition(task.id, 'stuck', `${cancelled.join(', ')} ${cancelled.length === 1 ? 'was' : 'were'} cancelled, so this task will not start on its own. ${cancelled.length === task.after.length ? 'Try again to start it now' : 'Try again to resume waiting for the remaining tasks'}, or cancel it.`, { state: 'queued', after: task.after }, { remove_after: cancelled });
+            continue;
+          }
+          const landed = task.after.filter((_, i) => states[i] === 'done');
+          if (landed.length) {
+            await this.store.updateTask(task.id, current => {
+              const remaining = current.after?.filter(id => !landed.includes(id));
+              current.after = remaining?.length ? remaining : undefined;
+              return current;
+            });
+            for (const id of landed) await this.#event(task.id, 'dependency-landed', `${id} landed.`);
+          }
+          continue;
+        }
+        if (this.#active.size + this.#improvements.active.size >= capacity || Date.now() < this.#nextStart) continue;
         if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
         const project = await this.store.getProject(task.project);
         const agent = modelRule(settings, project, task.kind === 'research' ? 'research' : task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code', task.size).agent;
@@ -477,12 +496,28 @@ export class Worker {
           await this.#move(ctx, 'stuck', `Foreman's check failed at ${step}: ${buildError}`); return;
         }
         if (error instanceof NoChanges && (error.value as any)?.wrong_project !== undefined) error = new Error('The agent did not return a project and reason for the project mismatch.');
+        if (error instanceof NoChanges) {
+          const summary = (error.value as Partial<CodeResult>)?.summary;
+          await this.#save(ctx, task => ({ ...task, agent_note: typeof summary === 'string' ? summary.trim() || undefined : undefined }));
+        }
         await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges ? error.message : `Couldn't finish the task: ${firstLine(error)}.`);
       } catch (failure) { this.store.changes.emit('warning', `Could not save the task outcome: ${firstLine(failure)}.`); }
     }).finally(async () => {
       try { if (activeStates.includes((await this.store.getTask(ctx.id)).state)) await this.#save(ctx, task => task); } catch {}
       this.#active.delete(ctx.id);
     });
+  }
+  async #freshStart(ctx: Context, project: Project, task: Task): Promise<Task> {
+    const tree = task.worktree!, signal = ctx.controller.signal;
+    if (!task.base || await git(tree, ['rev-parse', 'HEAD'], signal) !== task.base) return task;
+    const latest = await resolveBase(project.repo, signal, project.base, true);
+    if (latest.commit === task.base || await git(tree, ['status', '--porcelain', '--untracked-files=all'], signal)) return task;
+    try { await git(tree, ['merge-base', '--is-ancestor', task.base, latest.commit], signal); }
+    catch { signal.throwIfAborted(); return task; }
+    await git(tree, ['merge', '--ff-only', latest.commit], signal);
+    const updated = await this.#save(ctx, current => ({ ...current, base: latest.commit }));
+    await this.#event(task.id, 'fresh-start', `Started from the latest ${latest.name}.`);
+    return updated;
   }
   async #flow(ctx: Context): Promise<void> {
     let task = await this.#task(ctx);
@@ -511,6 +546,7 @@ export class Worker {
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
       await ensureWorktree(project, task, ctx.controller.signal);
+      task = await this.#freshStart(ctx, project, task);
       const cwd = await workdir(task.worktree!, project.subdir);
       const value = await this.#agent(ctx, project, 'plan', cwd);
       const mismatch = projectMismatch(value);
@@ -527,9 +563,12 @@ export class Worker {
       if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review', 'security'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
       if (value.gates !== undefined && (!Array.isArray(value.gates) || !value.gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)))) throw new Error('The planner returned an unknown gate.');
       if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
-      task = await this.#save(ctx, task => ({ ...task, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}\n\n## Done when\n\n${value.done_when}` }));
+      const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
+      const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
+      const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
+      task = await this.#save(ctx, task => ({ ...task, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}\n\n## Done when\n\n${value.done_when}` }));
       task = await this.#move(ctx, 'plan-ready');
-      if (task.state === 'plan-ready') return;
+      if (task.state === 'plan-ready' || task.after?.length) return;
     }
     if (task.state === 'queued') task = await this.#move(ctx, 'start');
     if (task.state === 'running') {
@@ -540,6 +579,7 @@ export class Worker {
       }
       try {
         await ensureWorktree(project, task, ctx.controller.signal);
+        if (!task.worker?.result) task = await this.#freshStart(ctx, project, task);
         const cwd = await workdir(task.worktree!, project.subdir);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
         await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
@@ -580,7 +620,11 @@ export class Worker {
     }
     await this.#verify(ctx, project, cwd);
     task = await this.#task(ctx);
-    if (!needsDeviceCheck(task.worker!.result) && !await hasChanges(task, ctx.controller.signal)) { await this.#move(ctx, 'stuck', 'The agent finished without changing anything.'); return; }
+    if (!needsDeviceCheck(task.worker!.result) && !await hasChanges(task, ctx.controller.signal)) {
+      const summary = task.worker?.result?.summary;
+      await this.#save(ctx, task => ({ ...task, agent_note: typeof summary === 'string' ? summary.trim() || undefined : undefined }));
+      await this.#move(ctx, 'stuck', 'The agent finished without changing anything.'); return;
+    }
     const result = task.worker!.result;
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
     const outcomes = gateOutcomes(task);

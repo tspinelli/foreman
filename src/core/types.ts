@@ -88,6 +88,9 @@ export interface Task {
   options?: { title: string; request: string; size: Task['size']; task?: string }[];
   proposal_id?: string; proposal_applied?: boolean;
   declined?: boolean;
+  after?: string[];
+  after_hint?: string[];
+  agent_note?: string;
   auto_plan?: boolean; // the owner queued this without wanting to approve its plan
   check_steps?: string[]; watch_for?: string[];
   trying?: { pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; reason: string; queued?: boolean; waiting_for?: string; log?: string; exit?: number; duration_ms?: number; command?: string; cwd?: string; leftovers?: { pid: number; command: string; owned: boolean }[] };

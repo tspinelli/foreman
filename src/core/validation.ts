@@ -51,6 +51,8 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
 }
 export function taskFile(value: any): asserts value is Task {
+  for (const ids of [value.after, value.after_hint]) validFile(ids === undefined || strings(ids) && ids.length <= 10 && ids.every((id: string) => /^[a-z0-9]+-\d{4}$/.test(id)), 'task dependencies');
+  validFile(value.agent_note === undefined || typeof value.agent_note === 'string', 'task agent note');
   validFile(value.backlog === undefined || typeof value.backlog === 'boolean', 'task backlog');
   validFile(value.rank === undefined || typeof value.rank === 'number' && Number.isFinite(value.rank), 'task rank');
   validFile(value.links === undefined || strings(value.links) && value.links.length <= 20 && value.links.every((link: string) => /^https?:\/\//.test(link) && link.length <= 2000), 'task links');

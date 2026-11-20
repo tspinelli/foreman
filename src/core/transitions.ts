@@ -35,9 +35,10 @@ const copy: Record<Action, string> = {
 export function transition(task: Task, action: Action, note?: string): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
   if (task.kind === 'research' && ['accept', 'accept-anyway', 'request-changes', 'approve', 'approve-later', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || task.kind !== 'research' && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
+  if ((action === 'start' || action === 'research') && task.after?.length) state = undefined;
   if (action === 'queue' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued';
   if (action === 'accept' && task.state === 'stuck' && task.kind !== 'research' && task.needs_you_reason === 'The agent finished without changing anything.' && !task.mismatch && !task.landing && (task.gates || []).every(g => ['passed', 'skipped'].includes(g.status))) state = 'landing';
-  if (action === 'plan-ready' && task.state === 'planning' && (task.size === 'small' && !task.jira_key && !task.from_research || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
+  if (action === 'plan-ready' && task.state === 'planning' && !task.after_hint?.length && (task.size === 'small' && !task.jira_key && !task.from_research || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
   if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || task.landing && task.needs_you_reason.startsWith('The checks failed after merging newer work:')))) state = undefined;
   if (action === 'ready' && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };

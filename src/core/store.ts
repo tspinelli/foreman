@@ -217,7 +217,7 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; kind?: 'research'; backlog?: boolean; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string }, prepare?: (task: Task) => Task): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; kind?: 'research'; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string }, prepare?: (task: Task) => Task): Promise<Task> {
     if (input.kind !== undefined && input.kind !== 'research') throw new ForemanError('Choose a task kind.');
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
@@ -234,8 +234,10 @@ export class ForemanStore {
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
       task.links = links;
+      const after = this.#after(input.after === undefined ? [] : input.after, all, project, id);
+      if (after.length) task.after = after;
       if (input.backlog) { task.backlog = true; task.rank = Math.max(0, ...all.filter(t => t.project === project).map(t => t.rank ?? 0)) + 1; }
-      if (input.kind === 'research') task = { ...task, kind: 'research', steps: ['research'], research: {}, budget: { ...(p.research_budget ?? settings.budget) } };
+      if (input.kind === 'research') task = { ...task, kind: 'research', steps: ['research'], ...(after.length ? { state: 'queued' as const } : {}), research: {}, budget: { ...(p.research_budget ?? settings.budget) } };
       if (input.proposal_id) { task.state = 'landing'; task.proposal_id = input.proposal_id; task.landing = { checks_pending: false }; task.plan = 'Apply the owner-approved file change and land it.'; }
       if (prepare) task = prepare(task);
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
@@ -248,18 +250,35 @@ export class ForemanStore {
       });
     });
   }
+  #after(input: string[], all: Task[], project: string, self: string): string[] {
+    if (!Array.isArray(input) || input.length > 10 || input.some(id => typeof id !== 'string')) throw new ForemanError('Enter up to ten task numbers to wait for.');
+    return [...new Set(input.map(entry => {
+      const number = entry.trim();
+      const id = /^\d{1,4}$/.test(number) ? project.split('-')[0] + '-' + number.padStart(4, '0') : number;
+      if (id === self) throw new ForemanError('A task cannot wait for itself.');
+      if (!/^[a-z0-9]+-\d{4}$/.test(id) || !all.some(task => task.id === id)) throw new ForemanError('Unknown task number: ' + number);
+      return id;
+    }))];
+  }
   #links(input: string[]): string[] {
     if (!Array.isArray(input) || input.some(link => typeof link !== 'string')) throw new ForemanError('Enter website links, one per line.');
     const links = input.map(link => link.trim()).filter(Boolean);
     if (links.length > 20 || links.some(link => !/^https?:\/\//.test(link) || link.length > 2000)) throw new ForemanError('Use at most 20 http(s) links, each up to 2000 characters.');
     return links;
   }
-  async editTask(id: string, input: { title?: string; request?: string; links?: string[]; backlog?: boolean }): Promise<Task> {
+  async editTask(id: string, input: { title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean }): Promise<Task> {
+    const all = input.after === undefined ? [] : await this.listTasks();
     let released = false;
     const task = await this.updateTask(id, task => {
-      if (task.state !== 'inbox' && !(task.state === 'queued' && task.backlog && input.backlog === false && Object.keys(input).length === 1)) throw new ForemanError('Only tasks that have not started can be edited.', 409);
+      if (task.state !== 'inbox' && !(['plan-ready', 'queued'].includes(task.state) && input.after !== undefined && Object.keys(input).length === 1) && !(task.state === 'queued' && task.backlog && input.backlog === false && Object.keys(input).length === 1)) throw new ForemanError('Only tasks that have not started can be edited.', 409);
       if (input.title !== undefined) { required(input.title, 'a title'); task.title = input.title.trim(); }
       if (input.request !== undefined) { string(input.request, 'request'); task.request = input.request; }
+      if (input.after !== undefined) {
+        const after = this.#after(input.after, all, task.project, id);
+        task.after = after.length ? after : undefined;
+        if (task.kind === 'research' && task.state === 'inbox' && after.length) task.state = 'queued';
+        delete task.after_hint;
+      }
       if (input.links !== undefined) task.links = this.#links(input.links);
       if (input.backlog !== undefined) {
         if (typeof input.backlog !== 'boolean') throw new ForemanError('Choose whether to keep the task in the backlog.');
@@ -310,13 +329,13 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string }, input: { build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { remove_after?: string[]; build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
     for (const listener of this.changes.listeners('before-transition')) await (listener as any)(id, action);
     return withLock(join(this.root, id), async () => {
       const task = await this.getTask(id);
-      if (guard && (guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
+      if (guard && (guard.after && guard.after.join() !== task.after?.join() || guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
       if (action === 'answer' && task.state === 'questions') {
         const questions = task.questions ?? [];
         if (input.answers !== undefined) {
@@ -330,6 +349,10 @@ export class ForemanStore {
       }
       const result = transition(task, action, note);
       if (!result.ok) return result;
+      if (action === 'stuck' && input.remove_after) {
+        const remaining = task.after?.filter(id => !input.remove_after!.includes(id));
+        result.task.after = remaining?.length ? remaining : undefined;
+      }
       if (action === 'accept' || action === 'accept-anyway') {
         result.task.build = input.build?.trim() || undefined;
         if (result.task.build) await withLock(join(this.root, 'project-input'), async () => {

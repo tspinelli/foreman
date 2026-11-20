@@ -32,14 +32,17 @@ export async function buildNumber(repo: string, ref: string, signal: AbortSignal
 }
 
 export async function baseHead(repo: string, signal: AbortSignal, preferred = ''): Promise<string> {
+  return (await resolveBase(repo, signal, preferred)).commit;
+}
+export async function resolveBase(repo: string, signal: AbortSignal, preferred = '', localOnly = false) {
   if (preferred) {
-    try { return await git(repo, ['rev-parse', '--verify', `refs/heads/${preferred}^{commit}`], signal); }
+    try { return { name: preferred, commit: await git(repo, ['rev-parse', '--verify', `refs/heads/${preferred}^{commit}`], signal) }; }
     catch { throw new Error(`The project's base branch "${preferred}" doesn't exist in the repository.`); }
   }
   let branch = '';
   try { branch = (await git(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD'], signal)).replace('refs/remotes/origin/', ''); } catch {}
-  for (const ref of [...(branch ? [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`] : []), 'refs/heads/main', 'refs/heads/master']) {
-    try { return await git(repo, ['rev-parse', '--verify', `${ref}^{commit}`], signal); } catch {}
+  for (const ref of [...(branch ? [`refs/heads/${branch}`] : []), ...(branch && !localOnly ? [`refs/remotes/origin/${branch}`] : []), 'refs/heads/main', 'refs/heads/master']) {
+    try { return { name: ref.replace(/^refs\/(heads|remotes\/origin)\//, ''), commit: await git(repo, ['rev-parse', '--verify', `${ref}^{commit}`], signal) }; } catch {}
   }
   throw new Error('The repository needs a local default branch (main, master, or origin/HEAD).');
 }

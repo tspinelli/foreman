@@ -199,9 +199,15 @@ test('an unstructured agent result saying it could not build finishes with a dev
 test('stuck retry always executes in the same worktree with a fresh session', async t => {
   const f = await fixture(t, 'no-change', true); await f.start(); const stuck = await f.state('stuck');
   assert.match(stuck.needs_you_reason, /without changing anything/);
+  assert.equal(stuck.agent_note, 'No changes');
   assert.equal((await f.store.transition(stuck.id, 'accept-anyway')).ok, false);
   assert.equal(transition(stuck, 'accept').ok, true);
+  f.git('commit', '--allow-empty', '-qm', 'New main');
+  const upstream = f.git('commit-tree', 'main^{tree}', '-p', 'main', '-m', 'Upstream only');
+  f.git('update-ref', 'refs/remotes/origin/main', upstream);
   await f.store.transition(f.task.id, 'retry', 'try now'); const ready = await f.state('ready');
+  assert.equal(ready.base, f.git('rev-parse', 'main'));
+  assert.ok((await f.store.readEvents(ready.id)).some(event => event.text === 'Started from the latest main.'));
   assert.equal(ready.worktree, stuck.worktree); assert.equal((await f.store.readRuns(f.task.id)).length, 2);
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /try now/);
 });
@@ -209,7 +215,10 @@ test('stuck retry always executes in the same worktree with a fresh session', as
 test('stuck retry rechecks existing branch work with fresh gates when the coder makes no changes', async t => {
   const f = await fixture(t, 'Fix answer.js', true); await f.start(); await f.state('ready');
   await f.store.updateTask(f.task.id, task => ({ ...task, state: 'stuck', needs_you: true, needs_you_reason: 'Tests still fails after two fix attempts: x.', gates: task.gates!.map(gate => gate.key === 'tests' ? { ...gate, status: 'failed', rounds: 2 } : gate), worker: undefined }));
+  const originalBase = (await f.store.getTask(f.task.id)).base;
+  f.git('commit', '--allow-empty', '-qm', 'New main');
   await f.store.transition(f.task.id, 'retry'); const ready = await f.state('ready');
+  assert.equal(ready.base, originalBase);
   assert.ok(ready.gates!.every(gate => gate.status === 'passed' || gate.status === 'skipped'));
   assert.equal(transition(ready, 'accept').ok, true);
   assert.ok((await f.store.readEvents(f.task.id)).some(event => event.text === 'Nothing new to change; checking the work already on the branch.'));
@@ -923,4 +932,34 @@ test('configured full-build checks share the build slot and receive the stable f
   assert.equal(ready.gates!.find(gate => gate.key === 'check-0')!.status, 'passed');
   const log = await f.store.readRunLog(ready.id, ready.gates!.find(gate => gate.key === 'check-0')!.log!);
   assert.ok(log.includes(join(f.store.root, 'cache/builds/trial')));
+});
+
+test('approved work waits for landing and a cancelled dependency needs the owner', async t => {
+  const f = await fixture(t);
+  const a = await f.store.createTask('trial', { title: 'First', request: '', backlog: true });
+  const cancelled = await f.store.createTask('trial', { title: 'Cancelled', request: '', backlog: true });
+  const other = await f.store.createTask('trial', { title: 'Waiting', request: '', after: [cancelled.id] },
+    task => ({ ...task, state: 'queued', plan: 'Waiting plan' }));
+  await f.store.editTask(f.task.id, { after: [a.id.split('-')[1]] });
+  await f.start();
+  await f.state('queued');
+  await f.store.transition(cancelled.id, 'cancel');
+  await until(async () => (await f.store.getTask(other.id)).state === 'stuck');
+  assert.match((await f.store.getTask(other.id)).needs_you_reason, new RegExp(cancelled.id + ' was cancelled'));
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), ['plan']);
+  await f.store.updateTask(a.id, task => ({ ...task, state: 'done' }));
+  assert.equal((await f.state('ready')).after, undefined);
+});
+
+test('a mentioned dependency holds a small plan for an explicit choice', async t => {
+  const f = await fixture(t);
+  const a = await f.store.createTask('trial', { title: 'First', request: '', backlog: true });
+  await f.store.editTask(f.task.id, { request: `Fix answer.js after ${a.id} lands` });
+  await f.start();
+  const plan = await f.state('plan-ready');
+  assert.deepEqual(plan.after_hint, [a.id]);
+  assert.equal(plan.after, undefined);
+  const accepted = await f.store.editTask(plan.id, { after: plan.after_hint });
+  assert.equal(accepted.after_hint, undefined);
+  assert.deepEqual(accepted.after, [a.id]);
 });

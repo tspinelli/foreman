@@ -52,3 +52,11 @@ export async function shareFiles(project: Project, destination: string, event: (
     }
   }
 }
+
+export function mentionedWaits(text: string, project: string): string[] {
+  const phrases = /\b(?:after|once|when)\s+(?:task\s+)?#?((?:[a-z0-9]+-\d{4}|\d{1,4}))\s+(?:lands|has landed|is merged|is done)\b|\bdepends on\s+(?:task\s+)?#?([a-z0-9]+-\d{4}|\d{1,4})\b/gi;
+  return [...new Set(Array.from(text.matchAll(phrases), match => {
+    const id = (match[1] || match[2]).toLowerCase();
+    return id.includes('-') ? id : project.split('-')[0] + '-' + id.padStart(4, '0');
+  }))];
+}

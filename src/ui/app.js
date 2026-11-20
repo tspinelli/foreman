@@ -110,6 +110,7 @@ const stateWord = (t) => (t.kind === "research" ? { running: "Researching", read
 const stateClass = (t) => (LIVE.has(t.state) ? "live tone-info" : t.state === "stuck" ? "bad tone-bad" : t.needs_you ? "wait tone-wait" : t.state === "done" ? "tone-good" : "tone-quiet");
 function statusSentence(t) {
   if (["inbox", "queued"].includes(t.state) && t.backlog) return t.state === "queued" ? "Plan approved and in the backlog. It starts when you start it." : "In the backlog. It starts when you start it.";
+  if (t.state === "queued" && t.after?.length) return `Waiting for ${t.after.join(", ")} to land.`;
   if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
   if (t.kind === "research" && t.state === "running") return "Investigating the question.";
   if (t.needs_you && t.needs_you_reason) return t.needs_you_reason;
@@ -416,8 +417,11 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
   return html;
 }
 
+function agentNote(t) {
+  return t.state === "stuck" && t.needs_you_reason === "The agent finished without changing anything." && t.agent_note ? `<div class="hint">${md(t.agent_note)}</div>` : "";
+}
 function taskLinks(t) {
-  return (t.links || []).map(link => `<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a></p>`).join("");
+  return (t.after?.length ? `<p>Starts after: ${esc(t.after.join(", "))}</p>` : "") + (t.links || []).map(link => `<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a></p>`).join("");
 }
 function taskEditor(t) {
   if (t.state !== "inbox") return "";
@@ -595,7 +599,7 @@ function ticket(t, { where = true } = {}) {
   return `<article class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
     ${where ? `<p class="where"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>` : t.jira_key ? `<p class="where">${esc(t.jira_key)}</p>` : ""}
     <h3><a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a></h3>${replyMarker(t.id)}
-    <p class="why">${esc(statusSentence(t))}</p>
+    <p class="why">${esc(statusSentence(t))}</p>${agentNote(t)}
     ${actionsHtml(t, { showCancelOnly: false })}
   </article>`;
 }
@@ -610,7 +614,7 @@ const pdot = (id) => `<span class="pdot" style="${pc(id)}" aria-hidden="true"></
 const tnum = (id) => `<span class="tnum">${esc(id)}</span>&nbsp;`;
 function row(t, { where = true, sub } = {}) {
   const live = LIVE.has(t.state);
-  const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : "");
+  const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : t.state === "queued" && t.after?.length ? statusSentence(t) : "");
   return `<li>
     <a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}
     <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>
@@ -783,6 +787,7 @@ const views = {
           <h2>Start a new task</h2><fieldset class="task-kind"><legend>I'd like to</legend><div class="task-kind-options"><label><input type="radio" name="c-kind" value="change" checked> Change something</label><label><input type="radio" name="c-kind" value="research"> Research a question</label></div></fieldset>
           <p class="hint" id="c-kind-hint">Plan a change, approve it, then try it out.</p><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" required maxlength="140"></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
+          <div><label for="c-after">Starts after</label><input id="c-after" aria-describedby="c-after-hint"><p class="hint" id="c-after-hint">Task numbers to wait for, e.g. foreman-0075. Separate several with commas.</p></div>
           <div><label for="c-links">Links</label><textarea id="c-links" rows="2"></textarea><p class="hint">One http(s) website per line, up to 20.</p></div>
           <div class="files" id="c-files"></div>
           <div class="composer-foot">
@@ -839,8 +844,8 @@ const views = {
         if (!title.value.trim()) return;
         btn.disabled = true; document.getElementById("c-backlog").disabled = true; btn.textContent = "Adding…"; err.hidden = true;
         try {
-          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { title: title.value.trim(), request: req.value.trim(), attachments: this.files, backlog: e.submitter?.id === "c-backlog", links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
-          title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles(); title.focus();
+          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { title: title.value.trim(), request: req.value.trim(), attachments: this.files, backlog: e.submitter?.id === "c-backlog", after: document.getElementById("c-after").value.split(/[\s,]+/).filter(Boolean), links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
+          title.value = ""; req.value = ""; document.getElementById("c-after").value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles(); title.focus();
           await this.refresh();
         } catch (ex) { err.textContent = ex.message; err.hidden = false; }
         btn.disabled = false; document.getElementById("c-backlog").disabled = false; updateKind();
@@ -998,7 +1003,7 @@ const views = {
       if (t.kind === "research") {
         const r = t.research?.report;
         patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
-          <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${actionsHtml(t)}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+          <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${agentNote(t)}${actionsHtml(t)}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
 
           ${section("Your question and details", null, `<div class="prose"><h3>${esc(t.title)}</h3>${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${taskLinks(t)}${taskEditor(t)}
@@ -1034,7 +1039,7 @@ const views = {
           ${trail([`/p/${t.project}`, projectName(t.project)])}
           <h1>${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(this.data.research_title || "Research")}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>
         </div>
-        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${agentNote(t)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
         ${t.state === "done" && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrorHtml(t, this.buildDetails, this.buildBusy)}
@@ -1042,6 +1047,14 @@ const views = {
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
         ${t.options?.length ? section("Choose an option", t.options.length, `<div class="stack">${t.options.map((o, i) => `<div class="card"><h3>${esc(o.title)}</h3><p class="soft">${esc(o.size)}</p><div class="prose">${md(o.request)}</div><div class="actions">${o.task ? `Task created: <a href="/t/${esc(o.task)}">${esc(o.task)}</a>` : `<button type="button" data-option-task="${i}">Create a task for this option</button>`}</div></div>`).join("")}</div><p class="inline-error" id="option-error" role="alert" hidden></p>`) : ""}
         ${tabBar}`);
+      const waitButton = document.getElementById("wait-for-task");
+      if (waitButton) waitButton.onclick = async () => {
+        waitButton.disabled = true;
+        try {
+          await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { after: t.after_hint } });
+          await this.refresh();
+        } catch (error) { document.getElementById("wait-error").textContent = error.message; waitButton.disabled = false; }
+      };
       root.querySelectorAll("[data-option-task]").forEach(button => button.addEventListener("click", async () => {
         button.disabled = true;
         const error = document.getElementById("option-error");
