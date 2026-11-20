@@ -253,16 +253,13 @@ export function mountGraph(host, { project, api, go }) {
   }
   function targetView() { return tween?.to ?? view; }
   function zoom(factor, anchor = { x: width / 2, y: height / 2 }, smooth = true) {
-    const base = tween?.centreItem ? view : targetView(), k = clamp(base.k * factor, .00001, 6);
+    const base = tween?.centreItem ? view : targetView(), k = clamp(base.k * factor, Math.min(fitScale(base).k, base.k), 6);
     // Screen-space scaling preserves the ray under the pointer at EVERY depth.
     const next = { ...base, k, x: anchor.x - (anchor.x - base.x) / base.k * k, y: anchor.y - (anchor.y - base.y) / base.k * k };
     if (smooth) moveView(next, 180); else { tween = null; view = next; requestDraw(); }
   }
-  function fit(animate = true, front = false) {
-    lens();
-    const next = { ...view };
-    if (front || settings.flat) { next.yaw += shortest(-next.yaw); next.pitch = 0; }
-    rotation(next, settings.flat, scratch);
+  function fitScale(viewLike) {
+    rotation(viewLike, settings.flat, scratch);
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     for (const i of shown) {
       turnPoint(i, scratch, inverse);
@@ -272,7 +269,15 @@ export function mountGraph(host, { project, api, go }) {
     }
     const area = mapArea();
     // Extra screen margin also accommodates the minimum item sizes at tiny zoom.
-    next.k = shown.length ? clamp(Math.min(Math.max(1, area.w - 32) / Math.max(120, right - left), Math.max(1, area.h - 32) / Math.max(120, bottom - top)), .00001, 2) : 1;
+    const k = shown.length ? clamp(Math.min(Math.max(1, area.w - 32) / Math.max(120, right - left), Math.max(1, area.h - 32) / Math.max(120, bottom - top)), .00001, 2) : 1;
+    return { k, left, right, top, bottom };
+  }
+  function fit(animate = true, front = false) {
+    lens();
+    const next = { ...view };
+    if (front || settings.flat) { next.yaw += shortest(-next.yaw); next.pitch = 0; }
+    const { k, left, right, top, bottom } = fitScale(next), area = mapArea();
+    next.k = k;
     next.x = area.x - (shown.length ? (left + right) / 2 * next.k : 0);
     next.y = area.y - (shown.length ? (top + bottom) / 2 * next.k : 0);
     if (animate) moveView(next); else { view = next; tween = null; requestDraw(); }
@@ -628,7 +633,8 @@ export function mountGraph(host, { project, api, go }) {
     if (pointers.size >= 2 && pinch) {
       const [a, b] = [...pointers.values()], distance = Math.hypot(a.x - b.x, a.y - b.y), middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       // Preserve the world point under the old midpoint as both fingers move.
-      const anchorX = (pinch.middle.x - view.x) / view.k, anchorY = (pinch.middle.y - view.y) / view.k, k = clamp(view.k * distance / Math.max(1, pinch.distance), .00001, 6);
+      const anchorX = (pinch.middle.x - view.x) / view.k, anchorY = (pinch.middle.y - view.y) / view.k;
+      const k = clamp(view.k * distance / Math.max(1, pinch.distance), Math.min(fitScale(view).k, view.k), 6);
       view = { ...view, k, x: middle.x - anchorX * k, y: middle.y - anchorY * k }; pinch = { distance, middle }; requestDraw(); return;
     }
     if (!drag || drag.pointerId !== e.pointerId) return;
