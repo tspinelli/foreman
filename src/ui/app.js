@@ -177,6 +177,23 @@ function patch(el, html) {
   const key = a && el.contains(a) ? a.getAttribute("data-keep") : null;
   const sel = key && "selectionStart" in a ? [a.selectionStart, a.selectionEnd] : null;
   const scrollTop = key ? a.scrollTop : 0;
+  function pathTo(node) {
+    const path = [];
+    while (node !== el) {
+      const parent = node.parentNode;
+      path.push(Array.prototype.indexOf.call(parent.childNodes, node));
+      node = parent;
+    }
+    return path.reverse();
+  }
+  const selectedRange = !selectedLog && selection && !selection.isCollapsed &&
+    el.contains(selection.anchorNode) && el.contains(selection.focusNode) &&
+    !(el.contains(a) && a.matches("input, textarea, select, [contenteditable]")) ? {
+      anchor: pathTo(selection.anchorNode),
+      focus: pathTo(selection.focusNode),
+      anchorOffset: selection.anchorOffset,
+      focusOffset: selection.focusOffset,
+    } : null;
   const open = [...el.querySelectorAll("details[open][id]")].map((d) => d.id);
   const logs = [...el.querySelectorAll("pre[data-log]")].map((p) => [p.dataset.log, p.scrollTop, p.scrollTop + p.clientHeight >= p.scrollHeight - 4]);
   el.innerHTML = html;
@@ -196,6 +213,20 @@ function patch(el, html) {
   if (key) {
     const again = el.querySelector(`[data-keep="${CSS.escape(key)}"]`);
     if (again) { again.focus({ preventScroll: true }); if (sel) try { again.setSelectionRange(sel[0], sel[1]); } catch {} again.scrollTop = scrollTop; }
+  }
+  if (selectedRange) {
+    const nodeAt = (path) => path.reduce((node, index) => node?.childNodes[index], el);
+    const length = (node) => node instanceof CharacterData ? node.length : node.childNodes.length;
+    try {
+      const { anchor, focus, anchorOffset, focusOffset } = selectedRange;
+      const anchorNode = nodeAt(anchor);
+      const focusNode = nodeAt(focus);
+      if (anchorNode && focusNode && anchorOffset <= length(anchorNode) && focusOffset <= length(focusNode)) {
+        selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+      }
+    } catch {
+      // A selection that no longer fits the updated content can be dropped.
+    }
   }
 }
 
