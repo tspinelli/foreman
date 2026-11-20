@@ -87,11 +87,18 @@ test('cadence is weekly or ten completions; promotions need no repo change and u
   f.git('add', 'CLAUDE.md'); f.git('commit', '-qm', 'Owner Claude instructions');
   await assert.rejects(applyProposalFile(f.store, rules, f.repo), /Both files were left alone/);
   assert.equal(await readFile(join(f.repo, 'AGENTS.md'), 'utf8'), 'Owner instructions.\n');
+  assert.equal(await readFile(join(f.repo, 'CLAUDE.md'), 'utf8'), 'Owner Claude instructions.\n');
   assert.match((await projectContext(f.store, 'trial')).rules.claude_warning!, /left unchanged/);
+  const approved = await decideProposal(f.store, rules.id, true);
+  assert.equal(approved.claude_link, true);
+  await applyProposalFile(f.store, approved, f.repo);
+  assert.equal(await readFile(join(f.repo, 'CLAUDE.md'), 'utf8'), 'Owner Claude instructions.\n\n@AGENTS.md\n');
+  assert.match(await readFile(join(f.repo, 'AGENTS.md'), 'utf8'), /^Owner instructions\.\n<!-- foreman:start -->/);
+  await applyProposalFile(f.store, approved, f.repo);
+  assert.equal(await readFile(join(f.repo, 'CLAUDE.md'), 'utf8'), 'Owner Claude instructions.\n\n@AGENTS.md\n');
   await rm(join(f.repo, 'CLAUDE.md'));
   await applyProposalFile(f.store, rules, f.repo);
   assert.equal(await readFile(join(f.repo, 'CLAUDE.md'), 'utf8'), '@AGENTS.md\n');
-  assert.match(await readFile(join(f.repo, 'AGENTS.md'), 'utf8'), /^Owner instructions\.\n<!-- foreman:start -->/);
 });
 
 test('selected rules share a task and merge onto current rules while conflicting removals fail', async t => {

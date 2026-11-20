@@ -79,13 +79,13 @@ export async function readSkill(store: ForemanStore, project: Project, name: str
 }
 export async function rulesInfo(project: Project, root?: string) {
   const path = join(project.subdir, 'AGENTS.md');
-  let source = '', claude = '', read_error: string | undefined;
+  let source = '', claude: string | null = null, read_error: string | undefined;
   try {
     source = root ? await textFile(await repoPath(project, 'AGENTS.md', root), '') : await baseFile(project, 'AGENTS.md') ?? '';
-    claude = root ? await textFile(await repoPath(project, 'CLAUDE.md', root), '') : await baseFile(project, 'CLAUDE.md') ?? '';
+    claude = root ? await textFile(await repoPath(project, 'CLAUDE.md', root), '\x00') : await baseFile(project, 'CLAUDE.md');
   } catch { read_error = 'The base branch rules file could not be read.'; }
   return { path, managed: root && source.includes(start) ? managedRules(source) : project.rules, whole: source, whole_lines: lines(source), over_budget: lines(source) > 150, read_error,
-    ...(claude && !importsAgents(claude) ? { claude_warning: 'CLAUDE.md and AGENTS.md are separate files here. Foreman gives its agents both, so its own runs see the same rules; CLAUDE.md was left unchanged.' } : {}) };
+    ...(claude !== null && claude !== '\x00' && !importsAgents(claude) ? { claude_warning: 'CLAUDE.md and AGENTS.md are separate files here. Foreman gives its agents both, so its own runs see the same rules; CLAUDE.md was left unchanged.' } : {}) };
 }
 export function inspectAgent(content: string) {
   const { header } = frontMatter(content);

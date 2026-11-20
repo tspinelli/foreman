@@ -7,7 +7,7 @@ import { atomicWrite, textFile, withLock, missing, component, safePath } from '.
 import { inspectSkill, inspectAgent, listSkills, managedEdit, managedRules, repoPath, skillName, passState, start, end } from './context.ts';
 import { baseFile } from './context-files.ts';
 import { constants } from 'node:fs';
-import { sharedRules, sharedProjects } from './rules.ts';
+import { importsAgents, sharedRules, sharedProjects } from './rules.ts';
 import { git } from './repositories.ts';
 import { skillFiles, fileHash } from './skill-files.ts';
 import type { SkillFile } from './skill-files.ts';
@@ -16,6 +16,7 @@ export interface Proposal {
   id: string; project: string; kind: 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
   title: string; why: string; path: string; before: string | null; after: string | null; created: string;
   status: 'open' | 'applying' | 'approved' | 'rejected'; task?: string; scope?: 'shared'; evidence?: string[]; files?: SkillFile[]; cautions?: string[];
+  claude_link?: true;
 }
 const proposalPath = (store: ForemanStore, p: Proposal) => store.path('projects', p.project, 'proposals', p.id + '.json');
 async function ownProposals(store: ForemanStore, project: string): Promise<Proposal[]> {
@@ -186,7 +187,7 @@ export async function decideProposal(store: ForemanStore, id: string, approve: b
     }
     const task = await store.createTask(proposal.project, { title: proposal.title, request: proposal.why, proposal_id: id });
     // Born in landing with its proposal metadata, so no coding run can race approval.
-    return saveProposal(store, { ...proposal, status: 'applying', task: task.id });
+    return saveProposal(store, { ...proposal, status: 'applying', task: task.id, ...(proposal.kind.startsWith('rule-') ? { claude_link: true } : {}) });
   });
 }
 export async function approveProposals(store: ForemanStore, project: string, ids: string[]) {
@@ -218,7 +219,7 @@ export async function approveProposals(store: ForemanStore, project: string, ids
     const task = await store.createTask(project, batch.length === 1
       ? { title: batch[0].title, request: batch[0].why, proposal_id: batch[0].id }
       : { title: `Apply ${batch.length} approved context changes`, request: batch.map(p => p.title + '\n' + p.why).join('\n\n'), proposal_ids: batch.map(p => p.id) });
-    for (const p of batch) proposals.push(await saveProposal(store, { ...p, status: 'applying', task: task.id }));
+    for (const p of batch) proposals.push(await saveProposal(store, { ...p, status: 'applying', task: task.id, ...(p.kind.startsWith('rule-') ? { claude_link: true } : {}) }));
   }
   if (repo.length === 1) proposals.push(await decideProposal(store, repo[0], true));
   else if (repo.length) await queue(0);
@@ -302,12 +303,18 @@ export async function applyProposalFile(store: ForemanStore, proposal: Proposal,
   if (proposal.kind.startsWith('rule-')) {
     const claude = await repoPath(project, 'CLAUDE.md', tree);
     const claudeSource = await textFile(claude, '\x00');
-    if (claudeSource !== '\x00' && !/@(?:\.\/)?AGENTS\.md\b/.test(claudeSource)) throw new ForemanError('Existing CLAUDE.md does not reference AGENTS.md. Both files were left alone; add the reference and retry.', 409);
+    const needsLink = claudeSource !== '\x00' && !importsAgents(claudeSource);
+    if (needsLink && !proposal.claude_link) throw new ForemanError('Existing CLAUDE.md does not reference AGENTS.md. Both files were left alone. Cancel this task, then approve the suggestion again so Foreman can add an @AGENTS.md line to CLAUDE.md, or add that line yourself and retry.', 409);
     const now = managedRules(current ?? '');
     const merged = now === proposal.before || now === proposal.after ? proposal.after : rebaseRules(proposal.before!, proposal.after!, now);
     if (merged === null) throw new ForemanError('The managed rules changed since this proposal; review a new proposal.', 409);
     await atomicWrite(path, managedEdit(current ?? '', merged));
     if (claudeSource === '\x00') await atomicWrite(claude, '@AGENTS.md\n');
+    else if (needsLink) {
+      const newline = claudeSource.endsWith('\r\n') ? '\r\n' : '\n';
+      const separator = !claudeSource ? '' : claudeSource.endsWith(newline) ? newline : newline + newline;
+      await atomicWrite(claude, claudeSource + separator + '@AGENTS.md' + newline);
+    }
   } else {
     if (current !== proposal.before && current !== proposal.after) throw new ForemanError('The file changed since this proposal; review a new proposal.', 409);
     if (proposal.kind === 'rules-file') protectMarkers(current ?? '', proposal.after!);
