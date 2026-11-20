@@ -9,6 +9,7 @@ import { ForemanStore } from '../src/core/index.ts';
 import { transition } from '../src/core/transitions.ts';
 import { Worker, problemLines } from '../src/worker/index.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
+import { buildDetails } from '../src/server/builds.ts';
 
 async function until(check: () => Promise<any>, timeout = 60000): Promise<any> {
   const end = Date.now() + timeout;
@@ -498,6 +499,7 @@ test('landing conflict gets stuck and retry lands the resolved work without codi
   await writeFile(hook, '#!/bin/sh\necho "Remote refused this push" >&2\nexit 1\n'); await chmod(hook, 0o755);
   await f.store.transition(f.task.id, 'retry');
   assert.match((await f.state('stuck')).needs_you_reason, /^The push was rejected: [^\n]+\.$/);
+  assert.match((await buildDetails(f.store, f.task.id)).log, /Remote refused this push/);
   await rm(hook);
   await f.store.transition(f.task.id, 'retry'); await f.state('done');
   assert.equal((await f.store.readRuns(f.task.id)).length, runs);

@@ -660,7 +660,10 @@ export class Worker {
         try { await git(task.worktree!, ['diff', '--cached', '--quiet'], signal); staged = false; } catch {}
         if (staged) await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`, '-m', `Foreman task ${task.id}`], signal);
         try { await git(task.worktree!, ['push', remote, `HEAD:refs/heads/${base}`], signal); }
-        catch (error) { await stop(`The push was rejected: ${firstLine(error)}.`); return; }
+        catch (error) {
+          await writeFile(join(dirname(await this.store.taskFile(ctx.id)), 'landing.log'), error instanceof Error ? error.message : String(error));
+          await stop(`The push was rejected: ${firstLine(error)}.`); return;
+        }
         await this.#event(ctx.id, 'landing-pushed', `Pushed to ${base}.`);
         // Updating the owner's branch is best-effort and cannot fail the landing.
         try {
