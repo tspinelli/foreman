@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, relative, basename, isAbsolute, sep } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ChatMessage, ChatSession, Settings } from '../core/index.ts';
@@ -25,7 +26,7 @@ import { object, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
-import { promptFor, agentBuildBoundary } from './prompts.ts';
+import { promptFor, troubleshootingPrompt, agentBuildBoundary } from './prompts.ts';
 
 class Interrupted extends Error {}
 class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunReceipt) { super('Owner steering'); this.receipt = receipt; } }
@@ -100,6 +101,15 @@ const codeResult = (value: any, requireSteps = true): CodeResult => {
 
 /** The server owns this worker and store. No HTTP request waits on its work. */
 export class Worker {
+  async #troubleshootDirectories(project: Project): Promise<string[]> {
+    const source = await realpath(fileURLToPath(new URL('../../', import.meta.url)));
+    if (await realpath(project.repo).catch(() => undefined) !== source) return [];
+    const projects = await this.store.listProjects();
+    const paths = [this.store.root, ...projects.filter(p => p.id !== project.id).map(p => p.repo)];
+    const roots = await Promise.all(paths.map(path => realpath(path).catch(() => undefined)));
+    return [...new Set(roots.filter((path): path is string => path !== undefined && path !== source))];
+  }
+
   store: ForemanStore;
   #improvements: ImprovementRunner;
   #active = new Map<string, Context>();
@@ -347,7 +357,8 @@ export class Worker {
     const actionLabel = message.suggest_action === 'change-plan' ? 'Change the plan' : message.suggest_action === 'request-changes' ? 'Request changes' : 'Try again';
     const suggestionInstruction = 'Return STRICT JSON with reply and optional suggestions (at most 3): {type:task|research,title,request,project?,reason?,after?}, {type:amend,text} (task only), {type:project-setting|setting,changes:object}, {type:rule,text}, {type:skill|agent,name,content}. When a suggested task depends on an earlier suggestion in the same reply, set after to the 0-based positions of those earlier suggestions. Suggestions are only applied when the owner clicks Apply; never apply them yourself. Project settings may only change gates, base, model_rules, model_rules_small, research_web, research_budget, checks_one_at_a_time. For gates only sensitive patterns may change; never suggest gate commands. If the request belongs in another Foreman project, set project to that project’s id and reason to a short plain explanation of the mismatch; do not read or change that project’s code.' + '\nAvailable Foreman projects (ids and names): ' + JSON.stringify((await this.store.listProjects()).map(({ id, name }) => ({ id, name })));
     const instruction = task ? `Discuss READ ONLY. Answer only. Do not change files, plans or task state. ${message.suggest_action ? `This is an instruction to change work. Reply that the owner should use the "${actionLabel}" button with this message as its note.` : ''}` : 'Project conversation: answer questions and make SMALL edits when asked. Return STRICT JSON: {"reply":"plain answer","title":"task title from this conversation","request":"what the owner asked for and how to tell it is right, in plain terms; never mention commits, branches or worktrees"}. Do not run git commit; Foreman commits for you.';
-    let prompt = `FOREMAN_STEP: chat\n${instruction}\n${suggestionInstruction}\nSmallest change that works: surgical edits to existing code, no rewrites or refactors, minimum work and fewest related tests. Boundaries: no push, no merge, no deploy. Stay inside this worktree; never touch the owner checkout. No dependency changes without saying so. Never read or print credentials.\n${await repositoryRulesPrompt(project, root)}\n\n${await contextIndex(this.store, project, root, false)}\n${task ? `Request:\n${task.request}\n\nApproved plan:\n${task.plan}\n\nResult:\n${task.result}` : ''}\n\nConversation:\n${history}\nThe owner says: ${message.text}`;
+    const extraRead = await this.#troubleshootDirectories(project);
+    let prompt = `FOREMAN_STEP: chat\n${instruction}\n${suggestionInstruction}\nSmallest change that works: surgical edits to existing code, no rewrites or refactors, minimum work and fewest related tests. Boundaries: no push, no merge, no deploy. Stay inside this worktree; never touch the owner checkout. No dependency changes without saying so. Never read or print credentials.${troubleshootingPrompt(extraRead)}\n${await repositoryRulesPrompt(project, root)}\n\n${await contextIndex(this.store, project, root, false)}\n${task ? `Request:\n${task.request}\n\nApproved plan:\n${task.plan}\n\nResult:\n${task.result}` : ''}\n\nConversation:\n${history}\nThe owner says: ${message.text}`;
     prompt += `\n\n${agentBuildBoundary}`;
     const numbers = task ? runs.map(r => r.run) : (await readdir(await this.store.chatPath(scope, id, 'chat-runs')).catch(() => [])).map(Number).filter(Number.isFinite);
     const receipt: RunReceipt = { ...rule, run: Math.max(0, ...numbers) + 1, step: 'chat', ...(task ? { chat_step: ['plan-ready', 'questions'].includes(task.state) ? 'plan' as const : 'code' as const } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
@@ -371,7 +382,7 @@ export class Worker {
         await this.store.writeChatRun(scope, id, receipt, prompt);
       }
       const gitDir = resolve(root, await git(root, ['rev-parse', '--git-common-dir'], signal));
-      outcome = await runAgent({ ...rule, cwd, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), ...(task ? [join(dirname(await this.store.taskFile(task.id)), 'attachments')] : [])], worktree: await realpath(root), readonly: Boolean(task), gitDir, sessionId: relevant?.session_id || (session?.agent === rule.agent ? session.session_id : undefined), historyPrompt: prompt, prompt, transcript, executable: settings.worker?.executables?.[rule.agent], signal: AbortSignal.any([signal, turn.signal]),
+      outcome = await runAgent({ ...rule, cwd, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), ...(task ? [join(dirname(await this.store.taskFile(task.id)), 'attachments')] : []), ...extraRead], worktree: await realpath(root), readonly: Boolean(task), gitDir, sessionId: relevant?.session_id || (session?.agent === rule.agent ? session.session_id : undefined), historyPrompt: prompt, prompt, transcript, executable: settings.worker?.executables?.[rule.agent], signal: AbortSignal.any([signal, turn.signal]),
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeChatRun(scope, id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
@@ -878,7 +889,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (task.worktree) await shareFiles(project, task.worktree, text => this.#event(ctx.id, 'share', text));
     if (task.worktree) await prepareCopy(this.store, project, task.worktree, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
     if (task.worktree && step !== 'research') await prepareSkills(this.store, project, task.worktree);
-    let prompt = await promptFor(this.store, project, task, step, extra);
+    const extraRead = await this.#troubleshootDirectories(project);
+    let prompt = await promptFor(this.store, project, task, step, extra, extraRead);
     if (continuation) {
       prompt += `\nConversation history:\n${(await this.store.readChat('task', ctx.id)).map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
@@ -912,7 +924,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.writeRun(ctx.id, receipt, { prompt });
       }
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      outcome = await runAgent({ ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(dirname(await this.store.taskFile(task.id)), 'attachments')], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+      outcome = await runAgent({ ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(dirname(await this.store.taskFile(task.id)), 'attachments'), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;

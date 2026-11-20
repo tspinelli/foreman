@@ -138,11 +138,14 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       assert.deepEqual(JSON.parse(args[args.indexOf('--mcp-config') + 1]), { mcpServers: {} });
       const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
       assert.deepEqual(settings.permissions.additionalDirectories, [join(dir, 'notes')]);
+      const deny = ['Read(//**/secrets.json)', 'Glob(//**/secrets.json)', 'Grep(//**/secrets.json)'];
       if (research) {
+        assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Read(//**/secrets.json)'));
         assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Read(**/.env)'));
       } else {
-        assert.deepEqual(settings.permissions.deny, [`Edit(/${join(dir, 'notes')}/**)`, `Write(/${join(dir, 'notes')}/**)`]);
+        deny.push(`Edit(/${join(dir, 'notes')}/**)`, `Write(/${join(dir, 'notes')}/**)`);
       }
+      assert.deepEqual(settings.permissions.deny, deny);
     } else {
       assert.ok(args.includes('--ignore-user-config'));
       assert.ok(args.includes('--ephemeral'));
