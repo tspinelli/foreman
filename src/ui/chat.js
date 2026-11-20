@@ -56,7 +56,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   async function send() {
     const text = state.draft.trim(); if ((!text && !state.files.length) || state.sending) return;
     state.sending = true; state.error = null; paint();
-    try { const { message } = await api(base, { method: "POST", body: { text, attachments: state.files } }); state.draft = ""; state.files = []; receive(message); }
+    try { const { message } = await api(base, { method: "POST", body: { text, attachments: state.files.map(({ name, base64 }) => ({ name, base64 })) } }); state.draft = ""; state.files = []; receive(message); }
     catch (e) { state.error = e.message; }
     state.sending = false; paint(); host.querySelector("textarea")?.focus();
   }
@@ -66,8 +66,9 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
         if (!/\.(png|jpe?g|gif|webp)$/i.test(file.name || 'pasted.png')) throw new Error('Choose PNG, JPEG, GIF or WebP images.');
         if (state.files.length >= 5) throw new Error('Attach at most 5 images.');
         if (file.size > 10 * 1024 * 1024) throw new Error('Each image must be 10 MB or smaller.');
-        const base64 = await new Promise((ok, fail) => { const reader = new FileReader(); reader.onload = () => ok(String(reader.result).split(',')[1]); reader.onerror = () => fail(new Error('Could not read the image.')); reader.readAsDataURL(file); });
-        state.files.push({ name: `chat-${Date.now().toString(36)}-${state.files.length}-${(file.name || 'pasted.png').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120)}`, base64 });
+        const preview = await new Promise((ok, fail) => { const reader = new FileReader(); reader.onload = () => ok(String(reader.result)); reader.onerror = () => fail(new Error('Could not read the image.')); reader.readAsDataURL(file); });
+        const label = file.name || 'pasted.png';
+        state.files.push({ name: `chat-${Date.now().toString(36)}-${state.files.length}-${label.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120)}`, base64: preview.split(',')[1], preview, label });
       }
     } catch (e) { state.error = e.message; }
     paint();
@@ -106,7 +107,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
         <form class="chat-form"><label class="soft" for="chat-${esc(scope)}-text">${esc(typeof hint === "function" ? hint() : hint)}</label>
           <textarea id="chat-${esc(scope)}-text" rows="2" ${state.sending ? "disabled" : ""}>${esc(state.draft)}</textarea>
           <p><button type="button" class="quiet" data-attach ${state.sending ? 'disabled' : ''}>Attach an image</button><input type="file" accept="image/*" multiple hidden ${state.sending ? 'disabled' : ''}> or paste or drop one here</p>
-          <div>${state.files.map((f, i) => `<span class="chip">${esc(f.name)} <button type="button" class="quiet" data-remove="${i}" ${state.sending ? 'disabled' : ''} aria-label="Remove ${esc(f.name)}">×</button></span>`).join('')}</div>
+          <div class="files">${state.files.map((f, i) => `<span class="thumb"><img src="${esc(f.preview)}" alt="${esc(f.label)}"> <button type="button" class="thumb-remove" data-remove="${i}" ${state.sending ? 'disabled' : ''} aria-label="Remove ${esc(f.label)}">×</button></span>`).join('')}</div>
           <div class="actions compact"><button class="primary" ${state.sending ? "disabled" : ""}>${state.sending ? "Sending…" : "Send"}</button><span class="hint">⌘ Return to send</span></div>
           ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}</form>
       </div></section>`;
