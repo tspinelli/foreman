@@ -208,16 +208,24 @@ export class Jira {
       try { builds = Object.assign(Object.create(null), JSON.parse(await readFile(file, 'utf8'))); } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
       const completed = builds[build] ??= {};
       const path = '/rest/api/3/issue/' + encodeURIComponent(key), failed: string[] = [];
+      const steps: Record<string, { result: 'done' | 'already' | 'failed'; reason?: string }> = {};
       const step = async (name: 'transition' | 'assignee' | 'note', write: () => Promise<unknown>) => {
-        if (completed[name] === true) return;
-        try { await write(); completed[name] = true; await atomicWrite(file, JSON.stringify(builds, null, 2)); }
-        catch (error) { failed.push((error as Error).message); }
+        if (completed[name] === true) { steps[name] = { result: 'already' }; return; }
+        try {
+          const result = await write();
+          completed[name] = true; await atomicWrite(file, JSON.stringify(builds, null, 2));
+          steps[name] = { result: result === 'already' ? 'already' : 'done' };
+        } catch (error) {
+          const reason = (error as Error).message;
+          steps[name] = { result: 'failed', reason }; failed.push(reason);
+        }
       };
       if (flow.done_status) await step('transition', async () => {
         const response = await this.#request(credentials, path + '/transitions');
         const next = response.transitions?.find((item: any) => item.to?.name === flow.done_status);
         if (next) await this.#request(credentials, path + '/transitions', 'POST', { transition: { id: next.id } });
         else if ((await this.#request(credentials, path + '?fields=status')).fields?.status?.name !== flow.done_status) throw new Error(`The status ${flow.done_status} is unavailable.`);
+        else return 'already';
       });
       if (flow.done_assignee) await step('assignee', () => this.#request(credentials, path + '/assignee', 'PUT', { accountId: flow.done_assignee }));
       if (build) await step('note', async () => {
@@ -227,7 +235,7 @@ export class Jira {
         while (true) {
           const page = await this.#request(credentials, path + `/comment?expand=properties&maxResults=100&startAt=${start}`);
           const comments = page.comments ?? [];
-          if (comments.some((note: any) => adfMarkdown(note.body) === text && (note.jsdPublic === false || note.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === true)))) return;
+          if (comments.some((note: any) => adfMarkdown(note.body) === text && (note.jsdPublic === false || note.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === true)))) return 'already';
           start += comments.length;
           if (!comments.length || start >= (page.total ?? start)) break;
         }
@@ -240,7 +248,8 @@ export class Jira {
         }
       });
       this.#cache.clear();
-      if (failed.length) throw new ForemanError(`Jira update pending for ${key}: ${failed.join(' ')}`, 502);
+      if (failed.length) throw Object.assign(new ForemanError(`Jira update pending for ${key}: ${failed.join(' ')}`, 502), { steps });
+      return steps;
     });
   }
   async #owner(projectId: string) {
@@ -257,13 +266,13 @@ export class Jira {
     if (build?.trim()) task = await this.store.updateTask(taskId, t => ({ ...t, build: build.trim() }));
     try {
       const { project, credentials } = await this.#context(task.project);
-      await this.#done(project, credentials, task.jira_key!, task.build ?? '');
+      const steps = await this.#done(project, credentials, task.jira_key!, task.build ?? '');
       await this.store.updateTask(taskId, t => { delete t.jira_pending; return t; });
-      await this.store.appendEvent(taskId, { t: new Date().toISOString(), type: 'jira-updated', text: `Updated ${task.jira_key} in Jira.`, data: {} });
+      await this.store.appendEvent(taskId, { t: new Date().toISOString(), type: 'jira-updated', text: `Updated ${task.jira_key} in Jira.`, data: { build: task.build ?? '', steps } });
     } catch (error) {
       const reason = (error as Error).message;
       await this.store.updateTask(taskId, t => ({ ...t, jira_pending: { build: task.build ?? '', reason } }));
-      await this.store.appendEvent(taskId, { t: new Date().toISOString(), type: 'jira-error', text: "Couldn't update Jira: " + reason, data: {} });
+      await this.store.appendEvent(taskId, { t: new Date().toISOString(), type: 'jira-error', text: "Couldn't update Jira: " + reason, data: { build: task.build ?? '', steps: (error as any).steps } });
       throw new ForemanError(reason, 502);
     }
     return this.store.getTask(taskId);

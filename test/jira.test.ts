@@ -6,6 +6,8 @@ import { fixture } from './server-fixture.ts';
 import { fakeHTTP } from './integration-fixture.ts';
 import { Jira, adfMarkdown } from '../src/integrations/jira.ts';
 
+process.env.FOREMAN_WORKER = 'off';
+
 const doc = (text: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
 test('ADF renders headings, lists, code and linked text', () => {
   const markdown = adfMarkdown({ type: 'doc', content: [
@@ -189,13 +191,20 @@ test('done-sync serializes by ticket and persists each build step across calls a
   const jira = new Jira(store, { fetch: transport });
   await store.writeProject({ ...await store.getProject('ibird-react'), jira: { project: 'HELP', done_status: 'Done', done_assignee: 'owner' } });
   await jira.connect('ibird-react', { site: 'https://fixture.invalid', email: 'test@example.invalid', token: 'fake-only' });
-  const tasks = [];
+  const tasks: { id: string }[] = [];
   for (let i = 0; i < 2; i++) { const task = await store.createTask('ibird-react', { title: 'Same ticket', request: '', jira_key: 'HELP-2' }); tasks.push(await store.updateTask(task.id, t => ({ ...t, state: 'done' }))); }
+  const lastEvent = async (type: string) => (await store.readEvents(tasks[0].id)).findLast(e => e.type === type)?.data;
   await assert.rejects(jira.syncDone(tasks[0].id, '7'));
+  assert.deepEqual(await lastEvent('jira-error'), { build: '7', steps: {
+    transition: { result: 'done' }, assignee: { result: 'failed', reason: 'check the site, email and API token.' }, note: { result: 'done' },
+  } });
   rejectAssignee = false;
   const restarted = new Jira(store, { fetch: transport });
   await Promise.all([jira.syncDone(tasks[0].id, '7'), restarted.syncDone(tasks[1].id, '7'), restarted.markDone('ibird-react', 'HELP-2', '7')]);
   await restarted.syncDone(tasks[0].id, '7');
+  assert.deepEqual(await lastEvent('jira-updated'), { build: '7', steps: {
+    transition: { result: 'already' }, assignee: { result: 'already' }, note: { result: 'already' },
+  } });
   assert.equal(writes.filter(step => step === 'transitions').length, 1);
   assert.equal(writes.filter(step => step === 'assignee').length, 2);
   assert.equal(notes.length, 1); assert.equal(adfMarkdown(notes[0].body), 'Resolved in build 7.');
@@ -207,4 +216,9 @@ test('done-sync serializes by ticket and persists each build step across calls a
   visible = true;
   await new Jira(store, { fetch: transport }).syncDone(tasks[0].id, '8');
   assert.equal(notes.length, 2);
+  loseResponse = false;
+  await jira.syncDone(tasks[0].id, '9');
+  assert.deepEqual(await lastEvent('jira-updated'), { build: '9', steps: {
+    transition: { result: 'done' }, assignee: { result: 'done' }, note: { result: 'done' },
+  } });
 });

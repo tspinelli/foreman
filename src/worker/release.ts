@@ -14,7 +14,7 @@ import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 import type { Jira } from '../integrations/jira.ts';
 
-export interface ReleaseState { running: boolean; since: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
+export interface ReleaseState { running: boolean; since: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
 const signal = () => AbortSignal.timeout(120000);
 export interface MadeFile { name: string; file: string; build: string; at: string }
 /** Cuts one release at a time: runs the project's release command in Foreman's own copy of the base branch. */
@@ -225,10 +225,11 @@ export class ReleaseManager {
     }
     let tickets = 0, shipped = 0;
     const carried: string[] = [];
+    const skipped: NonNullable<ReleaseState['skipped']> = [];
     for (const taskId of state.tasks) {
       const commit = state.commits?.[taskId];
-      if (!commit) continue;
-      try { await git(copy, ['merge-base', '--is-ancestor', commit, state.commit!], signal()); } catch { continue; }
+      if (!commit) { skipped.push({ id: taskId, reason: 'no-commit' }); continue; }
+      try { await git(copy, ['merge-base', '--is-ancestor', commit, state.commit!], signal()); } catch { skipped.push({ id: taskId, reason: 'not-in-release' }); continue; }
       shipped++; carried.push(taskId);
       await this.store.updateTask(taskId, task => ({ ...task, build: state.build || undefined }));
       const task = await this.store.getTask(taskId);
@@ -240,6 +241,7 @@ export class ReleaseManager {
       }
     }
     state.carried = carried;
+    state.skipped = skipped;
     state.running = false; state.ok = true;
     state.sent_build = this.#sentBuild(state)?.toString();
     state.result = [`Build ${state.build || '(number unknown)'} went out with ${shipped} task${shipped === 1 ? '' : 's'}; ${tickets} Jira ticket${tickets === 1 ? '' : 's'} updated.`, ...problems].join(' ');

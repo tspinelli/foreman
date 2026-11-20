@@ -9,6 +9,8 @@ import { ForemanStore } from '../src/core/index.ts';
 import { ReleaseManager } from '../src/worker/release.ts';
 import type { Jira } from '../src/integrations/jira.ts';
 
+process.env.FOREMAN_WORKER = 'off';
+
 async function fixture(t: test.TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-release-'))), repo = join(root, 'repo'), remote = join(root, 'remote');
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -217,6 +219,10 @@ test('the next successful cut resets to fresh base and uses the recorded sent bu
   const head = f.git(f.repo, 'rev-parse', 'HEAD');
   const task = await f.store.createTask('trial', { title: 'New work', request: '' });
   await f.store.updateTask(task.id, task => ({ ...task, state: 'done', landed_commit: head }));
+  const missing = await f.store.createTask('trial', { title: 'No recorded commit', request: '' });
+  const outside = await f.store.createTask('trial', { title: 'Outside release', request: '' });
+  await f.store.updateTask(missing.id, task => ({ ...task, state: 'done' }));
+  await f.store.updateTask(outside.id, task => ({ ...task, state: 'done', landed_commit: stray }));
   await f.store.writeProject({ ...await f.store.getProject('trial'), release: `printf '%s' "$FOREMAN_RESUME" > resume.txt; ${bump}` });
   await f.releases.start('trial'); const state = await f.wait();
   assert.equal(state.ok, true); assert.equal(state.build, '3');
@@ -226,6 +232,9 @@ test('the next successful cut resets to fresh base and uses the recorded sent bu
   await assert.rejects(readFile(join(f.copy, 'stray.txt')), /ENOENT/);
   assert.equal((await f.store.getTask(task.id)).build, '3');
   assert.deepEqual(state.carried, [task.id]);
+  assert.deepEqual(state.skipped?.map(task => [task.id, task.reason]).sort(), [
+    [missing.id, 'no-commit'], [outside.id, 'not-in-release'],
+  ].sort());
 });
 
 test('release rebases its version commit when the base advances during upload', async t => {
