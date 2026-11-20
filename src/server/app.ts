@@ -290,6 +290,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/file$/)) && method === 'DELETE') { await releases.deleteFile(match[1], String((await body(req)).file ?? '')); return send(res, await storage(match[1])); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/copy$/)) && method === 'DELETE') { await releases.removeCopy(match[1]); return send(res, await storage(match[1])); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/stop$/)) && method === 'POST') { await releases.stop(); return send(res, {}); }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/status$/)) && method === 'GET') return send(res, await jira.status(match[1]));
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/jira\/sync$/)) && method === 'POST') return send(res, { task: await jira.syncDone(match[1], (await body(req)).build) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)$/)) && method === 'GET') return send(res, await jira.ticket(match[1], match[2]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/images\/([^/]+)$/)) && method === 'GET') {

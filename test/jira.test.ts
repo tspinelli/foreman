@@ -222,3 +222,24 @@ test('done-sync serializes by ticket and persists each build step across calls a
     transition: { result: 'done' }, assignee: { result: 'done' }, note: { result: 'done' },
   } });
 });
+
+test('task status returns the configured destination and caches the live Jira status', async t => {
+  let reads = 0;
+  const remote = await fakeHTTP(t, path => {
+    if (path === '/rest/api/3/issue/HELP-32?fields=status') {
+      reads++;
+      return { fields: { status: { name: 'Open' } } };
+    }
+    return {};
+  });
+  const { store, json } = await fixture(t, store => ({ jira: new Jira(store, { fetch: remote.fetch }) }));
+  await store.writeProject({ ...await store.getProject('ibird-react'), jira: { project: 'HELP', done_status: 'Ready for test' } });
+  await json('/api/projects/ibird-react/jira/connection', 'PUT', { site: 'https://jira.example', email: 'test@example.com', token: 'fixture-only' });
+  const task = await store.createTask('ibird-react', { title: 'Check status', request: '', jira_key: 'HELP-32' });
+  for (let i = 0; i < 2; i++) {
+    const response = await json(`/api/tasks/${task.id}/jira/status`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.data, { key: 'HELP-32', status: 'Open', done_status: 'Ready for test', url: 'https://jira.example/browse/HELP-32' });
+  }
+  assert.equal(reads, 1);
+});

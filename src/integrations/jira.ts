@@ -55,6 +55,7 @@ export class Jira {
   store: ForemanStore;
   #fetch: Transport;
   #cache = new Map<string, { expires: number; issues: any[] }>();
+  #status = new Map<string, { expires: number; status: string }>();
   #pending: Promise<void> = Promise.resolve();
   #started = false;
   constructor(store: ForemanStore, options: { fetch?: Transport } = {}) { this.store = store; this.#fetch = options.fetch ?? globalThis.fetch; }
@@ -129,6 +130,23 @@ export class Jira {
     const tasks = await this.store.listTasks(projectId);
     return cached.issues.map(issue => ({ key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '', priority: issue.fields.priority?.name ?? '', reporter: issue.fields.reporter?.displayName ?? '', updated: issue.fields.updated ?? '', url: credentials.site + '/browse/' + encodeURIComponent(issue.key),
       ...(tasks.find(task => task.jira_key === issue.key) ? { task_id: tasks.find(task => task.jira_key === issue.key)!.id, task_state: tasks.find(task => task.jira_key === issue.key)!.state } : {}) }));
+  }
+  async status(taskId: string) {
+    const task = await this.store.getTask(taskId);
+    if (!task.jira_key) throw new ForemanError('This task is not linked to a Jira ticket.', 409);
+    const key = task.jira_key.toUpperCase();
+    const { credentials, project } = await this.#context(task.project);
+    const flow = flowFor(project, key);
+    if (!flow) throw new ForemanError('That ticket is not in this project.', 404);
+    const cacheKey = JSON.stringify([credentials.site, credentials.email, key]);
+    let cached = this.#status.get(cacheKey);
+    if (!cached || cached.expires <= Date.now()) {
+      const issue = await this.#request(credentials, '/rest/api/3/issue/' + encodeURIComponent(key) + '?fields=status');
+      cached = { expires: Date.now() + 30000, status: issue.fields?.status?.name ?? '' };
+      this.#status.set(cacheKey, cached);
+      if (this.#status.size > 100) this.#status.delete(this.#status.keys().next().value!);
+    }
+    return { key, status: cached.status, done_status: flow.done_status ?? '', url: credentials.site + '/browse/' + encodeURIComponent(key) };
   }
   /** Read one ticket for viewing inside Foreman: description, customer-visible comments, image list. */
   async ticket(projectId: string, key: string) {
@@ -248,6 +266,7 @@ export class Jira {
         }
       });
       this.#cache.clear();
+      this.#status.clear();
       if (failed.length) throw Object.assign(new ForemanError(`Jira update pending for ${key}: ${failed.join(' ')}`, 502), { steps });
       return steps;
     });
