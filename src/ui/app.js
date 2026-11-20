@@ -150,11 +150,14 @@ function md(src) {
     if (li) {
       flush(); const ordered = Boolean(li[1]); const items = [];
       while (i < lines.length) {
+        while (i < lines.length && !lines[i].trim()) i++;
+        if (i === lines.length) break;
         const m = /^\s*(?:[-*]|(\d+)[.)])\s+(.*)$/.exec(lines[i]);
-        if (!m) break;
+        if (!m || Boolean(m[1]) !== ordered) break;
         items.push("<li>" + inline(m[2].replace(/^\[( |x)\]\s*/i, (_, c) => (c === " " ? "☐ " : "☑ "))) + "</li>"); i++;
       }
-      out.push((ordered ? "<ol>" : "<ul>") + items.join("") + (ordered ? "</ol>" : "</ul>")); continue;
+      const start = ordered && Number(li[1]) !== 1 ? ` start="${li[1]}"` : "";
+      out.push((ordered ? `<ol${start}>` : "<ul>") + items.join("") + (ordered ? "</ol>" : "</ul>")); continue;
     }
     if (!line.trim()) { flush(); i++; continue; }
     para.push(line.trim()); i++;

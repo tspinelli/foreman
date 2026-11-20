@@ -125,7 +125,7 @@ export interface RunFiles { prompt: string; transcript: string }
 export interface Usage extends RunReceipt { project: string; task: string }
 export interface Note { file: string; content: string; updated: string }
 export type ChatSuggestion = (
-  | { type: 'task' | 'research'; title: string; request: string; project?: string; reason?: string }
+  | { type: 'task' | 'research'; title: string; request: string; project?: string; reason?: string; after?: number[] }
   | { type: 'amend' | 'rule'; text: string }
   | { type: 'project-setting' | 'setting'; changes: Record<string, unknown> }
   | { type: 'skill' | 'agent'; name: string; content: string }

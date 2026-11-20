@@ -78,8 +78,14 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     const current = project || id, createsTask = s.type === 'task' || s.type === 'research';
     const elsewhere = createsTask && s.project && s.project !== current;
     const destination = createsTask ? elsewhere ? `<p class="hint">Belongs in <b>${esc(s.project)}</b>${s.reason ? `: ${esc(s.reason)}` : ''}</p>` : `<p class="hint">Destination: ${esc(current)}</p>` : '';
+    const dependencies = (s.after || []).map(n => {
+      const earlier = message.suggestions[n];
+      const title = esc(earlier.title || `earlier suggestion ${n + 1}`);
+      if (!earlier.done) return `<p class="hint">Create “${title}” first so this task can start after it.</p>`;
+      return earlier.done === 'Done' ? '' : `<p class="hint">Starts after “${title}”</p>`;
+    }).join('');
     const choices = elsewhere ? `<button type="button" class="primary" data-apply="${esc(message.id)}" data-index="${index}" data-project="${esc(s.project)}" ${state.applying ? 'disabled' : ''}>Create in ${esc(s.project)}</button> <button type="button" class="quiet" data-apply="${esc(message.id)}" data-index="${index}" data-project="${esc(current)}" ${state.applying ? 'disabled' : ''}>Keep in ${esc(current)}</button>` : `<button type="button" class="primary" data-apply="${esc(message.id)}" data-index="${index}" ${state.applying ? 'disabled' : ''}>${esc(labels[s.type] || 'Apply')}</button>`;
-    return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.request ? `<p>${esc(s.request)}</p>` : ''}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? `: <a class="tnum" href="/t/${encodeURIComponent(s.done)}">${esc(s.done)}</a>` : ''}</p>` : `${destination}${choices}`}</div>`;
+    return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.request ? `<p>${esc(s.request)}</p>` : ''}${dependencies}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? `: <a class="tnum" href="/t/${encodeURIComponent(s.done)}">${esc(s.done)}</a>` : ''}</p>` : `${destination}${choices}`}</div>`;
   }
   function paint() {
     const hadFocus = host.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";

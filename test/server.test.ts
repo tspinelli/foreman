@@ -411,6 +411,24 @@ test('chat images, suggestions and task amendments use stored owner actions', as
 });
 
 
+test('dependent chat suggestions require the earlier task and save its id', async t => {
+  const { store, json } = await fixture(t);
+  const suggestions = chatSuggestions([
+    { type: 'task', title: 'Prepare', request: 'Prepare the materials.' },
+    { type: 'task', title: 'Assemble', request: 'Use the prepared materials.', after: [0] },
+  ], 'project');
+  await store.saveChat('project', 'ibird-react', { id: 'sequence', t: new Date().toISOString(), role: 'agent', text: 'Two tasks', state: 'answered', suggestions });
+  const route = '/api/projects/ibird-react/chat/suggestions/sequence/';
+  const blocked = await json(route + '1', 'POST', {});
+  assert.equal(blocked.status, 409);
+  assert.match(blocked.data.error, /Create “Prepare” first/);
+  const first = await json(route + '0', 'POST', {});
+  const second = await json(route + '1', 'POST', {});
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.deepEqual((await store.getTask(second.data.task.id)).after, [first.data.task.id]);
+});
+
 test('chat suggestions preserve destinations and create only in the suggested or current project on apply', async t => {
   const { store, json } = await fixture(t);
   await store.writeProject({ ...await store.getProject('ibird-react'), id: 'other', name: 'Other' });
