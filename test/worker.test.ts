@@ -55,7 +55,7 @@ test('login handover pauses queued starts but refuses to pause an active worker'
 test('inbox reaches ready with independent checks, receipts, usage, learnings, diff and accept cleanup', async t => {
   const f = await fixture(t);
   const settings = await f.store.readSettings();
-  await f.store.writeSettings({ ...settings, model_rules: { ...settings.model_rules, plan: { agent: 'claude', model: 'opus' } } });
+  await f.store.writeSettings({ ...settings, model_rules: { ...settings.model_rules, plan: { agent: 'claude', model: 'opus', effort: 'medium' } } });
   const worker = await f.start(); const ready = await f.state('ready');
   assert.equal(ready.needs_you, true); assert.match(ready.plan, /Done when/);
   assert.deepEqual(ready.check_steps, ['Open the answer screen. Expect 42.']);
@@ -67,6 +67,8 @@ test('inbox reaches ready with independent checks, receipts, usage, learnings, d
   const runs = await f.store.readRuns(f.task.id); assert.equal(runs.length, 2);
   assert.ok(runs.every(r => r.ended && r.exit === 0 && r.tokens.input === 100 && r.session_id));
   const claudeRun = runs.find(r => r.agent === 'claude')!;
+  assert.equal(claudeRun.effort_requested, 'medium');
+  assert.equal(claudeRun.effort_reported, null);
   assert.equal(claudeRun.usage?.total_cost_usd, 0.012);
   assert.equal(claudeRun.usage?.num_turns, 2);
   assert.equal(claudeRun.usage?.duration_ms, 1234);

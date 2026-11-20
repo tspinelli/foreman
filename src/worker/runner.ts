@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { createWriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
 import { basename, relative, resolve, isAbsolute } from 'node:path';
-import type { Agent, AgentUsage, RunReceipt } from '../core/index.ts';
+import type { Agent, Effort, AgentUsage, RunReceipt } from '../core/index.ts';
 
 type Tokens = RunReceipt['tokens'];
 export interface Pause { kind: 'auth' | 'limit'; until?: number }
@@ -93,6 +93,7 @@ export class EventParser {
   final = '';
   firstText = '';
   tokens: Tokens = { input: 0, cached: 0, output: 0 };
+  effort?: string;
   usage?: AgentUsage;
   pause?: Pause;
   error = '';
@@ -100,6 +101,10 @@ export class EventParser {
   constructor(agent: Agent, cwd = process.cwd(), root = cwd) { this.agent = agent; this.cwd = cwd; this.root = root; }
   push(event: any): Activity | undefined {
     if (!event || typeof event !== 'object') return;
+    if (this.agent === 'claude' ? event.type === 'system' && event.subtype === 'init' : ['thread.started', 'turn.context'].includes(event.type)) {
+      const effort = event.effort ?? event.reasoning_effort ?? event.model_reasoning_effort;
+      if (typeof effort === 'string' && effort.trim()) this.effort = effort;
+    }
     this.sessionId = event.session_id ?? event.thread_id ?? this.sessionId;
     if (event.type === 'thread.started') this.sessionId = event.thread_id ?? this.sessionId;
     if (event.type === 'rate_limit_event' && event.rate_limit_info?.status === 'rejected') this.pause = classifyFailure({ message: 'Usage limit reached', ...event.rate_limit_info });
@@ -185,7 +190,7 @@ export async function runProcess(command: string, args: string[], options: {
 }
 
 export async function runAgent(options: {
-  agent: Agent; model: string; readonly: boolean; web?: boolean; research?: boolean; readDirectories?: string[]; executable?: Executable; cwd: string;
+  agent: Agent; model: string; requestedEffort?: Effort; readonly: boolean; web?: boolean; research?: boolean; readDirectories?: string[]; executable?: Executable; cwd: string;
   prompt: string; transcript: string; signal: AbortSignal;
   onEvent: (parser: EventParser, activity?: Activity) => void;
   onSpawn?: (pid: number) => Promise<void>;
@@ -206,6 +211,11 @@ export async function runAgent(options: {
     '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)), options.worktree ?? options.cwd, ...options.readDirectories ?? []])}`);
   if (research && options.agent === 'claude') args.push('--disallowedTools', ['Read', 'Glob', 'Grep'].flatMap(tool => ['**/.env', '**/.env.*', '**/.envrc', '**/.netrc', '**/.npmrc', '**/.pypirc', '**/*.pem', '**/*.key', '**/*credentials*', '**/.aws/**', '**/.ssh/**', '**/.git/**', '**/docs/agent-handoff.md'].map(path => `${tool}(${path})`)).join(','));
   if (options.agent === 'claude' && options.sessionId) args.push('--resume', options.sessionId);
+  // Claude --help lists --effort <level>. Codex accepts model_reasoning_effort via -c.
+  if (options.requestedEffort) {
+    if (options.agent === 'claude') args.push('--effort', options.requestedEffort);
+    else args.push('-c', `model_reasoning_effort=${JSON.stringify(options.requestedEffort)}`);
+  }
   if (options.model) args.push('--model', options.model);
   if (options.agent === 'codex' && !options.readonly && options.gitDir) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify([options.gitDir])}`);
   if (options.agent === 'codex') args.push('-');

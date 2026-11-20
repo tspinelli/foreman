@@ -17,7 +17,7 @@ const strings = (value: unknown) => Array.isArray(value) && value.every(x => typ
 const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const budget = (value: any) => object(value) && count(value.minutes) && count(value.tokens);
 const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
-export const modelRule = (value: any, catalog?: ModelCatalog) => object(value) && agent(value.agent) && typeof value.model === 'string' && (!catalog || catalog[value.agent]?.some(model => model.id === value.model));
+export const modelRule = (value: any, catalog?: ModelCatalog) => object(value) && agent(value.agent) && typeof value.model === 'string' && (value.effort === undefined || ['auto', 'low', 'medium', 'high'].includes(value.effort)) && (!catalog || catalog[value.agent]?.some(model => model.id === value.model));
 export const modelRules = (value: any, catalog?: ModelCatalog) => object(value) && Object.entries(value).every(([key, rule]) => ['research', 'plan', 'execute', 'review'].includes(key) && modelRule(rule, catalog));
 export function settingsFile(value: any, catalog?: ModelCatalog): asserts value is Settings {
   validFile(value?.folders === undefined || Array.isArray(value.folders) && value.folders.every((f: any) => object(f) && typeof f.name === 'string' && strings(f.projects)), 'settings');
@@ -75,6 +75,10 @@ export function taskFile(value: any): asserts value is Task {
   if (worker !== undefined) validFile(object(worker) && typeof worker.epoch === 'string' && count(worker.spent_ms) && count(worker.tokens) && (!worker.pause || object(worker.pause) && agent(worker.pause.agent) && ['auth', 'limit'].includes(worker.pause.kind) && count(worker.pause.until)) && (!worker.process || object(worker.process) && Number.isInteger(worker.process.pid) && worker.process.pid > 0 && (worker.process.identity === undefined || typeof worker.process.identity === 'string')) && (!worker.pending_fix || object(worker.pending_fix) && ['check', 'review'].includes(worker.pending_fix.kind) && typeof worker.pending_fix.extra === 'string'), 'task worker');
 }
 export function receiptFile(value: any): asserts value is RunReceipt {
+  validFile((value?.effort_requested == null || ['low', 'medium', 'high'].includes(value.effort_requested))
+    && (value?.effort_source === undefined || ['auto', 'owner', 'default'].includes(value.effort_source))
+    && (value?.effort_reason === undefined || typeof value.effort_reason === 'string')
+    && (value?.effort_reported == null || typeof value.effort_reported === 'string'), 'run effort');
   validFile(value?.exploration === undefined || object(value.exploration) && count(value.exploration.reads) && count(value.exploration.searches), 'run exploration');
   validFile((value?.map_notes_opened === undefined || strings(value.map_notes_opened)) && (value?.map_index === undefined || typeof value.map_index === 'boolean'), 'run map usage');
   validFile(value?.skills_used === undefined || strings(value.skills_used), 'run receipt');
@@ -94,7 +98,7 @@ export function mergeModelRules(previous: any, input: any, catalog: ModelCatalog
     if (rule === null || rule === '') delete rules[step];
     else {
       if (!modelRule(rule, catalog)) throw new ForemanError('Choose an agent and a model from the available models.');
-      rules[step] = { agent: rule.agent, model: rule.model };
+      rules[step] = { agent: rule.agent, model: rule.model, ...(rule.effort ? { effort: rule.effort } : {}) };
     }
   }
   return rules;

@@ -6,7 +6,8 @@ export type Action = 'research' | 'report-ready' | 'follow-up' | 'finish' | 'sta
   'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
 export const ownerActions = ['follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
-export interface ModelRule { agent: Agent; model: string }
+export type Effort = 'low' | 'medium' | 'high';
+export interface ModelRule { agent: Agent; model: string; effort?: 'auto' | Effort }
 export type ModelRules = Partial<Record<'research' | 'plan' | 'execute' | 'review', ModelRule>>;
 export interface WorkerSettings {
   worktree_root?: string; derived_data_root?: string; stagger_ms?: number; poll_ms?: number;
@@ -14,7 +15,7 @@ export interface WorkerSettings {
 }
 export interface Settings {
   projects: string[];
-  model_rules: { step: Step; agent: Agent; model: string }[] | ModelRules;
+  model_rules: (ModelRule & { step: Step })[] | ModelRules;
   model_rules_small?: ModelRules;
   limits: { max_parallel: number };
   budget: Budget;
@@ -114,6 +115,8 @@ export interface RunReceipt {
   run: number; agent: Agent; model: string; step: Step | 'chat' | 'mapping'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
   commits: string[]; session_id: string;
+  effort_requested?: Effort | null; effort_reported?: string | null;
+  effort_source?: 'auto' | 'owner' | 'default'; effort_reason?: string;
   process_pid?: number; process_identity?: string;
   budget_epoch?: string; chat_step?: Step;
   exploration?: { reads: number; searches: number };

@@ -1085,8 +1085,8 @@ const views = {
         ${runs.length ? `<details class="adv" id="usage-detail"><summary>Usage for this task: ${tokens(total.i + total.o)} tokens over ${runs.length} run${runs.length === 1 ? "" : "s"}</summary>
           <ul class="rows"><li><span>Input</span><span>${tokens(cache.input)}</span></li><li><span>Cache read</span><span>${tokens(cache.read)}</span></li><li><span>Cache write</span><span>${tokens(cache.write)}</span></li><li><span>Cache-hit ratio</span><span>${(cache.ratio * 100).toFixed(1)}%</span></li><li><span>Tokens saved</span><span>${tokens(cache.saved)}</span></li>${cache.dollars !== null ? `<li><span>Estimated saving</span><span>≈ $${cache.dollars.toFixed(2)}</span></li>` : ""}</ul>
           <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
-          <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th class="num">In</th><th class="num">Cached</th><th class="num">Cache write</th><th class="num">Out</th></tr></thead>
-          <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}`;
+          <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th>Effort</th><th class="num">In</th><th class="num">Cached</th><th class="num">Cache write</th><th class="num">Out</th></tr></thead>
+          <tbody>${runs.map((r) => `<tr><td>${esc(r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}</td><td>${r.effort_requested ? `${esc(r.effort_requested)} (${r.effort_source === "auto" ? "auto" : "you"})` : "Agent default"}<br>Reported: ${esc(r.effort_reported || "unknown")}${r.effort_reason ? `<br><span class="hint">${esc(r.effort_reason)}</span>` : ""}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div><p class="hint">Requested is what Foreman asked for. Reported is what the agent said it used, or unknown if it didn’t say.</p></details>` : ""}`;
       if (t.kind === "research") {
         const r = t.research?.report;
         patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
@@ -1809,11 +1809,14 @@ function modelPicker(step, agent, model, prefix = step, inherit = "") {
 function modelRuleFields(prefix, step, rule, inherited, inheritLabel = "Same as above") {
   const inherit = inherited ? (step === "research" ? inheritLabel : `${inheritLabel} (currently ${modelLabel(inherited)})`) : "";
   return `<div class="two"><div><label for="mr-${prefix}-a">${modelStepName(step)} agent</label><select id="mr-${prefix}-a">${inherit ? `<option value="__inherit" ${!rule ? "selected" : ""}>${esc(inherit)}</option>` : ""}${["claude", "codex"].map((a) => `<option value="${a}" ${rule?.agent === a ? "selected" : ""}>${a === "claude" ? "Claude" : "Codex"}</option>`).join("")}</select></div>
-    <div><label for="mr-${prefix}-m">Model</label><span id="mr-${prefix}-slot">${modelPicker(step, rule?.agent || inherited?.agent || "claude", rule ? rule.model : inherited ? "__inherit" : "", prefix, inherit)}</span></div></div>`;
+    <div><label for="mr-${prefix}-m">Model</label><span id="mr-${prefix}-slot">${modelPicker(step, rule?.agent || inherited?.agent || "claude", rule ? rule.model : inherited ? "__inherit" : "", prefix, inherit)}</span></div></div>
+    <label for="mr-${prefix}-e">Effort</label><select id="mr-${prefix}-e">${[["", "Agent default"], ["auto", "Auto — Foreman picks from the task"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]].map(([value, label]) => `<option value="${value}" ${rule?.effort === value ? "selected" : ""}>${label}</option>`).join("")}</select>
+    <p class="hint">Auto chooses low for small routine edits and high for sensitive changes, large tasks and reviews. Pick a level to always use it for this step. Effort applies when this step has its own agent and model.</p>`;
 }
 function readModelRule(prefix) {
   const agent = document.getElementById(`mr-${prefix}-a`).value, model = document.getElementById(`mr-${prefix}-m`).value;
-  return agent === "__inherit" || model === "__inherit" ? null : { agent, model };
+  const effort = document.getElementById(`mr-${prefix}-e`).value;
+  return agent === "__inherit" || model === "__inherit" ? null : { agent, model, ...(effort ? { effort } : {}) };
 }
 function wireModelRule(prefix, step, inherited, inheritLabel = "Same as above") {
   const agent = document.getElementById(`mr-${prefix}-a`), slot = document.getElementById(`mr-${prefix}-slot`);

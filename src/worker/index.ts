@@ -19,7 +19,7 @@ import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
-import { reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
+import { resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
 import { object, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
@@ -884,7 +884,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
     const receipts = await this.store.readRuns(ctx.id);
-    const receipt: RunReceipt = { run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: step === 'fix' ? 'code' as const : step } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
+    const effort = resolveEffort(rule, project, task, step === 'fix' ? 'code' : step);
+    const receipt: RunReceipt = { effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
+      run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: step === 'fix' ? 'code' as const : step } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
     const transcript = join(dirname(await this.store.taskFile(ctx.id)), 'runs', String(receipt.run), 'transcript.jsonl');
     const startingTokens = ctx.tokens;
@@ -910,9 +912,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.writeRun(ctx.id, receipt, { prompt });
       }
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      outcome = await runAgent({ ...rule, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(dirname(await this.store.taskFile(task.id)), 'attachments')], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+      outcome = await runAgent({ ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(dirname(await this.store.taskFile(task.id)), 'attachments')], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
+          receipt.effort_reported = parser.effort ?? null;
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
           if (parser.usage) receipt.usage = parser.usage;
           ctx.tokens = startingTokens + parser.tokens.input - parser.tokens.cached + parser.tokens.output;

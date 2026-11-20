@@ -1,4 +1,4 @@
-import type { Gate, ModelRule, Project, Settings, Step, Task } from '../core/index.ts';
+import type { Effort, Gate, ModelRule, Project, Settings, Step, Task } from '../core/index.ts';
 
 export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size']): ModelRule {
   if (step === 'research') return project.model_rules?.research ?? (Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === 'research') : settings.model_rules.research) ?? modelRule(settings, project, 'plan', size);
@@ -10,18 +10,41 @@ export function modelRule(settings: Settings, project: Project, step: Step, size
 }
 
 export function reviewRule(rule: ModelRule, coder: ModelRule['agent']): ModelRule {
-  return rule.agent !== coder ? rule : coder === 'codex' ? { agent: 'claude', model: 'opus' } : { agent: 'codex', model: 'gpt-6.1-sol' };
+  return rule.agent !== coder ? rule : coder === 'codex' ? { ...rule, agent: 'claude', model: 'opus' } : { ...rule, agent: 'codex', model: 'gpt-6.1-sol' };
 }
 
 const sensitiveDefaults = ['auth', 'login', 'token', 'secret', 'credential', 'keychain', 'sync', 'cloudkit', 'purchase', 'payment', 'network', 'package.json', 'package-lock.json', 'app.json', 'eas.json', 'Podfile', '.entitlements', 'Info.plist'];
 
 export function sensitivePath(project: Project, file: string): boolean {
+  return sensitiveWord(project, file) !== undefined;
+}
+
+function sensitiveWord(project: Project, file: string) {
   // Split camelCase, punctuation and path segments; do not match auth inside author.
   const parts = file.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase();
-  return (project.gates?.sensitive ?? sensitiveDefaults).some(word => {
+  return (project.gates?.sensitive ?? sensitiveDefaults).find(word => {
     const escaped = word.toLowerCase().replace(/^[^a-z0-9]+/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return new RegExp(`(?:^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`).test(parts) || new RegExp(`(?:^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`).test(file.toLowerCase());
   });
+}
+
+export function chooseEffort(project: Project, task: Task, step: Step): { level: Effort; reason: string } {
+  if (step === 'review' || step === 'security') return { level: 'high', reason: 'Review steps always get high effort.' };
+  const word = sensitiveWord(project, [task.title, task.request, task.plan].join('\n'));
+  if (word !== undefined) return { level: 'high', reason: `Mentions ${word}, a sensitive area.` };
+  if (task.size === 'large') return { level: 'high', reason: 'This is a large task.' };
+  if (task.size === 'medium') return { level: 'medium', reason: 'This is a medium task.' };
+  if (step === 'code') return { level: 'low', reason: 'Small routine edit.' };
+  return { level: 'medium', reason: 'Planning and research use medium effort for small routine tasks.' };
+}
+
+export function resolveEffort(rule: ModelRule, project: Project, task: Task, step: Step) {
+  if (rule.effort === 'auto') {
+    const { level, reason } = chooseEffort(project, task, step);
+    return { requested: level, source: 'auto', reason } as const;
+  }
+  if (rule.effort) return { requested: rule.effort, source: 'owner', reason: `You set ${rule.effort} for this step.` } as const;
+  return { requested: null, source: 'default', reason: 'No effort set. The agent uses its own default.' } as const;
 }
 
 /** The worker owns policy; planner additions can only make it stricter. */

@@ -92,7 +92,7 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   const stepModels = new Map<string, { step: string; model: string; effort: string | null; receipts: Usage[] }>();
   for (const u of usage) {
     const step = u.step === 'chat' ? u.chat_step ?? u.step : u.step, model = `${u.agent} ${u.model || 'default'}`;
-    const effort = (u.usage as (Usage['usage'] & { effort?: string }))?.effort ?? null;
+    const effort = u.effort_requested ?? null;
     const key = JSON.stringify([step, model, effort]);
     const group = stepModels.get(key) ?? { step, model, effort, receipts: [] };
     group.receipts.push(u); stepModels.set(key, group);

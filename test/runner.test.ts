@@ -2,6 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventParser, subscriptionEnvironment, classifyFailure } from '../src/worker/runner.ts';
 
+import { resolveEffort } from '../src/worker/config.ts';
+import type { Project, Task } from '../src/core/index.ts';
+
+test('small coding tasks choose effort from the request and acceptance criteria unless overridden', () => {
+  const project = {} as Project;
+  const routine = { title: 'Footer', request: 'Fix a typo in the footer', plan: '', size: 'small' } as Task;
+  const rule = { agent: 'claude', model: 'opus', effort: 'auto' } as const;
+  const low = resolveEffort(rule, project, routine, 'code');
+  assert.equal(low.requested, 'low');
+  assert.ok(low.reason);
+  for (const task of [routine, { ...routine, request: 'Change token handling' }, { ...routine, plan: 'Done when login succeeds' }]) {
+    if (task !== routine) {
+      const high = resolveEffort(rule, project, task, 'code');
+      assert.equal(high.requested, 'high');
+      assert.match(high.reason, /token|login/);
+    }
+    const fixed = resolveEffort({ ...rule, effort: 'medium' }, project, task, 'code');
+    assert.equal(fixed.requested, 'medium');
+    assert.equal(fixed.source, 'owner');
+  }
+});
+
+test('only explicit agent metadata supplies reported effort', () => {
+  for (const agent of ['claude', 'codex'] as const) {
+    const parser = new EventParser(agent);
+    const event = agent === 'claude' ? { type: 'system', subtype: 'init' } : { type: 'thread.started' };
+    parser.push(event);
+    assert.equal(parser.effort, undefined);
+    parser.push({ ...event, reasoning_effort: 'high' });
+    parser.push(event);
+    assert.equal(parser.effort, 'high');
+  }
+});
+
 test('Claude observed auth failure pauses even with a success subtype; cumulative usage is not doubled', () => {
   const parser = new EventParser('claude');
   parser.push({ type: 'assistant', session_id: 'c1', error: 'authentication_failed', message: { content: [{ type: 'text', text: 'Not logged in · Please run /login' }], usage: { input_tokens: 10, output_tokens: 2 } } });
@@ -92,8 +126,11 @@ test('research CLI tool arguments are read-only and web access stays out of codi
   await writeFile(cli, `process.stdout.write(JSON.stringify({type:process.argv.includes('-p')?'result':'item.completed',result:JSON.stringify(process.argv.slice(2)),item:{type:'agent_message',text:JSON.stringify(process.argv.slice(2))}})+'\\n');`);
   for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
     const research = mode !== 'code', web = mode === 'web';
-    const outcome = await runAgent({ agent, model: '', readonly: research, web, research, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
+    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, web, research, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
     const args = JSON.parse(outcome.parser.final);
+    const effortFlag = agent === 'claude' ? '--effort' : 'model_reasoning_effort="low"';
+    assert.equal(args.includes(effortFlag), !research);
+    if (!research && agent === 'claude') assert.equal(args[args.indexOf(effortFlag) + 1], 'low');
     if (agent === 'claude') {
       const tools = args[args.indexOf('--tools') + 1];
       assert.equal(tools, research ? (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash');
