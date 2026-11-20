@@ -21,20 +21,23 @@ export async function buildDetails(store: ForemanStore, id: string) {
   const folder = dirname(await store.taskFile(id));
   const failed = task.gates?.find(gate => gate.status === 'failed' && gate.log);
   let log = '';
-  const preparationFailed = Boolean(task.preparation?.error);
+  const preparationFailed = Boolean(task.preparation?.error) || task.state === 'stuck' && /^Couldn't get the project ready:/.test(task.needs_you_reason);
   const tryFailed = !preparationFailed && Boolean(task.trying?.exit) && (!failed || Date.parse(task.trying!.since) > Date.parse((await store.readEvents(id)).findLast(event => event.type === 'gate-started')?.t ?? task.updated));
+  const agentBlocked = oldAgentBuild(task) || task.state === 'stuck' && /^Foreman's check failed at /.test(task.needs_you_reason);
+  const source = preparationFailed ? 'preparation' : tryFailed ? 'try' : agentBlocked ? 'agent' : failed ? 'check' : 'none';
+  if (source === 'none') return { source: 'none', legacy: false };
   if (tryFailed && task.trying?.log) log = await read(join(folder, 'try.log'));
   if (!preparationFailed && !log && failed?.log) log = await store.readRunLog(id, failed.log);
   const preparation = await read(join(folder, 'preparation.log'));
   if (!log && task.state === 'stuck' && /^The push was rejected:/.test(task.needs_you_reason)) log = await read(join(folder, 'landing.log'));
-  if (!log) log = task.preparation?.error ? preparation : oldAgentBuild(task) ? [task.needs_you_reason, task.result].filter(Boolean).join('\n\n') : task.trying?.exit ? task.trying.output : task.needs_you_reason || task.result;
+  if (!log) log = source === 'preparation' ? preparation || task.preparation?.error || task.needs_you_reason : source === 'agent' ? [task.needs_you_reason, task.result].filter(Boolean).join('\n\n') : source === 'try' ? task.trying?.output || '' : task.needs_you_reason || task.result;
   const command = preparationFailed ? project.setup : tryFailed ? task.trying?.command : failed ? failed.command || gateCommand(project, failed, task.worktree ? await changedFiles(task, project.subdir, AbortSignal.timeout(20000)) : []).command : undefined;
   const reproduce = command || project.try?.find(target => target.name === task.trying?.target)?.full || project.try?.[0]?.full || project.checks[0] || '';
   const cwd = task.worktree ? await workdir(task.worktree, project.subdir) : '';
   const buildDir = await buildDirectory(store, project);
   const savedDiagnosis = await read(join(folder, 'diagnosis', 'result.json'));
   let diagnosis; try { diagnosis = savedDiagnosis ? JSON.parse(savedDiagnosis) : undefined; } catch {}
-  return { ...buildProblems(log, reproduce), log, preparation, source: preparationFailed ? 'preparation' : tryFailed ? 'try' : failed ? 'check' : 'preparation', command: reproduce, commands: cwd ? `cd ${quoteCommand(cwd)}\nexport FOREMAN_BUILD_DIR=${quoteCommand(buildDir)}\n${reproduce}` : reproduce, legacy: oldAgentBuild(task), leftovers: task.trying?.leftovers ?? [], ...(diagnosis ? { diagnosis } : {}) };
+  return { ...buildProblems(log, reproduce, source !== 'check'), log, preparation, source, command: reproduce, commands: cwd ? `cd ${quoteCommand(cwd)}\nexport FOREMAN_BUILD_DIR=${quoteCommand(buildDir)}\n${reproduce}` : reproduce, legacy: oldAgentBuild(task), leftovers: task.trying?.leftovers ?? [], ...(diagnosis ? { diagnosis } : {}) };
 }
 export async function diagnoseBuild(store: ForemanStore, id: string) {
   if (diagnosing.has(id)) throw new ForemanError('A diagnosis is already running for this task.', 409);

@@ -1,7 +1,8 @@
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const names = { dependencies: "Install this copy's dependencies again", pods: 'Reinstall CocoaPods here', leftover: 'Stop the leftover build', clear: "Clear this project's build folder", simulator: 'Restart the simulator service', build: 'Build again' };
 export function buildErrorHtml(task, details, busy = false) {
-  if (!details) return '';
+  if (!details || details.source === 'none') return '';
+  const build = details.source !== 'check';
   const fixes = [...new Set(details.diagnoses.flatMap(d => d.fixes))];
   if (details.legacy) return `<section class="card form prose" id="build-problem"><h2>What went wrong</h2>
     <p><strong>The agent tried to build the app itself and could not.</strong> Agents cannot finish a full build: their build tool stops after five minutes and they cannot reach the simulator. Nothing here says your code or this copy is broken.</p>
@@ -12,14 +13,18 @@ export function buildErrorHtml(task, details, busy = false) {
   </section>`;
   return `<section class="card form prose" id="build-problem"><h2>What went wrong</h2>
     <pre class="log"><code>${esc(details.errors.join('\n'))}</code></pre>
+    ${build ? `
     ${details.diagnoses.map(d => `<p>${esc(d.meaning)}</p>`).join('')}
     ${details.leftovers.length ? `<ul class="rows">${details.leftovers.map(b => `<li><code>${esc(b.pid)}: ${esc(b.command)}</code></li>`).join('')}</ul>` : ''}
     <div class="actions">${fixes.map(f => `<button type="button" data-build-repair="${f}" ${busy || task.trying?.running ? 'disabled' : ''}>${esc(names[f])}</button>`).join('')}<button type="button" class="quiet" data-build-copy="commands">Copy the commands for Terminal</button><button type="button" class="quiet" data-build-diagnose ${busy ? 'disabled' : ''}>${busy ? 'Working…' : 'Ask an agent to diagnose'}</button></div>
     ${details.legacy ? `<p class="hint">This task was stopped because the agent tried to build. Foreman now owns that step.</p><button type="button" data-build-finish ${busy ? 'disabled' : ''}>Finish without the agent's build</button>` : ''}
+    ` : ''}
     <details class="adv" id="build-full-log"><summary>Show the full log</summary><div class="form"><label for="build-log-search">Find in the log</label><input id="build-log-search" type="search" data-build-search data-keep="build-log-search" value="${esc(details.search || '')}"><button type="button" class="quiet" data-build-copy="log">Copy full log</button><pre class="log" tabindex="0" data-build-full-text data-log="build-full"><code>${esc(details.search ? details.log.split('\n').filter(line => line.toLowerCase().includes(details.search.toLowerCase())).join('\n') || 'No matching lines.' : details.log)}</code></pre></div></details>
+    ${build ? `
     <details class="adv" id="build-terminal"><summary>Commands for Terminal</summary><pre class="log"><code>${esc(details.commands)}</code></pre></details>
     ${details.preparation ? `<details class="adv" id="build-preparation"><summary>Preparation log</summary><pre class="log"><code>${esc(details.preparation)}</code></pre></details>` : ''}
     ${details.diagnosis ? `<div class="prose"><h3>Agent diagnosis</h3><p>${esc(details.diagnosis.cause)}</p><pre class="log"><code>${esc([...details.diagnosis.evidence, ...details.diagnosis.fixes].join('\n'))}</code></pre></div>` : ''}
+    ` : ''}
     ${details.actionError ? `<p class="inline-error" role="alert">${esc(details.actionError)}</p>` : ''}
   </section>`;
 }

@@ -4,6 +4,46 @@ import { writeFile, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fixture } from './server-fixture.ts';
 import { buildProblems } from '../src/worker/build-errors.ts';
+import { buildErrorHtml } from '../src/ui/build-errors.js';
+
+test('merge conflicts hide build details while preparation failures keep them', async t => {
+  const { store, json } = await fixture(t);
+  const task = await store.createTask('ibird-react', { title: 'Merge conflict', request: 'Small change' });
+  const stuck = await store.updateTask(task.id, task => ({ ...task, state: 'stuck', needs_you_reason: "Couldn't merge: the latest main changed the same lines in a.js, and conflict markers remain in a.js." }));
+  const response = await json(`/api/tasks/${task.id}/build`);
+  assert.equal(response.status, 200);
+  assert.equal(response.data.source, 'none');
+  assert.equal(buildErrorHtml(stuck, response.data), '');
+  await store.updateTask(task.id, task => ({ ...task, preparation: { log: 'preparation.log', error: 'Missing CocoaPods' } }));
+  assert.equal((await json(`/api/tasks/${task.id}/build`)).data.source, 'preparation');
+});
+
+test('failed checks show failing lines and the full log without build diagnoses or actions', async t => {
+  const { store, json } = await fixture(t);
+  const task = await store.createTask('ibird-react', { title: 'Failed check', request: 'Small change' });
+  const folder = dirname(await store.taskFile(task.id));
+  const line = 'not ok 1 - Reinstall pods not found when the build folder is held by a leftover build';
+  await mkdir(join(folder, 'runs/1'), { recursive: true });
+  await writeFile(join(folder, 'runs/1/gate-check-0-0.log'), line);
+  const stuck = await store.updateTask(task.id, task => ({ ...task, state: 'stuck', gates: [{ key: 'check-0', name: 'Project check 1', why: 'Configured', status: 'failed', rounds: 0, detail: 'Test failed', log: '1/gate-check-0-0.log', command: 'true' }] }));
+  const response = await json(`/api/tasks/${task.id}/build`);
+  assert.equal(response.status, 200);
+  assert.equal(response.data.source, 'check');
+  assert.deepEqual(response.data.diagnoses, []);
+  const html = buildErrorHtml(stuck, response.data);
+  assert.ok(html.includes(line));
+  assert.match(html, /build-full-log/);
+  assert.doesNotMatch(html, /data-build-repair|data-build-diagnose|data-build-copy="commands"|build-terminal|build-preparation|Agent diagnosis/);
+  assert.doesNotMatch(html, /CocoaPods/);
+});
+
+test('cause matching can be disabled without losing error lines', () => {
+  const output = 'error: missing CocoaPods; database is locked';
+  const result = buildProblems(output, '', false);
+  assert.deepEqual(result.diagnoses, []);
+  assert.deepEqual(result.errors, [output]);
+  assert.deepEqual(buildProblems(output).diagnoses.map(cause => cause.id), ['pods', 'leftover']);
+});
 
 test('build errors keep the first evidence and diagnose pods, locks, nested clients and unknown failures', () => {
   for (const [line, cause] of [

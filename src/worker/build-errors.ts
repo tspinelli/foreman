@@ -19,15 +19,15 @@ const causes = [
   { id: 'signing', pattern: /provisioning|signing.*(?:error|failed|requires)|No signing certificate|requires a development team|CodeSign.*failed/i, meaning: 'Xcode needs a signing certificate, team or provisioning profile. Check signing in this task’s copy using Xcode.', fixes: ['build'] },
   { id: 'disk', pattern: /No space left on device|disk (?:is )?full|ENOSPC/i, meaning: 'This Mac has run out of disk space. Clear this project’s build folder or free space, then build again.', fixes: ['clear', 'build'] },
 ];
-export function buildProblems(output: string, command = '') {
+export function buildProblems(output: string, command = '', matchCauses = true) {
   const lines = stripVTControlCharacters(output).replaceAll('\r', '\n').split('\n').map(line => line.trim()).filter(Boolean);
   const real = /(?:\berror(?:\[\w+\])?:|error [A-Z]+\d+|\bTS\d+:|timed out|fatal error|undefined symbols|ld: |Unicode Normalization not appropriate|Unable to open base configuration|Build input file cannot be found|database is locked|CoreSimulatorService|command not found|ENOTCACHED|Cannot find (?:module|package)|Module not found|ERR_MODULE_NOT_FOUND|provisioning|signing|No space left|ENOSPC|missing (?:CocoaPods|node_modules)|not found)/i;
   const noise = /in precompiled file .* is not defined in any loaded module map/;
   const marked = lines.flatMap((line, i) => /^(?:❌|✖|⚠️?\s*error)/.test(line) && !noise.test(line) ? [line.replace(/^❌\s*/, '') + (/^└─/.test(lines[i + 1] ?? '') ? '  (' + lines[i + 1].replace(/^└─/, '') + ')' : '')] : []);
   const errors = [...new Set([...marked, ...lines.filter(line => real.test(line) && !/^(?:error|fatal error|build failed):?$/i.test(line) && !/^└─/.test(line) && !noise.test(line))])].slice(0, 12);
   if (!errors.length) errors.push(...lines.slice(-12));
-  const diagnoses = causes.filter(cause => cause.pattern.test(output)).map(({ id, meaning, fixes }) => ({ id, meaning, fixes }));
-  if (!diagnoses.length) diagnoses.push({ id: 'unknown', meaning: 'Foreman does not recognize this error yet. The log and commands below show what failed.', fixes: ['build'] });
+  const diagnoses = matchCauses ? causes.filter(cause => cause.pattern.test(output)).map(({ id, meaning, fixes }) => ({ id, meaning, fixes })) : [];
+  if (matchCauses && !diagnoses.length) diagnoses.push({ id: 'unknown', meaning: 'Foreman does not recognize this error yet. The log and commands below show what failed.', fixes: ['build'] });
   return { errors, diagnoses };
 }
 export const quoteCommand = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
