@@ -177,9 +177,11 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--mono); }
 .task-kind-options label:has(input:checked) { background: var(--accent-soft); border-color: var(--accent); }
 .task-kind-options input { accent-color: var(--accent); margin: 0; width: 1.05rem; height: 1.05rem; flex: none; }
 .composer.drag { outline: 3px dashed var(--accent); outline-offset: 3px; }
-.files { display: flex; flex-wrap: wrap; gap: var(--s2); font-size: 0.86rem; }
+.files { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s3); font-size: 0.86rem; }
 .files .chip { min-width: 0; max-width: 100%; overflow-wrap: anywhere; padding: var(--s1) var(--s2); }
-.files .chip img { display: block; height: 3rem; width: auto; max-width: 6rem; object-fit: cover; border-radius: var(--r-sm); }
+.files .thumb { position: relative; display: inline-block; line-height: 0; }
+.files .thumb img { display: block; height: auto; width: auto; max-height: 4.5rem; max-width: 9rem; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.files .thumb-remove { position: absolute; top: calc(-1 * var(--s2)); right: calc(-1 * var(--s2)); width: var(--s5); height: var(--s5); min-height: 0; padding: 0; border-radius: 50%; display: grid; place-items: center; background: var(--sheet); color: var(--accent); cursor: pointer; }
 .composer-foot { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; justify-content: space-between; }
 .composer-foot .actions { margin-inline-start: auto; justify-content: flex-end; }
 .form { display: grid; gap: var(--s4); }

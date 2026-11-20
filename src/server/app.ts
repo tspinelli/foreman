@@ -391,6 +391,28 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       return send(res, { task: result.task });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/diff$/)) && method === 'GET') return send(res, await taskDiff(store, await store.getTask(match[1]), { full: url.searchParams.get('full') === '1', since: url.searchParams.get('since') || undefined }));
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/console$/)) && method === 'GET') {
+      const receipt = (await store.readRuns(match[1])).at(-1);
+      if (!receipt) return send(res, { run: null, step: null, lines: [] });
+      const { transcript } = await store.readRunFiles(match[1], receipt.run);
+      const lines: string[] = [];
+      for (const line of transcript.split('\n')) {
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        if (event?.type === 'item.started' && ['command_execution', 'commandExecution'].includes(event.item?.type) && typeof event.item.command === 'string') lines.push('$ ' + event.item.command);
+        if (!Array.isArray(event?.message?.content)) continue;
+        for (const block of event.message.content) {
+          if (block?.type !== 'tool_use') continue;
+          const input = block.input;
+          if (block.name === 'Bash' && typeof input?.command === 'string') lines.push('$ ' + input.command);
+          if (['Read', 'Edit', 'Write', 'Grep', 'Glob'].includes(block.name)) {
+            const target = input?.file_path ?? input?.pattern ?? input?.path;
+            if (typeof target === 'string') lines.push(block.name + ' ' + target);
+          }
+        }
+      }
+      return send(res, { run: receipt.run, step: receipt.step, lines: lines.flatMap(line => line.split('\n')).slice(-300) });
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/log$/)) && method === 'GET') return send(res, { text: await store.readRunLog(match[1], url.searchParams.get('file') ?? '') });
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments$/)) && method === 'POST') return send(res, { task: await store.writeAttachment(match[1], await body(req)) }, 201);
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments\/([^/]+)$/)) && method === 'GET') {
@@ -419,7 +441,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       for (const id of taskIds) if (id.startsWith('map:')) titles[id] = 'Project map (mapping)';
       return send(res, { usage, titles, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
     }
-    const known = /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
+    const known = /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/console|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);
   }
   const server = httpServer((req, res) => {

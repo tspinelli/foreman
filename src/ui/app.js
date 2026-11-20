@@ -353,6 +353,31 @@ document.addEventListener("click", (e) => {
   store.drafts.get(b.dataset.dropFile)?.files?.splice(Number(b.dataset.i), 1); current.paint();
 });
 // A check's full output, fetched the first time its fold is opened.
+let consolePoll;
+document.addEventListener("toggle", ({ target }) => {
+  if (target.id !== "console-detail" || !target.isConnected) return;
+  if (!target.open) { consolePoll = null; return; }
+  if (consolePoll || current !== views.task) return;
+  const id = current.id;
+  const token = consolePoll = {};
+  const watching = () => consolePoll === token && current === views.task && current.id === id &&
+    LIVE.has(current.data?.task.state) && document.getElementById("console-detail")?.open;
+  const poll = async () => {
+    if (watching()) {
+      let result;
+      try { result = await api(`/api/tasks/${encodeURIComponent(id)}/console`); }
+      catch { result = { lines: ["Could not load the commands. Foreman will try again shortly."] }; }
+      if (watching()) {
+        current.console = result;
+        current.paint();
+        setTimeout(poll, 2500);
+        return;
+      }
+    }
+    if (consolePoll === token) consolePoll = null;
+  };
+  poll();
+}, true);
 const gateLogs = new Map();
 const selfUpdateCard = (u) => u?.message ? `<section class="card" role="status"><p>${esc(u.message)}</p>${(u.tasks || []).map(t => `<a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>`).join(", ")}<div class="actions">${(u.actions || []).map(a => `<button data-self-update="${a}">${esc({ apply: "Update now", restart: "Restart now", "go-back": "Go back to the previous version" }[a])}</button>`).join("")}</div>${u.actions?.includes("go-back") ? `<p class="hint">Going back creates and switches to a branch at ${esc(u.previous?.slice(0, 7))}. Automatic updates pause until you switch back to the base branch.</p>` : ""}</section>` : "";
 document.addEventListener("click", async e => {
@@ -861,7 +886,7 @@ const views = {
         }
       } catch {}
       const showFiles = () => {
-        filesEl.innerHTML = this.files.map((f, i) => `<span class="chip">${f.preview ? `<img src="${esc(f.preview)}" alt="${esc(f.name)}">` : esc(f.name)} <button type="button" class="quiet" data-remove-file="${i}" aria-label="Remove ${esc(f.name)}">×</button></span>`).join("");
+        filesEl.innerHTML = this.files.map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? `<img src="${esc(f.preview)}" alt="${esc(f.name)}">` : esc(f.name)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-remove-file="${i}" aria-label="Remove ${esc(f.name)}">×</button></span>`).join("");
         form.querySelector("#c-files-hint").hidden = !this.files.length;
       };
       filesEl.addEventListener("click", (e) => {
@@ -1030,7 +1055,7 @@ const views = {
   },
 
   task: {
-    async load({ id }) { this.id = id; this.buildDetails = null; this.buildBusy = false; this.researchPicks = new Set(); this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
+    async load({ id }) { this.id = id; consolePoll = null; this.console = null; this.buildDetails = null; this.buildBusy = false; this.researchPicks = new Set(); this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
       if (this.data) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = { ...d.project, build_speed: d.build_speed }; this.nextBuild = d.next_build; } catch {}
@@ -1099,6 +1124,7 @@ const views = {
           <h1>${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(this.data.research_title || "Research")}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>
         </div>
         <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${agentNote(t)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+        ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. Updates every few seconds while open.</p>${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.state === "done" && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrorHtml(t, this.buildDetails, this.buildBusy)}

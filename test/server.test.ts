@@ -22,6 +22,20 @@ test('a malformed ticket import request cannot create a task', async t => {
   assert.equal((await store.listTasks()).length, 0);
 });
 
+test('task console shows commands from the latest run', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  const task = await store.createTask('ibird-react', { title: 'Console', request: '' });
+  const url = `/api/tasks/${task.id}/console`;
+  assert.deepEqual((await json(url)).data.lines, []);
+  const receipt = { run: 1, agent: 'codex' as const, model: '', step: 'code' as const, started: new Date().toISOString(), ended: null,
+    exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
+  const bash = JSON.stringify({ message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'pwd' } }] } });
+  const item = { type: 'command_execution', command: 'ls' };
+  await store.writeRun(task.id, receipt, { transcript: bash });
+  await store.writeRun(task.id, { ...receipt, run: 2 }, { transcript: [bash, 'partial', JSON.stringify({ type: 'item.started', item }), JSON.stringify({ type: 'item.completed', item })].join('\n') });
+  assert.deepEqual((await json(url)).data, { run: 2, step: 'code', lines: ['$ pwd', '$ ls'] });
+});
+
 test('task suggestions list open tasks and exclude finished and cancelled tasks', async t => {
   const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
   const open = await store.createTask('ibird-react', { title: 'Open work', request: '' });
