@@ -289,22 +289,59 @@ document.addEventListener("paste", (e) => {
   if (box && images.length) { e.preventDefault(); addNoteFiles(box.dataset.draft, images); }
 });
 // A folder dropped on "Add a project" (the board card or the Add a project page) starts adding it.
+let folderDropRequest = 0;
 async function droppedFolder(e) {
+  const request = ++folderDropRequest;
   const entry = [...(e.dataTransfer?.items || [])].map((i) => i.webkitGetAsEntry?.()).find((x) => x?.isDirectory);
+  const msg = location.pathname === "/projects/new" ? document.getElementById("pf-check-msg") : e.target.closest?.(".proj.add")?.querySelector("[data-folder-drop-msg]");
+  if (msg) {
+    msg.setAttribute("role", "status");
+    msg.setAttribute("aria-busy", String(!!entry));
+    msg.textContent = entry ? `Looking for ${entry.name} on this Mac…` : "Drop a folder, not a file.";
+  }
   if (!entry) return false;
   const children = await new Promise((ok) => { try { entry.createReader().readEntries((list) => ok(list.map((x) => x.name)), () => ok([])); } catch { ok([]); } });
+  if (request !== folderDropRequest) return false;
   let matches = [];
   try { matches = (await api("/api/find-folder", { method: "POST", body: { name: entry.name, children } })).matches; } catch {}
+  if (request !== folderDropRequest) return false;
+  msg?.removeAttribute("aria-busy");
   try { sessionStorage.setItem("foreman-dropped-folder", JSON.stringify({ name: entry.name, matches })); } catch {}
   if (location.pathname === "/projects/new") views.projectNew.load(); else go("/projects/new");
   return true;
 }
 // A file dragged onto Foreman must never replace the page; dropped images go to the open note.
 const dragsFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
-document.addEventListener("dragover", (e) => { if (dragsFiles(e)) e.preventDefault(); });
-document.addEventListener("drop", (e) => {
+function folderDropReady(target = null) {
+  document.querySelectorAll(".drop-ready").forEach((card) => {
+    if (card === target) return;
+    card.classList.remove("drop-ready");
+    const msg = card.querySelector("[data-folder-drop-msg], #pf-check-msg");
+    if (msg?.dataset.dropPrevious !== undefined) { msg.textContent = msg.dataset.dropPrevious; delete msg.dataset.dropPrevious; }
+  });
+  if (!target || target.classList.contains("drop-ready")) return;
+  target.classList.add("drop-ready");
+  const msg = target.querySelector("[data-folder-drop-msg], #pf-check-msg");
+  if (msg) { msg.dataset.dropPrevious = msg.textContent; msg.textContent = "Drop to add this folder"; }
+}
+document.addEventListener("dragover", (e) => {
   if (!dragsFiles(e)) return;
   e.preventDefault();
+  const target = location.pathname === "/projects/new" ? document.querySelector("#pf .card") : e.target.closest?.(".proj.add");
+  folderDropReady(target);
+  if (target) e.dataTransfer.dropEffect = "copy";
+  else if (location.pathname === "/") e.dataTransfer.dropEffect = "none";
+});
+document.addEventListener("dragleave", (e) => {
+  const target = document.querySelector(".drop-ready");
+  if (!e.relatedTarget || (location.pathname !== "/projects/new" && target && !target.contains(e.relatedTarget))) folderDropReady();
+});
+document.addEventListener("dragend", () => folderDropReady());
+document.addEventListener("drop", (e) => {
+  folderDropReady();
+  if (!dragsFiles(e)) return;
+  e.preventDefault();
+  draggedProject = null;
   if (e.target.closest?.(".proj.add") || location.pathname === "/projects/new") { droppedFolder(e); return; }
   const box = document.querySelector("textarea[data-draft]"), images = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/"));
   if (box && images.length) addNoteFiles(box.dataset.draft, images);
@@ -611,14 +648,14 @@ let draggedProject = null;
 document.addEventListener("dragstart", (e) => { const c = e.target.closest?.("[data-proj]"); if (!c) return; draggedProject = c.dataset.proj; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", draggedProject); c.classList.add("dragging"); });
 document.addEventListener("dragend", () => { draggedProject = null; document.querySelectorAll(".proj.dragging, .proj.drop-here, .folder.drop-here").forEach((c) => c.classList.remove("dragging", "drop-here")); });
 document.addEventListener("dragover", (e) => {
-  if (!draggedProject) return;
+  if (dragsFiles(e) || !draggedProject) return;
   const target = e.target.closest?.(".folder, [data-unfoldered]");
   document.querySelectorAll(".proj.drop-here, .folder.drop-here").forEach((x) => x.classList.remove("drop-here"));
   if (!target) return; e.preventDefault();
   (target.matches(".folder") ? target : e.target.closest?.("[data-proj]"))?.classList.add("drop-here");
 });
 document.addEventListener("drop", (e) => {
-  if (!draggedProject) return;
+  if (dragsFiles(e) || !draggedProject) return;
   const target = e.target.closest?.(".folder, [data-unfoldered]"); if (!target) return; e.preventDefault();
   const id = draggedProject, c = e.target.closest?.("[data-proj]"), name = target.dataset.folder;
   document.querySelectorAll(".proj.dragging, .proj.drop-here, .folder.drop-here").forEach((x) => x.classList.remove("dragging", "drop-here"));
@@ -697,7 +734,7 @@ const views = {
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${this.summaryCard()}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
-        ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><span aria-hidden="true">📁</span><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft">or drop a folder here</small></span></a></div>`, "section-group")}
+        ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><span aria-hidden="true">📁</span><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
         ${section("Recently finished", null, o.recent.length ? recentRows(o.recent, (t) => finishedRow(t), "rows", "recent-more") : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
       document.querySelectorAll("[data-dismiss-notice]").forEach((b) => b.addEventListener("click", async () => {
         try { await api("/api/models/seen", { method: "POST" }); store.overview.notices = []; this.paint(); }
