@@ -18,6 +18,44 @@ test('page modules are imported by the shell and use exported helpers', async ()
   }
 });
 
+test('a saved update has its own board strip and adds nothing to either decision count', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const nav = { innerHTML: '' };
+  let board = '';
+  const tasks = Array.from({ length: 14 }, (_, i) => ({ id: 'task-' + i, title: 'Rough, title ' + i }));
+  const self_update = { state: 'applied', current: 'abcdef1', previous: 'abcdef0', at: new Date().toISOString(), tasks, message: tasks.map(t => t.title).join(', ') };
+  const paint = () => runInNewContext([
+    part('function recentRows(', '// Where you are'), part('const updateSentence', 'document.addEventListener'),
+    part('const views = {', '  project: {') + '};', part('function paintNav()', '// ---------- theme'),
+    'views.home.paint(); paintNav();',
+  ].join('\n'), {
+    nav, store: { overview: { self_update, needs_you: [{}], running: [], recent: [], projects: [] } },
+    document: { getElementById: () => ({ addEventListener() {} }), querySelectorAll: () => [] }, location: { pathname: '/' },
+    esc: String, tnum: String, remember() {}, section: () => '', ticket: () => 'Waiting task',
+    uiStale: () => false, unreadTotal: () => 0, patch: (_: unknown, html: string) => { board = html; },
+  });
+  paint();
+  assert.match(board, /<h1>1 thing needs you<\/h1>/);
+  assert.match(nav.innerHTML, /aria-label="1 need you">1</);
+  assert.match(board, /Waiting task<\/section>\s*<section[^>]+aria-label="Updates"/);
+  assert.match(board, /<h3>Foreman updated at [^<]+<\/h3>\s*<p>14 finished tasks are now running\.<\/p>/);
+  assert.doesNotMatch(board.match(/<h3>Foreman updated[^<]*/)?.[0] ?? '', /Rough|abcdef/);
+  assert.equal((board.split('<details')[0].match(/<li>/g) ?? []).length, 5);
+  assert.match(board, /<summary>Show all 14<\/summary>/);
+  tasks.length = 0;
+  paint();
+  assert.match(board, /The latest changes are now running\./);
+  for (const [state, action, label] of [['available', 'apply', 'Update now'], ['restart-pending', 'restart', 'Restart now']]) {
+    Object.assign(self_update, { state, actions: [action], message: label });
+    paint();
+    assert.match(board, /Waiting task<\/section>\s*<section[^>]+role="status"/);
+    assert.ok(board.includes('data-self-update="' + action + '">' + label + '</button>'));
+    assert.match(board, /<h1>1 thing needs you<\/h1>/);
+    assert.match(nav.innerHTML, /aria-label="1 need you">1</);
+  }
+});
+
 test('cancel buttons resolve to a runnable action', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Try it:')) + '; actionsFor', { buildBox: () => ({}) });

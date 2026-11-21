@@ -71,7 +71,11 @@ test('a busy project digest keeps decisions, stuck work and token totals within 
   await store.transition(stuck.id, 'stuck', 'Checks failed.');
   await store.appendUsage({ project: 'ibird-react', task: stuck.id, run: 1, agent: 'codex', model: '', step: 'code', started: new Date().toISOString(), ended: new Date().toISOString(), exit: 0, tokens: { input: 1000, cached: 600, output: 100 }, commits: [], session_id: '' });
   await updateSecrets(store, secrets => { secrets.bots = { fixture: { token: 'fake-only' } }; secrets.projects = { 'ibird-react': { telegram: { bot: 'fixture', owner_id: 1, chat_id: 10 } } }; });
+  await writeFile(await store.path('self-update.json'), JSON.stringify({ state: 'applied', project: 'ibird-react', current: 'abcdef1',
+    at: new Date().toISOString(), tasks: Array.from({ length: 14 }, (_, i) => ({ id: 'update-' + i, title: 'Update, ' + i })) }));
   assert.equal((await json('/api/summary/send', 'POST', {})).data.sent, 1);
+  assert.match(messages[0].text, /Foreman updated: 14 tasks now running\n(?:• Update, \d \([^\n]+\)\n){5}and 9 more/);
+  assert.doesNotMatch(messages[0].text, /• Update, 5 /);
   assert.equal(messages[0].parse_mode, 'HTML'); assert.match(messages[0].text, /<b>Morning summary<\/b>/);
   assert.equal(messages.length, 1); assert.ok(messages[0].text.length <= 4000);
   assert.match(messages[0].text, /1 task got stuck in the last 16 hours.*Checks failed \(1 event\)/);

@@ -1,9 +1,9 @@
 import { resolve } from 'node:path';
-import { ForemanStore, states } from '../src/core/index.ts';
+import { ForemanStore, atomicWrite } from '../src/core/index.ts';
 import type { Action, State } from '../src/core/index.ts';
 
 const destination = process.argv[2];
-if (!destination) { console.error('Usage: node scripts/demo-data.ts <data-dir>'); process.exitCode = 1; }
+if (!destination) { console.error('Usage: node scripts/demo-data.ts <data-dir> [--update=N]'); process.exitCode = 1; }
 else {
   const store = await ForemanStore.open(resolve(destination), { watch: false });
   try {
@@ -25,16 +25,17 @@ else {
       ['Keep filter choices when returning to results', 'Retain the region and season filters after opening a bird.'],
       ['Remove the duplicate save button', 'The new toolbar already includes Save, so remove the extra action below the photo.'],
     ];
-    const paths: Record<State, Action[]> = {
+    const paths = {
       inbox: [], planning: ['start-planning'], 'plan-ready': ['start-planning', 'plan-ready'],
       queued: ['start-planning', 'plan-ready', 'approve'],
       running: ['start-planning', 'plan-ready', 'approve', 'start'],
       checking: ['start-planning', 'plan-ready', 'approve', 'start', 'check'],
       ready: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready'],
       stuck: ['start-planning', 'plan-ready', 'approve', 'start', 'stuck'],
-      done: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready', 'accept'],
+      done: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready', 'accept', 'landed'],
       cancelled: ['cancel'],
-    };
+    } satisfies Partial<Record<State, Action[]>>;
+    const states = Object.keys(paths) as (keyof typeof paths)[];
     for (const [index, state] of states.entries()) {
       const project = index % 3 === 1 ? 'field-guide' : 'ibird-react';
       const [title, request] = examples[index];
@@ -59,6 +60,20 @@ else {
           exit: ended ? (state === 'stuck' ? 1 : 0) : null, tokens: { input: 18000 + index * 1200, cached: 8000, output: 2400 + index * 200 }, commits: [], session_id: 'demo-' + task.id },
         { prompt: request + '\n\n' + (await store.getTask(task.id)).plan, transcript: JSON.stringify({ type: 'activity', text: 'Reading the existing screen.' }) + '\n' });
       }
+    }
+    if (process.argv[3]) {
+      const match = /^--update=([1-9]\d*)$/.exec(process.argv[3]);
+      if (!match) throw new Error('Use --update=N with a positive task count.');
+      const tasks = [];
+      for (let i = 0; i < Number(match[1]); i++) {
+        const [example, request] = examples[i % examples.length];
+        const title = i === 0 ? 'When I open a downloaded guide, return to the bird I last viewed and keep its description visible on smaller screens' : example;
+        const task = await store.createTask('field-guide', { title, request });
+        await store.updateTask(task.id, current => ({ ...current, state: 'done', needs_you: false }));
+        tasks.push({ id: task.id, title });
+      }
+      await atomicWrite(await store.path('self-update.json'), JSON.stringify({ state: 'applied', project: 'field-guide', at: new Date().toISOString(),
+        current: 'e170d8f', previous: '5d7f1b3', tasks, restart: false }));
     }
     console.log(`Created ${states.length} demo tasks across two projects in ${store.root}.`);
   } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }

@@ -198,6 +198,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (action === 'check') return send(res, await selfUpdate.check('owner'));
       if (action === 'apply') return send(res, await selfUpdate.check('owner', true));
       if (action === 'restart') { const result = await selfUpdate.restartNow(); return send(res, result); }
+      if (action === 'dismiss') return send(res, await selfUpdate.dismiss());
       if (action === 'go-back') return send(res, await selfUpdate.goBack());
     }
     if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));

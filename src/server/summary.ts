@@ -90,7 +90,12 @@ function message(s: Summary, period: string): string {
     ...group('Finished', s.finished, t => html(short(t.title, 140)) + (t.jira_key ? ' (' + html(short(t.jira_key, 30)) + ')' : '')),
     ...group('Waiting for you', s.waiting, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
     ...group('Stuck', s.stuck, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
-    ...s.updates.map(u => html(`Foreman updated to ${u.commit.slice(0, 7)}: ${u.tasks.map(t => `${short(t.title, 140)} (http://127.0.0.1:4317/t/${encodeURIComponent(t.id)})`).join(', ') || 'latest changes'}`)),
+    ...s.updates.map(u => [
+      u.tasks.length === 1 ? `Now running: ${html(short(u.tasks[0].title, 140))}` :
+        u.tasks.length ? `Foreman updated: ${u.tasks.length} tasks now running` : "Foreman updated: The latest changes are now running.",
+      ...u.tasks.slice(0, 5).map(t => `• ${html(short(t.title, 140))} (http://127.0.0.1:4317/t/${encodeURIComponent(t.id)})`),
+      ...(u.tasks.length > 5 ? [`and ${u.tasks.length - 5} more`] : []),
+    ].join('\n')),
     ...(s.cleanup ? [`Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.`] : []),
     ...s.cli_updates.map(html),
     ...s.tuning.map(html),

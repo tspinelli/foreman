@@ -34,9 +34,31 @@ test('clean server update fast-forwards and requests one restart', async t => {
   assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), await f.git(f.root, 'rev-parse', 'FETCH_HEAD'));
   assert.equal(f.exits(), 1); await f.updater.maybeRestart(); assert.equal(f.exits(), 1);
 });
+test('undismissed updates merge task receipts and dismissal starts a fresh notice', async t => {
+  const f = await fixture(t);
+  const tasks = await Promise.all(['First, rough title', 'Second title', 'Third title'].map(title => f.store.createTask('ibird-react', { title, request: '' })));
+  const previous = await f.git(f.root, 'rev-parse', 'HEAD');
+  const refs = tasks.map(task => 'Foreman task ' + task.id);
+  await f.change('src/ui/first.js', refs.slice(0, 2).join('\n'));
+  const first = await f.updater.check('landed');
+  const secondCommit = await f.change('src/ui/second.js', refs.slice(1).join('\n'));
+  const merged = await f.updater.check('landed');
+  assert.equal(merged.message, '3 finished tasks are now running. — refresh the page');
+  assert.deepEqual(merged.tasks.map(task => task.id), tasks.map(task => task.id));
+  assert.equal(merged.previous, previous);
+  assert.equal(merged.since, first.at);
+  assert.equal(merged.updates, 2);
+  assert.equal((await f.updater.dismiss()).dismissed, true);
+  await f.change('src/ui/third.js', refs[2]);
+  const fresh = await f.updater.check('landed');
+  assert.equal(fresh.updates, 1);
+  assert.equal(fresh.previous, secondCommit);
+  assert.deepEqual(fresh.tasks, [merged.tasks[2]]);
+  assert.ok(!fresh.dismissed);
+});
 test('UI-only update applies without restart and reports refresh', async t => {
   const f = await fixture(t); await f.change('src/ui/example.js'); await f.updater.check('landed');
-  assert.equal(f.updater.view().state, 'applied'); assert.match(f.updater.view().message!, /refresh the page/); assert.equal(f.exits(), 0);
+  assert.equal(f.updater.view().state, 'applied'); assert.equal(f.updater.view().message, 'The latest changes are now running. — refresh the page'); assert.equal(f.exits(), 0);
 });
 for (const mode of ['dirty', 'diverged', 'off-base']) test(`${mode} folder is left alone`, async t => {
   const f = await fixture(t); await f.change('src/server/example.ts');

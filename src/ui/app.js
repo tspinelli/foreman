@@ -543,20 +543,32 @@ document.addEventListener("click", async e => {
   } catch (error) { status.textContent = error.message; }
   finally { button.disabled = false; }
 });
+const updateSentence = tasks => {
+  if (!tasks.length) return "The latest changes are now running.";
+  return tasks.length === 1 ? `Now running: ${tasks[0].title}.` : `${tasks.length} finished tasks are now running.`;
+};
+const updateList = (tasks, id) => recentRows(tasks, t => `<li><a href="/t/${esc(t.id)}" title="${esc(t.title)}">${tnum(t.id)}${esc(t.title)}</a></li>`,
+  "rows update-list", id, tasks.length <= 6 ? 6 : 5, `Show all ${tasks.length}`);
 const selfUpdateCard = (u) => {
-  if (!u?.message) return "";
+  if (!u) return "";
   const tasks = u.tasks || [];
-  return `<section class="card" role="status">
-    <h3>${esc(u.message)}</h3>
-    ${tasks.length ? `<p class="hint">These finished tasks are in this update. Open one to see what changed.</p>
-    <details class="adv"><summary>What's in this update (${tasks.length} ${tasks.length === 1 ? "task" : "tasks"})</summary>
-      <ul class="rows">${tasks.map(t => `<li><a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a></li>`).join("")}</ul>
-    </details>` : ""}
-    <div class="actions">${(u.actions || []).map(a => `<button data-self-update="${a}">${esc({ apply: "Update now", restart: "Restart now", "go-back": "Go back to the previous version" }[a])}</button>`).join("")}</div>${u.actions?.includes("go-back") ? `<p class="hint">Going back creates and switches to a branch at ${esc(u.previous?.slice(0, 7))}. Automatic updates pause until you switch back to the base branch.</p>` : ""}
-  </section>`;
+  if (u.state === "applied") {
+    if (u.dismissed) return "";
+    const time = new Date(u.since || u.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return `<section class="card update-strip" aria-label="Updates"><h2>Updates</h2>
+      <h3>${u.updates > 1 ? `${u.updates} updates since ${esc(time)}, ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}` : `Foreman updated at ${esc(time)}`}</h3>
+      <p>${esc(updateSentence(tasks))}</p>${updateList(tasks, "update-more")}
+      <p class="hint">Version ${esc(u.current.slice(0, 7))}, previous ${esc(u.previous.slice(0, 7))}</p>
+      <div class="actions">${u.actions?.includes("go-back") ? '<button class="quiet" data-self-update="go-back">Go back to the previous version</button>' : ""}
+      <button class="quiet" data-self-update="dismiss">Dismiss</button></div></section>`;
+  }
+  if (!u.message) return "";
+  return `<section class="card" role="status"><h3>${esc(u.message)}</h3>${updateList(tasks, "update-more")}
+    <div class="actions">${(u.actions || []).map(a => `<button class="${a === "go-back" ? "quiet" : ""}" data-self-update="${a}">${esc({ apply: "Update now", restart: "Restart now", "go-back": "Go back to the previous version" }[a])}</button>`).join("")}</div></section>`;
 };
 document.addEventListener("click", async e => {
   const button = e.target.closest("[data-self-update]"); if (!button) return;
+  if (button.dataset.selfUpdate === "go-back" && !confirm("Switch to a branch at the previous version and restart Foreman? Updates will pause until you switch back to the base branch.")) return;
   button.disabled = true;
   try { const result = await api(`/api/self-update/${button.dataset.selfUpdate}`, { method: "POST" }); store.overview.self_update = result; if (current?.fetch) await current.fetch(); else current?.paint?.(); }
   catch (error) { button.closest("section").insertAdjacentHTML("beforeend", `<p role="alert">${esc(error.message)}</p>`); }
@@ -886,9 +898,9 @@ function row(t, { where = true, sub } = {}) {
 function finishedRow(t, { where = true } = {}) {
   return `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}</span>` : ""}</li>`;
 }
-function recentRows(items, render, cls, id, limit = 5) {
+function recentRows(items, render, cls, id, limit = 5, label) {
   const list = (rows) => `<ul class="${cls}">${rows.map(render).join("")}</ul>`;
-  return list(items.slice(0, limit)) + (items.length > limit ? `<details class="adv" id="${id}"><summary>Show ${items.length - limit} more</summary>${list(items.slice(limit))}</details>` : "");
+  return list(items.slice(0, limit)) + (items.length > limit ? `<details class="adv" id="${id}"><summary>${label || `Show ${items.length - limit} more`}</summary>${list(items.slice(limit))}</details>` : "");
 }
 // Where you are, as a trail of sheets you can step back through.
 const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join(`<span aria-hidden="true">›</span>`)}</nav>`;
@@ -998,11 +1010,12 @@ const views = {
         ${s.cleanup ? `<p>Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.</p>` : ""}
         ${s.tuning_changes?.length ? `<div class="sum-group"><h3>Settings Foreman changed <span class="count">${s.tuning_changes.length}</span></h3>${recentRows(s.tuning_changes, (change) => `<li class="sum-setting"><span class="pchip" style="${pc(change.project)}">${pdot(change.project)}${esc(projectName(change.project))}</span><span>${esc(change.text)}</span><a href="/p/${esc(change.project)}/settings">Undo in Project settings</a></li>`, "rows flat sum-list", "tuning-more")}</div>` : ""}
         ${(s.cli_updates || []).map(line => `<p>${esc(line)}</p>`).join("")}
-        ${(s.updates || []).map(u => `<p>Foreman updated to ${esc(u.commit.slice(0, 7))}: ${u.tasks.map(t => `<a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>`).join(", ") || "latest changes"}</p>`).join("")}
+        ${(s.updates || []).map(u => `<p>Foreman updated. ${esc(updateSentence(u.tasks))}</p>${updateList(u.tasks, "summary-update-" + esc(u.commit))}`).join("")}
       </section>`;
     },
     paint() {
       const o = store.overview; remember([...o.needs_you, ...o.running, ...o.recent]);
+      const updateNeedsRecovery = ["blocked", "rolled-back"].includes(o.self_update?.state) || (o.self_update?.state === "restart-pending" && (o.self_update.recovery || o.self_update.failed));
       const n = o.needs_you.length;
       const head = n === 0 ? "Nothing needs you" : n === 1 ? "1 thing needs you" : `${n} things need you`;
       const lede = n === 0
@@ -1018,8 +1031,9 @@ const views = {
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">In each project's settings, choose “Ask an agent to review these settings” then Apply, or turn on “Apply recommendations automatically”.</p>` : ""}<button type="button" class="quiet" data-dismiss-notice>Dismiss</button></div>`).join("")}
         ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
-        ${selfUpdateCard(o.self_update)}
+        ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
+        ${!updateNeedsRecovery && ["available", "restart-pending", "applied"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
         ${this.summaryCard()}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
         ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><span aria-hidden="true">📁</span><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}

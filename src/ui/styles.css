@@ -199,6 +199,10 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--mono); }
 .rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--s4); padding: var(--s4) 0; align-items: baseline; }
 .rows li + li { border-top: 1px solid var(--line); }
 .rows .t { font-weight: 600; color: var(--ink); }
+.update-strip h3 { font-weight: 400; }
+.update-list li { display: block; padding-block: var(--s2); }
+.update-list li + li { border: 0; }
+.update-list a { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .rows .meta { font-size: 0.86rem; color: var(--soft); font-variant-numeric: tabular-nums; }
 .rows .sub { grid-column: 1 / -1; margin-top: var(--s1); font-size: 0.9rem; color: var(--soft); }
 .rows .sub code { font-family: var(--mono); overflow-wrap: anywhere; }

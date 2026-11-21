@@ -10,7 +10,8 @@ import { git } from '../worker/git.ts';
 import { smokeTest } from './smoke.ts';
 import { subscriptionEnvironment } from '../worker/runner.ts';
 
-type Update = { previous: string; current: string; project: string; tasks: { id: string; title: string }[]; restart: boolean; at: string; state: string; message?: string; recovery?: string; changed?: boolean; smoke?: { commit: string; error: string; fixes: string[] } };
+type Receipt = { previous: string; since: string; updates: number; tasks: { id: string; title: string }[] };
+type Update = { prior?: Receipt; updates?: number; since?: string; dismissed?: boolean; previous: string; current: string; project: string; tasks: { id: string; title: string }[]; restart: boolean; at: string; state: string; message?: string; recovery?: string; changed?: boolean; smoke?: { commit: string; error: string; fixes: string[] } };
 type Options = { smoke?: typeof smokeTest; root?: string; enabled?: boolean; exit?: () => void; launchd?: () => Promise<boolean>; idle?: () => Promise<boolean>; releasing?: () => boolean; resume?: () => void };
 export class SelfUpdate {
   store: ForemanStore; options: Options; root: string; enabled: boolean;
@@ -33,15 +34,16 @@ export class SelfUpdate {
   }
   view() {
     const s = this.#state;
-    return { self_project: this.#project, state: !this.enabled ? 'disabled' : s?.state, message: !this.enabled ? 'Self-update is off for this test copy of Foreman.' : s?.message,
+    return { self_project: this.#project, state: !this.enabled && s?.state !== 'applied' ? 'disabled' : s?.state, message: !this.enabled && s?.state !== 'applied' ? 'Self-update is off for this test copy of Foreman.' : s?.message,
+      at: s?.at, since: s?.since, updates: s?.updates, dismissed: s?.dismissed, recovery: s?.recovery, failed: Boolean(s?.smoke),
       current: s?.current, previous: s?.previous, tasks: s?.tasks ?? [], actions: !this.enabled || !this.#project ? [] : [...(s?.state === 'available' ? ['apply'] : []), ...(s?.state === 'restart-pending' ? ['restart'] : []), ...(s?.changed && s.previous !== s.current && s.state !== 'available' ? ['go-back'] : [])] };
   }
   async start() {
-    if (!this.enabled) return;
     try {
+      try { this.#state = JSON.parse(await readFile(await this.store.path('self-update.json'), 'utf8')); } catch (e: any) { if (e.code !== 'ENOENT') throw e; }
+      if (!this.enabled) { if (this.#state?.state !== 'applied') this.#state = undefined; return; }
       await this.#self(); if (!this.#project) return;
       this.#running = await this.#git(['rev-parse', 'HEAD']);
-      try { this.#state = JSON.parse(await readFile(await this.store.path('self-update.json'), 'utf8')); } catch (e: any) { if (e.code !== 'ENOENT') throw e; }
       if (this.#state?.project !== this.#project) this.#state = undefined;
       if (this.#state && ['restarting', 'restart-pending'].includes(this.#state.state) && this.#running === this.#state.current) await this.#applied(this.#state);
       this.store.changes.on('change', this.#changed);
@@ -56,8 +58,18 @@ export class SelfUpdate {
   };
   async #applied(s: Update) {
     if (s.recovery) { await this.#save({ ...s, state: 'rolled-back', tasks: [], changed: false, at: new Date().toISOString(), message: `Foreman went back to ${s.current.slice(0, 7)}. ${s.recovery}` }); return; }
-    await this.#save({ ...s, state: 'applied', at: new Date().toISOString(), message: `Foreman updated to ${s.current.slice(0, 7)}: ${s.tasks.map(t => t.title).join(', ') || 'latest changes'}${s.restart ? '' : ' — refresh the page'}` });
+    const { prior, ...state } = s;
+    const tasks = [...new Map([...(prior?.tasks ?? []), ...s.tasks].map(task => [task.id, task])).values()];
+    const at = new Date().toISOString();
+    const message = tasks.length === 1 ? `Now running: ${tasks[0].title}.` :
+      tasks.length ? `${tasks.length} finished tasks are now running.` : 'The latest changes are now running.';
+    await this.#save({ ...state, state: 'applied', tasks, previous: prior?.previous ?? s.previous, at, since: prior?.since ?? at,
+      updates: (prior?.updates ?? 0) + 1, message: message + (s.restart ? '' : ' — refresh the page') });
   }
+  dismiss() { return this.#serial(async () => {
+    if (this.#state?.state === 'applied') await this.#save({ ...this.#state, dismissed: true });
+    return this.view();
+  }); }
   async #smoke(state: Update, lockChanged: boolean) {
     const signal = AbortSignal.timeout(45000);
     const folder = await mkdtemp(join(tmpdir(), 'foreman-smoke-code-'));
@@ -100,6 +112,10 @@ export class SelfUpdate {
       try { await this.#git(['merge-base', '--is-ancestor', old, current]); } catch { throw new Error(`Foreman has diverged from ${remote}/${base}. Reconcile the branches yourself before updating; nothing was merged.`); }
       const log = await this.#git(['log', '--format=%B', `${old}..${current}`]);
       for (const match of log.matchAll(/Foreman task ([\w-]+)/g)) { try { const t = await this.store.getTask(match[1]); if (!state.tasks.some(x => x.id === t.id)) state.tasks.push({ id: t.id, title: t.title }); } catch {} }
+      const last = this.#state;
+      state.prior = last?.state === 'applied' && !last.dismissed
+        ? { previous: last.previous, since: last.since ?? last.at, updates: last.updates ?? 1, tasks: last.tasks }
+        : last?.prior;
       if (!force && (await this.store.readSettings()).self_update_auto === false) { await this.#save({ ...state, message: 'An update is ready' }); return this.view(); }
       const files = (await this.#git(['diff', '--name-only', `${old}..${current}`])).split('\n');
       try {
@@ -119,7 +135,7 @@ export class SelfUpdate {
           if (task) request += `\n\nThis came back after ${task.id} ("${task.title}") was done${task.landed_commit ? `, landed in ${task.landed_commit}` : ''}.\n\n${task.request}`;
           fixes.push((await this.store.createTask(p.id, { title: `Fix again: ${task?.title ?? 'Foreman update ' + current.slice(0, 7)}`, request })).id);
         }
-        const titles = state.tasks.map(t => t.title).join(', ') || 'the latest changes';
+        const titles = state.tasks.length > 1 ? `${state.tasks.length} tasks` : state.tasks[0]?.title || 'the latest changes';
         const applied = this.#state?.changed && this.#state.current === old ? this.#state : undefined;
         const pending = applied?.state === 'restart-pending';
         const running = this.#running || (pending ? applied.previous : old);
