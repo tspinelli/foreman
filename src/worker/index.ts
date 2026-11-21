@@ -12,8 +12,8 @@ import { fetchNpmMetadata } from './npm-metadata.ts';
 import { prepareCopy, buildDirectory, PreparationError } from './preparation.ts';
 import { acquireBuildSlot, markBuildPid } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmod, mkdtemp, rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, relative, basename, isAbsolute, sep } from 'node:path';
 import { aborted, stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -24,11 +24,31 @@ import { runAgent, runProcess, subscriptionEnvironment, processIdentity, process
 import type { Pause } from './runner.ts';
 import { resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
-import { npmSpec, podfileLockPaths, object, researchReport } from '../core/validation.ts';
+import { fileList, npmSpec, podfileLockPaths, object, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
 import { promptFor, troubleshootingPrompt, agentBuildBoundary } from './prompts.ts';
+
+export function overlapHold(task: Task, tasks: Task[]): Task['overlap'] {
+  if (task.state !== 'queued' || task.overlap_ok || !task.files?.length) return;
+  for (const other of tasks) {
+    if (other.id === task.id || other.project !== task.project) continue;
+    // Keep an existing hold while the owner reviews the first task for landing.
+    if (!['running', 'checking', 'landing'].includes(other.state) && !(other.state === 'ready' && task.overlap?.task === other.id)) continue;
+    const files = task.files.filter(file => other.files?.includes(file));
+    if (files.length) return { task: other.id, files };
+  }
+}
+
+const digest = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
+async function reviewText(root: string, file: string) {
+  const path = await safePath(root, file);
+  if (!(await lstat(path)).isFile()) throw new Error(`Cannot review ${file} as a text file`);
+  const bytes = await readFile(path);
+  if (bytes.includes(0) || !Buffer.from(bytes.toString('utf8')).equals(bytes)) throw new Error(`Cannot review binary file ${file}`);
+  return bytes;
+}
 
 class Interrupted extends Error {}
 class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunReceipt) { super('Owner steering'); this.receipt = receipt; } }
@@ -250,6 +270,7 @@ export class Worker {
       for (const task of tasks) if (task.worker?.pause && task.worker.pause.until > Date.now()) blocked.set(task.worker.pause.agent, task.worker.pause.until);
       await this.#pumpChats(tasks, settings);
       const capacity = settings.concurrency ?? settings.limits.max_parallel ?? 3;
+      const scheduled = tasks.map(task => task.state === 'queued' && this.#active.has(task.id) ? { ...task, state: 'running' as const } : task);
       // Priority, then oldest first; a paused CLI never occupies a slot needed by the other CLI.
       for (const task of [...tasks].reverse().sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity))) {
         if (this.#closed || this.#paused) break;
@@ -272,6 +293,15 @@ export class Worker {
           }
           continue;
         }
+        const hold = overlapHold(task, scheduled);
+        if (hold) {
+          if (JSON.stringify(task.overlap) !== JSON.stringify(hold)) {
+            await this.store.updateTask(task.id, current => current.overlap_ok ? current : { ...current, overlap: hold });
+            await this.#event(task.id, 'overlap-wait', `Waiting for ${hold.task}: both change ${hold.files.join(', ')}.`);
+          }
+          continue;
+        }
+        if (task.overlap) await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
         if (this.#active.size + this.#improvements.active.size >= capacity || Date.now() < this.#nextStart) continue;
         if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
         const project = await this.store.getProject(task.project);
@@ -279,6 +309,7 @@ export class Worker {
         if (!['checking', 'landing'].includes(task.state) && blocked.has(agent)) continue;
         if (this.#closed || this.#paused) break;
         await this.#launch(task);
+        if (task.state === 'queued') scheduled.unshift({ ...task, state: 'running' });
         this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
       }
       if (!this.#closed && !this.#paused) await this.#improvements.pump(capacity - this.#active.size);
@@ -622,6 +653,9 @@ export class Worker {
       if (value.lockfiles !== undefined && !podfileLockPaths(value.lockfiles)) throw new Error('The planner returned invalid CocoaPods lockfile paths.');
       if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
       if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
+      if (value.files !== undefined && (!fileList(value.files) || value.files.length > 100)) throw new Error('The planner returned invalid project-relative files.');
+      const files: string[] | undefined = value.files && [...new Set<string>(value.files)];
+      const fileSection = files?.length ? '\n\n## Files expected to change\n\n' + files.map(file => `- \`${file}\``).join('\n') : '';
       const lockfiles: string[] = value.lockfiles ?? [];
       const lockSection = lockfiles.length ? '\n\n## Lockfiles\n\n' + lockfiles.map(path => `- \`${path}\``).join('\n') : '';
       const npmItems = value.npm ? [...value.npm.packages, ...(value.npm.files ?? [])] : [];
@@ -629,9 +663,9 @@ export class Worker {
       const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
       const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}${npmSection}${lockSection}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({ ...task, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
       task = await this.#move(ctx, 'plan-ready');
-      if (task.state === 'plan-ready' || task.after?.length) return;
+      if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }
     if (task.state === 'queued') task = await this.#move(ctx, 'start');
     if (task.state === 'running') {
@@ -759,6 +793,39 @@ export class Worker {
       if (!remotes.includes(remote)) remote = remotes.includes('origin') ? 'origin' : remotes[0] ?? '';
       if (remote) {
         await this.#event(ctx.id, 'landing-merge', `Merging with the latest ${base}.`);
+        const run = (args: string[]) => git(task.worktree!, args, signal);
+        const review = task.merge_review;
+        if (review?.approved) {
+          const matches = await (async () => {
+            if (await run(['rev-parse', 'HEAD']) !== review.head || await run(['rev-parse', 'MERGE_HEAD']) !== review.incoming || digest(await run(['ls-files', '-s', '-z'])) !== review.index) return false;
+            for (const [i, file] of review.files.entries()) if (digest(await reviewText(task.worktree!, file)) !== review.hashes[i]) return false;
+            return true;
+          })().catch(() => false);
+          let stagedMatches = matches;
+          if (matches) {
+            const dir = join(dirname(await this.store.taskFile(task.id)), 'merge-review');
+            await run(['--literal-pathspecs', 'add', '--', ...review.files]);
+            for (const [i, file] of review.files.entries()) {
+              const snapshot = await safePath(dir, i + '.proposed');
+              const expected = await run(['hash-object', '--path=' + file, '--', snapshot]);
+              const entry = await run(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', file]);
+              const mode = (await lstat(snapshot)).mode & 0o100 ? '100755' : '100644';
+              if (entry !== `${mode} ${expected} 0\t${file}\0` || digest(await readFile(snapshot)) !== review.hashes[i]) stagedMatches = false;
+            }
+          }
+          if (!stagedMatches) {
+            await this.#save(ctx, current => ({ ...current, merge_review: { ...review, approved: false } }));
+            await stop("The proposed resolution changed after you reviewed it. Press Try again for a new proposal, or choose I'll resolve it myself."); return;
+          }
+          if (await run(['ls-files', '-u'])) throw new Error('Unmerged files remain after staging the approved resolution');
+          task = await this.#save(ctx, current => ({ ...current, merge_review: undefined }));
+          await this.#event(ctx.id, 'landing-resolved', `Staged the approved resolution for ${review.files.join(', ')}.`);
+        } else if (review || task.landing?.review_head) {
+          const head = review?.head ?? task.landing!.review_head!;
+          if (await run(['rev-parse', 'HEAD']) !== head) throw new Error('The task branch moved during review. Restore the reviewed task commit before retrying');
+          if (await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) await run(['merge', '--abort']);
+          task = await this.#save(ctx, current => ({ ...current, merge_review: undefined, landing: { checks_pending: true } }));
+        }
         const conflicts = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
         if (conflicts) {
           await git(task.worktree!, ['merge', '--abort'], signal);
@@ -777,10 +844,10 @@ export class Worker {
           if (changes) task = await this.#save(ctx, task => ({ ...task, landing: { checks_pending: true } }));
           try { await git(task.worktree!, ['merge', '--no-edit', 'FETCH_HEAD'], signal); }
           catch (error) {
-            const files = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
-            if (!files) { await stop(`Couldn't merge: ${firstLine(error)}.`); return; }
-            if (!await this.#resolveConflict(ctx, project, task, base, files.split('\n'))) return;
-            await this.#event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.includes('\n') ? 's' : ''} (${files.split('\n').join(', ')}). An agent merged both changes; checks are running again.`);
+            const files = (await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U', '-z'], signal)).split('\0').filter(Boolean);
+            if (!files.length) { await stop(`Couldn't merge: ${firstLine(error)}.`); return; }
+            if (!await this.#resolveConflict(ctx, project, task, base, files)) return;
+            await this.#event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). An agent merged both changes; checks are running again.`);
           }
           if (task.landing?.checks_pending) {
             const files = previousBase ? (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', previousBase, fetched], signal))
@@ -818,6 +885,16 @@ export class Worker {
           if (local.status === 'updated' || local.status === 'skipped') await this.#event(ctx.id, 'landing-local', local.reason ?? `Your local ${base} now includes this.`);
         } catch {}
       } else await this.#event(ctx.id, 'landing-no-remote', 'This project has no remote, so nothing was pushed.');
+      if (task.files) try {
+        const range = remote ? 'FETCH_HEAD..HEAD' : `${task.base}...HEAD`;
+        const actual = (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', range], signal)).split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file));
+        const missed = actual.filter(file => !task.files!.includes(file)), unused = task.files.filter(file => !actual.includes(file));
+        if (missed.length || unused.length) {
+          const text = [missed.length && `The plan missed ${missed.join(', ')}.`, unused.length && `The plan listed ${unused.join(', ')} but did not change it.`].filter(Boolean).join(' ');
+          await appendLesson(this.store, project.id, { key: 'plan-files:' + task.id, task: task.id, kind: 'plan-files', text, missed, unused });
+          await this.#event(ctx.id, 'plan-files', text);
+        }
+      } catch { /* Recording plan accuracy cannot block a landing. */ }
       const landed = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
       await this.#save(ctx, task => ({ ...task, landed_commit: landed }));
       await this.#move(ctx, 'landed');
@@ -832,43 +909,75 @@ export class Worker {
     const run = (args: string[]) => git(cwd, args, signal);
     const unmerged = () => run(['diff', '--name-only', '--diff-filter=U']);
     const merging = async () => { try { await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']); return true; } catch { return false; } };
-    const stop = async (why: string) => { await this.#move(ctx, 'stuck', `Couldn't merge: the latest ${base} changed the same lines in ${files.join(', ')}, and ${why}.`); return false; };
+    const log = await run(['--literal-pathspecs', 'log', '--format=%B', 'HEAD..FETCH_HEAD', '--', ...files]);
+    const collision = log.match(/^Foreman task ([a-z0-9]+-\d{4})$/m)?.[1];
+    if (collision !== task.merge_with) await this.#save(ctx, current => ({ ...current, merge_with: collision }));
+    const source = collision ? `${base} (from ${collision}'s landing)` : base;
+    const stop = async (why: string) => { await this.#move(ctx, 'stuck', `Couldn't merge: the latest ${source} changed the same lines in ${files.join(', ')}, and ${why}.`); return false; };
     const sensitive = files.find(file => sensitivePath(project, file));
-    if (sensitive) return stop(`${sensitive} is marked sensitive for this project, so it was not resolved automatically`);
+    const sensitiveReason = `${sensitive} is marked sensitive for this project, so it was not resolved automatically`;
     const head = await run(['rev-parse', 'HEAD']);
     const otherEntries = async () => (await run(['ls-files', '-s'])).split('\n').filter(line => !files.includes(line.slice(line.indexOf('\t') + 1)));
     const entries = await otherEntries();
     const untracked = (await run(['ls-files', '--others', '--exclude-standard'])).split('\n');
     const titles = await run(['log', '--format=%s', '-30', 'HEAD..FETCH_HEAD']);
+    const index = sensitive ? digest(await run(['ls-files', '-s', '-z'])) : '';
+    const incoming = await run(['rev-parse', 'MERGE_HEAD']);
+    const reviewDir = sensitive ? await safePath(dirname(await this.store.taskFile(task.id)), 'merge-review') : '';
     let why = '';
     try {
+      if (sensitive) {
+        await this.#save(ctx, current => ({ ...current, landing: { checks_pending: true, review_head: head } }));
+        await mkdir(reviewDir, { recursive: true });
+        for (const [i, file] of files.entries()) {
+          const conflict = await safePath(reviewDir, i + '.conflict');
+          await writeFile(conflict, await reviewText(cwd, file));
+          await chmod(conflict, (await lstat(join(cwd, file))).mode & 0o100 ? 0o700 : 0o600);
+        }
+      }
       await this.#agent(ctx, project, 'fix', cwd, `FOREMAN_MERGE_RESOLVE
 Conflicted files: ${files.join(', ')}
 The task's intent is in Request, Approved plan and Previous result above.
 Incoming commit titles:
 ${titles}
-Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else. Stage only the conflicted files with git add -- <files>. Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anything forced, or touch other files.`);
+Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else. ${sensitive ? 'Do NOT stage; leave the result in the working files.' : 'Stage only the conflicted files with git add -- <files>.'} Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anything forced, or touch other files.`);
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof Paused || error instanceof Interrupted) throw error;
       why = `the agent stopped: ${firstLine(error)}`;
     }
     if (!why && (!await merging() || await run(['rev-parse', 'HEAD']) !== head)) why = 'the agent committed or aborted the merge';
-    if (!why) for (const file of files) {
+    if (!why && !sensitive) for (const file of files) {
       if (/^(<{7}|={7}|>{7})( |$)/m.test(await readFile(join(cwd, file), 'utf8').catch(() => ''))) { why = `conflict markers remain in ${file}`; break; }
     }
-    if (!why) await run(['add', '--', ...files]).catch(() => {});
-    if (!why && await unmerged()) why = 'unmerged paths remain';
-    if (!why && await run(['diff', '--name-only'])) why = 'unstaged changes remain';
+    if (!why && sensitive && (digest(await run(['ls-files', '-s', '-z'])) !== index || await run(['rev-parse', 'MERGE_HEAD']) !== incoming || (await run(['diff', '--name-only', '-z'])).split('\0').some(file => file && !files.includes(file)))) why = 'the agent changed the index, merge target or other files';
+    if (!why && !sensitive) await run(['add', '--', ...files]).catch(() => {});
+    if (!why && !sensitive && await unmerged()) why = 'unmerged paths remain';
+    if (!why && !sensitive && await run(['diff', '--name-only'])) why = 'unstaged changes remain';
     const after = await otherEntries();
     if (!why && JSON.stringify(entries) !== JSON.stringify(after)) why = 'it changed other files';
     if (!why && (await run(['ls-files', '--others', '--exclude-standard'])).split('\n').some(file => file && !untracked.includes(file))) why = 'it created other files';
+    if (!why && sensitive) try {
+      const hashes: string[] = [];
+      for (const [i, file] of files.entries()) {
+        const bytes = await reviewText(cwd, file);
+        if (/^(<{7}|={7}|>{7})( |$)/m.test(bytes.toString())) throw new Error(`conflict markers remain in ${file}`);
+        const mode = (await lstat(join(reviewDir, i + '.conflict'))).mode & 0o100;
+        if (((await lstat(join(cwd, file))).mode & 0o100) !== mode) throw new Error(`the agent changed permissions on ${file}`);
+        const proposal = await safePath(reviewDir, i + '.proposed');
+        await writeFile(proposal, bytes);
+        await chmod(proposal, mode ? 0o700 : 0o600);
+        hashes.push(digest(bytes));
+      }
+      await this.#save(ctx, current => ({ ...current, landing: { checks_pending: true }, merge_review: { head, incoming, index, files, hashes, with: collision } }));
+      return stop(`${sensitive} is marked sensitive. An agent prepared a resolution in the task's copy. Review it below, then choose Use this resolution or I'll resolve it myself`);
+    } catch (error) { why = firstLine(error); }
     if (why) {
       if (await run(['rev-parse', 'HEAD']) !== head || !await merging()) {
         // A resolver-created commit must never become trusted input on retry.
         await run(['reset', '--hard', head]);
-      } else if (!await unmerged()) await run(['merge', '--abort']);
-      return stop(`the agent could not resolve it: ${why}`);
+      } else if (sensitive || !await unmerged()) await run(['merge', '--abort']);
+      return stop(`${sensitive ? sensitiveReason + "; " : ""}the agent could not resolve it: ${why}`);
     }
     await run(['commit', '--no-edit']);
     return true;

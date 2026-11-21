@@ -40,7 +40,7 @@ import type { ForemanStore, Action, Task } from '../core/index.ts';
 import { searchKnowledge } from '../core/knowledge.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
-import { taskDiff } from './diff.ts';
+import { mergeReviewDiff, taskDiff } from './diff.ts';
 import { reviewRules } from './rules-review.ts';
 import { sharedRules } from '../core/rules.ts';
 import { draftRule } from './rules.ts';
@@ -445,10 +445,12 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/actions\/([^/]+)$/)) && method === 'POST') {
       if (!(ownerActions as readonly string[]).includes(match[2])) throw new ForemanError('Choose one of the actions offered for this task.');
       const input = await body(req);
-      const result = await store.transition(match[1], match[2] as Action, match[2] === 'answer' ? undefined : input.note, undefined, { build: input.build, answers: input.answers });
+      const guard = match[2] === 'use-resolution' ? { review: String(input.review ?? '') } : undefined;
+      const result = await store.transition(match[1], match[2] as Action, match[2] === 'answer' ? undefined : input.note, guard, { build: input.build, answers: input.answers });
       if (!result.ok) throw new ForemanError(result.error.message, 409, result.error.code);
       return send(res, { task: result.task });
     }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/merge-diff$/)) && method === 'GET') return send(res, await mergeReviewDiff(store, await store.getTask(match[1])));
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/diff$/)) && method === 'GET') return send(res, await taskDiff(store, await store.getTask(match[1]), { full: url.searchParams.get('full') === '1', since: url.searchParams.get('since') || undefined }));
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/console$/)) && method === 'GET') {
       const receipt = (await store.readRuns(match[1])).at(-1);
@@ -527,7 +529,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       for (const id of taskIds) if (id.startsWith('source:')) titles[id] = 'Source summary';
       return send(res, { usage, titles, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
     }
-    const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/console|\/watch|\/watched|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
+    const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/merge-diff|\/console|\/watch|\/watched|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);
   }
   const server = httpServer((req, res) => {

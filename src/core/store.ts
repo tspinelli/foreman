@@ -269,10 +269,14 @@ export class ForemanStore {
     if (links.length > 20 || links.some(link => !/^https?:\/\//.test(link) || link.length > 2000)) throw new ForemanError('Use at most 20 http(s) links, each up to 2000 characters.');
     return links;
   }
-  async editTask(id: string, input: { title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean }): Promise<Task> {
+  async editTask(id: string, input: { title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; overlap_ok?: boolean }): Promise<Task> {
     const all = input.after === undefined ? [] : await this.listTasks();
     let released = false;
     const task = await this.updateTask(id, task => {
+      if (input.overlap_ok !== undefined) {
+        if (task.state !== 'queued' || input.overlap_ok !== true || Object.keys(input).length !== 1 || !task.overlap) throw new ForemanError('Only a task waiting for overlapping files can start anyway.', 409);
+        return { ...task, overlap_ok: true, overlap: undefined };
+      }
       if (task.state !== 'inbox' && !(['plan-ready', 'queued'].includes(task.state) && input.after !== undefined && Object.keys(input).length === 1) && !(task.state === 'queued' && task.backlog && input.backlog === false && Object.keys(input).length === 1)) throw new ForemanError('Only tasks that have not started can be edited.', 409);
       if (input.title !== undefined) { required(input.title, 'a title'); task.title = input.title.trim(); }
       if (input.request !== undefined) { string(input.request, 'request'); task.request = input.request; }
@@ -289,7 +293,7 @@ export class ForemanStore {
       }
       return task;
     });
-    await this.appendEvent(id, { t: new Date().toISOString(), type: released ? 'released' : 'edited', text: released ? 'Started the backlog task.' : 'Edited the task.', data: {} });
+    await this.appendEvent(id, { t: new Date().toISOString(), type: released ? 'released' : 'edited', text: input.overlap_ok ? 'The owner chose Start anyway.' : released ? 'Started the backlog task.' : 'Edited the task.', data: {} });
     return task;
   }
   async orderBacklog(project: string, ids: string[]): Promise<void> {
@@ -332,13 +336,13 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string, guard?: { epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { remove_after?: string[]; build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { remove_after?: string[]; build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
     for (const listener of this.changes.listeners('before-transition')) await (listener as any)(id, action);
     return withLock(join(this.root, id), async () => {
       const task = await this.getTask(id);
-      if (guard && (guard.after && guard.after.join() !== task.after?.join() || guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
+      if (guard && (guard.review !== undefined && guard.review !== JSON.stringify(task.merge_review) || guard.after && guard.after.join() !== task.after?.join() || guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
       if (action === 'answer' && task.state === 'questions') {
         const questions = task.questions ?? [];
         if (input.answers !== undefined) {

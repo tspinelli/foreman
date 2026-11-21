@@ -3,8 +3,8 @@ export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
 export type Action = 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
-  'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
-export const ownerActions = ['follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
+  'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'use-resolution' | 'resolve-myself' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
+export const ownerActions = ['follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'use-resolution', 'resolve-myself', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
 export type Effort = 'low' | 'medium' | 'high';
 export interface ModelRule { agent: Agent; model: string; effort?: 'auto' | Effort }
@@ -76,6 +76,11 @@ export interface ResearchReport {
   proposals: { title: string; request: string; size: Task['size']; finding: number }[]; flags: string[];
 }
 export interface Task {
+  files?: string[];
+  overlap?: { task: string; files: string[] };
+  overlap_ok?: boolean;
+  merge_with?: string;
+  merge_review?: { files: string[]; head: string; incoming: string; index: string; hashes: string[]; with?: string; approved?: boolean };
   backlog?: boolean; rank?: number; links?: string[];
   kind?: 'research'; from_research?: string;
   mismatch?: { project: string; reason: string; handoff?: string };
@@ -103,7 +108,7 @@ export interface Task {
   gates?: Gate[]; requested_gates?: string[];
   landed_commit?: string;
   jira_pending?: { build: string; reason: string };
-  build?: string; landing?: { checks_pending: boolean };
+  build?: string; landing?: { review_head?: string; checks_pending: boolean };
   worker?: WorkerCheckpoint;
 }
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> }

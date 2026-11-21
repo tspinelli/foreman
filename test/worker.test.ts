@@ -7,7 +7,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ForemanStore } from '../src/core/index.ts';
 import { transition } from '../src/core/transitions.ts';
-import { Worker, problemLines } from '../src/worker/index.ts';
+import { mergeReviewDiff } from '../src/server/diff.ts';
+import { Worker, overlapHold, problemLines } from '../src/worker/index.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
 import { buildDetails } from '../src/server/builds.ts';
 
@@ -560,15 +561,24 @@ test('landing conflict gets stuck and retry lands the resolved work without codi
 });
 
 
-for (const scenario of ['resolved', 'markers left', 'already stuck']) test(`landing conflict: ${scenario}`, async t => {
-  const f = await fixture(t, `Fix answer.js${scenario === 'markers left' ? ' merge-markers-left' : ''}`);
+test('planned files hold only overlapping work in the same project', async t => {
+  const f = await fixture(t);
+  const task = { ...f.task, state: 'queued' as const, files: ['answer.js'] };
+  const other = { ...task, id: 'trial-0099', state: 'running' as const };
+  assert.deepEqual(overlapHold(task, [other]), { task: other.id, files: task.files });
+  for (const candidate of [{ ...task, files: ['other.js'] }, { ...task, files: undefined }, { ...task, overlap_ok: true }, { ...task, project: 'other' }]) assert.equal(overlapHold(candidate, [other]), undefined);
+});
+
+for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive']) test(`landing conflict: ${scenario}`, async t => {
+  const f = await fixture(t, `Fix answer.js${scenario === 'sensitive' ? ' plan-files' : ''}${scenario === 'markers left' ? ' merge-markers-left' : ''}`);
+  if (scenario === 'sensitive') await f.store.writeProject({ ...await f.store.getProject('trial'), gates: { sensitive: ['answer'] } });
   const remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
   await f.start(); const ready = await f.state('ready');
   const runs = (await f.store.readRuns(f.task.id)).length;
   await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
-  f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work'); f.git('push', '-q');
+  f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work', '-m', 'Foreman task trial-0099'); f.git('push', '-q');
   const base = f.git('rev-parse', 'HEAD');
   if (scenario === 'already stuck') {
     execFileSync('git', ['-C', ready.worktree, 'fetch', 'origin', 'main']);
@@ -576,6 +586,21 @@ for (const scenario of ['resolved', 'markers left', 'already stuck']) test(`land
     await f.store.updateTask(f.task.id, task => ({ ...task, state: 'stuck', landing: { checks_pending: true }, needs_you_reason: "Couldn't merge: it conflicts with newer work in answer.js." }));
     await f.store.transition(f.task.id, 'retry');
   } else await f.store.transition(f.task.id, 'accept');
+  if (scenario === 'sensitive') {
+    const stuck = await f.state('stuck');
+    assert.equal(stuck.merge_with, 'trial-0099');
+    assert.match(stuck.needs_you_reason, /trial-0099.*marked sensitive/);
+    assert.match((await mergeReviewDiff(f.store, stuck)).diff, /[ +]export const answer = 42/);
+    assert.equal(f.git('rev-parse', 'origin/main'), base);
+    assert.ok(execFileSync('git', ['-C', stuck.worktree, 'ls-files', '-u']).length);
+    await writeFile(join(stuck.worktree, 'answer.js'), 'export const answer = 9;\n');
+    await f.store.transition(f.task.id, 'use-resolution');
+    assert.match((await f.state('stuck')).needs_you_reason, /changed after you reviewed/);
+    assert.equal(f.git('rev-parse', 'origin/main'), base);
+    await f.store.transition(f.task.id, 'retry');
+    assert.ok((await f.state('stuck')).merge_review);
+    await f.store.transition(f.task.id, 'use-resolution');
+  }
   if (scenario === 'markers left') {
     assert.match((await f.state('stuck')).needs_you_reason, /conflict markers remain in answer.js/);
     assert.equal((await f.store.readRuns(f.task.id)).length, runs + 1);
@@ -585,10 +610,15 @@ for (const scenario of ['resolved', 'markers left', 'already stuck']) test(`land
     await f.store.transition(f.task.id, 'retry', 'resolve-now');
   }
   await f.state('done');
-  assert.equal((await f.store.readRuns(f.task.id)).length, runs + (scenario === 'markers left' ? 3 : 1));
+  assert.equal((await f.store.readRuns(f.task.id)).length, runs + (scenario === 'markers left' ? 3 : scenario === 'sensitive' ? 2 : 1));
   assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:answer.js'], { encoding: 'utf8' }).trim(), 'export const answer = 42;');
   execFileSync('git', ['--git-dir', remote, 'merge-base', '--is-ancestor', base, 'main']);
   const events = await f.store.readEvents(f.task.id);
+  if (scenario === 'sensitive') {
+    assert.ok(events.some(event => event.type === 'plan-files'));
+    const lessons = (await readFile(await f.store.path('projects', 'trial', 'lessons.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(lessons.find(lesson => lesson.kind === 'plan-files')?.missed, ['answer.js']);
+  }
   const resolved = events.findIndex(event => event.type === 'landing-resolved' && event.text.includes('answer.js'));
   assert.ok(resolved >= 0);
   assert.ok(events.slice(resolved + 1).some(event => event.type === 'check-passed'));

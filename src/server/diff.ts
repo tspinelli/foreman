@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { ForemanError } from '../core/index.ts';
 
@@ -40,4 +40,23 @@ export async function taskDiff(store: ForemanStore, task: Task, opts: { full?: b
   }
   if (foundBranch) throw new ForemanError('The task diff could not be read from its branch and base.', 500, 'DIFF_FAILED');
   return { diff: '' };
+}
+
+export async function mergeReviewDiff(store: ForemanStore, task: Task): Promise<{ diff: string }> {
+  if (task.state !== 'stuck' || !task.merge_review) throw new ForemanError('There is no proposed resolution to review.', 404);
+  const dir = join(dirname(await store.taskFile(task.id)), 'merge-review');
+  let diff = '';
+  for (const [i, file] of task.merge_review.files.entries()) {
+    try {
+      await run('git', ['diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color', '--', i + '.conflict', i + '.proposed'], { cwd: dir, timeout: 5000, maxBuffer: 32 * 1024 * 1024 });
+      diff += `diff --git a/${file} b/${file}\n`;
+    } catch (error) {
+      const result = error as { code?: number; stdout?: string };
+      if (result.code !== 1 || !result.stdout) throw new ForemanError('Could not read the proposed resolution. Try again to prepare a fresh proposal.', 500);
+      const hunk = result.stdout.indexOf('\n@@');
+      if (hunk < 0) throw new ForemanError('The proposed change has no text diff.', 409);
+      diff += `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}${result.stdout.slice(hunk)}`;
+    }
+  }
+  return { diff };
 }

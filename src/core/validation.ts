@@ -72,7 +72,16 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.color === undefined || typeof value.color === 'string', 'project');
   validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
 }
+export function fileList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(path => typeof path === 'string' && !/[\\\x00-\x1f]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..'));
+}
 export function taskFile(value: any): asserts value is Task {
+  validFile(value.files === undefined || fileList(value.files) && value.files.length <= 100, 'planned files');
+  validFile(value.overlap === undefined || object(value.overlap) && typeof value.overlap.task === 'string' && fileList(value.overlap.files), 'overlap');
+  validFile(value.overlap_ok === undefined || typeof value.overlap_ok === 'boolean', 'overlap override');
+  validFile(value.merge_with === undefined || typeof value.merge_with === 'string', 'conflicting landing');
+  const review = value.merge_review;
+  validFile(review === undefined || object(review) && fileList(review.files) && review.files.length > 0 && ['head', 'incoming', 'index'].every(key => typeof review[key] === 'string') && strings(review.hashes) && review.hashes.length === review.files.length && review.hashes.every((hash: string) => /^[a-f0-9]{64}$/.test(hash)) && (review.with === undefined || typeof review.with === 'string') && (review.approved === undefined || typeof review.approved === 'boolean'), 'merge review');
   for (const ids of [value.after, value.after_hint]) validFile(ids === undefined || strings(ids) && ids.length <= 10 && ids.every((id: string) => /^[a-z0-9]+-\d{4}$/.test(id)), 'task dependencies');
   validFile(value.agent_note === undefined || typeof value.agent_note === 'string', 'task agent note');
   validFile(value.backlog === undefined || typeof value.backlog === 'boolean', 'task backlog');
@@ -86,7 +95,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(object(value) && ['id', 'project', 'title', 'model', 'needs_you_reason', 'request', 'plan', 'result', 'owner_notes'].every(key => typeof value[key] === 'string') && /^[a-z0-9]+-\d{4}$/.test(value.id) && Boolean(value.title.trim()) && states.includes(value.state) && typeof value.needs_you === 'boolean' && ['direct', 'jira'].includes(value.source) && ['small', 'medium', 'large'].includes(value.size) && Array.isArray(value.steps) && value.steps.every((step: any) => steps.includes(step)) && agent(value.agent) && budget(value.budget) && date(value.created) && date(value.updated) && ['branch', 'base', 'worktree', 'jira_key', 'build'].every(key => value[key] === undefined || typeof value[key] === 'string'), 'task');
   validFile(value.options === undefined || Array.isArray(value.options) && value.options.every(o => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && (o.task === undefined || typeof o.task === 'string')), 'task options');
   validFile(value.questions === undefined || strings(value.questions) && value.questions.length > 0 && value.questions.length <= 4 && value.questions.every((question: string) => question.trim()), 'task');
-  validFile(value.landing === undefined || object(value.landing) && typeof value.landing.checks_pending === 'boolean', 'task');
+  validFile(value.landing === undefined || object(value.landing) && typeof value.landing.checks_pending === 'boolean' && (value.landing.review_head === undefined || typeof value.landing.review_head === 'string' && /^[a-f0-9]{40,64}$/.test(value.landing.review_head)), 'task');
   validFile(value.declined === undefined || typeof value.declined === 'boolean', 'task');
   validFile(value.auto_plan === undefined || typeof value.auto_plan === 'boolean', 'task');
   validFile(value.lockfiles === undefined || podfileLockPaths(value.lockfiles), 'task CocoaPods lockfiles');

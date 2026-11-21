@@ -8,13 +8,14 @@ const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   approve: { 'plan-ready': 'queued' }, 'approve-later': { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning', questions: 'planning' },
   start: { queued: 'running' }, check: { running: 'checking' }, ready: { checking: 'ready' },
   'accept-anyway': { stuck: 'landing' }, accept: { ready: 'landing' }, landed: { landing: 'done' }, 'request-changes': { ready: 'queued' }, retry: { stuck: 'queued' },
+  'use-resolution': { stuck: 'landing' }, 'resolve-myself': { stuck: 'stuck' },
   'more-budget': { stuck: 'queued' },
 };
 const eventTypes: Record<Action, string> = {
   research: 'research-started', 'report-ready': 'report-ready', 'follow-up': 'research-started', finish: 'done',
   ask: 'questions', answer: 'plan-started', 'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved', 'approve-later': 'approved',
   'change-plan': 'plan-started', start: 'run-started', check: 'check-started', ready: 'ready',
-  landed: 'done', 'accept-anyway': 'landing', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
+  'use-resolution': 'landing', 'resolve-myself': 'manual-resolution', landed: 'done', 'accept-anyway': 'landing', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
 };
 const copy: Record<Action, string> = {
   research: 'Started researching the question.', 'report-ready': 'The research report is ready.', 'follow-up': 'Researching your follow-up.', finish: 'Marked the research done.',
@@ -24,6 +25,8 @@ const copy: Record<Action, string> = {
   'approve-later': 'Approved the plan and saved the task to the backlog. It starts when you start it.',
   'change-plan': 'Sent your feedback back for a new plan.', start: 'Started working on the task.',
   check: 'Started checking the work.', ready: 'Finished. Review the result and accept it or send it back.',
+  'use-resolution': 'Approved the proposed resolution.',
+  'resolve-myself': "Open the task’s working folder under Result, fix the conflicted files, stage them with git add, then press Try again.",
   landed: 'Landed the accepted work and marked the task done.',
   'accept-anyway': 'Accepted the work with failing gates; landing it now.',
   accept: 'Accepted the work; landing it now.', 'request-changes': 'Queued the task with your requested changes.',
@@ -41,13 +44,18 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   if (action === 'plan-ready' && task.state === 'planning' && !task.after_hint?.length && (task.size === 'small' && !task.jira_key && !task.from_research || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
   if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || task.landing && task.needs_you_reason.startsWith('The checks failed after merging newer work:')))) state = undefined;
   if (action === 'ready' && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
+  if (['resolve-myself', 'use-resolution'].includes(action) && (!task.merge_review || action === 'use-resolution' && task.merge_review.approved)) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing) state = 'landing';
   const now = new Date().toISOString();
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck'].includes(state);
-  const reason = state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (note?.trim() || copy.stuck) : '';
+  const reason = state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (action === 'resolve-myself' ? `You chose to resolve the conflict yourself. ${copy[action]}${task.worktree ? " Working folder: " + task.worktree : ""}` : note?.trim() || copy.stuck) : '';
   const ownerNote = note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
+    ...(action === 'use-resolution' ? { merge_review: { ...task.merge_review!, approved: true }, worker: undefined } : {}),
+    ...(['retry', 'more-budget'].includes(action) && task.merge_review ? { merge_review: { ...task.merge_review, approved: false } } : {}),
+    ...(action === 'resolve-myself' ? { merge_review: undefined } : {}),
+    ...(action === 'start' ? { overlap: undefined, overlap_ok: undefined } : {}),
     ...(action === 'follow-up' ? { research: { ...task.research, follow_up: note!.trim(), seen: false }, worker: undefined } : {}),
     ...(action === 'approve-later' ? { backlog: true } : {}),
     owner_notes: ownerNote ? [task.owner_notes, ownerNote].filter(Boolean).join('\n\n') : task.owner_notes,

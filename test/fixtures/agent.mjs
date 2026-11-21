@@ -55,7 +55,7 @@ if (step === 'research') {
   if (request.includes('wrong-project-plan')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
   if (request.includes('questions-needed') && !prompt.includes('Answer: 42')) { done({ questions: ['Which answer should it return?', 'Should the existing check pass?'] }); process.exit(0); }
   if (request.includes('auth-plan')) { emit({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {}, session_id: 'signed-out' }); process.exit(1); }
-  done({ size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
+  done({ ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
   if (step === 'review' && request.includes('steer-checking') && !existsSync('.fake-review-started')) {
     emit({ type: 'system', subtype: 'init', session_id: 'review-session' });
@@ -68,7 +68,7 @@ if (step === 'research') {
 } else if (prompt.includes('FOREMAN_MERGE_RESOLVE')) {
   if (!request.includes('merge-markers-left') || prompt.includes('Owner notes:\nresolve-now')) {
     writeFileSync('answer.js', 'export const answer = 42;\n');
-    execFileSync('git', ['add', '--', 'answer.js']);
+    if (!prompt.includes('Do NOT stage')) execFileSync('git', ['add', '--', 'answer.js']);
   }
   done({ summary: 'Merged both changes.', how_to_test: 'node --test', learned: [] });
 } else if (prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
