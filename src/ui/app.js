@@ -1774,7 +1774,9 @@ const views = {
       if (current === this && p === this.p) this.paint();
     },
     async refresh() {
+      const wasRunning = this.data?.state?.running;
       try { this.data = await api(`/api/projects/${encodeURIComponent(this.p)}/release`); } catch (e) { this.error = e.message; }
+      if (wasRunning && this.data?.state?.running === false && this.data.state.ok) this.notes = null;
       api(`/api/projects/${encodeURIComponent(this.p)}/release/storage`).then((st) => { this.storage = st; if (current === this) this.paint(); }).catch(() => {});
       this.paint(); clearTimeout(this.timer);
       if (this.data?.state?.running || this.data?.made?.running) this.timer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
