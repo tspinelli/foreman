@@ -414,6 +414,30 @@ document.addEventListener("toggle", ({ target }) => {
   poll();
 }, true);
 const gateLogs = new Map();
+function cliUpdatesCard(updates) {
+  if (!updates) return "";
+  const box = (label, value) => value ? `<p>${label}</p><div class="prose"><pre class="log"><code>${esc(value)}</code></pre></div><button class="quiet" data-copy="${esc(value)}">Copy ${label.toLowerCase()}</button>` : "";
+  return `<section class="card form"><h2>Claude and Codex updates</h2><p class="hint">${updates.enabled ? "Foreman checks daily when work is idle. Check now to look for updates and test any upgraded CLI with your subscription." : "Automatic and manual CLI updates are off in this test copy. Open Settings on your main board to check for updates."}</p>
+    ${["claude", "codex"].map(agent => {
+      const row = updates.agents[agent] || {}, name = agent === "claude" ? "Claude" : "Codex";
+      return `<details class="adv" id="cli-${agent}"><summary>${name} · ${esc(row.version || "Version unknown")}${row.state === "waiting" || row.state === "needs-owner" || row.state === "failed" ? " · " + esc(row.message) : ""}</summary>
+        <p>${esc(row.message || "No check recorded.")}</p><p class="hint">Installed with ${esc(row.method || "unknown method")} · Latest version ${esc(row.latest || "unknown")}${row.at ? " · Checked " + esc(when(row.at)) : ""}</p>
+        ${box("Error", row.error)}${box("Rollback command", row.rollback)}${box("Owner command", row.owner_command)}
+        ${row.state === "failed" ? `<p class="hint">After correcting the problem, test your subscription again to resume ${name} runs.</p><button data-cli-action="test" data-agent="${agent}">Test again</button>` : ""}</details>`;
+    }).join("")}
+    <div class="actions"><button data-cli-action="check" ${updates.enabled ? "" : "disabled"}>Check for updates now</button></div><p role="status" class="hint"></p></section>`;
+}
+document.addEventListener("click", async e => {
+  const button = e.target.closest("[data-cli-action]");
+  if (!button) return;
+  const status = button.closest("section").querySelector('[role="status"]');
+  button.disabled = true; status.textContent = "Checking. This can take a few minutes.";
+  try {
+    await api("/api/cli-updates/" + button.dataset.cliAction, { method: "POST", body: { agent: button.dataset.agent } });
+    await current?.fetch?.();
+  } catch (error) { status.textContent = error.message; }
+  finally { button.disabled = false; }
+});
 const selfUpdateCard = (u) => u?.message ? `<section class="card" role="status"><p>${esc(u.message)}</p>${(u.tasks || []).map(t => `<a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>`).join(", ")}<div class="actions">${(u.actions || []).map(a => `<button data-self-update="${a}">${esc({ apply: "Update now", restart: "Restart now", "go-back": "Go back to the previous version" }[a])}</button>`).join("")}</div>${u.actions?.includes("go-back") ? `<p class="hint">Going back creates and switches to a branch at ${esc(u.previous?.slice(0, 7))}. Automatic updates pause until you switch back to the base branch.</p>` : ""}</section>` : "";
 document.addEventListener("click", async e => {
   const button = e.target.closest("[data-self-update]"); if (!button) return;
@@ -775,7 +799,7 @@ const views = {
         [s.releases.length, s.releases.length === 1 ? "build cut" : "builds cut", "info"],
         [tokens, `tokens in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}`, "quiet", s.tokens.new || s.tokens.runs],
       ].filter(([n, , , show]) => (show === undefined ? n : show));
-      if (!stats.length && !s.tuning_changes?.length && !s.updates?.length && !s.cleanup) return "";
+      if (!stats.length && !s.tuning_changes?.length && !s.cli_updates?.length && !s.updates?.length && !s.cleanup) return "";
       const what = { ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
       const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${tnum(t.id)}${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? (t.kind === "research" ? "✓ Done" : "✓ Landed") : esc(t.kind === "research" && t.state === "ready" ? "Report ready" : what[t.state] || t.reason || "")}</span></span></a></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -787,6 +811,7 @@ const views = {
         ${s.releases.length ? `<div class="sum-group"><h3>Builds cut <span class="count">${s.releases.length}</span></h3>${recentRows(s.releases, (r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`, "rows flat sum-list", "builds-more")}</div>` : ""}
         ${s.cleanup ? `<p>Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.</p>` : ""}
         ${s.tuning_changes?.length ? `<div class="sum-group"><h3>Settings Foreman changed <span class="count">${s.tuning_changes.length}</span></h3>${recentRows(s.tuning_changes, (change) => `<li class="sum-setting"><span class="pchip" style="${pc(change.project)}">${pdot(change.project)}${esc(projectName(change.project))}</span><span>${esc(change.text)}</span><a href="/p/${esc(change.project)}/settings">Undo in Project settings</a></li>`, "rows flat sum-list", "tuning-more")}</div>` : ""}
+        ${(s.cli_updates || []).map(line => `<p>${esc(line)}</p>`).join("")}
         ${(s.updates || []).map(u => `<p>Foreman updated to ${esc(u.commit.slice(0, 7))}: ${u.tasks.map(t => `<a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>`).join(", ") || "latest changes"}</p>`).join("")}
       </section>`;
     },
@@ -806,6 +831,7 @@ const views = {
       patch(document.getElementById("home"), `
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">In each project's settings, choose “Ask an agent to review these settings” then Apply, or turn on “Apply recommendations automatically”.</p>` : ""}<button type="button" class="quiet" data-dismiss-notice>Dismiss</button></div>`).join("")}
+        ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
         ${selfUpdateCard(o.self_update)}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${this.summaryCard()}
@@ -1784,6 +1810,7 @@ const views = {
           <div class="actions"><button class="primary" id="work-save">Save work settings</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
         <section class="card form"><h2>Foreman updates</h2><label><input type="checkbox" id="self-update-auto" ${d.self_update_auto !== false ? "checked" : ""}> Update Foreman automatically after its tasks land</label><p class="hint">Saved as soon as you change it.</p><div class="actions"><button type="button" data-self-update="check">Check for updates now</button></div></section>
         ${selfUpdateCard(d.self_update)}
+        ${cliUpdatesCard(d.cli_updates)}
         <section class="card form"><h2>Start when you log in</h2><div class="form">${d.login_item
           ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>
              <div class="actions flush"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>

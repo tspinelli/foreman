@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fixture } from './context-fixture.ts';
+import { CliUpdates } from '../src/server/cli-updates.ts';
+
+test('CLI updates wait for idle, refresh models on success and keep a failed provider paused until retested', async t => {
+  const { store } = await fixture(t);
+  let idle = false, repaired = false, refreshes = 0, installs = 0;
+  const versions = { claude: '1.0.0', codex: '1.0.0' };
+  const updates = new CliUpdates(store, {
+    enabled: true, idle: async () => idle, resume() {}, refresh: async () => { refreshes++; },
+    resolvePath: async agent => '/usr/local/lib/node_modules/' + agent,
+    run: async (file, args, cwd) => {
+      if (args[0] === '--version') return versions[file as keyof typeof versions];
+      if (file === 'npm' && args[0] === 'view') return '1.1.0';
+      if (file === 'npm' && args[0] === 'install') {
+        versions[args[2].includes('codex') ? 'codex' : 'claude'] = '1.1.0'; installs++; return '';
+      }
+      assert.ok(cwd);
+      if (args[0] === 'auth') return JSON.stringify({ authMethod: 'claude.ai' });
+      if (args[0] === 'login') return 'Logged in using ChatGPT';
+      if (file === 'codex' && !repaired) throw new Error('Sign in again.');
+      return 'OK';
+    },
+  });
+  assert.equal((await updates.check()).agents.codex?.state, 'waiting');
+  assert.equal(installs, 0);
+  idle = true;
+  const { agents } = await updates.check();
+  assert.equal(installs, 2); assert.equal(refreshes, 1);
+  assert.equal(agents.codex?.error, 'Sign in again.');
+  assert.equal(agents.codex?.rollback, 'npm install -g @openai/codex@1.0.0');
+  assert.ok((await store.chatPauses()).codex!.until > Date.now());
+  assert.ok((await store.chatPauses()).claude!.until <= Date.now());
+  const task = await store.createTask('trial', { title: 'Parked review', request: 'Review the change.' });
+  await store.updateTask(task.id, current => ({ ...current, state: 'checking', worker: {
+    epoch: 'parked', spent_ms: 0, tokens: 0, pause: { agent: 'codex', kind: 'upgrade', until: 8640000000000000 },
+  } }));
+  repaired = true;
+  assert.equal((await updates.check(true, 'codex')).agents.codex?.state, 'passed');
+  assert.ok((await store.chatPauses()).codex!.until <= Date.now());
+  assert.equal((await store.getTask(task.id)).worker?.pause, undefined);
+  assert.equal(refreshes, 2);
+});

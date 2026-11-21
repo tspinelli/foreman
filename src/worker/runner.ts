@@ -189,7 +189,18 @@ export async function runProcess(command: string, args: string[], options: {
   });
 }
 
-export async function runAgent(options: {
+// Count direct Settings and project-map runs as well as worker-owned runs.
+let activeRuns = 0;
+export const agentRunsActive = () => activeRuns > 0;
+export const cliAdmission: { check?: (agent: Agent) => Promise<void> } = {};
+export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
+  activeRuns++;
+  try {
+    await cliAdmission.check?.(options.agent);
+    return await executeAgent(options);
+  } finally { activeRuns--; }
+}
+async function executeAgent(options: {
   agent: Agent; model: string; requestedEffort?: Effort; readonly: boolean; web?: boolean; research?: boolean; readDirectories?: string[]; executable?: Executable; cwd: string;
   prompt: string; transcript: string; signal: AbortSignal;
   onEvent: (parser: EventParser, activity?: Activity) => void;

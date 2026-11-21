@@ -61,7 +61,7 @@ export interface Project {
 export interface CodeResult { summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
-  pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number };
+  pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number };
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
   pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string };
   process?: { pid: number; identity?: string };

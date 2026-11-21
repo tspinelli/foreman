@@ -26,8 +26,10 @@ test('summary derives recent completions, owner decisions, releases and new toke
   const releaseFile = join(dir, 'projects/ibird-react/release.json'), completedAt = new Date(Date.now() - 1000);
   await writeFile(releaseFile, JSON.stringify({ running: false, ok: true, since: old, build: '116' }));
   await utimes(releaseFile, completedAt, completedAt);
+  await writeFile(join(dir, 'cli-updates.json'), JSON.stringify({ history: [{ at: since, text: 'Claude CLI upgraded 1.0.0 → 1.1.0.' }] }));
   const { status, data } = await json('/api/summary?since=' + encodeURIComponent(since));
   assert.equal(status, 200);
+  assert.deepEqual(data.cli_updates, ['Claude CLI upgraded 1.0.0 → 1.1.0.']);
   assert.deepEqual(data.finished, [{ id: finished.id, title: 'Fixed birds', project: 'ibird-react', jira_key: 'HELP-16' }]);
   assert.deepEqual(data.waiting, [{ id: waiting.id, title: 'Review plan', project: 'ibird-react', state: 'plan-ready', reason: 'Approve the plan.' }]);
   assert.equal(data.stuck[0].id, stuck.id); assert.equal(data.running, 0);

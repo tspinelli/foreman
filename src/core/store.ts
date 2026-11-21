@@ -427,10 +427,10 @@ export class ForemanStore {
     await this.appendEvent(id, { t: new Date().toISOString(), type: 'owner-chat', text: text.trim(), data: {} });
     return task;
   }
-  async chatPauses(): Promise<Partial<Record<'claude' | 'codex', { agent: 'claude' | 'codex'; kind: 'auth' | 'limit'; until: number }>>> {
+  async chatPauses(): Promise<Partial<Record<'claude' | 'codex', { agent: 'claude' | 'codex'; kind: 'auth' | 'limit' | 'upgrade'; until: number }>>> {
     return json(await textFile(await this.path('chat-pauses.json'), '{}'), 'chat pauses');
   }
-  async pauseChat(agent: 'claude' | 'codex', pause: { kind: 'auth' | 'limit'; until: number }): Promise<void> {
+  async pauseChat(agent: 'claude' | 'codex', pause: { kind: 'auth' | 'limit' | 'upgrade'; until: number }): Promise<void> {
     const path = await this.path('chat-pauses.json');
     await withLock(path, async () => { await this.#write(path, JSON.stringify({ ...await this.chatPauses(), [agent]: { ...pause, agent } }) + '\n'); });
   }

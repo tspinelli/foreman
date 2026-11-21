@@ -463,6 +463,19 @@ test('configured concurrency holds the second task until a running slot is relea
   await until(async () => (await f.store.getTask(second.id)).state === 'ready');
 });
 
+test('a task parks when its reviewer has failed an upgrade check', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));
+  await f.store.pauseChat('claude', { kind: 'upgrade', until: 8640000000000000 });
+  const worker = await f.start();
+  await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.type === 'upgrade-paused'));
+  const parked = await f.store.getTask(f.task.id);
+  assert.equal(parked.worker?.pause?.agent, 'claude');
+  assert.equal(parked.worker?.pause?.kind, 'upgrade');
+  await until(() => worker.pauseWhenIdle());
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), ['code']);
+});
+
 test('Claude sign-in pause keeps planning state while queued Codex work finishes', async t => {
   const f = await fixture(t, 'auth-plan');
   const second = await f.store.createTask('trial', { title: 'Independent answer', request: 'Fix answer.js' });

@@ -10,6 +10,7 @@ import { html, type Telegram } from '../integrations/telegram.ts';
 type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
 export interface Summary {
+  cli_updates: string[];
   cleanup?: { freed: number };
   tuning_changes: { project: string; text: string }[];
   updates: { commit: string; tasks: Item[]; at: string }[]; tuning: string[]; since: string; finished: (Item & { jira_key?: string })[]; waiting: Waiting[]; stuck: Waiting[]; running: number;
@@ -21,12 +22,14 @@ export interface Summary {
 export async function summary(store: ForemanStore, since?: string | null, now = new Date(), project?: string, outstanding = false): Promise<Summary> {
   const start = since == null ? now.getTime() - 16 * 3600000 : Date.parse(since);
   if (since != null && !/^\d{4}-\d{2}-\d{2}T/.test(since) || !Number.isFinite(start) || start > now.getTime()) throw new ForemanError('Use an ISO time before now for the summary.');
-  const result: Summary = { updates: [], tuning_changes: [], tuning: [], since: new Date(start).toISOString(), finished: [], waiting: [], stuck: [], running: 0, releases: [], tokens: { new: 0, runs: 0 }, by_project: [] };
+  const result: Summary = { cli_updates: [], updates: [], tuning_changes: [], tuning: [], since: new Date(start).toISOString(), finished: [], waiting: [], stuck: [], running: 0, releases: [], tokens: { new: 0, runs: 0 }, by_project: [] };
   const recent = (time: string) => Date.parse(time) >= start && Date.parse(time) <= now.getTime();
   try {
     const update = JSON.parse(await readFile(await store.path('self-update.json'), 'utf8'));
     if (update.state === 'applied' && recent(update.at) && (!project || update.project === project)) result.updates.push({ commit: update.current, tasks: update.tasks.map((t: Item) => ({ ...t, project: update.project })), at: update.at });
   } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
+  const cli = JSON.parse(await textFile(await store.path('cli-updates.json'), '{}'));
+  for (const event of cli.history ?? []) if (recent(event.at)) result.cli_updates.push(event.text);
   const cleaned = await lastSweep(store);
   const freed = project ? cleaned.projects?.[project] ?? 0 : cleaned.freed;
   if (cleaned.at && recent(cleaned.at) && freed > 1073741824) result.cleanup = { freed };
@@ -74,6 +77,7 @@ function message(s: Summary): string {
     ...group('Stuck', s.stuck, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
     ...s.updates.map(u => html(`Foreman updated to ${u.commit.slice(0, 7)}: ${u.tasks.map(t => `${short(t.title, 140)} (http://127.0.0.1:4317/t/${encodeURIComponent(t.id)})`).join(', ') || 'latest changes'}`)),
     ...(s.cleanup ? [`Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.`] : []),
+    ...s.cli_updates.map(html),
     ...s.tuning.map(html),
     ...s.releases.map(r => `Build ${html(r.build || '(number unknown)')} cut.`),
     ...(s.tokens.new || s.tokens.runs ? [`<i>${s.tokens.new.toLocaleString('en-US')} new tokens used in ${s.tokens.runs} ${s.tokens.runs === 1 ? 'run' : 'runs'}.</i>`] : []),

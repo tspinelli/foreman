@@ -348,7 +348,7 @@ export class Worker {
     const chatPause = (await this.store.chatPauses())[rule.agent];
     const pause = (chatPause && chatPause.until > Date.now() ? chatPause : undefined) ?? (await this.store.listTasks()).map(t => t.worker?.pause).find(p => p?.agent === rule.agent && p.until > Date.now()) ?? (session?.pause && session.pause.until > Date.now() ? session.pause : undefined);
     const capacity = Math.min(3, settings.concurrency ?? settings.limits.max_parallel ?? 3);
-    const waiting = pause ? `${rule.agent === 'claude' ? 'Claude' : 'Codex'} ${pause.kind === 'auth' ? 'is not signed in; sign in on this Mac' : 'subscription limit reached; waiting for its reset'}.` : this.#active.size >= capacity || this.#chats.size - 1 >= capacity ? 'Waiting while the task slots are busy.' : undefined;
+    const waiting = pause ? `${rule.agent === 'claude' ? 'Claude' : 'Codex'} ${pause.kind === 'upgrade' ? 'failed its upgrade check. Open Settings → Claude and Codex updates' : pause.kind === 'auth' ? 'is not signed in; sign in on this Mac' : 'subscription limit reached; waiting for its reset'}.` : this.#active.size >= capacity || this.#chats.size - 1 >= capacity ? 'Waiting while the task slots are busy.' : undefined;
     if (waiting) {
       if (message.state !== 'waiting' || message.waiting_reason !== waiting) await this.store.saveChat(scope, id, { ...message, state: 'waiting', waiting_reason: waiting });
       return;
@@ -1040,12 +1040,13 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if ((step === 'code' || step === 'fix') && Array.isArray(value.learned)) for (const text of new Set(value.learned as string[])) await appendLesson(this.store, project.id, { task: task.id, kind: 'learned', text, key: `learned:${task.id}:${receipt.run}:${text}` });
     return value;
   }
-  async #pause(ctx: Context, agent: Agent, pause: Pause): Promise<never> {
+  async #pause(ctx: Context, agent: Agent, pause: Pause | { kind: 'upgrade'; until: number }): Promise<never> {
     const until = Math.max(Date.now() + 50, pause.until ?? Date.now() + 15 * 60000);
     await this.#save(ctx, task => { task.worker!.pause = { agent, kind: pause.kind, until }; return task; });
     const name = agent === 'claude' ? 'Claude' : 'Codex';
-    for (const message of await this.store.readChat('task', ctx.id)) if (message.role === 'you' && ['sent', 'waiting'].includes(message.state)) await this.store.saveChat('task', ctx.id, { ...message, state: 'waiting', waiting_reason: pause.kind === 'auth' ? `Sign in to ${name} on this Mac to continue.` : `Waiting for the ${name} subscription limit to reset.` });
-    await this.#event(ctx.id, 'limit-paused', pause.kind === 'auth' ? `Paused: ${name} isn't signed in. Sign in on this Mac and it will resume.` : `Paused: the ${name} limit was reached. Resuming at ${new Date(until).toISOString()}.`, { agent, until: new Date(until).toISOString(), kind: pause.kind });
+    const upgradeReason = pause.kind === 'upgrade' ? `${name} failed its upgrade check. Open Settings → Claude and Codex updates and choose Test again to resume.` : undefined;
+    for (const message of await this.store.readChat('task', ctx.id)) if (message.role === 'you' && ['sent', 'waiting'].includes(message.state)) await this.store.saveChat('task', ctx.id, { ...message, state: 'waiting', waiting_reason: upgradeReason ?? (pause.kind === 'auth' ? `Sign in to ${name} on this Mac to continue.` : `Waiting for the ${name} subscription limit to reset.`) });
+    await this.#event(ctx.id, upgradeReason ? 'upgrade-paused' : 'limit-paused', upgradeReason ?? (pause.kind === 'auth' ? `Paused: ${name} isn't signed in. Sign in on this Mac and it will resume.` : `Paused: the ${name} limit was reached. Resuming at ${new Date(until).toISOString()}.`), { agent, until: new Date(until).toISOString(), kind: pause.kind });
     throw new Paused();
   }
   async #checkSlot<T>(ctx: Context, project: Project, work: () => Promise<T>): Promise<T> {

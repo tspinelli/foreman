@@ -1,3 +1,5 @@
+import { CliUpdates } from './cli-updates.ts';
+import { agentRunsActive, cliAdmission } from '../worker/runner.ts';
 import { addSources, sourceAction, sourceView, sourceStatus } from '../core/sources.ts';
 import { localBaseNotice } from '../worker/local-base.ts';
 import { clearBuildArtifacts } from './builds.ts';
@@ -83,14 +85,35 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
   const loginItem = new LoginItem(options.loginItem);
   const models = new Models(store, options.models);
   const selfUpdate = options.selfUpdate ?? new SelfUpdate(store, { enabled: false });
-  async function idle() {
-    if (trying.alive || releases.alive || (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state))) return false;
+  async function idle(allowUpgradePauses = false) {
+    if (trying.alive || releases.alive || (await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state) && !(allowUpgradePauses && task.worker?.pause?.kind === 'upgrade'))) return false;
     return options.worker ? options.worker.pauseWhenIdle() : true;
   }
   const storage = async (id: string) => { const project = await store.getProject(id); return { ...await releases.storage(id), prepared: await preparationStorage(store, project), builds: await buildStorage(store, project) }; };
   let changingLoginItem = false;
+  let cliMaintenance = false, cliReserved = false, activeRequests = 0;
+  const cliUpdates = new CliUpdates(store, {
+    enabled: selfUpdate.enabled && !process.env.NODE_TEST_CONTEXT && resolve(store.root) === resolve(selfUpdate.root, 'data'),
+    idle: async () => {
+      if (changingLoginItem || activeRequests || agentRunsActive()) return false;
+      cliReserved = true;
+      try {
+        if (!await idle(true)) return false;
+        if (agentRunsActive() || trying.alive || releases.alive) { options.worker?.resume(); return false; }
+        cliMaintenance = true; return true;
+      } finally { cliReserved = false; }
+    },
+    resume: () => { cliMaintenance = false; options.worker?.resume(); },
+    refresh: () => models.get(true),
+  });
+  const admit = async (agent: 'claude' | 'codex') => {
+    if (cliMaintenance) throw new ForemanError('Foreman is checking the CLIs. Try again shortly.', 409);
+    const pause = (await store.chatPauses())[agent];
+    if (pause?.kind === 'upgrade' && pause.until > Date.now()) throw new ForemanError(agent + ' failed its upgrade check. Open Settings to test again.', 409);
+  };
   const updateExit = selfUpdate.options.exit;
   Object.assign(selfUpdate.options, { exit: () => { changingLoginItem = true; updateExit?.(); }, idle: async () => {
+    if (cliReserved || cliMaintenance || changingLoginItem) return false;
     changingLoginItem = true;
     try { const ready = await idle(); if (!ready) changingLoginItem = false; return ready; }
     catch (error) { changingLoginItem = false; throw error; }
@@ -102,13 +125,14 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     try { url = new URL(req.url || '/', 'http://127.0.0.1'); path = decodeURIComponent(url.pathname); }
     catch { throw new ForemanError('Use a valid URL.'); }
     const method = req.method || 'GET';
+    if ((cliReserved || cliMaintenance) && !['GET', 'HEAD'].includes(method)) throw new ForemanError('Foreman is checking the CLIs. Try again shortly.', 409);
     if (changingLoginItem && !['GET', 'HEAD'].includes(method)) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
     if (!path.startsWith('/api/') && path !== '/api') {
       if (method !== 'GET' && method !== 'HEAD') throw new ForemanError('Use GET to read this page.', 405);
       return staticFile(res, uiDir, path, method === 'HEAD');
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
-    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), ui_version, worker_enabled: options.workerEnabled !== false, notices: await models.notices(), self_update: selfUpdate.view() });
+    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), ui_version, worker_enabled: options.workerEnabled !== false, notices: await models.notices(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view() });
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
     if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
@@ -122,7 +146,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
     if (path === '/api/settings' && method === 'GET') {
       const settings = await publicSettings(store);
-      return send(res, { ...settings, self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
+      return send(res, { ...settings, cli_updates: cliUpdates.view(), self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
     }
     if (path === '/api/settings/login-item' && method === 'POST') {
       const { enabled } = await body(req);
@@ -143,6 +167,12 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       } catch (error) {
         changingLoginItem = false; if (paused) options.worker?.resume(); throw error;
       }
+    }
+    if (method === 'POST' && path === '/api/cli-updates/check') return send(res, await cliUpdates.check());
+    if (method === 'POST' && path === '/api/cli-updates/test') {
+      const { agent } = await body(req);
+      if (agent !== 'claude' && agent !== 'codex') throw new ForemanError('Choose Claude or Codex.');
+      return send(res, await cliUpdates.check(true, agent));
     }
     if (method === 'POST' && path.startsWith('/api/self-update/')) {
       const action = path.slice('/api/self-update/'.length);
@@ -474,13 +504,15 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);
   }
   const server = httpServer((req, res) => {
-    void route(req, res).catch(error => {
+    const mutation = !['GET', 'HEAD'].includes(req.method ?? 'GET') && !req.url?.startsWith('/api/cli-updates/');
+    if (mutation) activeRequests++;
+    void route(req, res).finally(() => { if (mutation) activeRequests--; }).catch(error => {
       if (res.headersSent) { res.destroy(); return; }
       const expected = error instanceof ForemanError;
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('listening', () => { tuning.start(); morning.start(); if (options.workerEnabled === true) cleanup.start(); });
-  server.on('close', () => { store.changes.off('change', refreshUiVersion); selfUpdate.stop(); cleanup.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => { if (cliUpdates.options.enabled) cliAdmission.check = admit; cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) cleanup.start(); });
+  server.on('close', () => { cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', refreshUiVersion); selfUpdate.stop(); cleanup.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }
