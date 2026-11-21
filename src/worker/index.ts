@@ -7,6 +7,7 @@ import { ImprovementRunner } from './improvement.ts';
 import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
 import { prepareTaskContext, prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
 import { mentionedWaits, shareFiles } from '../core/shared.ts';
+import { fetchNpmMetadata } from './npm-metadata.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
 import { acquireBuildSlot, markBuildPid } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
@@ -22,7 +23,7 @@ import { runAgent, runProcess, subscriptionEnvironment, processIdentity, process
 import type { Pause } from './runner.ts';
 import { resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
-import { object, researchReport } from '../core/validation.ts';
+import { npmSpec, object, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
@@ -369,6 +370,10 @@ export class Worker {
     const suggestionInstruction = 'Return STRICT JSON with reply and optional suggestions (at most 3): {type:task|research,title,request,project?,reason?,after?}, {type:amend,text} (task only), {type:project-setting|setting,changes:object}, {type:rule,text}, {type:skill|agent,name,content}. When a suggested task depends on an earlier suggestion in the same reply, set after to the 0-based positions of those earlier suggestions. Suggestions are only applied when the owner clicks Apply; never apply them yourself. Project settings may only change gates, base, model_rules, model_rules_small, research_web, research_budget, checks_one_at_a_time. For gates only sensitive patterns may change; never suggest gate commands. If the request belongs in another Foreman project, set project to that project’s id and reason to a short plain explanation of the mismatch; do not read or change that project’s code.' + '\nAvailable Foreman projects (ids and names): ' + JSON.stringify((await this.store.listProjects()).map(({ id, name }) => ({ id, name })));
     const instruction = task ? `Discuss READ ONLY. Answer only. Do not change files, plans or task state. ${message.suggest_action ? `This is an instruction to change work. Reply that the owner should use the "${actionLabel}" button with this message as its note.` : ''}` : 'Project conversation: answer questions and make SMALL edits when asked. Return STRICT JSON: {"reply":"plain answer","title":"task title from this conversation","request":"what the owner asked for and how to tell it is right, in plain terms; never mention commits, branches or worktrees"}. Do not run git commit; Foreman commits for you.';
     const extraRead = await this.#troubleshootDirectories(project);
+    if (task?.npm) {
+      const dir = join(dirname(await this.store.taskFile(task.id)), 'npm-metadata');
+      if (await stat(join(dir, 'index.json')).then(s => s.isFile(), () => false)) extraRead.push(dir);
+    }
     let prompt = `FOREMAN_STEP: chat\n${instruction}\n${suggestionInstruction}\nSmallest change that works: surgical edits to existing code, no rewrites or refactors, minimum work and fewest related tests. Boundaries: no push, no merge, no deploy. Stay inside this worktree; never touch the owner checkout. No dependency changes without saying so. Never read or print credentials.${troubleshootingPrompt(extraRead)}\n${await repositoryRulesPrompt(project, root)}\n\n${await contextIndex(this.store, project, root, false)}\n${task ? `Request:\n${task.request}\n\nApproved plan:\n${task.plan}\n\nResult:\n${task.result}` : ''}\n\nConversation:\n${history}\nThe owner says: ${message.text}`;
     prompt += `\n\n${agentBuildBoundary}`;
     const numbers = task ? runs.map(r => r.run) : (await readdir(await this.store.chatPath(scope, id, 'chat-runs')).catch(() => [])).map(Number).filter(Number.isFinite);
@@ -531,6 +536,18 @@ export class Worker {
       this.#active.delete(ctx.id);
     });
   }
+  async #prepareNpm(ctx: Context, task: Task) {
+    if (!task.npm) return;
+    const dir = join(dirname(await this.store.taskFile(task.id)), 'npm-metadata');
+    const { missing, reused } = await fetchNpmMetadata(dir, task.npm, { signal: ctx.controller.signal });
+    if (missing.length) {
+      const reason = `Couldn't get npm records for: ${missing.join(', ')}. Foreman stopped before coding.`;
+      await this.#event(ctx.id, 'setup-failed', reason);
+      await this.#move(ctx, 'stuck', reason);
+      throw new Interrupted(reason);
+    }
+    await this.#event(ctx.id, 'setup-started', reused ? 'Reused npm records.' : `Fetched ${new Set(task.npm.packages).size} npm records.`);
+  }
   async #freshStart(ctx: Context, project: Project, task: Task): Promise<Task> {
     const tree = task.worktree!, signal = ctx.controller.signal;
     if (!task.base || await git(tree, ['rev-parse', 'HEAD'], signal) !== task.base) return task;
@@ -586,11 +603,14 @@ export class Worker {
       }
       if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review', 'security'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
       if (value.gates !== undefined && (!Array.isArray(value.gates) || !value.gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)))) throw new Error('The planner returned an unknown gate.');
+      if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
       if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
+      const npmItems = value.npm ? [...value.npm.packages, ...(value.npm.files ?? [])] : [];
+      const npmSection = npmItems.length ? '\n\n## npm metadata\n\n' + npmItems.map(id => `- \`${id}\``).join('\n') : '';
       const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
       const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({ ...task, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}${npmSection}\n\n## Done when\n\n${value.done_when}` }));
       task = await this.#move(ctx, 'plan-ready');
       if (task.state === 'plan-ready' || task.after?.length) return;
     }
@@ -608,7 +628,9 @@ export class Worker {
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
         await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
         await prepareCopy(this.store, project, task.worktree!, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+        await this.#prepareNpm(ctx, task);
       } catch (error) {
+        if (error instanceof Interrupted) throw error;
         if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
         await this.#event(ctx.id, 'setup-failed', `Couldn't get the project ready: ${firstLine(error)}.`);
         await this.#move(ctx, 'stuck', `Couldn't get the project ready: ${firstLine(error)}.`); return;
@@ -899,6 +921,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (step === 'research' || step === 'code' || step === 'fix') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await shareFiles(project, task.worktree, text => this.#event(ctx.id, 'share', text));
     if (task.worktree) await prepareCopy(this.store, project, task.worktree, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+    if (step === 'fix') await this.#prepareNpm(ctx, task);
     if (task.worktree && step !== 'research') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
     let prompt = await promptFor(this.store, project, task, step, extra, extraRead);
@@ -911,7 +934,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const receipt: RunReceipt = { effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: step === 'fix' ? 'code' as const : step } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
-    const transcript = join(dirname(await this.store.taskFile(ctx.id)), 'runs', String(receipt.run), 'transcript.jsonl');
+    const taskDir = dirname(await this.store.taskFile(ctx.id));
+    const transcript = join(taskDir, 'runs', String(receipt.run), 'transcript.jsonl');
     const startingTokens = ctx.tokens;
     let activityWrites = Promise.resolve();
     let outcome: Awaited<ReturnType<typeof runAgent>> | undefined;
@@ -935,7 +959,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.writeRun(ctx.id, receipt, { prompt });
       }
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      outcome = await runAgent({ ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(dirname(await this.store.taskFile(task.id)), 'attachments'), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+      outcome = await runAgent({ ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;

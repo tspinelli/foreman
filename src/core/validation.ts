@@ -14,6 +14,21 @@ function validFile(valid: boolean, name: string): void {
 const agent = (value: unknown) => value === 'codex' || value === 'claude';
 const steps = ['research', 'plan', 'code', 'check', 'review', 'security'];
 const strings = (value: unknown) => Array.isArray(value) && value.every(x => typeof x === 'string');
+const numberPart = '(?:0|[1-9][0-9]*)';
+const prerelease = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)';
+const version = `${numberPart}\\.${numberPart}\\.${numberPart}(?:-${prerelease}(?:\\.${prerelease})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?`;
+const packageSpec = new RegExp(`^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*@${version}$`);
+export function npmSpec(value: unknown): value is NonNullable<Task['npm']> {
+  if (!object(value) || !Array.isArray(value.packages) || !value.packages.length ||
+      !value.packages.every(pkg => typeof pkg === 'string' && packageSpec.test(pkg))) return false;
+  return value.files === undefined || Array.isArray(value.files) && value.files.every(file => {
+    if (typeof file !== 'string') return false;
+    const slash = file.indexOf('/', file.indexOf('@', 1));
+    const path = file.slice(slash + 1);
+    return slash > 0 && value.packages.includes(file.slice(0, slash)) && !path.includes('..') &&
+      path.split('/').every(part => part.length > 0 && part !== '.' && !/[\\:\x00-\x1f]/.test(part));
+  });
+}
 const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const budget = (value: any) => object(value) && count(value.minutes) && count(value.tokens);
 const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
@@ -69,6 +84,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.landing === undefined || object(value.landing) && typeof value.landing.checks_pending === 'boolean', 'task');
   validFile(value.declined === undefined || typeof value.declined === 'boolean', 'task');
   validFile(value.auto_plan === undefined || typeof value.auto_plan === 'boolean', 'task');
+  validFile(value.npm === undefined || npmSpec(value.npm), 'task npm metadata');
   validFile(value.requested_gates === undefined || strings(value.requested_gates) && value.requested_gates.every(key => ['types', 'lint', 'tests', 'review', 'security'].includes(key)), 'task');
   validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every(gate => object(gate) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= 2 && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');
   validFile(['check_steps', 'watch_for'].every(key => value[key] === undefined || strings(value[key])), 'task');
