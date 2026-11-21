@@ -397,6 +397,24 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       spawn('/usr/bin/open', ['-a', 'Terminal', task.worktree], { detached: true, stdio: 'ignore' }).unref();
       return send(res, { path: task.worktree });
     }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/watched$/)) && method === 'POST') {
+      const task = await store.getTask(match[1]);
+      if (!['planning', 'running', 'checking', 'landing'].includes(task.state)) throw new ForemanError('Open a running task to watch its commands.', 409);
+      await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'watched', text: 'You opened a live view of the agent in Terminal.', data: {} });
+      return send(res, { ok: true });
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/watch$/)) && ['GET', 'POST'].includes(method)) {
+      const task = await store.getTask(match[1]);
+      if (!['planning', 'running', 'checking', 'landing'].includes(task.state)) throw new ForemanError('Open a running task to watch its commands.', 409);
+      const script = fileURLToPath(new URL('../../scripts/watch-agent.ts', import.meta.url));
+      const command = [process.execPath, script, 'http://' + req.headers.host, task.id].map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
+      if (method === 'POST') {
+        const opener = spawn('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'tell application "Terminal" to do script (item 1 of argv)', '-e', 'tell application "Terminal" to activate', '-e', 'end run', command], { detached: true, stdio: 'ignore' });
+        const [code] = await once(opener, 'exit').catch(() => [1]);
+        if (code !== 0) throw new ForemanError('Terminal could not open. Copy the command and paste it into Terminal.', 500);
+      }
+      return send(res, { command });
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try(\/stop)?$/)) && method === 'POST') {
       const input = await body(req);
       if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
@@ -426,7 +444,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/diff$/)) && method === 'GET') return send(res, await taskDiff(store, await store.getTask(match[1]), { full: url.searchParams.get('full') === '1', since: url.searchParams.get('since') || undefined }));
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/console$/)) && method === 'GET') {
       const receipt = (await store.readRuns(match[1])).at(-1);
-      if (!receipt) return send(res, { run: null, step: null, lines: [] });
+      if (!receipt) return send(res, { run: null, step: null, total: 0, lines: [] });
       const { transcript } = await store.readRunFiles(match[1], receipt.run);
       const lines: string[] = [];
       for (const line of transcript.split('\n')) {
@@ -444,7 +462,8 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
           }
         }
       }
-      return send(res, { run: receipt.run, step: receipt.step, lines: lines.flatMap(line => line.split('\n')).slice(-300) });
+      const output = lines.flatMap(line => line.split('\n'));
+      return send(res, { run: receipt.run, step: receipt.step, total: output.length, lines: output.slice(-300) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/log$/)) && method === 'GET') return send(res, { text: await store.readRunLog(match[1], url.searchParams.get('file') ?? '') });
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments$/)) && method === 'POST') return send(res, { task: await store.writeAttachment(match[1], await body(req)) }, 201);
@@ -500,7 +519,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       for (const id of taskIds) if (id.startsWith('source:')) titles[id] = 'Source summary';
       return send(res, { usage, titles, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
     }
-    const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/console|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
+    const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/console|\/watch|\/watched|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);
   }
   const server = httpServer((req, res) => {

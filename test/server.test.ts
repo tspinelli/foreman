@@ -33,7 +33,18 @@ test('task console shows commands from the latest run', async t => {
   const item = { type: 'command_execution', command: 'ls' };
   await store.writeRun(task.id, receipt, { transcript: bash });
   await store.writeRun(task.id, { ...receipt, run: 2 }, { transcript: [bash, 'partial', JSON.stringify({ type: 'item.started', item }), JSON.stringify({ type: 'item.completed', item })].join('\n') });
-  assert.deepEqual((await json(url)).data, { run: 2, step: 'code', lines: ['$ pwd', '$ ls'] });
+  assert.deepEqual((await json(url)).data, { run: 2, step: 'code', total: 2, lines: ['$ pwd', '$ ls'] });
+});
+
+test('opening a Terminal viewer records one history event', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  const task = await store.createTask('ibird-react', { title: 'Watch', request: '' });
+  await store.updateTask(task.id, task => ({ ...task, state: 'running' }));
+  const path = `/api/tasks/${task.id}`;
+  assert.equal((await json(path + '/watch')).status, 200);
+  assert.equal((await json(path + '/watched', 'POST', {})).status, 200);
+  assert.equal((await json(path + '/console')).data.total, 0);
+  assert.equal((await store.readEvents(task.id)).filter(event => event.type === 'watched').length, 1);
 });
 
 test('task suggestions list open tasks and exclude finished and cancelled tasks', async t => {
