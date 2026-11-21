@@ -102,6 +102,8 @@ if (step === 'research') {
     ] } });
   } else if (request.includes('report-decision')) {
     done({ decision: { headline: 'A pilot is feasible.', report: 'Both approaches work.', choices: [{ label: 'Pilot', effect: 'Run a pilot' }, { label: 'Implement', effect: 'Build it now' }] } });
+  } else if (step === 'fix' && request.includes('unchanged-fix')) {
+    done({ summary: 'Stopped: the change needs approval for @scope/pkg 1.2.3.', how_to_test: 'node --test', learned: [] });
   } else if (request.includes('report-options')) {
     done({ summary: 'Recommendation: Run a pilot.\n1. Pilot: Run a pilot\n2. Implement: Build it now', how_to_test: '', learned: [] });
   } else if (prompt.includes('Owner notes:\nno-op') || request.includes('no-change') && !prompt.includes('Owner notes:\ntry now')) {

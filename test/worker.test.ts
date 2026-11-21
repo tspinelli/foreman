@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ForemanStore } from '../src/core/index.ts';
+import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
 import { mergeReviewDiff } from '../src/server/diff.ts';
 import { PLAN_VERSION, claimedWritePaths } from '../src/worker/managed-paths.ts';
@@ -468,6 +469,23 @@ test('a new gate regression gets two fix rounds then accept-anyway overrides and
   const done = await f.state('done'); assert.equal(done.gates!.find(g => g.key === failed.key)!.status, 'overridden');
   assert.equal(done.build, '105'); assert.equal((await f.store.getProject('trial')).last_build, '105');
   assert.ok((await f.store.readEvents(stuck.id)).some(e => e.text === `Accepted with ${failed.name} failing.`));
+});
+
+test('a review fix that changes nothing stops with the fixer explanation', async t => {
+  const f = await fixture(t, 'review-needed blocking-review unchanged-fix');
+  await f.start();
+  const stuck = await f.state('stuck');
+  assert.match(stuck.needs_you_reason, /fix attempt changed nothing/);
+  assert.equal(stuck.agent_note, 'Stopped: the change needs approval for @scope/pkg 1.2.3.');
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code']);
+  assert.equal(stuckReason(stuck.needs_you_reason).key, 'fix-no-change');
+  const review = stuck.gates!.find(g => g.key === 'review')!;
+  assert.equal(review.status, 'failed');
+  assert.ok(stuck.result.includes(`${review.name}: failed.`));
+  const accepted = await f.store.transition(stuck.id, 'accept-anyway');
+  assert.ok(accepted.ok);
+  assert.equal(accepted.task.state, 'landing');
+  assert.equal(accepted.task.gates!.find(g => g.key === review.key)!.status, 'overridden');
 });
 
 test('blocking review gets a fix, worker checks, and a second review', async t => {

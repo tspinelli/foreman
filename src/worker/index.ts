@@ -1423,10 +1423,11 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const result = await this.#codingResult(ctx, project, 'fix', cwd, pending.extra);
     await this.#prepareTaskCopy(ctx, project, task);
     const changed = pending.before !== await snapshot(task, ctx.controller.signal);
+    const unchangedReview = !changed && pending.kind === 'review';
     const files = await changedFiles(task, project.subdir, ctx.controller.signal);
     await this.#save(ctx, task => {
       const gate = task.gates!.find(g => g.key === pending.gate)!;
-      gate.rounds++; gate.status = 'pending';
+      gate.rounds++; gate.status = unchangedReview ? 'failed' : 'pending';
       if (changed) {
         for (const earlier of task.gates!.slice(0, task.gates!.indexOf(gate))) earlier.status = 'pending';
         // A fix may introduce sensitive files; additions to policy must also be enforced.
@@ -1440,6 +1441,18 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       delete task.worker!.pending_fix;
       return task;
     });
+    if (unchangedReview) {
+      const gate = task.gates!.find(g => g.key === pending.gate)!;
+      const decision = choicesFromNote(result.summary);
+      if (decision) {
+        await this.#save(ctx, task => ({ ...task, decision, agent_note: decision.report }));
+        await this.#move(ctx, 'decide');
+      } else {
+        await this.#save(ctx, task => ({ ...task, agent_note: result.summary.trim(), result: `${result.summary}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
+        await this.#move(ctx, 'stuck', `${gate.name} still fails, and the fix attempt changed nothing, so Foreman stopped instead of reviewing the same work again: ${firstLine(gate.detail)}. The agent's explanation is shown below; reply with what it needs, then Try again.`);
+      }
+      throw new Interrupted('The review fix changed nothing.');
+    }
   }
   async #verify(ctx: Context, project: Project, cwd: string): Promise<void> {
     let task = await this.#task(ctx);

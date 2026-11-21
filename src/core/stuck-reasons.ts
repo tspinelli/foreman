@@ -8,6 +8,7 @@ const reasons: [RegExp, string, string][] = [
   [/^Couldn't merge:.*is marked sensitive for this project/i, 'merge-sensitive', 'Merge touched a sensitive file and needs your review'],
   [/^Couldn't merge: (the latest .* changed the same lines|it conflicts with newer work)/i, 'merge', 'Could not merge (merge conflicts)'],
   [/^Couldn't merge:/i, 'landing-git', 'Landing stopped on a Git or remote error'],
+  [/the fix attempt changed nothing/i, 'fix-no-change', 'A fix attempt changed nothing'],
   [/still fails after two fix attempts/i, 'fix-rounds', 'Checks or review still failing after two fix rounds'],
   [/^The checks failed after merging newer work:/i, 'after-merge', 'Checks failing after merging newer work'],
   [/^Ran out of its (time|token) budget/i, 'budget', 'Ran out of budget'],

@@ -64,6 +64,7 @@ const hints: Record<string, string> = {
   push: 'Check why the remote rejected the push.', merge: 'Check whether conflicts can be resolved before the task stops.',
   'merge-sensitive': 'Check whether these files should stay marked sensitive, or whether tasks touching them should be landed one at a time.',
   'landing-git': 'Check the remote address and SSH settings reported in the linked tasks.',
+  'fix-no-change': 'Check why the agent could not make the change, using its explanation.',
   'fix-rounds': 'Identify the recurring failure the fix rounds missed.', 'after-merge': 'Check how newer work invalidated earlier checks.',
   budget: 'Identify the step exhausting its budget.', waiting: 'Check how cancelled dependencies are handled.',
   proposals: 'Check whether the approved change still matches its target.',
