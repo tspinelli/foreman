@@ -789,6 +789,25 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------- views ----------
+async function showKnowledge(host, q, project) {
+  const params = new URLSearchParams({ q });
+  if (project) params.set("project", project);
+  host.dataset.query = params.toString();
+  host.innerHTML = '<p class="hint" role="status">Searching…</p>';
+  try {
+    const { groups } = await api("/api/knowledge?" + params);
+    if (host.dataset.query !== params.toString()) return;
+    const count = Object.values(groups).reduce((sum, items) => sum + items.length, 0);
+    const rows = items => `<ul class="rows">${items.map(item => `<li><div><a href="${esc(item.href)}">${esc(item.heading)}</a> <span class="soft">${esc(({ note: "Note", map: "Project map", research: "Research", task: "Finished task" })[item.kind])} · ${esc(item.doc)}</span><p>${esc(item.snippet)}</p></div></li>`).join("")}</ul>`;
+    host.innerHTML = count ? `<p class="hint">${count} matching passage${count === 1 ? "" : "s"} shown.</p>` + Object.entries(groups).map(([id, items]) =>
+      (project ? "" : `<h2>${esc(projectName(id))}</h2>`) + rows(items.slice(0, 5)) +
+      (items.length > 5 ? `<details class="adv"><summary>Show ${items.length - 5} more passages</summary>${rows(items.slice(5))}</details>` : "")).join("")
+      : '<p class="empty">Nothing matched. Try fewer or different words.</p>';
+  } catch (error) {
+    if (host.dataset.query === params.toString()) host.innerHTML = `<p class="empty">${esc(error.message)} Try the search again.</p>`;
+  }
+}
+
 const views = {
   home: {
     async load() {
@@ -1479,16 +1498,34 @@ const views = {
       this.linkBusy = null; await this.refresh();
     },
   },
+  search: {
+    async load() {
+      const q = new URLSearchParams(location.search).get("q")?.trim();
+      document.title = "Search knowledge — Foreman";
+      document.querySelector(".knowledge-bar input").value = q || "";
+      view.innerHTML = `<h1>Search knowledge</h1><p class="hint">Use the header to search notes, research, project maps and finished tasks across all projects.</p>${q ? `<h2 class="knowledge-results">Results for “${esc(q)}”</h2>` : ""}<div class="knowledge-results" aria-live="polite"></div>`;
+      if (q) await showKnowledge(view.querySelector("div.knowledge-results"), q);
+    },
+    refresh() {},
+  },
   notes: {
     async load({ p, file }) {
-      this.query = ""; this.tag = ""; this.p = p; this.file = file ? decodeURIComponent(file) : null; this.editing = false; this.saved = false;
+      this.query = ""; this.tag = ""; this.p = p; this.file = file || null; this.editing = false; this.saved = false;
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Notes</h1>
         <p class="lede">What this project has learned. Agents read these before they start and add to them when they finish.</p></div>
+        <form id="knowledge-notes" class="form" role="search" aria-label="Project knowledge">
+          <label for="notes-query">Search project knowledge</label><input type="search" id="notes-query" name="q" required aria-describedby="notes-search-hint">
+          <p class="hint" id="notes-search-hint">Enter words or a quoted phrase to find notes, research, project map entries and finished tasks in this project.</p><button>Search notes</button>
+        </form><div id="notes-results" class="knowledge-results" aria-live="polite"></div>
         <details class="adv card"><summary>Add to knowledge</summary>
         <form class="form" id="source-add"><label>Choose or drop files <input type="file" multiple id="source-files"></label>
         <label>Web addresses, one per line <textarea id="source-urls" rows="3"></textarea></label>
         <p class="hint">Add up to 20 Markdown, text, email or HTML files (.md, .txt, .eml, .html, .htm) and web addresses. Each file can be up to 10 MB and each web page up to 5 MB. Originals stay on this Mac. One subscription agent run receives extracted text to write a summary and tags.</p>
         <button class="primary">Add</button><p role="status" id="source-message"></p></form></details><div id="notes-body"><p class="empty">Loading…</p></div>`;
+      document.getElementById("knowledge-notes").onsubmit = e => {
+        e.preventDefault();
+        showKnowledge(document.getElementById("notes-results"), e.currentTarget.elements.q.value.trim(), p);
+      };
       document.title = "Notes — " + projectName(p);
       const form = document.getElementById("source-add"), picker = form.querySelector("input");
       form.ondragover = e => e.preventDefault();
@@ -2368,6 +2405,7 @@ function openChat(host, options) { const c = mountChat(host, { ...options, onSee
 
 // ---------- routing ----------
 const routes = [
+  [/^\/search$/, "search", []],
   [/^\/$/, "home", []], [/^\/p\/([^/]+)$/, "project", ["p"]], [/^\/p\/([^/]+)\/notes(?:\/([^/]+))?$/, "notes", ["p", "file"]],
   [/^\/p\/([^/]+)\/graph$/, "graph", ["p"]], [/^\/p\/([^/]+)\/context$/, "context", ["p"]], [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []],
   [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []], [/^\/p\/([^/]+)\/tickets$/, "tickets", ["p"]], [/^\/p\/([^/]+)\/release$/, "release", ["p"]], [/^\/p\/([^/]+)\/chat$/, "projectChat", ["p"]],

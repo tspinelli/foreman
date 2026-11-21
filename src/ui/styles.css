@@ -78,6 +78,9 @@ p { margin: 0; }
 .goto .hint { margin: 0; }
 .goto p:empty { display: none; }
 @media (max-width: 60rem) { .rail { flex-wrap: wrap; } .rail .goto { order: 1; width: 100%; } }
+.rail .knowledge-bar { width: auto; grid-template-columns: minmax(0, 9rem) auto; }
+.knowledge-results { overflow-wrap: anywhere; }
+.knowledge-results p { max-width: 52rem; }
 .wordmark { font: 800 1.2rem/1 var(--display); color: var(--ink); display: inline-flex; align-items: center; gap: 0.5rem; letter-spacing: -0.02em; flex: none; }
 .wordmark:hover { text-decoration: none; }
 .wordmark::before { content: ""; width: 1.3rem; height: 1.3rem; border-radius: 7px; background: var(--accent); }

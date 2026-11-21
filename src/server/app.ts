@@ -37,6 +37,7 @@ import { stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { ForemanError, ownerActions } from '../core/index.ts';
 import type { ForemanStore, Action, Task } from '../core/index.ts';
+import { searchKnowledge } from '../core/knowledge.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
 import { taskDiff } from './diff.ts';
@@ -129,7 +130,8 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (changingLoginItem && !['GET', 'HEAD'].includes(method)) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
     if (!path.startsWith('/api/') && path !== '/api') {
       if (method !== 'GET' && method !== 'HEAD') throw new ForemanError('Use GET to read this page.', 405);
-      return staticFile(res, uiDir, path, method === 'HEAD');
+      const notePage = /^\/p\/[a-z0-9-]+\/notes\/(?:research\/|map\/)?[^/]+\.md$/.test(path);
+      return staticFile(res, uiDir, notePage ? '/index.html' : path, method === 'HEAD');
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
     if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), ui_version, worker_enabled: options.workerEnabled !== false, notices: await models.notices(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view() });
@@ -137,6 +139,12 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
     if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
     if (method === 'POST' && path === '/api/models/seen') return send(res, await models.seen());
+    if (method === 'GET' && path === '/api/knowledge') {
+      const q = url.searchParams.get('q')?.trim();
+      if (!q) throw new ForemanError('Enter a word or phrase to search for.');
+      const results = await searchKnowledge(store, { q, project: url.searchParams.get('project') || undefined });
+      return send(res, { groups: Object.groupBy(results, item => item.project) });
+    }
     if (method === 'GET' && path === '/api/projects') return send(res, { projects: await store.listProjects() });
     if (path === '/api/find-folder' && method === 'POST') return send(res, await findFolder(await body(req)));
     if (path === '/api/pick-folder' && method === 'POST') return send(res, await pickFolder());

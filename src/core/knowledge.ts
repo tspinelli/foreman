@@ -1,0 +1,117 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { atomicWrite, missing, withLock } from './files.ts';
+import type { ForemanStore } from './store.ts';
+
+type Kind = 'note' | 'research' | 'map' | 'task';
+type Doc = { doc: string; kind: Kind; title: string; content: string; updated: string };
+type Passage = { doc: string; kind: Kind; heading: string; text: string; length: number; terms: Record<string, number> };
+type Index = { fingerprint: string; passages: Passage[]; frequencies: Record<string, number>; length: number };
+
+async function collectDocs(store: ForemanStore, project: string): Promise<Doc[]> {
+  const [notes, tasks] = await Promise.all([store.listNotes(project), store.listTasks(project)]);
+  const docs: Doc[] = notes.map(n => ({
+    doc: n.file, kind: n.file.startsWith('map/') ? 'map' : n.file.startsWith('research/') ? 'research' : 'note',
+    title: /^#\s+(.+)$/m.exec(n.content)?.[1] || n.file.replace(/\.md$/, ''), content: n.content, updated: n.updated,
+  }));
+  for (const task of tasks) if (task.state === 'done' && task.result.trim()) {
+    docs.push({ doc: 'task:' + task.id, kind: 'task', title: task.title, content: task.result, updated: task.updated });
+  }
+  return docs;
+}
+
+const stop = new Set('a an and are as at be by do for from how i in is it of on or that the this to was what with'.split(' '));
+const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+function stem(word: string) {
+  return word.length > 3 ? word.replace(/(?<=.{3})(?:ing|ed|es|s)$/, '') : word;
+}
+const tokens = (text: string) => words(text).filter(w => !stop.has(w)).map(stem);
+const normalized = (text: string) => ' ' + words(text).join(' ') + ' ';
+
+function passages(doc: Doc): Passage[] {
+  const result: Passage[] = [];
+  let heading = doc.title, paragraph = '';
+  function flush() {
+    let rest = paragraph.trim();
+    while (rest) {
+      const space = rest.lastIndexOf(' ', 600);
+      const end = rest.length <= 600 ? rest.length : space > 0 ? space : 600;
+      const text = rest.slice(0, end);
+      const terms: Record<string, number> = Object.create(null);
+      const termsList = tokens([doc.doc, doc.title === heading ? '' : doc.title, heading, text].join(' '));
+      for (const term of termsList) terms[term] = (terms[term] || 0) + 1;
+      result.push({ doc: doc.doc, kind: doc.kind, heading, text, terms, length: termsList.length });
+      rest = rest.slice(end).trimStart();
+    }
+    paragraph = '';
+  }
+  for (const line of doc.content.split(/\r?\n/)) {
+    const match = /^#{1,6}\s+(.+)/.exec(line);
+    if (match || !line.trim()) flush();
+    if (match) heading = match[1].trim();
+    else if (line.trim()) paragraph += ' ' + line.trim();
+  }
+  flush();
+  if (!result.length) { paragraph = heading; flush(); }
+  return result;
+}
+
+export async function knowledgeIndex(store: ForemanStore, project: string, rebuild = false): Promise<Index> {
+  await store.getProject(project);
+  const path = await store.path('projects', project, 'knowledge.json');
+  return withLock(path, async () => {
+    const docs = await collectDocs(store, project);
+    const fingerprint = createHash('sha256').update(JSON.stringify(docs)).digest('hex');
+    if (!rebuild) {
+      try {
+        const saved: Index = JSON.parse(await readFile(path, 'utf8'));
+        if (saved?.fingerprint === fingerprint) return saved;
+      } catch (error) { if (!missing(error) && !(error instanceof SyntaxError)) throw error; }
+    }
+    const items = docs.flatMap(passages);
+    const frequencies: Record<string, number> = Object.create(null);
+    let length = 0;
+    for (const p of items) {
+      length += p.length;
+      for (const term of Object.keys(p.terms)) frequencies[term] = (frequencies[term] || 0) + 1;
+    }
+    const index = { fingerprint, passages: items, frequencies, length };
+    await atomicWrite(path, JSON.stringify(index));
+    return index;
+  });
+}
+
+export async function searchKnowledge(store: ForemanStore, { q, project, limit = 50 }: { q: string; project?: string; limit?: number }) {
+  const projects = project ? [project] : (await store.listProjects()).map(p => p.id);
+  const terms = [...new Set(tokens(q))];
+  const phrases = [...new Set([q, ...Array.from(q.matchAll(/"([^"]+)"/g), m => m[1])].map(normalized).filter(p => p.trim()))];
+  const collections = await Promise.all(projects.map(async project => ({ project, index: await knowledgeIndex(store, project) })));
+  const count = collections.reduce((sum, c) => sum + c.index.passages.length, 0);
+  const average = collections.reduce((sum, c) => sum + c.index.length, 0) / count || 1;
+  const weights = terms.map(term => {
+    const df = collections.reduce((sum, c) => sum + (Object.hasOwn(c.index.frequencies, term) ? c.index.frequencies[term] : 0), 0);
+    return Math.log(1 + (count - df + 0.5) / (df + 0.5));
+  });
+  const results = [];
+  for (const { project, index } of collections) for (const p of index.passages) {
+    let score = 0;
+    terms.forEach((term, i) => {
+      if (!Object.hasOwn(p.terms, term)) return;
+      const tf = p.terms[term];
+      score += weights[i] * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * p.length / average));
+    });
+    const body = normalized(p.text), heading = normalized(p.heading);
+    const phrase = phrases.find(s => body.includes(s) || heading.includes(s));
+    if (phrase) score += 4;
+    if (!score) continue;
+    if (tokens(p.heading).some(t => terms.includes(t))) score += 0.5;
+    const hits = Array.from(p.text.matchAll(/[\p{L}\p{N}]+/gu));
+    const offset = (phrase && p.text.toLowerCase().indexOf(phrase.trim()) >= 0)
+      ? p.text.toLowerCase().indexOf(phrase.trim()) : hits.find(m => terms.includes(stem(m[0].toLowerCase())))?.index ?? 0;
+    const start = Math.max(0, Math.min(offset - 60, p.text.length - 240));
+    const snippet = (start ? '…' : '') + p.text.slice(start, start + 240) + (start + 240 < p.text.length ? '…' : '');
+    const href = p.kind === 'task' ? '/t/' + p.doc.slice(5) : '/p/' + encodeURIComponent(project) + '/notes/' + encodeURIComponent(p.doc);
+    results.push({ project, kind: p.kind, doc: p.doc, heading: p.heading, snippet, href, score });
+  }
+  return results.sort((a, b) => b.score - a.score).slice(0, limit);
+}

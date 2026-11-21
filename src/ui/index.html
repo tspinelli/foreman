@@ -21,6 +21,10 @@
       <datalist id="goto-list"></datalist>
       <p id="goto-msg" class="hint" role="status" aria-live="polite"></p>
     </form>
+    <form class="goto knowledge-bar" role="search" aria-label="Search all projects" action="/search">
+      <input type="search" name="q" placeholder="All projects" aria-label="Search knowledge across all projects" required>
+      <button>Search knowledge</button>
+    </form>
     <p class="link-state" id="link-state" role="status" aria-live="polite"></p>
     <div class="theme" role="group" aria-label="Theme" data-theme-control>
       <button type="button" data-theme-set="system">System</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button>
