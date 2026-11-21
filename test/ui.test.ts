@@ -1,7 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
+
+test('page modules are imported by the shell and use exported helpers', async () => {
+  const ui = new URL('../src/ui/', import.meta.url);
+  const shell = await readFile(new URL('app.js', ui), 'utf8');
+  const names = (list: string) => list.split(',').map(name => name.trim()).filter(Boolean);
+  const exports = new Set(names(shell.match(/^export\s*\{([^}]*)\}/m)![1]));
+  const imports = [...shell.matchAll(/^import\s*\{[^}]*\}\s*from\s*["']\/([^"']+)["']/gm)].map(match => match[1]);
+  for (const file of (await readdir(ui)).filter(file => /^page-.*\.js$/.test(file))) {
+    assert.ok(imports.includes(file), `app.js must import ${file}`);
+    const page = await readFile(new URL(file, ui), 'utf8');
+    for (const match of page.matchAll(/^import\s*\{([^}]*)\}\s*from\s*["']\/app\.js["']/gm)) {
+      for (const name of names(match[1])) assert.ok(exports.has(name), `${file} needs app.js to export ${name}`);
+    }
+  }
+});
 
 test('cancel buttons resolve to a runnable action', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');

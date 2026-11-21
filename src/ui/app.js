@@ -7,6 +7,7 @@ import { mountGraph } from "/graph.js";
 import { setupProject, mountSetup, buildStorageHtml, retentionField } from "/setup.js";
 import { buildErrorHtml } from "/build-errors.js";
 import { outcomeText, insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/insights.js";
+import { usage } from "/page-usage.js";
 
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
@@ -1827,71 +1828,7 @@ const views = {
     },
   },
 
-  usage: {
-    async load() {
-      this.project = new URLSearchParams(location.search).get("project") || ""; this.days = 14; this.tuningStates = new Map(); this.appliedSuggestions = new Map();
-      view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">Tokens used by every agent run. Cached input is context the model had already seen, which costs far less.</p></div>
-        <div class="card filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
-        <div><label for="u-d">Period</label><select id="u-d"><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option><option value="0">All time</option></select></div></div>
-        <div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div>`;
-      document.title = "Usage — Foreman";
-      document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; this.tuningStates.clear(); this.appliedSuggestions.clear(); history.replaceState(null, "", this.project ? `/usage?project=${this.project}` : "/usage"); this.refresh(); });
-      document.getElementById("u-d").addEventListener("change", (e) => { this.days = Number(e.target.value); this.tuningStates.clear(); this.appliedSuggestions.clear(); this.refresh(); });
-      await this.refresh();
-    },
-    async refresh() {
-      const version = this.version = (this.version || 0) + 1;
-      const q = new URLSearchParams(); if (this.project) q.set("project", this.project);
-      if (this.days) {
-        const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - this.days + 1);
-        q.set("from", start.toISOString());
-      }
-      try { const [data, insights] = await Promise.all([api(`/api/usage?${q}`), api(`/api/insights?${new URLSearchParams({ project: this.project, days: String(this.days) })}`)]); if (version !== this.version) return; this.data = data; this.insights = insights; this.error = null; } catch (e) { if (version !== this.version) return; this.error = e.message; }
-      this.paint();
-    },
-    paint() {
-      const body = document.getElementById("usage-body"); if (!body) return;
-      if (this.error) { patch(document.getElementById("insights-body"), ""); return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`); }
-      const suggestions = [...this.insights.suggestions];
-      for (const [key, s] of this.appliedSuggestions) if (this.tuningStates.get(key)?.appliedId && (!this.project || s.apply.project === this.project)) {
-        const index = suggestions.findIndex((item) => suggestionKey(item) === key || !item.apply && item.project === s.project && item.title === s.title);
-        if (index >= 0) suggestions[index] = s; else suggestions.push(s);
-      }
-      const host = document.getElementById("insights-body");
-      patch(host, insightsHtml({ ...this.insights, suggestions }, { states: this.tuningStates, allowDismiss: true, projectChip: (s) => !this.project && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" }));
-      wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
-      const { usage, totals } = this.data;
-      if (!usage.length) return patch(body, `${allowanceSection(this.data)}<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
-      const group = (keyFn) => { const m = new Map(); for (const u of usage) { const k = keyFn(u); const g = m.get(k) || { k, runs: 0, i: 0, c: 0, o: 0 }; g.runs++; g.i += u.tokens?.input || 0; g.c += u.tokens?.cached || 0; g.o += u.tokens?.output || 0; m.set(k, g); } return [...m.values()]; };
-      const localDay = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
-      const days = group((u) => localDay(u.started)).sort((a, b) => b.k.localeCompare(a.k));
-      const models = group((u) => `${u.agent} ${u.model || "default"}`).sort((a, b) => b.i + b.o - (a.i + a.o));
-      const tasks = group((u) => u.task).sort((a, b) => b.i + b.o - (a.i + a.o)).slice(0, 15);
-      const max = Math.max(...days.map((d) => d.i + d.o), 1);
-      const stepModels = this.insights.by_step_model || [];
-      const estimatedCost = (n) => n == null ? "—" : `≈ $${n.toFixed(2)}`;
-      const cache = cacheUsage(usage);
-      const share = (cache.ratio * 100).toFixed(1);
-      const table = (head, rows, label) => `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${g.runs}</td><td class="num">${tokens(g.i)}</td><td class="num">${tokens(g.c)}</td><td class="num">${tokens(g.o)}</td></tr>`).join("")}</tbody></table></div>`;
-      patch(body, `
-        ${this.project ? `<p><a class="pchip" style="${pc(this.project)}" href="/p/${esc(this.project)}">${pdot(this.project)}${esc(projectName(this.project))}</a></p>` : ""}
-        <dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Input</dt><dd>${tokens(cache.input)}</dd></div><div class="tone-good"><dt>Cache-hit ratio</dt><dd>${share}%</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div><div class="tone-info"><dt>Cache read</dt><dd>${tokens(cache.read)}</dd></div><div class="tone-info"><dt>Cache write</dt><dd>${tokens(cache.write)}</dd></div><div class="tone-good"><dt>Tokens saved</dt><dd>${tokens(cache.saved)}</dd></div>${cache.dollars !== null ? `<div class="tone-good"><dt>Est. saving</dt><dd>≈ $${cache.dollars.toFixed(2)}</dd></div>` : ""}</dl>
-        <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
-        ${allowanceSection(this.data)}
-        ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
-        ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
-        ${section("Biggest tasks", null, table("Task", tasks, (g) => { if (g.k.startsWith("source:")) return "Source summary"; if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
-        <section class="sheet"><details class="adv" id="effort-outcomes"><summary>Effort outcomes by task</summary>
-          <p class="hint">Each task counts once per step, using its first effort for that step. Accepted tasks finished without owner changes or review and check fixes. Tokens include every run, including retries and fixes.</p>
-          ${this.insights.effort_outcomes?.length ? `<ul class="rows">${this.insights.effort_outcomes.map(g => `<li><div><strong>${esc(g.size)} · ${esc(g.step)} · ${esc(g.agent)} ${esc(g.model || "default")} · ${esc(g.effort || "Agent default")}</strong><p>${outcomeText(g)}</p>${g.enough ? "" : '<p class="hint">Not enough evidence yet. Five finished tasks are needed.</p>'}</div></li>`).join("")}</ul>` : '<p class="empty">Not enough evidence yet. Finish tasks or choose a longer period to see outcomes.</p>'}
-        </details></section>
-        <section class="sheet"><details class="adv" id="usage-by-step" ${this.stepOpen ? "open" : ""}><summary>By step, model and effort (${stepModels.length} groups)</summary>
-          <p class="hint">Costs are client-side estimates from the agent SDK, not billing. Runs without a cost or turn count are left out of those columns. Success means the task landed without a fix round or owner change; only runs on done or cancelled tasks count. Few runs mean the comparison is weak.</p>
-          <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent and model</th><th>Effort</th><th class="num">Runs</th><th class="num">Median est. cost</th><th class="num">Total est. cost</th><th class="num">Median out</th><th class="num">Median turns</th><th class="num">Success</th></tr></thead><tbody>${stepModels.map((g) => `<tr><td>${esc(g.step)}</td><td>${esc(g.model)}</td><td>${esc(g.effort ?? "Not recorded")}</td><td class="num">${g.runs}</td><td class="num">${estimatedCost(g.median_cost)}</td><td class="num">${estimatedCost(g.total_cost)}</td><td class="num">${g.median_output == null ? "—" : tokens(g.median_output)}</td><td class="num">${g.median_turns ?? "—"}</td><td class="num">${g.success_rate == null ? "—" : `${Math.round(g.success_rate * 100)}%`}</td></tr>`).join("")}</tbody></table></div>
-        </details></section>`);
-      document.getElementById("usage-by-step").addEventListener("toggle", (e) => { this.stepOpen = e.target.open; });
-    },
-  },
+  usage,
 
   projectNew: {
     async load() {
@@ -2780,3 +2717,5 @@ await loadOverview();
 loadGotoList();
 await render();
 connect();
+
+export { view, store, esc, api, patch, pc, pdot, projectName, wireTuningCards, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks };

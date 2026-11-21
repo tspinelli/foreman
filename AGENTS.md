@@ -3,6 +3,7 @@
 ## UI standards
 
 - All UI lives in `src/ui/`, with one stylesheet, `styles.css`. Use its tokens (`--accent`, `--soft`, `--line`, `--s1`–`--s7`, `--r-*`) and existing classes. Do not add one-off colours or spacing.
+- Pages live in flat `src/ui/page-<name>.js` modules imported by `app.js`. Put new pages and their code in their page file. Keep `app.js` for routing, navigation, live updates and shared helpers exported in one `export { … }` list. Pages still in `app.js` are board, project, task, notes, context, release, settings, project settings, map, search, tickets and project chat.
 - Collapsible sections use `<details class="adv">` to show a disclosure triangle and an accent summary. `details.more` is only for inline "show more" links inside text, never section or group headers.
 - Anything clickable must look clickable when idle through a pointer cursor, accent colour or disclosure marker, not only on hover or when open.
 - Reuse existing patterns before adding new ones: `.rows`, `.card`, `.sec-head`, `button.quiet`/`.primary`, `.hint`, `.empty`.
