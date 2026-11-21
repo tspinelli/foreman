@@ -28,10 +28,12 @@ const pushCauses = [
 ];
 export function pushProblem(output: string) {
   const lines = stripVTControlCharacters(output).split(/[\r\n]+/).map(line => line.trim()).filter(line => line && !/^To /.test(line));
-  const cause = pushCauses.find(cause => lines.some(line => cause.pattern.test(line)));
+  const raceDetail = lines.find(line => /cannot lock ref|but expected|stale info/i.test(line));
+  const race = !!raceDetail && lines.some(line => /\[remote rejected\]/i.test(line)) && !lines.some(line => /hook declined/i.test(line));
+  const cause = race ? undefined : pushCauses.find(cause => lines.some(line => cause.pattern.test(line)));
   const rejection = lines.find(line => /^!\s+\[rejected\].*\((?:fetch first|non-fast-forward)\)/i.test(line));
-  const moved = !cause && !!rejection;
-  const line = (cause === pushCauses[0] && lines.find(line => /^remote:\s*\S/i.test(line))) ||
+  const moved = !cause && (!!rejection || race);
+  const line = (race && raceDetail) || (cause === pushCauses[0] && lines.find(line => /^remote:\s*\S/i.test(line))) ||
     (cause && lines.find(line => cause.pattern.test(line))) || rejection || lines.find(line => /^(?:!|error:|fatal:|remote:|hint:)/i.test(line)) || lines[0] || 'Git returned no details';
   return { moved, line, meaning: cause?.meaning ?? (moved ? 'Someone else pushed first. Use Push again to land on the latest work.' : 'Check the landing log, fix the reported problem, then use Push again.') };
 }

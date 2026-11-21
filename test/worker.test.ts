@@ -9,6 +9,7 @@ import { ForemanStore } from '../src/core/index.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
 import { mergeReviewDiff } from '../src/server/diff.ts';
+import { pushProblem } from '../src/worker/build-errors.ts';
 import { PLAN_VERSION, claimedWritePaths } from '../src/worker/managed-paths.ts';
 import { Worker, overlapHold, problemLines } from '../src/worker/index.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
@@ -609,6 +610,18 @@ test('landing merges newer work, checks and pushes to a bare remote without chan
   assert.equal(events.filter(e => e.type === 'check-passed').length, 2);
   assert.ok(events.some(e => e.text === 'Merging with the latest main.')); assert.ok(events.some(e => e.text === 'Pushed to main.'));
   assert.ok(f.git('branch', '--list', ready.branch));
+});
+
+test('pushProblem distinguishes a moved remote ref from a hook refusal', () => {
+  const detail = "remote: error: cannot lock ref 'refs/heads/main': is at abc but expected def";
+  const race = pushProblem(`${detail}\n! [remote rejected] HEAD -> main (failed to update ref)`);
+  assert.equal(race.moved, true);
+  assert.equal(race.line, detail);
+  assert.match(race.meaning, /Someone else pushed first/);
+
+  const hook = pushProblem(`${detail}\n! [remote rejected] HEAD -> main (pre-receive hook declined)`);
+  assert.equal(hook.moved, false);
+  assert.match(hook.meaning, /remote's rules refused/);
 });
 
 test('landing retries when another commit reaches the remote during checks', async t => {
