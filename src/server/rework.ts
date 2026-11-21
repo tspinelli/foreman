@@ -10,16 +10,21 @@ export function reworkReport(history: History[], since: number, until: number, d
   prior.setDate(prior.getDate() - days);
   const reasons = new Map<string, Reason>(), hours: number[] = [];
   const worst: { id: string; title: string; project: string; stuck: number; top_reason: string }[] = [];
-  let tasks = 0, retries = 0, stuck_events = 0;
+  let tasks = 0, retries = 0, stuck_events = 0, operator_repairs = 0, operator_recovered = 0;
   for (const { task, events } of history) {
     const counts = new Map<string, number>();
-    let active = false, stuck = 0, first = Infinity, done = -Infinity;
+    let awaitingRecovery = false, recovered = false, active = false, stuck = 0, first = Infinity, done = -Infinity;
     for (const e of events) {
       const time = Date.parse(e.t);
       if (time > until) continue;
       const current = time >= since;
       if (current) {
         active = true;
+        if (e.type === 'operator-repair' && e.data.auto === true) {
+          operator_repairs++;
+          awaitingRecovery = true;
+        } else if (e.type === 'stuck' || e.type === 'operator-stopped') awaitingRecovery = false;
+        else if (awaitingRecovery && ['ready', 'landing', 'done'].includes(String(e.data.to))) recovered = true;
         if (e.type === 'retried') retries++;
         if (e.type === 'done' || e.data.to === 'done') done = Math.max(done, time);
       }
@@ -35,6 +40,7 @@ export function reworkReport(history: History[], since: number, until: number, d
         counts.set(key, (counts.get(key) ?? 0) + 1);
       } else row.previous = (row.previous ?? 0) + 1;
     }
+    if (recovered) operator_recovered++;
     if (active) tasks++;
     if (done >= first) hours.push((done - first) / 3600000);
     if (!stuck) continue;
@@ -48,7 +54,7 @@ export function reworkReport(history: History[], since: number, until: number, d
   }
   hours.sort((a, b) => a - b);
   const mid = Math.floor(hours.length / 2);
-  return { tasks, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
+  return { tasks, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
     median_hours_to_done: hours.length ? (hours[mid] + hours[Math.floor((hours.length - 1) / 2)]) / 2 : null,
     fix_rounds_by_gate: Object.fromEntries(gates), worst: worst.sort((a,b) => b.stuck - a.stuck || a.id.localeCompare(b.id)).slice(0, 5) };
 }

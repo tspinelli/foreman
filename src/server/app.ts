@@ -6,6 +6,7 @@ import { localBaseNotice } from '../worker/local-base.ts';
 import { clearBuildArtifacts } from './builds.ts';
 import { buildSpeed } from '../worker/build-copy.ts';
 import { speedHints } from './speed-hints.ts';
+import { StuckOperator } from './operator.ts';
 import { buildStorage, CleanupSweep, sweep } from '../worker/cleanup.ts';
 import { applyChatSuggestion } from './chat-suggestions.ts';
 import { withLock } from '../core/files.ts';
@@ -90,6 +91,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   };
   store.changes.on('change', refreshUiVersion);
   const trying = options.trying ?? new TryManager(store);
+  const operator = new StuckOperator(store, trying);
   const loginItem = new LoginItem(options.loginItem);
   const models = new Models(store, options.models);
   const selfUpdate = options.selfUpdate ?? new SelfUpdate(store, { enabled: false });
@@ -619,7 +621,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('listening', () => { if (cliUpdates.options.enabled) cliAdmission.check = admit; cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) cleanup.start(); });
-  server.on('close', () => { cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', refreshUiVersion); selfUpdate.stop(); cleanup.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => { if (cliUpdates.options.enabled) cliAdmission.check = admit; cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
+  server.on('close', () => { cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', refreshUiVersion); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

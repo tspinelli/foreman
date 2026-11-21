@@ -16,12 +16,17 @@ test('rework compares local periods and drafts one open backlog fix per recurrin
   assert.equal(stuckReason("Couldn't merge: We have moved our SSH host to ssh.bitbucket.org.").key, 'landing-git');
   const first = [event(10, 'stuck', proposal), event(20, 'stuck', push), event(20, 'retried', 'Retried the task.'), event(21, 'stuck', merge), event(21, 'stuck', merge)];
   const second = [event(20, 'stuck', push), event(21, 'stuck', push), event(21, 'done', 'Finished the task.')];
+  const repair = { ...event(20, 'operator-repair', 'Retried preparation.'), data: { auto: true } };
+  first.splice(2, 0, repair);
+  second.splice(2, 0, repair);
+  second[3].data = { to: 'done' };
   assert.ok(circling(first));
   const history = [{ task: a, events: first }, { task: b, events: second }];
   for (const { task, events } of history) for (const e of events) await store.appendEvent(task.id, e);
   const now = new Date(2026, 10, 21, 13);
   const report = reworkReport(history, +new Date(2026, 10, 15), +now, 7, new Map([['Tests', 1]]));
   assert.deepEqual([report.tasks, report.stuck_tasks, report.stuck_events, report.retries, report.median_hours_to_done], [2, 2, 5, 1, 24]);
+  assert.deepEqual([report.operator_repairs, report.operator_recovered], [2, 1]);
   assert.deepEqual(report.fix_rounds_by_gate, { Tests: 1 });
   assert.deepEqual(report.reasons.map(r => [r.key, r.count, r.previous]), [['push', 3, 0], ['merge', 2, 0], ['proposals', 0, 1]]);
   assert.deepEqual(report.worst.map(r => r.id), [a.id, b.id]);

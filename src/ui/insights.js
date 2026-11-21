@@ -48,6 +48,7 @@ function reworkHtml(r) {
   return `<section class="card"><details class="adv" id="usage-stuck"><summary>Rework: where tasks got stuck</summary>
     <p>${number(r.stuck_tasks)} of ${number(r.tasks)} tasks got stuck at least once (${number(r.stuck_events)} stuck events, ${number(r.retries)} retries).</p>
     <p class="hint">Tasks count once if they had activity in the selected period. Each stop and each retry counts separately.</p>
+    ${r.operator_repairs ? `<p>Automatic repair attempts: ${number(r.operator_repairs)}. Tasks recovered without you: ${number(r.operator_recovered)}.</p><p class="hint">A task counts once when it reaches ready, landing or done after an automatic repair in this period, before it gets stuck again.</p>` : '<p class="empty">No automatic repairs in this period. Select a longer period to see earlier repairs.</p>'}
     ${r.stuck_events ? '' : '<p class="empty">No task got stuck in this period.</p>'}
     ${r.reasons.length ? '<h3>Reasons for stopping</h3>' + rows(r.reasons.map(row => `${esc(row.label)}: ${number(row.count)}${row.previous === null ? '' : ` (last period: ${number(row.previous)}, ${row.count > row.previous ? 'up' : row.count < row.previous ? 'down' : 'same'})`}`)) : ''}
     <h3>Fix rounds by gate</h3><p class="hint">Each round is a coding run following a failed check or review.</p>

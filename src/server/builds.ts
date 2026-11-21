@@ -23,7 +23,7 @@ export async function buildDetails(store: ForemanStore, id: string) {
   let log = '';
   const preparationFailed = Boolean(task.preparation?.error) || task.state === 'stuck' && /^Couldn't get the project ready:/.test(task.needs_you_reason);
   const tryFailed = !preparationFailed && Boolean(task.trying?.exit) && (!failed || Date.parse(task.trying!.since) > Date.parse((await store.readEvents(id)).findLast(event => event.type === 'gate-started')?.t ?? task.updated));
-  const agentBlocked = oldAgentBuild(task) || task.state === 'stuck' && /^Foreman's check failed at /.test(task.needs_you_reason);
+  const agentBlocked = oldAgentBuild(task) || !failed && task.state === 'stuck' && /^Foreman's check failed at /.test(task.needs_you_reason);
   const source = preparationFailed ? 'preparation' : tryFailed ? 'try' : agentBlocked ? 'agent' : failed ? 'check' : 'none';
   if (source === 'none') return { source: 'none', legacy: false };
   if (tryFailed && task.trying?.log) log = await read(join(folder, 'try.log'));
@@ -37,7 +37,7 @@ export async function buildDetails(store: ForemanStore, id: string) {
   const buildDir = await buildDirectory(store, project);
   const savedDiagnosis = await read(join(folder, 'diagnosis', 'result.json'));
   let diagnosis; try { diagnosis = savedDiagnosis ? JSON.parse(savedDiagnosis) : undefined; } catch {}
-  const problems = buildProblems(source === 'preparation' && task.preparation?.error ? task.preparation.error : log, reproduce, source !== 'check');
+  const problems = buildProblems(source === 'preparation' && task.preparation?.error ? task.preparation.error : log, reproduce, source !== 'check' || /^Foreman's check failed at /.test(task.needs_you_reason));
   return { ...problems, log, preparation, source, command: reproduce, commands: cwd ? `cd ${quoteCommand(cwd)}\nexport FOREMAN_BUILD_DIR=${quoteCommand(buildDir)}\n${reproduce}` : reproduce, legacy: oldAgentBuild(task), leftovers: task.trying?.leftovers ?? [], ...(diagnosis ? { diagnosis } : {}) };
 }
 export async function diagnoseBuild(store: ForemanStore, id: string) {
@@ -60,25 +60,30 @@ export async function diagnoseBuild(store: ForemanStore, id: string) {
     return result;
   } finally { diagnosing.delete(id); }
 }
-export async function repairBuild(store: ForemanStore, trying: TryManager, id: string, input: any) {
+export class ProjectRepairBusy extends ForemanError {}
+
+export async function repairBuild(store: ForemanStore, trying: TryManager, id: string, input: any, beforeAutomaticRepair?: () => Promise<void>) {
   const task = await store.getTask(id), project = await store.getProject(task.project);
   if (!task.worktree || !['ready', 'stuck'].includes(task.state)) throw new ForemanError('Repairs are available in a ready or stuck task’s copy.', 409);
   const log = async (text: string) => { await store.appendEvent(id, { t: new Date().toISOString(), type: 'build-repair', text, data: {} }); };
   if (input.action === 'build') {
     const details = await buildDetails(store, id);
     if (task.state === 'stuck' && details.source === 'check') {
+      await beforeAutomaticRepair?.();
       await trying.stop(id);
       const result = task.worker?.result ?? { summary: task.result || 'Implemented. Needs a device check.', how_to_test: 'Needs a device check. Use Try it.', learned: [], check_steps: task.check_steps?.length ? task.check_steps : ['Use Try it and check the requested behaviour.'], watch_for: task.watch_for ?? [] };
       const next = await store.updateTask(id, current => {
-        if (current.state !== 'stuck') throw new ForemanError('This task has moved on. Refresh it first.', 409);
+        if (current.state !== 'stuck' || beforeAutomaticRepair && (current.landing || current.trying?.running)) throw new ForemanError('This task has moved on. Refresh it first.', 409);
         return { ...current, state: 'checking', needs_you: false, needs_you_reason: '', worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result }, gates: current.gates?.map(gate => gate.status === 'failed' || gate.status === 'running' ? { ...gate, status: 'pending', rounds: 2 } : gate) };
       });
       await store.appendEvent(id, { t: new Date().toISOString(), type: 'check-started', text: 'Running the failed Foreman check again without another coding agent.', data: { from: 'stuck', to: 'checking' } });
       return next;
     }
+    if (beforeAutomaticRepair) throw new ForemanError('The failed check is no longer available.', 409);
     return trying.start(id, { target: task.trying?.target || project.try?.[0]?.name, mode: 'full', force: true });
   }
-  if ((await store.listTasks()).some(other => other.project === project.id && (other.trying?.running || ['planning', 'running', 'checking', 'landing'].includes(other.state)))) throw new ForemanError('Stop this project’s running work before repairing its files.', 409);
+  if ((await store.listTasks()).some(other => other.project === project.id && (other.trying?.running || ['planning', 'running', 'checking', 'landing'].includes(other.state)))) throw new ProjectRepairBusy('Stop this project’s running work before repairing its files.', 409);
+  await beforeAutomaticRepair?.();
   if (input.action === 'accept-lock') {
     if (!/Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? '')) throw new ForemanError('This action is only for a task whose Podfile.lock does not match its dependencies.', 409);
     await prepareCopy(store, project, task.worktree, { base: task.base, taskId: id, acceptPodfileLock: true, log });

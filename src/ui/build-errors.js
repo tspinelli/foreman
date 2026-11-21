@@ -2,7 +2,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const names = { dependencies: "Install this copy's dependencies again", pods: 'Reinstall CocoaPods here', 'accept-lock': 'Accept CocoaPods lockfile', leftover: 'Stop the leftover build', clear: "Clear this project's build folder", simulator: 'Restart the simulator service', build: 'Build again' };
 export function buildErrorHtml(task, details, busy = false, md = esc) {
   if (!details || details.source === 'none') return '';
-  const build = details.source !== 'check';
+  const build = details.source !== 'check' || details.diagnoses.length > 0;
   const fixes = [...new Set(details.diagnoses.flatMap(d => d.fixes))].filter(f => f !== 'accept-lock' || /Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? ''));
   if (details.legacy) return `<section class="card form prose" id="build-problem"><h2>What went wrong</h2>
     <p><strong>The agent tried to build the app itself and could not.</strong> Agents cannot finish a full build: their build tool stops after five minutes and they cannot reach the simulator. Nothing here says your code or this copy is broken.</p>
