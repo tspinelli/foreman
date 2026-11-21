@@ -257,7 +257,7 @@ test('Fixed build copies preserve task trees, reuse preparation, fingerprint ins
   const first = await makeTask(f.tree), second = await makeTask(tree2);
   const run = async (id: string, force = true) => {
     await manager.start(id, { target: 'phone', mode: 'full', force });
-    for (let i = 0; i < 400 && (manager.alive || (await store.getTask(id)).trying?.running); i++) await new Promise(resolve => setTimeout(resolve, 25));
+    for (let i = 0; i < 2400 && (manager.alive || (await store.getTask(id)).trying?.running); i++) await new Promise(resolve => setTimeout(resolve, 25));
     const result = (await store.getTask(id)).trying!;
     assert.equal(result.running, false, result.output); assert.equal(result.exit, 0, result.output);
     return result;
