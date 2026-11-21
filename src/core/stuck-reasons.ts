@@ -5,7 +5,7 @@ const reasons: [RegExp, string, string][] = [
   [/^(Couldn't get the project ready:|Foreman's check failed at|Build blocked at)/i, 'prepare', 'Build blocked or could not prepare'],
   [/^The agent finished without changing anything/i, 'no-change', 'Agent changed nothing'],
   [/^The push was rejected:/i, 'push', 'Push rejected'],
-  [/^Couldn't merge:.*is marked sensitive for this project/i, 'merge-sensitive', 'Merge touched a sensitive file and needs your review'],
+  [/^Couldn't merge:.*is marked sensitive\b/i, 'merge-sensitive', 'Merge touched a sensitive file and needs your review'],
   [/^Couldn't merge: (the latest .* changed the same lines|it conflicts with newer work)/i, 'merge', 'Could not merge (merge conflicts)'],
   [/^Couldn't merge:/i, 'landing-git', 'Landing stopped on a Git or remote error'],
   [/the fix attempt changed nothing/i, 'fix-no-change', 'A fix attempt changed nothing'],

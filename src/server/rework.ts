@@ -62,7 +62,7 @@ export function reworkReport(history: History[], since: number, until: number, d
 const hints: Record<string, string> = {
   prepare: 'Identify the first failing preparation step.', 'no-change': 'Check how the expected change is communicated to the agent.',
   push: 'Check why the remote rejected the push.', merge: 'Check whether conflicts can be resolved before the task stops.',
-  'merge-sensitive': 'Check whether these files should stay marked sensitive, or whether tasks touching them should be landed one at a time.',
+  'merge-sensitive': 'Foreman holds tasks that change the same files and asks an agent to propose a resolution for sensitive-file conflicts. Check whether these stops occurred before that workflow was added, or why a proposal was unavailable. Keep files marked sensitive unless the owner decides otherwise.',
   'landing-git': 'Check the remote address and SSH settings reported in the linked tasks.',
   'fix-no-change': 'Check why the agent could not make the change, using its explanation.',
   'fix-rounds': 'Identify the recurring failure the fix rounds missed.', 'after-merge': 'Check how newer work invalidated earlier checks.',
