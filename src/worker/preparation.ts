@@ -97,7 +97,8 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
   for (const folder of info.pods) {
     const lock = await readFile(await inside(root, join(folder, 'Podfile.lock')));
     const manifest = await readFile(await inside(root, join(folder, 'Pods/Manifest.lock'))).catch(() => undefined);
-    if (!manifest || !lock.equals(manifest)) missing.push(`This task's copy is missing CocoaPods in ${folder}, or its CocoaPods do not match Podfile.lock.`);
+    if (!manifest) missing.push(`This task's copy is missing CocoaPods in ${folder}: ${join(folder, 'Pods/Manifest.lock')} is missing.`);
+    else if (!lock.equals(manifest)) missing.push(`This task's ${join(folder, 'Pods/Manifest.lock')} does not match ${join(folder, 'Podfile.lock')}.`);
   }
   for (const folder of info.generated) if (!await exists(await inside(root, folder))) missing.push(`This task's copy is missing generated native output in ${folder}.`);
   return missing;
@@ -105,7 +106,7 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 
 /** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
 export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
-  signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
+  signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
 } = {}): Promise<PreparationInfo> {
   const redone: string[] = [];
   const signal = options.signal ?? new AbortController().signal;
@@ -210,7 +211,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
                 const path = join(podRoot, file), stat = await lstat(path).catch(() => undefined);
                 const rewritten = stat?.isFile() ? await readFile(path) : undefined;
                 if (rewritten && snapshot.bytes.equals(rewritten)) continue;
-                if (installed && options.acceptPodfileLock && file === 'Podfile.lock' && rewritten) {
+                if (installed && (options.acceptPodfileLock || options.podfileLocks?.includes(join(folder, file))) && file === 'Podfile.lock' && rewritten) {
                   const path = join(folder, file);
                   accepted.set(path, snapshot.bytes);
                   await log(`Kept Podfile.lock rewritten by CocoaPods: ${path}.`);
@@ -239,7 +240,10 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
             }
           }
           if (accepted.size) {
-            await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', 'Accept CocoaPods Podfile.lock rewritten by pod install', '-m', "Foreman kept the lockfile pod install wrote during preparation, at the owner's request.", '--', ...accepted.keys()], signal);
+            const mismatches = await missingFiles(root, { packages: [], pods: [...accepted.keys()].map(path => dirname(path)), generated: [] });
+            if (mismatches.length) throw new PreparationError(mismatches.join('\n'));
+            const authorization = options.acceptPodfileLock ? "at the owner's request" : 'as the approved plan allows';
+            await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', 'Accept CocoaPods Podfile.lock rewritten by pod install', '-m', `Foreman kept the lockfile pod install wrote during preparation, ${authorization}.`, '--', ...accepted.keys()], signal);
           }
         } catch (error) {
           for (const [path, bytes] of accepted) await writeFile(await inside(root, path), bytes);
@@ -277,7 +281,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       return { ...info, key, log: logFile, redone };
     });
   } catch (error: any) {
-    if (error instanceof PreparationError && !error.message.startsWith("This task's copy is missing")) {
+    if (error instanceof PreparationError && !error.message.startsWith("This task's ")) {
       const missing = await missingFiles(root, info).catch(() => []);
       if (missing.length) error.message = missing.join('\n') + '\n' + error.message;
     }

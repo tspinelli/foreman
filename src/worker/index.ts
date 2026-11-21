@@ -23,7 +23,7 @@ import { runAgent, runProcess, subscriptionEnvironment, processIdentity, process
 import type { Pause } from './runner.ts';
 import { resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
-import { npmSpec, object, researchReport } from '../core/validation.ts';
+import { npmSpec, podfileLockPaths, object, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
@@ -68,10 +68,15 @@ const busyChecks = new Map<string, number>();
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
 const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
 function preparationErrorLine(error: unknown) {
-  const detail = error instanceof PreparationError
-    ? error.message.split('\n').find(line => /does not match its dependencies/.test(line))
-    : undefined;
-  return firstLine(detail ?? error);
+  if (!(error instanceof PreparationError)) return firstLine(error);
+  const lines = error.message.split('\n').map(line => line.trim()).filter(Boolean);
+  const mismatch = lines.find(line => line.includes('does not match its dependencies'));
+  const detail = lines.find(line => line.startsWith('[!]')) ??
+    lines.find(line => /^(?:npm (?:err!|error)|error\b|fatal:)|\bcommand (?:failed|not found)\b/i.test(line));
+  const manifest = lines.find(line => line.includes('Pods/Manifest.lock'));
+  if (mismatch) return [mismatch, detail ?? manifest].filter(Boolean).map(firstLine).join('. ');
+  const command = lines.find(line => !line.startsWith("This task's") && !line.startsWith('Foreman tried') && !line.startsWith('CocoaPods changed tracked files'));
+  return firstLine(detail ?? command ?? manifest ?? error);
 }
 const gateOutcomes = (task: Task) => task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n');
 const testFailure = /^(?:FAIL(?: |$)|--- FAIL:|FAILED\b|test .* \.\.\. FAILED$)| FAILED$/;
@@ -609,14 +614,17 @@ export class Worker {
       }
       if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review', 'security'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
       if (value.gates !== undefined && (!Array.isArray(value.gates) || !value.gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)))) throw new Error('The planner returned an unknown gate.');
+      if (value.lockfiles !== undefined && !podfileLockPaths(value.lockfiles)) throw new Error('The planner returned invalid CocoaPods lockfile paths.');
       if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
       if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
+      const lockfiles: string[] = value.lockfiles ?? [];
+      const lockSection = lockfiles.length ? '\n\n## Lockfiles\n\n' + lockfiles.map(path => `- \`${path}\``).join('\n') : '';
       const npmItems = value.npm ? [...value.npm.packages, ...(value.npm.files ?? [])] : [];
       const npmSection = npmItems.length ? '\n\n## npm metadata\n\n' + npmItems.map(id => `- \`${id}\``).join('\n') : '';
       const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
       const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}${npmSection}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({ ...task, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}${npmSection}${lockSection}\n\n## Done when\n\n${value.done_when}` }));
       task = await this.#move(ctx, 'plan-ready');
       if (task.state === 'plan-ready' || task.after?.length) return;
     }
@@ -633,7 +641,7 @@ export class Worker {
         const cwd = await workdir(task.worktree!, project.subdir);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
         await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
-        await prepareCopy(this.store, project, task.worktree!, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+        await prepareCopy(this.store, project, task.worktree!, { podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
         await this.#prepareNpm(ctx, task);
       } catch (error) {
         if (error instanceof Interrupted) throw error;
@@ -927,7 +935,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (paused) await this.#pause(ctx, rule.agent, paused);
     if (step === 'research' || step === 'code' || step === 'fix') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await shareFiles(project, task.worktree, text => this.#event(ctx.id, 'share', text));
-    if (task.worktree) await prepareCopy(this.store, project, task.worktree, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+    if (task.worktree) await prepareCopy(this.store, project, task.worktree, { podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
     if (step === 'fix') await this.#prepareNpm(ctx, task);
     if (task.worktree && step !== 'research') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
@@ -1087,7 +1095,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (recorded) await this.#gateSave(ctx, gate.key, { status: 'running', ...(command ? { command } : {}) });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()} after merging newer work.`, { gate: gate.key });
       await this.#checkSlot(ctx, project, async () => {
-        await prepareCopy(this.store, project, task.worktree!, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+        await prepareCopy(this.store, project, task.worktree!, { podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
         const result = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
         // Same rule as the gates: only problems that are not already on the newer base count.
         let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '';
@@ -1191,7 +1199,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.#checkSlot(ctx, project, async () => {
           const runs = await this.store.readRuns(ctx.id);
           log = `${Math.max(0, ...runs.map(run => run.run))}/gate-${gate.key}-${gate.rounds}.log`;
-          await prepareCopy(this.store, project, task.worktree!, { signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+          await prepareCopy(this.store, project, task.worktree!, { podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
           const output = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
           if (output.exit) {
             const roots = [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)];

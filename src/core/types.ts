@@ -98,6 +98,7 @@ export interface Task {
   trying?: { pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; reason: string; queued?: boolean; waiting_for?: string; log?: string; exit?: number; duration_ms?: number; command?: string; cwd?: string; leftovers?: { pid: number; command: string; owned: boolean }[] };
   preparation?: { log: string; error?: string; key?: string };
   device_check?: boolean;
+  lockfiles?: string[];
   npm?: { packages: string[]; files?: string[] };
   gates?: Gate[]; requested_gates?: string[];
   landed_commit?: string;

@@ -18,6 +18,11 @@ const numberPart = '(?:0|[1-9][0-9]*)';
 const prerelease = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)';
 const version = `${numberPart}\\.${numberPart}\\.${numberPart}(?:-${prerelease}(?:\\.${prerelease})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?`;
 const packageSpec = new RegExp(`^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*@${version}$`);
+export function podfileLockPaths(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(path => typeof path === 'string' &&
+    path.split('/').at(-1) === 'Podfile.lock' && !path.includes('..') &&
+    path.split('/').every(part => part && part !== '.' && !/[\\:\x00-\x1f]/.test(part)));
+}
 export function npmSpec(value: unknown): value is NonNullable<Task['npm']> {
   if (!object(value) || !Array.isArray(value.packages) || !value.packages.length ||
       !value.packages.every(pkg => typeof pkg === 'string' && packageSpec.test(pkg))) return false;
@@ -84,6 +89,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.landing === undefined || object(value.landing) && typeof value.landing.checks_pending === 'boolean', 'task');
   validFile(value.declined === undefined || typeof value.declined === 'boolean', 'task');
   validFile(value.auto_plan === undefined || typeof value.auto_plan === 'boolean', 'task');
+  validFile(value.lockfiles === undefined || podfileLockPaths(value.lockfiles), 'task CocoaPods lockfiles');
   validFile(value.npm === undefined || npmSpec(value.npm), 'task npm metadata');
   validFile(value.requested_gates === undefined || strings(value.requested_gates) && value.requested_gates.every(key => ['types', 'lint', 'tests', 'review', 'security'].includes(key)), 'task');
   validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every(gate => object(gate) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= 2 && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');

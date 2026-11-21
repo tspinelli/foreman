@@ -67,7 +67,9 @@ test('CocoaPods restores only rewritten tracked files, preserving task edits, an
   assert.equal(await readFile(join(second, 'ios/project.pbxproj'), 'utf8'), 'base');
 });
 
-test('CocoaPods restores a rewritten lockfile until the owner accepts it', async t => {
+for (const approved of [false, true]) test(approved
+  ? 'CocoaPods keeps a rewritten lockfile listed in the approved plan'
+  : 'CocoaPods restores a rewritten lockfile until the owner accepts it', async t => {
   const f = await fixture(t);
   await mkdir(join(f.repo, 'ios'));
   await writeFile(join(f.repo, 'ios/Podfile'), '# Stub');
@@ -81,16 +83,21 @@ test('CocoaPods restores a rewritten lockfile until the owner accepts it', async
   git('config', 'commit.gpgsign', 'false');
   const base = git('rev-parse', 'HEAD');
   const project = { ...f.project, prepare: { pod_command: `mkdir -p Pods; printf B >> '${calls}'; printf PODS-B > Podfile.lock; printf rewrite > project.pbxproj; cp Podfile.lock Pods/Manifest.lock` } };
-  await assert.rejects(prepareCopy(f.store, project, tree), /CocoaPods changed tracked files[^\n]*ios\/Podfile\.lock[\s\S]*Request changes/);
-  assert.equal(await readFile(join(tree, 'ios/Podfile.lock'), 'utf8'), 'PODS-A');
-  await prepareCopy(f.store, project, tree, { acceptPodfileLock: true });
+  if (approved) {
+    await prepareCopy(f.store, project, tree, { podfileLocks: ['ios/Podfile.lock'] });
+    assert.equal(await readFile(join(tree, 'ios/Pods/Manifest.lock'), 'utf8'), 'PODS-B');
+  } else {
+    await assert.rejects(prepareCopy(f.store, project, tree), /CocoaPods changed tracked files[^\n]*ios\/Podfile\.lock[\s\S]*Request changes/);
+    assert.equal(await readFile(join(tree, 'ios/Podfile.lock'), 'utf8'), 'PODS-A');
+    await prepareCopy(f.store, project, tree, { acceptPodfileLock: true });
+  }
   assert.equal(git('rev-parse', 'HEAD^'), base);
   assert.equal(git('show', '--format=%s', '--name-only', 'HEAD'), 'Accept CocoaPods Podfile.lock rewritten by pod install\n\nios/Podfile.lock');
   assert.equal(await readFile(join(tree, 'ios/Podfile.lock'), 'utf8'), 'PODS-B');
   assert.equal(await readFile(join(tree, 'ios/project.pbxproj'), 'utf8'), 'base');
   assert.equal(git('status', '--porcelain'), '');
   await prepareCopy(f.store, project, tree);
-  assert.equal(await readFile(calls, 'utf8'), 'BB');
+  assert.equal(await readFile(calls, 'utf8'), approved ? 'B' : 'BB');
 });
 
 test('CocoaPods saves the rewritten lockfile and logs its diff beside the task log', async t => {
