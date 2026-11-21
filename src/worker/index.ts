@@ -8,7 +8,7 @@ import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.
 import { prepareTaskContext, prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
 import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
-import { prepareCopy, buildDirectory } from './preparation.ts';
+import { prepareCopy, buildDirectory, PreparationError } from './preparation.ts';
 import { acquireBuildSlot, markBuildPid } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
 import { randomUUID } from 'node:crypto';
@@ -67,6 +67,12 @@ const buildCommand = (command: string, project?: Project) => project?.try?.some(
 const busyChecks = new Map<string, number>();
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
 const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
+function preparationErrorLine(error: unknown) {
+  const detail = error instanceof PreparationError
+    ? error.message.split('\n').find(line => /does not match its dependencies/.test(line))
+    : undefined;
+  return firstLine(detail ?? error);
+}
 const gateOutcomes = (task: Task) => task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n');
 const testFailure = /^(?:FAIL(?: |$)|--- FAIL:|FAILED\b|test .* \.\.\. FAILED$)| FAILED$/;
 export function problemLines(output: string, roots: string[]): string[] {
@@ -529,7 +535,7 @@ export class Worker {
           const summary = (error.value as Partial<CodeResult>)?.summary;
           await this.#save(ctx, task => ({ ...task, agent_note: typeof summary === 'string' ? summary.trim() || undefined : undefined }));
         }
-        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges ? error.message : `Couldn't finish the task: ${firstLine(error)}.`);
+        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges ? error.message : `Couldn't finish the task: ${preparationErrorLine(error)}.`);
       } catch (failure) { this.store.changes.emit('warning', `Could not save the task outcome: ${firstLine(failure)}.`); }
     }).finally(async () => {
       try { if (activeStates.includes((await this.store.getTask(ctx.id)).state)) await this.#save(ctx, task => task); } catch {}
@@ -632,8 +638,9 @@ export class Worker {
       } catch (error) {
         if (error instanceof Interrupted) throw error;
         if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
-        await this.#event(ctx.id, 'setup-failed', `Couldn't get the project ready: ${firstLine(error)}.`);
-        await this.#move(ctx, 'stuck', `Couldn't get the project ready: ${firstLine(error)}.`); return;
+        const reason = `Couldn't get the project ready: ${preparationErrorLine(error)}.`;
+        await this.#event(ctx.id, 'setup-failed', reason);
+        await this.#move(ctx, 'stuck', reason); return;
       }
       const cwd = await workdir(task.worktree!, project.subdir);
       const rechecking = Boolean(task.worker!.result);

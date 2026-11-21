@@ -95,7 +95,9 @@ test('setup failure stops before any agent run folder', async t => {
   await assert.rejects(readdir(join(dirname(await f.store.taskFile(task.id)), 'runs')), /ENOENT/);
 });
 
-for (const copy of [false, true]) test(`CocoaPods setup ${copy ? 'installs Pods even when the checkout has matching ones' : 'installs missing Pods'}`, { skip: copy && process.platform !== 'darwin' }, async t => {
+for (const scenario of ['installs missing Pods', 'installs Pods even when the checkout has matching ones', 'reports a rewritten lockfile mismatch']) test(`CocoaPods setup ${scenario}`, { skip: scenario.includes('checkout') && process.platform !== 'darwin' }, async t => {
+  const copy = scenario === 'installs Pods even when the checkout has matching ones';
+  const mismatch = scenario === 'reports a rewritten lockfile mismatch';
   const f = await fixture(t, 'Fix answer.js', true);
   const ios = join(f.repo, 'ios');
   await mkdir(ios);
@@ -106,7 +108,7 @@ for (const copy of [false, true]) test(`CocoaPods setup ${copy ? 'installs Pods 
   const bin = join(f.root, 'bin');
   const calls = join(f.root, 'pod-calls');
   await mkdir(bin);
-  await writeFile(join(bin, 'pod'), `#!/bin/sh\npwd >> '${calls.replaceAll("'", "'\"'\"'")}'\nmkdir -p Pods build/generated/ios/ReactCodegen && cp Podfile.lock Pods/Manifest.lock && echo generated > build/generated/ios/ReactCodegen/marker\n`);
+  await writeFile(join(bin, 'pod'), `#!/bin/sh\npwd >> '${calls.replaceAll("'", "'\"'\"'")}'\n${mismatch ? 'echo LOCK-B >> Podfile.lock\n' : ''}mkdir -p Pods build/generated/ios/ReactCodegen && cp Podfile.lock Pods/Manifest.lock && echo generated > build/generated/ios/ReactCodegen/marker\n`);
   await chmod(join(bin, 'pod'), 0o755);
   const oldPath = process.env.PATH;
   process.env.PATH = `${bin}:${oldPath ?? ''}`;
@@ -120,6 +122,12 @@ for (const copy of [false, true]) test(`CocoaPods setup ${copy ? 'installs Pods 
     await writeFile(join(ios, 'build/generated/ios/ReactCodegen/marker'), 'checkout codegen');
   }
   await f.start();
+  if (mismatch) {
+    const stuck = await f.state('stuck');
+    assert.match(stuck.needs_you_reason, /^Couldn't get the project ready: .*Podfile\.lock does not match its dependencies/);
+    assert.ok((await f.store.readEvents(f.task.id)).some(e => e.type === 'setup-failed' && e.text === stuck.needs_you_reason));
+    return;
+  }
   const ready = await f.state('ready');
   assert.equal(await readFile(join(ready.worktree, 'ios/Pods/Manifest.lock'), 'utf8'), 'LOCK-A');
   const events = await f.store.readEvents(f.task.id);
