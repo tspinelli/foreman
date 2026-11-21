@@ -36,7 +36,7 @@ interface MessageRoute {
   confirmCancel?: boolean; proposal?: string; task?: string; chatMessage?: string; prefill?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
 }
 interface Routing { messages: MessageRoute[]; notified: Record<string, string> }
-const labels: Record<string, string> = { 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel and clean up', import: 'Import' };
+const labels: Record<string, string> = { choose: 'Answered', 'choose-own': 'Answer in my own words', 'stop-here': 'Stop here, nothing more needed', 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel and clean up', import: 'Import' };
 
 export function html(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -45,12 +45,46 @@ function lite(text: string): string {
   return html(text).replace(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g, (_, code, bold) => code !== undefined ? `<code>${code}</code>` : `<b>${bold}</b>`)
     .replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>').replace(/^[-*] /gm, '• ');
 }
+export function reportText(markdown: string, limit = 3500): string {
+  const suffix = '… Open Foreman for the whole report';
+  const lines = markdown.split(/\r?\n/);
+  const cells = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map(cell => cell.trim());
+  let text = '';
+  for (let i = 0; i < lines.length; i++) {
+    let block: string;
+    const separator = lines[i + 1];
+    if (lines[i].includes('|') && separator?.includes('|') && cells(separator).every(cell => /^:?-+:?$/.test(cell))) {
+      const rows = [cells(lines[i++])];
+      while (lines[i + 1]?.includes('|')) rows.push(cells(lines[++i]));
+      const widths = rows[0].map((_, n) => rows.reduce((max, row) => Math.max(max, (row[n] || '').length), 0));
+      let table = '';
+      for (const row of rows) {
+        const line = html(widths.map((width, n) => (row[n] || '').padEnd(Math.min(width, limit))).join('  ').trimEnd());
+        if (text.length + table.length + line.length + suffix.length + 16 > limit) return text + (table ? '<pre>' + table.trimEnd() + '</pre>\n' : '') + suffix;
+        table += line + '\n';
+      }
+      block = '<pre>' + table.trimEnd() + '</pre>';
+    } else block = lite(lines[i]);
+    if (text.length + block.length + suffix.length + 2 > limit) {
+      let preview = '';
+      for (const char of plain(block)) {
+        const escaped = html(char);
+        if (text.length + preview.length + escaped.length + suffix.length + 2 > limit) break;
+        preview += escaped;
+      }
+      return text + preview + '\n' + suffix;
+    }
+    text += block + '\n';
+  }
+  return text.trimEnd();
+}
 function plain(text: string): string {
   return text.replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
 export function telegramActions(task: Task): string[] {
   if (task.kind === 'research' && task.state === 'ready') return ['follow-up', 'finish'];
+  if (task.state === 'decision') return [...(task.decision?.choices ?? []).map((_, i) => 'choose-' + i), 'choose-own', 'stop-here', 'cancel'];
   if (task.state === 'questions') return ['answer', 'change-plan', 'cancel'];
   if (task.state === 'plan-ready') return ['approve', 'change-plan'];
   if (task.state === 'ready') return ['accept', 'request-changes'];
@@ -199,7 +233,7 @@ export class Telegram {
       const index = events.findLastIndex(saved => saved.t === event.t && saved.type === event.type && saved.data.to === event.data.to);
       const previousVersion = transitionStamp(events.slice(0, index));
       const previous = (await this.#routing()).messages.filter(ref => ref.bot === connection.bot && ref.task === task.id && ref.active && !ref.incoming && ref.state === event.data.from && ref.version === previousVersion);
-      const action = task.kind === 'research' && event.data.from === 'ready' ? event.data.to === 'done' ? 'finish' : 'follow-up' : event.data.to === 'cancelled' ? 'cancel' : event.data.from === 'questions' ? 'answer' : event.data.from === 'plan-ready' ? event.data.to === 'queued' ? 'approve' : 'change-plan' : event.data.from === 'ready' ? event.data.to === 'landing' ? 'accept' : 'request-changes' : event.text.startsWith('Accepted with') ? 'accept-anyway' : event.text.startsWith('Added more') ? 'more-budget' : 'retry';
+      const action = task.kind === 'research' && event.data.from === 'ready' ? event.data.to === 'done' ? 'finish' : 'follow-up' : event.data.to === 'cancelled' ? 'cancel' : event.data.from === 'decision' ? event.data.to === 'done' ? 'stop-here' : 'choose' : event.data.from === 'questions' ? 'answer' : event.data.from === 'plan-ready' ? event.data.to === 'queued' ? 'approve' : 'change-plan' : event.data.from === 'ready' ? event.data.to === 'landing' ? 'accept' : 'request-changes' : event.text.startsWith('Accepted with') ? 'accept-anyway' : event.text.startsWith('Added more') ? 'more-budget' : 'retry';
       for (const ref of previous) if (!ref.note && telegramActions({ ...task, state: ref.state! }).length) {
         try { await this.#editChoice(connection, ref, task.title, labels[action] ?? event.text); }
         catch { /* Deleted/old messages must not suppress the next needs-you notification. */ }
@@ -295,9 +329,9 @@ export class Telegram {
     const id = randomBytes(5).toString('hex');
     const prefix = connection.is_forum ? '' : '<b>' + html(project.name) + '</b>\n';
     const readyText = task.check_steps?.length ? `${lite(task.result.split('\n\nHow to check it:')[0].slice(0, 1000))}\n\n<b>How to check it:</b>\n${task.check_steps.map((step, i) => `${i + 1}. ${html(step)}`).join('\n')}` : lite(task.result.slice(0, 3000));
-    const text = task.state === 'done' ? `${prefix}<b>Done: ${html(task.title)}</b>` : `${prefix}<b>${html(task.title)}</b>\n<i>${lite(task.needs_you_reason)}</i>\n\n${task.state === 'questions' ? (task.questions ?? []).map((question, i) => `${i + 1}. ${html(question)}`).join('\n') + '\n\n<i>Tap Answer questions, then reply with your answers.</i>' : task.state === 'plan-ready' ? '<b>Plan:</b>\n' + lite((task.plan || 'Open Foreman to review the plan.').slice(0, 3000)) : task.state === 'ready' ? readyText : ''}`.trimEnd();
+    const text = task.state === 'done' ? `${prefix}<b>Done: ${html(task.title)}</b>` : `${prefix}<b>${html(task.title)}</b>\n<i>${lite(task.needs_you_reason)}</i>\n\n${task.state === 'questions' ? (task.questions ?? []).map((question, i) => `${i + 1}. ${html(question)}`).join('\n') + '\n\n<i>Tap Answer questions, then reply with your answers.</i>' : task.state === 'plan-ready' ? '<b>Plan:</b>\n' + lite((task.plan || 'Open Foreman to review the plan.').slice(0, 3000)) : task.state === 'decision' && task.decision ? reportText(task.decision.report + '\n\n' + task.decision.choices.map(c => c.label + ' — ' + c.effect).join('\n')) : task.state === 'ready' ? readyText : ''}`.trimEnd();
     const keys = telegramActions(task);
-    const result = await this.#send(connection, text, thread, keys.length ? { reply_markup: { inline_keyboard: keys.map(key => [{ text: labels[key], callback_data: `f:${id}:${key}` }]) } } : {});
+    const result = await this.#send(connection, text, thread, keys.length ? { reply_markup: { inline_keyboard: keys.map(key => [{ text: labels[key] ?? task.decision!.choices[Number(key.slice(7))].label, callback_data: `f:${id}:${key}` }]) } } : {});
     await this.#updateRouting(state => { state.notified[task.id] = version; state.messages.push({ id, bot: connection.bot, chat: connection.chat_id!, message: result.message_id, thread, project: task.project, task: task.id, state: task.state, version, active: keys.length > 0 }); });
   }
   async #poll(botId: string, token: string, signal: AbortSignal) {
@@ -500,9 +534,12 @@ export class Telegram {
         const result = await this.#send(connection, `<b>Cancel and clean up this task?</b> Foreman stops all its work, then permanently deletes${html(details)} with any code you haven't accepted. The task's history and usage are kept.`, ref.thread, { reply_markup: { inline_keyboard: [[{ text: 'Confirm cancel and clean up', callback_data: `f:${id}:confirm-cancel` }]] } });
         await this.#updateRouting(state => state.messages.push({ ...ref, id, message: result.message_id, prefill: undefined, note: undefined, confirmCancel: true, state: task.state, version, parent: ref.id }));
       } else if (ref.prefill) await this.#apply(connection, ref, action as Action, ref.prefill);
-      else if (['follow-up', 'answer', 'change-plan', 'request-changes', 'retry-note'].includes(action)) {
+      else if (/^choose-\d+$/.test(action)) {
+        const choice = task.decision!.choices[Number(action.slice(7))];
+        await this.#apply(connection, ref, 'choose', choice.label + ' — ' + choice.effect);
+      } else if (['choose-own', 'follow-up', 'answer', 'change-plan', 'request-changes', 'retry-note'].includes(action)) {
         const result = await this.#send(connection, '<b>Send your note</b> as a reply to this message.', ref.thread, { reply_markup: { force_reply: true, selective: true }, reply_parameters: { message_id: ref.message } });
-        await this.#updateRouting(state => state.messages.push({ ...ref, id: randomBytes(5).toString('hex'), message: result.message_id, note: action === 'retry-note' ? 'retry' : action as Action, parent: ref.id }));
+        await this.#updateRouting(state => state.messages.push({ ...ref, id: randomBytes(5).toString('hex'), message: result.message_id, note: action === 'choose-own' ? 'choose' : action === 'retry-note' ? 'retry' : action as Action, parent: ref.id }));
       } else await this.#apply(connection, ref, action as Action);
     }
     await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id });
@@ -521,7 +558,7 @@ export class Telegram {
     if (command === 'status') {
       const tasks = await this.store.listTasks(project.id);
       const list = (states: string[]) => tasks.filter(task => states.includes(task.state)).slice(0, 25).map(task => `• ${html(task.title)} — ${lite(task.needs_you_reason || task.state)}`).join('\n') || 'None.';
-      await this.#send(connection, `<b>Needs you</b>\n${list(['questions', 'plan-ready', 'ready', 'stuck'])}\n\n<b>Working now</b>\n${list(['planning', 'queued', 'running', 'checking', 'landing'])}`, message.message_thread_id); return;
+      await this.#send(connection, `<b>Needs you</b>\n${list(['questions', 'plan-ready', 'ready', 'stuck', 'decision'])}\n\n<b>Working now</b>\n${list(['planning', 'queued', 'running', 'checking', 'landing'])}`, message.message_thread_id); return;
     }
     if (command === 'task') {
       const task = await projectChatTask(this.store, project.id, args.trim() || undefined);

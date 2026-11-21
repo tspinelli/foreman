@@ -2,6 +2,7 @@ import type { Task, Action, TransitionResult, State, TaskEvent } from './types.t
 import { randomUUID } from 'node:crypto';
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
+  decide: { running: 'decision', checking: 'decision' }, choose: { decision: 'queued' }, 'stop-here': { decision: 'done' },
   research: { inbox: 'running', queued: 'running' }, 'report-ready': { running: 'ready' }, 'follow-up': { ready: 'running' }, finish: { ready: 'done' },
   'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
   ask: { planning: 'questions' }, answer: { questions: 'planning' },
@@ -12,12 +13,14 @@ const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'more-budget': { stuck: 'queued' },
 };
 const eventTypes: Record<Action, string> = {
+  decide: 'decision-needed', choose: 'decided', 'stop-here': 'done',
   research: 'research-started', 'report-ready': 'report-ready', 'follow-up': 'research-started', finish: 'done',
   ask: 'questions', answer: 'plan-started', 'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved', 'approve-later': 'approved',
   'change-plan': 'plan-started', start: 'run-started', check: 'check-started', ready: 'ready',
   'use-resolution': 'landing', 'resolve-myself': 'manual-resolution', landed: 'done', 'accept-anyway': 'landing', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
 };
 const copy: Record<Action, string> = {
+  decide: 'Needs your decision.', choose: 'Queued the task with your decision.', 'stop-here': 'Finished with the report as the result.',
   research: 'Started researching the question.', 'report-ready': 'The research report is ready.', 'follow-up': 'Researching your follow-up.', finish: 'Marked the research done.',
   ask: 'Foreman has questions before it can plan this.', answer: 'Saved your answers and resumed planning.',
   'start-planning': 'Started planning the task.', 'plan-ready': 'The plan is ready for you to approve.',
@@ -37,7 +40,8 @@ const copy: Record<Action, string> = {
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
 export function transition(task: Task, action: Action, note?: string): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
-  if (task.kind === 'research' && ['accept', 'accept-anyway', 'request-changes', 'approve', 'approve-later', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || task.kind !== 'research' && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
+  if (task.kind === 'research' && ['decide', 'choose', 'stop-here', 'accept', 'accept-anyway', 'request-changes', 'approve', 'approve-later', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || task.kind !== 'research' && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
+  if (action === 'choose' && !note?.trim() || action === 'decide' && !task.decision) state = undefined;
   if ((action === 'start' || action === 'research') && task.after?.length) state = undefined;
   if (action === 'queue' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued';
   if (action === 'accept' && task.state === 'stuck' && task.kind !== 'research' && task.needs_you_reason === 'The agent finished without changing anything.' && !task.mismatch && !task.landing && (task.gates || []).every(g => ['passed', 'skipped'].includes(g.status))) state = 'landing';
@@ -48,10 +52,12 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing) state = 'landing';
   const now = new Date().toISOString();
-  const needs_you = ['questions', 'plan-ready', 'ready', 'stuck'].includes(state);
-  const reason = state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (action === 'resolve-myself' ? `You chose to resolve the conflict yourself. ${copy[action]}${task.worktree ? " Working folder: " + task.worktree : ""}` : note?.trim() || copy.stuck) : '';
+  const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
+  const reason = state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (action === 'resolve-myself' ? `You chose to resolve the conflict yourself. ${copy[action]}${task.worktree ? " Working folder: " + task.worktree : ""}` : note?.trim() || copy.stuck) : '';
   const ownerNote = note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
+    ...(action === 'choose' ? { request: `${task.request}\n\nOwner's decision: ${note!.trim()}`, worker: undefined, decision: undefined } : {}),
+    ...(action === 'stop-here' ? { result: [task.decision?.headline, task.decision?.report].filter(Boolean).join('\n\n') } : {}),
     ...(action === 'use-resolution' ? { merge_review: { ...task.merge_review!, approved: true }, worker: undefined } : {}),
     ...(['retry', 'more-budget'].includes(action) && task.merge_review ? { merge_review: { ...task.merge_review, approved: false } } : {}),
     ...(action === 'resolve-myself' ? { merge_review: undefined } : {}),

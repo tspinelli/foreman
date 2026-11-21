@@ -1,10 +1,10 @@
-export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'landing', 'stuck', 'done', 'cancelled'] as const;
+export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'landing', 'stuck', 'decision', 'done', 'cancelled'] as const;
 export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
 export type Action = 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
-  'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'use-resolution' | 'resolve-myself' | 'retry' | 'more-budget' | 'stuck' | 'cancel';
-export const ownerActions = ['follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'use-resolution', 'resolve-myself', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
+  'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'use-resolution' | 'resolve-myself' | 'retry' | 'more-budget' | 'decide' | 'choose' | 'stop-here' | 'stuck' | 'cancel';
+export const ownerActions = ['choose', 'stop-here', 'follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'use-resolution', 'resolve-myself', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
 export type Effort = 'low' | 'medium' | 'high';
 export interface ModelRule { agent: Agent; model: string; effort?: 'auto' | Effort }
@@ -102,6 +102,7 @@ export interface Task {
   declined?: boolean;
   after?: string[];
   after_hint?: string[];
+  decision?: { headline?: string; report: string; choices: { label: string; effect: string }[] };
   agent_note?: string;
   auto_plan?: boolean; // the owner queued this without wanting to approve its plan
   check_steps?: string[]; watch_for?: string[];

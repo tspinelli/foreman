@@ -208,10 +208,30 @@ test('an unstructured agent result saying it could not build finishes with a dev
   assert.equal((await f.store.readRuns(task.id)).length, 1);
 });
 
+for (const request of ['report-decision', 'report-options']) test(request + ' waits for the owner', async t => {
+  const f = await fixture(t, request, true);
+  await f.start();
+  const waiting = await f.state('decision');
+  assert.equal(waiting.needs_you, true);
+  assert.equal(waiting.decision.choices[1].effect, 'Build it now');
+  assert.equal(transition(waiting, 'choose', ' ').ok, false);
+  const answer = await f.store.transition(waiting.id, 'choose', 'Run a pilot');
+  assert.ok(answer.ok);
+  assert.equal(answer.task.id, waiting.id);
+  assert.equal(answer.task.state, 'queued');
+  assert.equal(answer.event.type, 'decided');
+  assert.match(answer.task.request, /Owner's decision: Run a pilot$/);
+  const stop = transition(waiting, 'stop-here');
+  assert.ok(stop.ok);
+  assert.equal(stop.task.state, 'done');
+  assert.equal(stop.task.needs_you, false);
+  assert.ok(stop.task.result.includes(waiting.decision.report));
+});
+
 test('stuck retry always executes in the same worktree with a fresh session', async t => {
   const f = await fixture(t, 'no-change', true); await f.start(); const stuck = await f.state('stuck');
   assert.match(stuck.needs_you_reason, /without changing anything/);
-  assert.equal(stuck.agent_note, 'No changes');
+  assert.match(stuck.agent_note, /test\/x\.test\.ts/);
   assert.equal((await f.store.transition(stuck.id, 'accept-anyway')).ok, false);
   assert.equal(transition(stuck, 'accept').ok, true);
   f.git('commit', '--allow-empty', '-qm', 'New main');

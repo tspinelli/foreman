@@ -91,8 +91,12 @@ if (step === 'research') {
     emit({ type: 'thread.started', thread_id: 'hanging-session' });
     if (request.includes('token-budget')) emit({ type: 'turn.completed', usage: { input_tokens: 9999, cached_input_tokens: 0, output_tokens: 9999 } });
     setInterval(() => {}, 1000);
+  } else if (request.includes('report-decision')) {
+    done({ decision: { headline: 'A pilot is feasible.', report: 'Both approaches work.', choices: [{ label: 'Pilot', effect: 'Run a pilot' }, { label: 'Implement', effect: 'Build it now' }] } });
+  } else if (request.includes('report-options')) {
+    done({ summary: 'Recommendation: Run a pilot.\n1. Pilot: Run a pilot\n2. Implement: Build it now', how_to_test: '', learned: [] });
   } else if (prompt.includes('Owner notes:\nno-op') || request.includes('no-change') && !prompt.includes('Owner notes:\ntry now')) {
-    done({ summary: 'No changes', how_to_test: 'node --test', learned: [] });
+    done({ summary: 'No changes\n- `src/x.ts`: handles it\n- `test/x.test.ts`: covers it', how_to_test: 'node --test', learned: [] });
   } else {
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;

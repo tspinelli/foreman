@@ -129,7 +129,7 @@ section > .sec-head + * { margin-top: var(--s3); }
 .panel, .card { padding: var(--s5); }
 
 /* Ticket: something that needs the owner */
-.ticket { border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--s5); box-shadow: var(--shadow); }
+.ticket { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--s5); box-shadow: var(--shadow); }
 .ticket + .ticket { margin-top: var(--s4); }
 .ticket .where { font-size: 0.86rem; color: var(--soft); }
 .ticket .where a { color: inherit; }
@@ -236,13 +236,19 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--mono); }
 .status-panel > p { font-size: 1.1rem; margin-top: var(--s3); max-width: 48rem; }
 
 /* Prose: plain words stay plain; code and file names are unmistakable chips */
-.prose { line-height: 1.65; overflow-wrap: anywhere; }
+.prose { min-width: 0; line-height: 1.65; overflow-wrap: anywhere; }
 .prose > * + * { margin-top: var(--s3); }
 .prose h3 { font-size: 1.05rem; margin-top: var(--s5); padding-top: var(--s4); border-top: 1px solid var(--line); }
 .prose > h3:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .prose ul, .prose ol { margin: 0; padding-left: 1.4rem; }
 .prose li + li { margin-top: 0.5rem; }
 .prose li::marker { color: var(--soft); }
+.report-preview:has(+ details[open]) { display: none; }
+.prose .table-wrap { max-width: 100%; padding: 0; }
+.prose :is(th, td) { padding: var(--s2); border: 1px solid var(--line); }
+.prose .align-right { text-align: right; }
+.prose .align-center { text-align: center; }
+.prose .align-left { text-align: left; }
 .prose strong { font-weight: 700; }
 .prose code { font: 500 0.84em/1.4 var(--mono); background: var(--code-bg); color: var(--code-ink); border: 1px solid var(--code-line);
   padding: 0.1em 0.4em; border-radius: var(--r-sm); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }

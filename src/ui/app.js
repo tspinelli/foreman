@@ -103,7 +103,7 @@ const projectName = (id) => store.overview.projects.find((p) => p.id === id)?.na
 
 const STATE_WORDS = {
   inbox: "Waiting to start", planning: "Planning", "plan-ready": "Plan ready for you", queued: "In line",
-  running: "Working", checking: "Checking the work", ready: "Ready for you", landing: "Merging and pushing", questions: "Has questions for you", stuck: "Stuck", done: "Done", cancelled: "Cancelled",
+  running: "Working", checking: "Checking the work", ready: "Ready for you", landing: "Merging and pushing", decision: "Needs your decision", questions: "Has questions for you", stuck: "Stuck", done: "Done", cancelled: "Cancelled",
 };
 const LIVE = new Set(["planning", "running", "checking", "landing"]);
 const stateWord = (t) => (t.kind === "research" ? { running: "Researching", ready: "Report ready" }[t.state] : "") || STATE_WORDS[t.state] || t.state;
@@ -115,6 +115,7 @@ function statusSentence(t) {
   if (t.state === "queued" && t.after?.length) return `Waiting for ${t.after.join(", ")} to land.`;
   if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
   if (t.kind === "research" && t.state === "running") return "Investigating the question.";
+  if (t.state === "decision" && t.decision?.headline) return t.decision.headline;
   if (t.needs_you && t.needs_you_reason) return t.needs_you_reason;
   return {
     inbox: "Waiting to start.", planning: "Working out a plan.", "plan-ready": "The plan is ready for you to approve.",
@@ -134,11 +135,32 @@ function md(src) {
   const inline = (s) => esc(s)
     .replace(/`([^`]+)`/g, (_, c) => (/^[\w@.()\[\]\/-]+\.[a-z]{1,5}(:\d+(-\d+)?)?$/i.test(c) || /^[\w@.()\[\]-]+(\/[\w@.()\[\]-]+)+\/?(:\d+(-\d+)?)?$/.test(c) ? `<code class="file">${c}</code>` : `<code>${c}</code>`))
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)<>"\x27]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   const out = [];
   const lines = src.replace(/\r/g, "").split("\n");
+  const cells = line => line.trim().replace(/^\||\|$/g, "").split("|").map(cell => cell.trim());
+  const item = line => /^(\s*)(?:[-*]|(\d+)[.)])\s+(.*)$/.exec(line ?? "");
+  function list(first) {
+    const tag = first[2] ? "ol" : "ul";
+    const start = first[2] && Number(first[2]) !== 1 ? ` start="${first[2]}"` : "";
+    let html = `<${tag}${start}>`;
+    while (i < lines.length) {
+      const next = item(lines[i]);
+      if (!next || next[1].length !== first[1].length || !!next[2] !== !!first[2]) break;
+      html += "<li>" + inline(next[3].replace(/^\[( |x)\]\s*/i, (_, c) => c === " " ? "☐ " : "☑ "));
+      i++;
+      while (true) {
+        while (i < lines.length && !lines[i].trim()) i++;
+        const child = item(lines[i]);
+        if (!child || child[1].length <= first[1].length) break;
+        html += list(child);
+      }
+      html += "</li>";
+    }
+    return html + `</${tag}>`;
+  }
   let i = 0, para = [];
-  const flush = () => { if (para.length) { out.push("<p>" + inline(para.join(" ")) + "</p>"); para = []; } };
+  const flush = () => { if (para.length) { out.push("<p>" + para.map(inline).join("<br>") + "</p>"); para = []; } };
   while (i < lines.length) {
     const line = lines[i];
     if (/^```/.test(line)) {
@@ -147,21 +169,27 @@ function md(src) {
       i++; out.push("<pre><code>" + esc(code.join("\n")) + "</code></pre>"); continue;
     }
     const h = /^(#{1,4})\s+(.*)$/.exec(line);
-    if (h) { flush(); out.push("<h3>" + inline(h[2]) + "</h3>"); i++; continue; }
-    const li = /^\s*(?:[-*]|(\d+)[.)])\s+(.*)$/.exec(line);
-    if (li) {
-      flush(); const ordered = Boolean(li[1]); const items = [];
-      while (i < lines.length) {
-        while (i < lines.length && !lines[i].trim()) i++;
-        if (i === lines.length) break;
-        const m = /^\s*(?:[-*]|(\d+)[.)])\s+(.*)$/.exec(lines[i]);
-        if (!m || Boolean(m[1]) !== ordered) break;
-        items.push("<li>" + inline(m[2].replace(/^\[( |x)\]\s*/i, (_, c) => (c === " " ? "☐ " : "☑ "))) + "</li>"); i++;
+    if (h) { flush(); const level = Math.min(4, h[1].length + 1); out.push(`<h${level}>${inline(h[2])}</h${level}>`); i++; continue; }
+    if (line.includes("|") && lines[i + 1]?.includes("|")) {
+      const header = cells(line), separators = cells(lines[i + 1]);
+      if (header.length === separators.length && separators.every(cell => /^:?-+:?$/.test(cell))) {
+        flush();
+        const align = separators.map(cell => cell.startsWith(":") && cell.endsWith(":") ? "center" : cell.endsWith(":") ? "right" : "left");
+        const row = (values, tag) => "<tr>" + align.map((side, n) => `<${tag} class="align-${side}">${inline(values[n] || "")}</${tag}>`).join("") + "</tr>";
+        const rows = [];
+        i += 2;
+        while (i < lines.length && lines[i].includes("|")) rows.push(row(cells(lines[i++]), "td"));
+        out.push('<div class="table-wrap" tabindex="0"><table><thead>' + row(header, "th") + "</thead><tbody>" + rows.join("") + "</tbody></table></div>");
+        continue;
       }
-      const start = ordered && Number(li[1]) !== 1 ? ` start="${li[1]}"` : "";
-      out.push((ordered ? `<ol${start}>` : "<ul>") + items.join("") + (ordered ? "</ol>" : "</ul>")); continue;
     }
+    const li = item(line);
+    if (li) { flush(); out.push(list(li)); continue; }
     if (!line.trim()) { flush(); i++; continue; }
+    if (/\(1\)\s.+\s\(2\)\s/.test(line)) {
+      lines.splice(i, 1, ...line.trim().replace(/(?:^|\s+)\((\d+)\)\s+/g, "\n$1. ").trim().split("\n"));
+      continue;
+    }
     para.push(line.trim()); i++;
   }
   flush();
@@ -235,6 +263,12 @@ function patch(el, html) {
 
 // ---------- actions the owner can take ----------
 function actionsFor(t) {
+  if (t.state === "decision") return [
+    ...t.decision.choices.map(({ label, effect }, i) => ({ key: "choose-" + i, action: "choose", label, effect, answer: label + " — " + effect, busy: "Queuing…" })),
+    { key: "choose-own", action: "choose", label: "Answer in my own words", note: "What should happen next?", send: "Continue with my answer", busy: "Queuing…" },
+    { key: "stop-here", action: "stop-here", label: "Stop here, nothing more needed", busy: "Finishing…" },
+    { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
+  ];
   if (t.kind === "research" && t.state === "ready") return [
     { key: "follow-up", action: "follow-up", label: "Ask a follow-up", busy: "Researching…", note: "What else should it investigate?", send: "Research this" },
     { key: "finish", action: "finish", label: "Done", busy: "Finishing…", primary: true },
@@ -510,6 +544,7 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
     html += `<div class="actions">` + list.map((a) =>
       `<button class="${a.primary ? "primary" : a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && a.primary ? busy : a.label)}</button>`).join("") +
       (busy && !list.some((a) => a.primary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
+    for (const a of list.filter(a => a.effect)) html += `<p class="hint"><strong>${esc(a.label)}</strong> — ${esc(a.effect)}</p>`;
     if (list[0].hint) html += `<p class="hint">${esc(list[0].hint)}</p>`;
   }
   const err = store.errors.get(t.id);
@@ -518,7 +553,14 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
 }
 
 function agentNote(t) {
-  return t.state === "stuck" && t.needs_you_reason === "The agent finished without changing anything." && t.agent_note ? `<div class="hint">${md(t.agent_note)}</div>` : "";
+  const report = t.state === "decision" ? t.decision.report : t.state === "stuck" && t.needs_you_reason === "The agent finished without changing anything." ? t.agent_note : "";
+  return reportHtml(report, t.id);
+}
+function reportHtml(report, id) {
+  if (!report) return "";
+  const lines = report.split("\n");
+  if (lines.length <= 25) return `<div class="prose">${md(report)}</div>`;
+  return `<div class="prose report-preview">${md(lines.slice(0, 25).join("\n"))}</div><details class="adv" id="report-${esc(id)}"><summary>Show the whole report</summary><div class="prose">${md(report)}</div></details>`;
 }
 function taskLinks(t) {
   return (t.after?.length ? `<p>Starts after: ${esc(t.after.join(", "))}</p>` : "") + (t.links || []).map(link => `<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a></p>`).join("");
@@ -615,7 +657,7 @@ async function act(taskId, key) {
       store.drafts.delete(taskId); store.pending.delete(taskId); go('/t/' + task.id); return;
     }
     for (const f of files) await api(`/api/tasks/${encodeURIComponent(taskId)}/attachments`, { method: "POST", body: { name: f.name, base64: f.base64 } });
-    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {} });
+    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.answer ? { note: a.answer } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {} });
     store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) clearComments(taskId);
   } catch (e) { store.errors.set(taskId, e.message); }
   store.pending.delete(taskId);
@@ -745,9 +787,10 @@ document.addEventListener("input", (e) => {
 // ---------- shared pieces ----------
 function ticket(t, { where = true } = {}) {
   return `<article class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
+    ${t.state === "decision" ? '<span class="state wait tone-wait">Needs your decision</span>' : ""}
     ${where ? `<p class="where"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>` : t.jira_key ? `<p class="where">${esc(t.jira_key)}</p>` : ""}
     <h3><a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a></h3>${replyMarker(t.id)}
-    <p class="why">${esc(statusSentence(t))}</p>${agentNote(t)}
+    <p class="why">${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${agentNote(t)}
     ${actionsHtml(t, { showCancelOnly: false })}
   </article>`;
 }
@@ -872,7 +915,7 @@ const views = {
         [tokens, `tokens in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}`, "quiet", s.tokens.new || s.tokens.runs],
       ].filter(([n, , , show]) => (show === undefined ? n : show));
       if (!stats.length && !s.tuning_changes?.length && !s.cli_updates?.length && !s.updates?.length && !s.cleanup) return "";
-      const what = { ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
+      const what = { decision: "Needs your decision", ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
       const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${tnum(t.id)}${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? (t.kind === "research" ? "✓ Done" : "✓ Landed") : esc(t.kind === "research" && t.state === "ready" ? "Report ready" : what[t.state] || t.reason || "")}</span></span></a></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
       return `<section id="home-summary" class="card summary">
@@ -1275,12 +1318,12 @@ const views = {
           ${t.jira_key ? this.jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(this.jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
           ${t.jira_key && t.state === "done" && !t.jira_pending && this.jira?.done_status && this.jira.status !== this.jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(this.jira.done_status)}”, but Jira now shows “${esc(this.jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
         </div>
-        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${agentNote(t)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${agentNote(t)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
         ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Red lines show the conflict with both versions. Green lines show the proposed result. Nothing is merged until you choose.</p><div id="merge-diff-host"></div></details>` : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. Updates every few seconds while open.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.state === "done" && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
-        ${buildErrorHtml(t, this.buildDetails, this.buildBusy)}
+        ${buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
         ${tryHtml(t, this.project)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
         ${t.options?.length ? section("Choose an option", t.options.length, `<div class="stack">${t.options.map((o, i) => `<div class="card"><h3>${esc(o.title)}</h3><p class="soft">${esc(o.size)}</p><div class="prose">${md(o.request)}</div><div class="actions">${o.task ? `Task created: <a href="/t/${esc(o.task)}">${esc(o.task)}</a>` : `<button type="button" data-option-task="${i}">Create a task for this option</button>`}</div></div>`).join("")}</div><p class="inline-error" id="option-error" role="alert" hidden></p>`) : ""}
@@ -1311,7 +1354,7 @@ const views = {
       } else this.chatView?.repaint();
       const hasCode = !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state);
       const pages = {
-        overview: `${t.result?.trim() ? section("Result", null, `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
+        overview: `${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
           ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${taskLinks(t)}${taskEditor(t)}
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp)$/i.test(a.name) ? `<a href="${esc(a.url)}" target="_blank"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>` : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}

@@ -1,3 +1,4 @@
+import { choicesFromNote, parseDecision } from '../core/decision.ts';
 import { pushProblem } from './build-errors.ts';
 import { keepLocalBase } from './local-base.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild } from './build-copy.ts';
@@ -56,6 +57,10 @@ class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunRecei
 class Recheck extends Error {}
 class BudgetStop extends Error {}
 class Paused extends Error {}
+class NeedsDecision extends Error {
+  decision: NonNullable<Task['decision']>;
+  constructor(value: unknown) { super('Needs your decision.'); this.decision = parseDecision(value); }
+}
 class NoChanges extends Error {
   readonly value?: unknown;
   constructor(value?: unknown) { super('The agent finished without changing anything.'); this.value = value; }
@@ -572,6 +577,11 @@ export class Worker {
           await this.#move(ctx, 'stuck', `Foreman's check failed at ${step}: ${buildError}`); return;
         }
         if (error instanceof NoChanges && (error.value as any)?.wrong_project !== undefined) error = new Error('The agent did not return a project and reason for the project mismatch.');
+        const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
+        if (decision) {
+          await this.#save(ctx, task => ({ ...task, decision, agent_note: decision.report }));
+          await this.#move(ctx, 'decide'); return;
+        }
         if (error instanceof NoChanges) {
           const summary = (error.value as Partial<CodeResult>)?.summary;
           await this.#save(ctx, task => ({ ...task, agent_note: typeof summary === 'string' ? summary.trim() || undefined : undefined }));
@@ -733,9 +743,7 @@ export class Worker {
     await this.#verify(ctx, project, cwd);
     task = await this.#task(ctx);
     if (!needsDeviceCheck(task.worker!.result) && !await hasChanges(task, ctx.controller.signal)) {
-      const summary = task.worker?.result?.summary;
-      await this.#save(ctx, task => ({ ...task, agent_note: typeof summary === 'string' ? summary.trim() || undefined : undefined }));
-      await this.#move(ctx, 'stuck', 'The agent finished without changing anything.'); return;
+      throw new NoChanges(task.worker?.result);
     }
     const result = task.worker!.result;
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
@@ -1187,6 +1195,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (!instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
         const value = agentResult(lastJson(outcome.parser.final), outcome.parser.final);
         if (projectMismatch(value)) throw new NoChanges(value);
+        if (step === 'code' && value?.decision !== undefined) throw new NeedsDecision(value.decision);
         codeResult(value, false);
         await this.#task(ctx);
         if (step === 'code' && !continuation && !needsDeviceCheck(value) && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges(value);

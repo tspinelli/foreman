@@ -1,6 +1,6 @@
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const names = { dependencies: "Install this copy's dependencies again", pods: 'Reinstall CocoaPods here', 'accept-lock': 'Accept CocoaPods lockfile', leftover: 'Stop the leftover build', clear: "Clear this project's build folder", simulator: 'Restart the simulator service', build: 'Build again' };
-export function buildErrorHtml(task, details, busy = false) {
+export function buildErrorHtml(task, details, busy = false, md = esc) {
   if (!details || details.source === 'none') return '';
   const build = details.source !== 'check';
   const fixes = [...new Set(details.diagnoses.flatMap(d => d.fixes))].filter(f => f !== 'accept-lock' || /Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? ''));
@@ -24,7 +24,7 @@ export function buildErrorHtml(task, details, busy = false) {
     ${build ? `
     <details class="adv" id="build-terminal"><summary>Commands for Terminal</summary><pre class="log"><code>${esc(details.commands)}</code></pre></details>
     ${details.preparation ? `<details class="adv" id="build-preparation"><summary>Preparation log</summary><pre class="log"><code>${esc(details.preparation)}</code></pre></details>` : ''}
-    ${details.diagnosis ? `<div class="prose"><h3>Agent diagnosis</h3><p>${esc(details.diagnosis.cause)}</p><pre class="log"><code>${esc([...details.diagnosis.evidence, ...details.diagnosis.fixes].join('\n'))}</code></pre></div>` : ''}
+    ${details.diagnosis ? `<div class="prose"><h3>Agent diagnosis</h3>${md(details.diagnosis.cause)}<pre class="log"><code>${esc([...details.diagnosis.evidence, ...details.diagnosis.fixes].join('\n'))}</code></pre></div>` : ''}
     ` : ''}
     ${details.actionError ? `<p class="inline-error" role="alert">${esc(details.actionError)}</p>` : ''}
   </section>`;

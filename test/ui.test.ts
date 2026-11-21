@@ -7,6 +7,7 @@ test('cancel buttons resolve to a runnable action', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Try it:')) + '; actionsFor', { buildBox: () => ({}) });
   assert.deepEqual(Array.from(actionsFor({ state: 'done' }), (action: { key: string }) => action.key), ['reopen']);
+  assert.deepEqual(Array.from(actionsFor({ state: 'decision', decision: { choices: [{ label: 'A', effect: 'Pilot' }, { label: 'B', effect: 'Build' }] } }), (a: { key: string }) => a.key), ['choose-0', 'choose-1', 'choose-own', 'stop-here', 'cancel']);
   for (const task of [{ state: 'done', kind: 'research' }, { state: 'cancelled' }, { state: 'inbox' }, { state: 'ready' }]) {
     assert.equal(actionsFor(task).some((action: { key: string }) => action.key === 'reopen'), false);
   }
@@ -320,5 +321,15 @@ test('the stuck card shows the agent explanation under the no-change headline', 
     source.slice(source.indexOf('function ticket('), source.indexOf('// Running work keeps')) + '\nticket', {
     esc: String, md: String, tnum: () => '', replyMarker: () => '', statusSentence: () => reason, actionsHtml: () => '',
   });
-  assert.match(ticket({ state: 'stuck', needs_you_reason: reason, agent_note: 'Already implemented.' }, { where: false }), /anything\.<\/p><div class="hint">Already implemented\./);
+  assert.match(ticket({ state: 'stuck', needs_you_reason: reason, agent_note: 'Already implemented.' }, { where: false }), /anything\.<\/p><div class="prose">Already implemented\./);
+});
+
+test('reports render aligned tables and nested lists with escaped text', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const md = runInNewContext(source.match(/^const esc = .*$/m)![0] + '\n' + source.slice(source.indexOf('function webLinks('), source.indexOf('// Re-render a region')) + '\nmd');
+  const report = md('| Name | Count |\n| :-- | --: |\n| <script> | 2 |\n\n3. One\n  - "><img onerror>\n4. Two');
+  assert.match(report, /class="table-wrap"[^>]*><table>/);
+  assert.match(report, /<td class="align-right">2/);
+  assert.match(report, /&lt;script&gt;/);
+  assert.match(report, /<ol start="3"><li>One<ul><li>&quot;&gt;&lt;img onerror&gt;<\/li><\/ul><\/li><li>Two/);
 });

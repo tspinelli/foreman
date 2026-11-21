@@ -1,3 +1,4 @@
+import { parseDecision } from './decision.ts';
 import type { ModelCatalog } from './models.ts';
 import { ForemanError, states } from './types.ts';
 import type { Settings, Project, Task, RunReceipt, TaskEvent } from './types.ts';
@@ -84,6 +85,7 @@ export function taskFile(value: any): asserts value is Task {
   const review = value.merge_review;
   validFile(review === undefined || object(review) && fileList(review.files) && review.files.length > 0 && ['head', 'incoming', 'index'].every(key => typeof review[key] === 'string') && strings(review.hashes) && review.hashes.length === review.files.length && review.hashes.every((hash: string) => /^[a-f0-9]{64}$/.test(hash)) && (review.with === undefined || typeof review.with === 'string') && (review.approved === undefined || typeof review.approved === 'boolean'), 'merge review');
   for (const ids of [value.after, value.after_hint]) validFile(ids === undefined || strings(ids) && ids.length <= 10 && ids.every((id: string) => /^[a-z0-9]+-\d{4}$/.test(id)), 'task dependencies');
+  if (value.decision !== undefined || value.state === 'decision') parseDecision(value.decision);
   validFile(value.agent_note === undefined || typeof value.agent_note === 'string', 'task agent note');
   validFile(value.backlog === undefined || typeof value.backlog === 'boolean', 'task backlog');
   validFile(value.rank === undefined || typeof value.rank === 'number' && Number.isFinite(value.rank), 'task rank');

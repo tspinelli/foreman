@@ -1,0 +1,40 @@
+import type { Task } from './types.ts';
+
+type Decision = NonNullable<Task['decision']>;
+const nonempty = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
+
+export function parseDecision(value: any): Decision {
+  if (!nonempty(value?.report) || (value.headline !== undefined && !nonempty(value.headline)) ||
+      !Array.isArray(value.choices) || value.choices.length < 2 || value.choices.length > 6 ||
+      !value.choices.every((choice: any) => nonempty(choice?.label) && nonempty(choice.effect))) {
+    throw new Error('A decision needs a report and two to six choices with labels and effects.');
+  }
+  return { report: value.report.trim(), ...(value.headline ? { headline: value.headline.trim() } : {}),
+    choices: value.choices.map(({ label, effect }: Decision['choices'][number]) => ({ label: label.trim(), effect: effect.trim() })) };
+}
+
+export function choicesFromNote(report?: string): Decision | undefined {
+  if (!nonempty(report)) return;
+  const choices = [];
+  const inline = /(?:owner )?choices:\s*\(1\)\s*(.+)/i.exec(report);
+  if (inline) {
+    for (const option of inline[1].split(/\s+\(\d+\)\s+/)) {
+      const [sentence, ...rest] = option.split(/(?<=[.!?])\s+/);
+      choices.push({ label: sentence, effect: rest.join(' ') || sentence });
+    }
+  } else {
+    const lines = report.replace(/\*\*/g, '').split('\n');
+    const marker = lines.findIndex(line => /^\s*(?:#{1,6}\s+)?(?:owner\s+)?(?:choices|options):?\s*$/i.test(line));
+    const start = marker >= 0 ? marker : lines.findIndex(line => /^\s*(?:#{1,6}\s+)?recommendation:/i.test(line));
+    if (start < 0) return;
+    for (const line of lines.slice(start + 1)) {
+      if (!line.trim()) continue;
+      const option = /^\s*(?:[-*]|\d+[.)])\s+(.+?)(?:\s+[—–-]\s+|:\s+)(.+)$/.exec(line);
+      if (!option) break;
+      choices.push({ label: option[1].trim(), effect: option[2].trim() });
+    }
+  }
+  if (choices.length < 2 || choices.length > 6 || choices.some(choice => !nonempty(choice.label) || !nonempty(choice.effect))) return;
+  const headline = /^(?:Recommendation|Conclusion):\s*(.+)$/im.exec(report)?.[1].split(/(?<=[.!?])\s+/)[0];
+  return parseDecision({ report, choices, headline });
+}

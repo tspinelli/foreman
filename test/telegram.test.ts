@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './server-fixture.ts';
 import { fakeHTTP } from './integration-fixture.ts';
-import { Telegram } from '../src/integrations/telegram.ts';
+import { Telegram, telegramActions, reportText } from '../src/integrations/telegram.ts';
 import { Jira } from '../src/integrations/jira.ts';
 import { readFile } from 'node:fs/promises';
 import { readSecrets } from '../src/core/settings.ts';
@@ -329,6 +329,11 @@ test('Telegram retries rejected HTML once as plain text, preserving literal text
   assert.equal(calls[1].parse_mode, undefined);
   assert.equal(calls[1].text, 'Title & <literal>');
   assert.equal(calls[1].chat_id, calls[0].chat_id);
+});
+
+test('decision messages present aligned, escaped tables and answer buttons', () => {
+  assert.equal(reportText('| Name | N |\n| --- | --: |\n| <a> | 2 |'), '<pre>Name  N\n&lt;a&gt;   2</pre>');
+  assert.deepEqual(telegramActions({ state: 'decision', decision: { choices: [{}, {}] } } as any), ['choose-0', 'choose-1', 'choose-own', 'stop-here', 'cancel']);
 });
 
 test('Telegram infers a title without altering the request and keeps a fallback when inference fails', async t => {
