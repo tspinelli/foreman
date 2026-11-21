@@ -11,14 +11,13 @@ export function commentsNote(taskId) {
 }
 export function clearComments(taskId) { comments.delete(taskId); }
 
-export function textDiffHtml(before, after) {
+function textLines(before, after) {
   const lines = (text) => text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
   const old = lines(before), next = lines(after);
-  if (!old.length && !next.length) return '<p class="hint">There are no lines to show.</p>';
   const rows = [];
+  let o = 1, n = 1;
   function row(sign, line) {
-    const cls = sign === "+" ? "a" : sign === "-" ? "d" : "";
-    rows.push(`<tr class="${cls}"><td class="sign">${sign}</td><td class="code">${esc(line)}</td></tr>`);
+    rows.push({ t: sign || " ", o: sign === "+" ? undefined : o++, n: sign === "-" ? undefined : n++, s: line });
   }
   let i = 0, j = 0, endOld = old.length, endNext = next.length;
   while (i < endOld && j < endNext && old[i] === next[j]) {
@@ -47,7 +46,7 @@ export function textDiffHtml(before, after) {
   while (i < endOld) row("-", old[i++]);
   while (j < endNext) row("+", next[j++]);
   while (i < old.length) row("", old[i++]);
-  return `<div class="dv"><div class="dv-scroll"><table class="unified wrap"><tbody>${rows.join("")}</tbody></table></div></div>`;
+  return rows;
 }
 
 function parse(diff) {
@@ -100,19 +99,48 @@ function color(src, name) {
   return out + esc(src.slice(i));
 }
 
-export function mountDiff(host, { taskId, api, url }) {
+const modeKey = "foreman-diff-view";
+const viewers = new WeakMap();
+let narrow;
+function updateViewers(mode) {
+  for (const section of globalThis.document?.querySelectorAll("section.dv") || []) {
+    viewers.get(section.parentElement)?.(mode);
+  }
+}
+export function mountDiff(host, { taskId, api, url, before, after, name = "Changes", patch }) {
+  const supplied = before !== undefined || after !== undefined || patch !== undefined;
+  const canComment = taskId && !supplied;
+  if (!narrow && typeof matchMedia === "function") {
+    narrow = matchMedia("(max-width: 60rem)");
+    narrow.addEventListener?.("change", () => updateViewers());
+  }
+  let shown, lastChange;
   const state = { files: null, error: null, view: "unified", closed: new Set(), open: new Set(), since: false, prev: null, head: null, editing: null };
+  try { if (localStorage.getItem(modeKey) === "split") state.view = "split"; } catch {}
+  viewers.set(host, (mode) => { if (mode) state.view = mode; paint(); });
+  if (supplied) {
+    if (patch !== undefined) state.files = parse(patch);
+    else {
+      const lines = textLines(before, after);
+      state.files = lines.length ? [{ name, lines, add: lines.filter(l => l.t === "+").length, del: lines.filter(l => l.t === "-").length }] : [];
+    }
+  }
   const mine = () => { if (!comments.has(taskId)) comments.set(taskId, new Map()); return comments.get(taskId); };
   const seenKey = "foreman-seen-" + taskId;
 
   async function load() {
+    if (supplied) { paint(); return; }
     try {
-      const seen = JSON.parse(localStorage.getItem(seenKey) || "{}");
+      let seen = {};
+      try { seen = JSON.parse(localStorage.getItem(seenKey) || "{}") || {}; } catch {}
       const q = state.since && seen.prev ? `&since=${seen.prev}` : "";
       const d = await api(`${url || `/api/tasks/${encodeURIComponent(taskId)}/diff`}?full=1${q}`);
       state.files = parse(d.diff || ""); state.head = d.head || null; state.error = null;
-      if (d.head && seen.cur !== d.head) localStorage.setItem(seenKey, JSON.stringify({ prev: seen.cur || null, cur: d.head }));
-      state.prev = JSON.parse(localStorage.getItem(seenKey) || "{}").prev || null;
+      if (d.head && seen.cur !== d.head) {
+        seen = { prev: seen.cur || null, cur: d.head };
+        try { localStorage.setItem(seenKey, JSON.stringify(seen)); } catch {}
+      }
+      state.prev = seen.prev || null;
     } catch (e) { state.error = e.message; }
     paint();
   }
@@ -120,13 +148,14 @@ export function mountDiff(host, { taskId, api, url }) {
   function row(file, fi, l) {
     const where = l.t === "-" ? `${l.o} (removed line)` : l.n, key = `${file.name}:${where}`, code = color(l.s, file.name) || " ";
     const cls = l.t === "+" ? "a" : l.t === "-" ? "d" : "";
-    const num = (v, side) => `<td class="ln">${v == null ? "" : `<button type="button" data-comment="${esc(key)}" data-file="${fi}" data-line="${where}" aria-label="Comment on line ${v}">${v}</button>`}</td>`;
-    let html = state.view === "split"
+    const num = (v) => `<td class="ln">${v == null ? "" : !canComment ? v : `<button type="button" data-comment="${esc(key)}" data-file="${fi}" data-line="${where}" aria-label="Comment on line ${v}">${v}</button>`}</td>`;
+    let html = shown === "split"
       ? `<tr class="${cls}">${num(l.t === "+" ? null : l.o)}<td class="code">${l.t === "+" ? "" : code}</td>${num(l.t === "-" ? null : l.n)}<td class="code">${l.t === "-" ? "" : code}</td></tr>`
       : `<tr class="${cls}">${num(l.o)}${num(l.n)}<td class="sign">${l.t === " " ? "" : l.t}</td><td class="code">${code}</td></tr>`;
     return html + cmRow(key, fi, where);
   }
   function cmRow(key, fi, line) {
+    if (!canComment) return "";
     const c = mine().get(key); let html = "";
     if (c || state.editing === key) {
       html += `<tr class="cm"><td colspan="4">${state.editing === key
@@ -137,7 +166,7 @@ export function mountDiff(host, { taskId, api, url }) {
   }
   // In side-by-side, pair removed lines with the added lines that replace them.
   function pair(lines) {
-    if (state.view !== "split") return lines;
+    if (shown !== "split") return lines;
     const out = []; let i = 0;
     while (i < lines.length) {
       if (lines[i].t !== "-") { out.push(lines[i++]); continue; }
@@ -149,7 +178,7 @@ export function mountDiff(host, { taskId, api, url }) {
   }
   function rows(file, fi, lines) {
     return pair(lines).map((l) => l.t !== "~" ? row(file, fi, l) : (() => {
-      const k = `${file.name}:${l.add.n}`, kd = `${file.name}:${l.del.o} (removed line)`, btn = (v, line) => `<td class="ln"><button type="button" data-comment="${esc(`${file.name}:${line}`)}" data-file="${fi}" data-line="${line}" aria-label="Comment on line ${v}">${v}</button></td>`;
+      const k = `${file.name}:${l.add.n}`, kd = `${file.name}:${l.del.o} (removed line)`, btn = (v, line) => !canComment ? `<td class="ln">${v}</td>` : `<td class="ln"><button type="button" data-comment="${esc(`${file.name}:${line}`)}" data-file="${fi}" data-line="${line}" aria-label="Comment on line ${v}">${v}</button></td>`;
       return `<tr>${btn(l.del.o, `${l.del.o} (removed line)`)}<td class="code d">${color(l.del.s, file.name) || " "}</td>${btn(l.add.n, l.add.n)}<td class="code a">${color(l.add.s, file.name) || " "}</td></tr>` +
         cmRow(kd, fi, `${l.del.o} (removed line)`) + cmRow(k, fi, l.add.n);
     })()).join("");
@@ -158,17 +187,23 @@ export function mountDiff(host, { taskId, api, url }) {
   function paint() {
     if (state.error) { host.innerHTML = `<section><div class="sec-head"><h2>Code changes</h2></div><p class="inline-error" role="alert">${esc(state.error)}</p></section>`; return; }
     if (!state.files) { host.innerHTML = ""; return; }
-    const files = state.files, add = files.reduce((a, f) => a + f.add, 0), del = files.reduce((a, f) => a + f.del, 0), nc = [...mine().values()].filter((c) => c.text.trim()).length;
-    if (!files.length && !state.since) { host.innerHTML = ""; return; }
+    const files = state.files, add = files.reduce((a, f) => a + f.add, 0), del = files.reduce((a, f) => a + f.del, 0), nc = canComment && [...mine().values()].filter((c) => c.text.trim()).length;
+    if (!files.length && !state.since) { host.innerHTML = supplied ? '<p class="hint">There are no lines to show.</p>' : ""; return; }
+    shown = narrow?.matches ? "unified" : state.view;
+    const visibleChanges = files.some((f, i) => !state.closed.has(i) && (f.add || f.del));
     const keepY = scrollY;
-    host.innerHTML = `<section class="dv"><div class="sec-head"><h2>Code changes</h2><span class="n">${files.length} file${files.length === 1 ? "" : "s"}, +${add} −${del}</span></div>
-      <div class="dv-bar card"><div class="theme" role="group" aria-label="Layout"><button type="button" data-view="unified" aria-pressed="${state.view === "unified"}">Unified</button><button type="button" class="wide-only" data-view="split" aria-pressed="${state.view === "split"}">Side by side</button></div>
+    host.innerHTML = `<section class="dv">${supplied ? "" : `<div class="sec-head"><h2>Code changes</h2><span class="n">${files.length} file${files.length === 1 ? "" : "s"}, +${add} −${del}</span></div>`}
+      <div class="dv-bar card"><div class="theme" role="group" aria-label="Layout"><button type="button" data-view="unified" aria-pressed="${state.view === "unified"}">Unified</button><button type="button" data-view="split" aria-pressed="${state.view === "split"}">Side by side</button></div>
         ${state.prev || state.since ? `<label class="dv-check"><input type="checkbox" data-since ${state.since ? "checked" : ""}> Only what changed since I last looked</label>` : ""}
-        <button type="button" class="quiet" data-all="${state.closed.size ? "open" : "close"}">${state.closed.size ? "Expand all files" : "Collapse all files"}</button>
+        <button type="button" class="quiet" data-step="-1" ${visibleChanges ? "" : "disabled"}>Previous change</button>
+        <button type="button" class="quiet" data-step="1" ${visibleChanges ? "" : "disabled"}>Next change</button>
+        ${!visibleChanges ? '<span class="hint">No changes in the open files.</span>' : ""}
+        ${supplied ? "" : `<button type="button" class="quiet" data-all="${state.closed.size ? "open" : "close"}">${state.closed.size ? "Expand all files" : "Collapse all files"}</button>`}
         ${nc ? `<span class="dv-count">${nc} line comment${nc === 1 ? "" : "s"}, sent with Request changes</span>` : ""}</div>
-      ${files.length ? `<ol class="dv-files">${files.map((f, i) => { const cut = f.name.lastIndexOf("/") + 1; return `<li><a href="#dv-${i}" data-jump="${i}"><span class="soft">${esc(f.name.slice(0, cut))}</span>${esc(f.name.slice(cut))}</a><span class="dv-stat"><b class="p">+${f.add}</b> <b class="m">−${f.del}</b></span></li>`; }).join("")}</ol>` : `<p class="empty">Nothing has changed since you last looked.</p>`}
-      ${files.map((f, i) => `<div class="dv-file" id="dv-${i}"><div class="dv-head"><button type="button" class="dv-toggle" data-toggle="${i}" aria-expanded="${!state.closed.has(i)}">${state.closed.has(i) ? "▸" : "▾"} <code>${esc(f.name)}</code></button><span class="dv-stat">${f.note ? `<span class="soft">${f.note}</span> ` : ""}<b class="p">+${f.add}</b> <b class="m">−${f.del}</b></span></div>
-        ${state.closed.has(i) ? "" : `<div class="dv-scroll"><table class="${state.view}"><tbody>${chunks(f.lines).map((c, ci) => c.show ? rows(f, i, c.show) : state.open.has(`${i}:${ci}`) ? rows(f, i, c.fold) : `<tr class="fold"><td colspan="4"><button type="button" data-open="${i}:${ci}">Show ${c.fold.length} unchanged lines</button></td></tr>`).join("")}</tbody></table></div>`}</div>`).join("")}</section>`;
+      ${shown !== state.view ? '<p class="hint">Showing unified because this window is narrow. Widen the window to see both sides.</p>' : ""}
+      ${supplied ? "" : files.length ? `<ol class="dv-files">${files.map((f, i) => { const cut = f.name.lastIndexOf("/") + 1; return `<li><a href="#dv-${i}" data-jump="${i}"><span class="soft">${esc(f.name.slice(0, cut))}</span>${esc(f.name.slice(cut))}</a><span class="dv-stat"><b class="p">+${f.add}</b> <b class="m">−${f.del}</b></span></li>`; }).join("")}</ol>` : `<p class="empty">Nothing has changed since you last looked.</p>`}
+      ${files.map((f, i) => `<div class="dv-file" ${supplied ? "" : `id="dv-${i}"`}><div class="dv-head"><button type="button" class="dv-toggle" data-toggle="${i}" aria-expanded="${!state.closed.has(i)}">${state.closed.has(i) ? "▸" : "▾"} <code>${esc(f.name)}</code></button><span class="dv-stat">${f.note ? `<span class="soft">${f.note}</span> ` : ""}<b class="p">+${f.add}</b> <b class="m">−${f.del}</b></span></div>
+        ${state.closed.has(i) ? "" : `<div class="dv-scroll"><table class="${shown}${supplied ? " wrap" : ""}"><tbody>${chunks(f.lines).map((c, ci) => c.show ? rows(f, i, c.show).replace(/^<tr/, c.show[0].t === " " ? "<tr" : "<tr data-change") : state.open.has(`${i}:${ci}`) ? rows(f, i, c.fold) : `<tr class="fold"><td colspan="4"><button type="button" data-open="${i}:${ci}">Show ${c.fold.length} unchanged lines</button></td></tr>`).join("")}</tbody></table></div>`}</div>`).join("")}</section>`;
     scrollTo(0, keepY);
     host.querySelector("[data-cm-text]")?.focus();
   }
@@ -176,7 +211,24 @@ export function mountDiff(host, { taskId, api, url }) {
   host.addEventListener("click", (e) => {
     const t = e.target.closest("button, a, input"); if (!t || !host.contains(t)) return;
     const d = t.dataset;
-    if (d.view) { state.view = d.view; paint(); }
+    if (d.view) {
+      try { localStorage.setItem(modeKey, d.view); } catch {}
+      state.view = d.view; updateViewers(d.view);
+      if (!host.isConnected) paint();
+      host.querySelector(`[data-view="${d.view}"]`)?.focus();
+    }
+    else if (d.step) {
+      const changes = [...host.querySelectorAll("[data-change]")];
+      if (d.step === "-1") changes.reverse();
+      const direction = Number(d.step);
+      const previous = changes.indexOf(lastChange);
+      const target = previous >= 0 ? changes[(previous + 1) % changes.length] : changes.find(row => {
+        const rect = row.getBoundingClientRect();
+        return direction * (rect.top + rect.height / 2 - innerHeight / 2) > 1;
+      });
+      lastChange = target || changes[0];
+      lastChange?.scrollIntoView({ block: "center" });
+    }
     else if (d.all) { state.closed = d.all === "close" ? new Set(state.files.map((_, i) => i)) : new Set(); paint(); }
     else if (d.toggle != null) { const i = +d.toggle; state.closed.has(i) ? state.closed.delete(i) : state.closed.add(i); paint(); }
     else if (d.open) { state.open.add(d.open); paint(); }

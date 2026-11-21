@@ -1,3 +1,5 @@
+import { mountDiff } from "./diff.js";
+
 // Suggestions stay in the form until the owner saves. Release commands always need an explicit choice.
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const lines = (items) => (items || []).map(item => typeof item === 'string' ? item : item.path || item.command).join('\n');
@@ -79,9 +81,13 @@ export function mountSetup(host, { api, folder, project, initial, adding = false
     const found = proposals.filter(f => f.value && f.id !== 'pf-release');
     out.innerHTML = `${adding ? `<ul>${found.map(f => `<li><strong>${esc(f.label)}:</strong> ${esc(f.value)} <span class="soft">${esc(f.why)}</span></li>`).join('')}</ul>` : ''}
       ${Object.keys(s.prepare?.generated_from || {}).length ? `<ul class="rows"><li><strong>Generated files</strong><span class="sub">${Object.entries(s.prepare.generated_from).map(([path, sources]) => esc(path + ' from ' + sources.join(' + '))).join('<br>')}</span><span class="hint">Foreman regenerates these when their source changes.</span></li></ul>` : ''}
-      ${changes.length ? `<p class="hint">Review each difference. Use this puts it in the form; Save keeps it.</p>${changes.map((f, i) => `<div class="form inset-top"><h3>${esc(f.label)}</h3><div class="two"><div><p class="hint">Current</p><pre class="setup-value">${esc(document.getElementById(f.id).value || 'Empty')}</pre></div><div><p class="hint">Suggestion</p><pre class="setup-value">${esc(f.value || 'Empty')}</pre></div></div><p class="hint">${esc(f.why)}</p><div class="actions compact"><button type="button" data-setup-use="${i}">Use this</button></div></div>`).join('')}` : !adding ? '<p>No differences found.</p>' : ''}
+      ${changes.length ? `<p class="hint">Review each difference. Use this puts it in the form; Save keeps it.</p>${changes.map((f, i) => `<div class="form inset-top"><h3>${esc(f.label)}</h3><div data-setup-diff="${i}"></div><p class="hint">${esc(f.why)}</p><div class="actions compact"><button type="button" data-setup-use="${i}">Use this</button></div></div>`).join('')}` : !adding ? '<p>No differences found.</p>' : ''}
       ${(s.questions || []).length ? `<h3>Things only you can answer</h3><ul>${s.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
       ${notes.map(n => `<p class="hint">${esc(n)}</p>`).join('')}`;
+    out.querySelectorAll('[data-setup-diff]').forEach(slot => {
+      const f = changes[Number(slot.dataset.setupDiff)];
+      mountDiff(slot, { name: f.label, before: document.getElementById(f.id).value, after: f.value });
+    });
     out.querySelectorAll('[data-setup-use]').forEach(button => button.onclick = () => {
       const f = changes[Number(button.dataset.setupUse)], input = document.getElementById(f.id);
       // A select may need an option for a branch suggested by a fresh inspection.
