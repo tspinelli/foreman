@@ -42,6 +42,20 @@ test('plain Node checks survive the Add form and HTTP save, with a separate Try-
   assert.equal((await repoCheck(repo)).suggestion.base, 'trunk');
 });
 
+test('lint suggestions explain missing, nested and root linters', async t => {
+  const { repo } = await repoFixture(t);
+  const empty = (await repoCheck(repo)).suggestion;
+  assert.equal(empty.gates.lint, undefined);
+  assert.match(empty.notes.join(' '), /No linter is set up/);
+  await mkdir(join(repo, 'client'));
+  await writeFile(join(repo, 'client/package.json'), JSON.stringify({ eslintConfig: { extends: 'react-app' } }));
+  const nested = (await repoCheck(repo)).suggestion;
+  assert.equal(nested.gates.lint, 'cd client && npx eslint {files}');
+  assert.match(nested.reasons['gates.lint'], /client/);
+  await writeFile(join(repo, '.swiftlint.yml'), '');
+  assert.equal((await repoCheck(repo)).suggestion.gates.lint, 'swiftlint lint --quiet {files}');
+});
+
 test('justfile and Cargo markers produce explained checks without running recipes', async t => {
   const { repo } = await repoFixture(t);
   await writeFile(join(repo, 'justfile'), 'test:\n  echo test\nlint:\n  echo lint\n');

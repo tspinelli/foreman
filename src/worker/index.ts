@@ -25,7 +25,7 @@ import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
 import { ceilings, currentReading, probeCodex } from './allowance.ts';
-import { fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
+import { fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
 import { fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
@@ -1530,7 +1530,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         throw new Interrupted('A required gate still fails.');
       }
       // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
-      const extra = model ? `Blocking ${gate.name.toLowerCase()} findings:\n${failure}` : `Failing checks (worker verified):\n${command}\n${failure}\nFull output: ${join(dirname(await this.store.taskFile(ctx.id)), 'runs', log!)}`;
+      let extra = model ? `Blocking ${gate.name.toLowerCase()} findings:\n${failure}` : `Failing checks (worker verified):\n${command}\n${failure}\nFull output: ${join(dirname(await this.store.taskFile(ctx.id)), 'runs', log!)}`;
+      if (gate.key === 'lint') extra += '\nFix only the reported problems on lines this task changed. You may use auto-fix on those files only. Preserve unrelated lines and never run auto-fix on the whole project.';
       const before = await snapshot(task, ctx.controller.signal);
       await this.#save(ctx, task => { task.worker!.pending_fix = { kind: model ? 'review' : 'check', gate: gate.key, extra, before }; return task; });
       await this.#fixGate(ctx, project, cwd);
@@ -1546,7 +1547,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const taskCwd = await workdir(task.worktree!, project.subdir);
       const taskRoot = await realpath(task.worktree!);
       // Reuse setup's installed state, including workspace-root dependencies in monorepos.
-      for (let folder = taskCwd; ; folder = dirname(folder)) {
+      const scope = gateScope(project.gates?.[gate.key] ?? '');
+      if (scope && !await stat(join(baseCwd, scope.dir)).catch(() => undefined)) return [];
+      if (scope) await workdir(baseCwd, scope.dir);
+      for (let folder = scope ? await workdir(taskCwd, scope.dir) : taskCwd; ; folder = dirname(folder)) {
         const ignored = (await git(folder, ['status', '--porcelain', '--ignored', '--untracked-files=normal', '-z', '--', '.'], ctx.controller.signal))
           .split('\0').filter(entry => entry.startsWith('!! ')).map(entry => entry.slice(3).replace(/\/$/, ''));
         for (const name of await readdir(folder)) {

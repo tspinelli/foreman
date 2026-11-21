@@ -145,12 +145,14 @@ export async function repoCheck(path: unknown): Promise<any> {
   const targets = new Map<string, { name: string; full: string; fast?: string }>();
   const targetName = (name: string) => /^(?:sim-[\w:.-]+|ios[\w:.-]*|start|dev|serve)$/.test(name);
   if (await exists('tsconfig.json')) { checks.push('npx tsc --noEmit'); gates.types = 'npx tsc --noEmit'; }
-  if ((await readdir(folder)).some(name => /^(?:eslint\.config\.(?:[cm]?[jt]s)|\.eslintrc(?:\.(?:[cm]?js|json|ya?ml))?)$/.test(name))) gates.lint = 'npx eslint {files}';
+  const eslintConfig = /^(?:eslint\.config\.(?:[cm]?[jt]s)|\.eslintrc(?:\.(?:[cm]?js|json|ya?ml))?)$/;
+  const rootFiles = await readdir(folder);
+  if (rootFiles.some(name => eslintConfig.test(name))) gates.lint = 'npx eslint {files}';
   try {
     pkg = JSON.parse(await setupSource(folder, 'package.json'));
     const script = pkg.scripts?.test;
     if (pkg.eslintConfig && typeof pkg.eslintConfig === 'object') gates.lint ??= 'npx eslint {files}';
-    if (typeof pkg.scripts?.lint === 'string' && pkg.scripts.lint.trim()) gates.lint ??= /\beslint\b/.test(pkg.scripts.lint) ? 'npx eslint {files}' : 'npm run lint -- {files}';
+    if (typeof pkg.scripts?.lint === 'string' && pkg.scripts.lint.trim()) gates.lint ??= /\beslint\b/.test(pkg.scripts.lint) ? 'npx eslint {files}' : /\bbiome\b/.test(pkg.scripts.lint) ? 'npx biome lint {files}' : 'npm run lint -- {files}';
     const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
     if (dependencies.jest) { gates.tests = 'npx jest --findRelatedTests {files} --passWithNoTests'; reasons['gates.tests'] = 'package.json includes Jest, which can test files related to a change.'; }
     else if (dependencies.vitest) { gates.tests = 'npx vitest related --run {files} --passWithNoTests'; reasons['gates.tests'] = 'package.json includes Vitest, which can test files related to a change.'; }
@@ -161,6 +163,11 @@ export async function repoCheck(path: unknown): Promise<any> {
       reasons['npm test'] = 'package.json has a non-interactive test script.'; reasons['gates.tests'] ??= reasons['npm test'];
     }
   } catch { /* A missing/invalid package does not prevent inspecting the repo. */ }
+  if (rootFiles.some(name => /^biome\.jsonc?$/.test(name)) || pkg.dependencies?.['@biomejs/biome'] || pkg.devDependencies?.['@biomejs/biome']) gates.lint ??= 'npx biome lint {files}';
+  if (await exists('.swiftlint.yml')) gates.lint ??= 'swiftlint lint --quiet {files}';
+  const lintTools: Record<string, string> = { 'npx eslint {files}': 'ESLint', 'npx biome lint {files}': 'Biome', 'swiftlint lint --quiet {files}': 'SwiftLint' };
+  const lintTool = lintTools[gates.lint];
+  if (lintTool) reasons['gates.lint'] = `${lintTool} is set up to check files this task changed.`;
   for (const name of Object.keys(pkg.scripts ?? {})) if (targetName(name) && typeof pkg.scripts[name] === 'string' && pkg.scripts[name].trim()) {
     let full = `npm run ${name}`;
     if (/^(?:start|dev|serve)$/.test(name)) {
@@ -196,7 +203,10 @@ export async function repoCheck(path: unknown): Promise<any> {
   if (await exists('Cargo.toml')) { suggest('cargo test', 'Cargo.toml is present.', 'tests'); suggest('cargo clippy', 'Cargo.toml is present.', 'lint'); }
   const python = await setupSource(folder, 'pyproject.toml');
   if (await exists('pyproject.toml') || await exists('pytest.ini')) suggest('pytest', 'A Python test configuration is present.', 'tests');
-  if (/\[tool\.ruff(?:\.|\])/.test(python) || await exists('ruff.toml') || await exists('.ruff.toml')) suggest('ruff check .', 'Ruff configuration is present.', 'lint');
+  if (/\[tool\.ruff(?:\.|\])/.test(python) || await exists('ruff.toml') || await exists('.ruff.toml')) {
+    suggest('ruff check .', 'Ruff configuration is present.');
+    if (!gates.lint) { gates.lint = 'ruff check {files}'; reasons['gates.lint'] = 'Ruff is configured to check changed Python files.'; }
+  }
   if (await exists('go.mod')) { suggest('go test ./...', 'go.mod is present.', 'tests'); suggest('go vet ./...', 'go.mod is present.'); }
   if (await exists('Package.swift')) { if (!setup) { setup = 'swift build'; reasons.setup = 'Package.swift is present.'; } suggest('swift test', 'Package.swift is present.', 'tests'); }
   const gemfile = await setupSource(folder, 'Gemfile'), fastfile = await setupSource(folder, 'fastlane/Fastfile');
@@ -206,7 +216,7 @@ export async function repoCheck(path: unknown): Promise<any> {
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   if (deps['expo-dev-client']) for (const target of targets.values()) target.fast = 'npx expo start --dev-client --port {port}';
   else if (deps['react-native']) for (const target of targets.values()) target.fast = 'npx react-native start --port {port}';
-  const names = await readdir(folder);
+  const names = rootFiles;
   const appConfig = names.some(name => /^(?:app.json|app.config\.[\w.]+)$/.test(name)) && Boolean(deps.expo || deps['react-native']);
   const share: string[] = [];
   const inputs = async (path: string, root = false): Promise<boolean> => {
@@ -231,6 +241,27 @@ export async function repoCheck(path: unknown): Promise<any> {
   }
   const inventory = await setupInventory(folder);
   for (const path of inventory) if (!path.endsWith('/') && /(?:(?:^|\/)\.env[^/]*$|\.xcconfig$|(?:^|\/)Podfile\.local$|\.(?:mobileprovision|provisionprofile|p12|keystore|jks)$|(?:^|\/)(?:signing|config)[^/]*\.(?:json|plist|ya?ml)$)/i.test(path) && await ignored(folder, path) && !share.includes(path)) share.push(path);
+  if (!gates.lint) {
+    const folders = new Set<string>();
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || ['node_modules', 'data'].includes(entry.name)) continue;
+      const names = await readdir(join(folder, entry.name)).catch(() => []);
+      if (names.some(name => eslintConfig.test(name))) folders.add(entry.name);
+      else if (names.includes('package.json')) {
+        try {
+          const nested = JSON.parse(await setupSource(folder, entry.name + '/package.json'));
+          if (nested.eslintConfig || /\beslint\b/.test(nested.scripts?.lint ?? '')) folders.add(entry.name);
+        } catch { /* No usable manifest. */ }
+      }
+    }
+    if (folders.size === 1) {
+      const [dir] = folders;
+      const operand = /^[a-zA-Z0-9_][\w.-]*$/.test(dir) ? dir : `'./${dir.replaceAll("'", "'\\''")}'`;
+      gates.lint = `cd ${operand} && npx eslint {files}`;
+      reasons['gates.lint'] = `ESLint is set up in ${dir}/ and checks only changed files there.`;
+    } else if (folders.size) notes.push(`ESLint is set up in several folders (${[...folders].join(', ')}). Choose which folder to lint in project settings.`);
+    else notes.push('No linter is set up in this project, so there is no lint check. Foreman will not add one. Ask for one in a task if you want it.');
+  }
   const packageFolders = inventory.filter(path => /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(path)).map(path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.');
   const podFolders = inventory.filter(path => /(?:^|\/)Podfile\.lock$/.test(path)).map(path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.');
   const prepare = { generated_from: defaultGeneratedPairs(inventory.filter(path => packageLocks.includes(basename(path))), podFolders), packages: [...new Set(packageFolders)], pods: [...new Set(podFolders)], generated: deps['react-native'] ? podFolders.map(path => (path === '.' ? '' : path + '/') + 'build/generated') : [] };

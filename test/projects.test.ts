@@ -33,7 +33,7 @@ test('repo inspection, unique projects, partial updates and redacted settings', 
   const suggested = (await json('/api/repo-check', 'POST', { path: join(repo, 'app') })).data.suggestion.gates;
   assert.deepEqual(suggested, { types: 'npx tsc --noEmit', lint: 'npx eslint {files}', tests: 'npx vitest related --run {files} --passWithNoTests' });
   await writeFile(join(repo, 'app', 'package.json'), JSON.stringify({ scripts: { lint: 'biome check .' }, devDependencies: { '@biomejs/biome': '1' } }));
-  assert.equal((await json('/api/repo-check', 'POST', { path: join(repo, 'app') })).data.suggestion.gates.lint, 'npm run lint -- {files}');
+  assert.equal((await json('/api/repo-check', 'POST', { path: join(repo, 'app') })).data.suggestion.gates.lint, 'npx biome lint {files}');
   await writeFile(join(repo, 'app', 'package.json'), JSON.stringify({ eslintConfig: {}, devDependencies: { jest: '1' } }));
   assert.deepEqual((await json('/api/repo-check', 'POST', { path: join(repo, 'app') })).data.suggestion.gates, { types: 'npx tsc --noEmit', lint: 'npx eslint {files}', tests: 'npx jest --findRelatedTests {files} --passWithNoTests' });
   const input = { name: 'My App', repo, base: 'main', subdir: 'app', jira: { project: 'HELP' } };

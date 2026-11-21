@@ -809,6 +809,11 @@ test('project policy requires cheap gates, medium review and sensitive security 
   assert.deepEqual(gateCommand({ checks: ['npx tsc --noEmit'] } as any, { key: 'check-0' } as any, []), { command: 'npx tsc --noEmit' });
   assert.match(gateCommand(project, { key: 'lint' } as any, []).reason!, /No changed files/);
   assert.equal(gateCommand(project, { key: 'lint' } as any, ['-option.js']).command, "eslint './-option.js'");
+  const lint = (command: string, files: string[]) => gateCommand({ ...project, gates: { lint: command } }, { key: 'lint' } as any, files);
+  const mixed = ['client/view.js', 'client/view.swift', 'server/api.js'];
+  assert.equal(lint('cd client && eslint {files}', mixed).command, "cd client && eslint 'view.js'");
+  assert.match(lint('cd client && eslint {files}', mixed.slice(1)).reason!, /No changed files/);
+  assert.equal(lint('swiftlint lint {files}', mixed).command, "swiftlint lint 'client/view.swift'");
   assert.deepEqual(keys(['src/author.ts']), ['types', 'lint', 'tests', 'check-0']);
   assert.deepEqual(requiredGates(project, { ...task, size: 'medium' }, ['src/author.ts']).map(g => g.key), ['types', 'lint', 'tests', 'check-0', 'review']);
   for (const path of ['src/AuthService.ts', 'src/login/index.ts', 'package-lock.json', 'App.entitlements', 'src/CloudKitSync.swift', 'src/CloudKit.swift']) {

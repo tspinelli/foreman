@@ -79,14 +79,32 @@ export function requiredGates(project: Project, task: Task, files: string[]): Ga
   return gates;
 }
 
+export function gateScope(template: string) {
+  if (!template.includes('{files}')) return;
+  const match = template.match(/^cd\s+(('[^']*'(?:\\''[^']*')*)|[\w./-]+)\s+&&\s+/);
+  if (!match) return;
+  const dir = match[2] ? match[1].slice(1, -1).replaceAll("'\\''", "'") : match[1];
+  return { dir: dir.replace(/^\.\//, '').replace(/\/$/, '') || '.', tool: template.slice(match[0].length) };
+}
+
 export function gateCommand(project: Project, gate: Gate, files: string[]): { command?: string; reason?: string } {
   if (gate.key.startsWith('check-')) return { command: project.checks[Number(gate.key.slice(6))] };
   const template = project.gates?.[gate.key];
   if (!template) return { reason: `No ${gate.key} command is configured for this project.` };
   // Known tools accept only their source file types. Other configured commands receive all files.
-  const pattern = /\b(?:tsc)\b/.test(template) ? /\.(?:[cm]?ts|tsx)$/i : /\b(?:eslint|jest|vitest)\b/.test(template) ? /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte)$/i : undefined;
+  const scope = gateScope(template);
+  const tool = scope?.tool ?? template;
+  if (scope && scope.dir !== '.') {
+    const prefix = scope.dir + '/';
+    files = files.filter(file => file.startsWith(prefix)).map(file => file.slice(prefix.length));
+  }
+  const pattern = /\btsc\b/.test(tool) ? /\.(?:[cm]?ts|tsx)$/i
+    : /\b(?:eslint|jest|vitest)\b/.test(tool) ? /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte)$/i
+    : /\bbiome\b/.test(tool) ? /\.(?:[cm]?[jt]s|[jt]sx|jsonc?|css)$/i
+    : /\bswiftlint\b/.test(tool) ? /\.swift$/i
+    : /\bruff\b/.test(tool) ? /\.pyi?$/i : undefined;
   const eligible = pattern ? files.filter(file => pattern.test(file)) : files;
-  if ((template.includes('{files}') || pattern) && !eligible.length) return { reason: 'No changed files apply to this tool.' };
+  if ((template.includes('{files}') || pattern || scope) && !eligible.length) return { reason: 'No changed files apply to this tool.' };
   const quoted = eligible.map(file => file.startsWith('-') ? './' + file : file).map(file => `'${file.replace(/'/g, `'"'"'`)}'`).join(' ');
-  return { command: template.replaceAll('{files}', quoted) };
+  return { command: template.replaceAll('{files}', () => quoted) };
 }
