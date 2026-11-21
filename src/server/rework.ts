@@ -56,6 +56,8 @@ export function reworkReport(history: History[], since: number, until: number, d
 const hints: Record<string, string> = {
   prepare: 'Identify the first failing preparation step.', 'no-change': 'Check how the expected change is communicated to the agent.',
   push: 'Check why the remote rejected the push.', merge: 'Check whether conflicts can be resolved before the task stops.',
+  'merge-sensitive': 'Check whether these files should stay marked sensitive, or whether tasks touching them should be landed one at a time.',
+  'landing-git': 'Check the remote address and SSH settings reported in the linked tasks.',
   'fix-rounds': 'Identify the recurring failure the fix rounds missed.', 'after-merge': 'Check how newer work invalidated earlier checks.',
   budget: 'Identify the step exhausting its budget.', waiting: 'Check how cancelled dependencies are handled.',
   proposals: 'Check whether the approved change still matches its target.',
