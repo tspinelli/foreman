@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, realpath, symlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { ForemanStore } from '../src/core/index.ts';
@@ -19,7 +19,7 @@ async function fixture(t: any) {
     git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-qm', name, '--allow-empty');
     const path = join(root, name); git('worktree', 'add', '-q', '--detach', path); return path;
   };
-  const project: Project = { id: 'trial', name: 'Trial', repo, subdir: '', setup: '', checks: [], rules: '' };
+  const project: Project = { id: 'trial', name: 'Trial', repo, subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
   return { root, repo, git, tree, project, store };
 }
 
@@ -75,6 +75,22 @@ test('CocoaPods reports a rewritten lockfile and restores the committed bytes', 
   const tree = await f.tree('first');
   const project = { ...f.project, prepare: { pod_command: 'mkdir -p Pods; printf PODS-B > Podfile.lock; cp Podfile.lock Pods/Manifest.lock' } };
   await assert.rejects(prepareCopy(f.store, project, tree), /CocoaPods changed tracked files[^\n]*ios\/Podfile\.lock[\s\S]*Request changes/);
+  assert.equal(await readFile(join(tree, 'ios/Podfile.lock'), 'utf8'), 'PODS-A');
+});
+
+test('CocoaPods saves the rewritten lockfile and logs its diff beside the task log', async t => {
+  const f = await fixture(t);
+  await mkdir(join(f.repo, 'ios'));
+  await writeFile(join(f.repo, 'ios/Podfile'), '# Stub');
+  await writeFile(join(f.repo, 'ios/Podfile.lock'), 'PODS-A');
+  const tree = await f.tree('first');
+  const project = { ...f.project, prepare: { pod_command: 'mkdir -p Pods; printf PODS-B > Podfile.lock; cp Podfile.lock Pods/Manifest.lock' } };
+  await f.store.writeProject(project);
+  const task = await f.store.createTask(project.id, { title: 'Prepare CocoaPods', request: '' });
+  await assert.rejects(prepareCopy(f.store, project, tree, { taskId: task.id }), /CocoaPods changed tracked files/);
+  const taskFolder = dirname(await f.store.taskFile(task.id));
+  assert.equal(await readFile(join(taskFolder, 'podfile-lock-from-pod-install.lock'), 'utf8'), 'PODS-B');
+  assert.match(await readFile(join(taskFolder, 'preparation.log'), 'utf8'), /^-PODS-A$[\s\S]*^\+PODS-B$/m);
   assert.equal(await readFile(join(tree, 'ios/Podfile.lock'), 'utf8'), 'PODS-A');
 });
 

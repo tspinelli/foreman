@@ -202,7 +202,22 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           finally {
             for (const [file, snapshot] of snapshots) {
               const path = join(podRoot, file), stat = await lstat(path).catch(() => undefined);
-              if (stat?.isFile() && snapshot.bytes.equals(await readFile(path))) continue;
+              const rewritten = stat?.isFile() ? await readFile(path) : undefined;
+              if (rewritten && snapshot.bytes.equals(rewritten)) continue;
+              if (rewritten && basename(file) === 'Podfile.lock') {
+                const filename = 'podfile-lock-from-pod-install.lock';
+                try {
+                  const savedPath = await inside(dirname(logFile), filename);
+                  await writeFile(savedPath, rewritten);
+                  const diff = await git(podRoot, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=1', 'HEAD', '--', file], signal);
+                  const lines = diff.split('\n');
+                  const omitted = lines.length - 40;
+                  await log([`Saved the Podfile.lock that CocoaPods wrote to ${savedPath}. Differences from the committed file:`,
+                    ...lines.slice(0, 40), ...(omitted > 0 ? [`(${omitted} more diff lines omitted.)`] : [])].join('\n'));
+                } catch {
+                  await log('Could not save the CocoaPods lockfile or log its differences.').catch(() => {});
+                }
+              }
               await git(podRoot, ['checkout', '--', file], signal);
               await writeFile(path, snapshot.bytes); await chmod(path, snapshot.mode);
               const restoredPath = join(folder, file);
