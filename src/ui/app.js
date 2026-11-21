@@ -519,6 +519,32 @@ document.addEventListener("toggle", ({ target }) => {
   poll();
 }, true);
 const gateLogs = new Map();
+function healthCard(health) {
+  const items = health?.items || [], labels = { pass: "Pass", warn: "Warning", fail: "Fail" };
+  const row = i => `<li><span class="t">${esc(i.title)} · <span class="state ${{ pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
+    <p>${esc(i.message)}</p>${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
+    ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
+    ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}
+    ${i.group === "disk" && i.project ? `<a href="/p/${encodeURIComponent(i.project)}/settings#pf-setup-review">Open project settings for cleanup</a>` : ""}</li>`;
+  return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Check now repeats the checks and asks each signed-in agent for a short reply when the board is idle.</p>
+    ${health?.checked_at ? `<p>Last checked ${esc(when(health.checked_at))}</p>` : '<p class="empty">No check has run yet. Choose Check now.</p>'}
+    ${Object.entries({ remote: "Remotes", cli: "Agent CLIs", disk: "Disk space" }).map(([key, name]) => {
+      const group = items.filter(i => i.group === key), worst = ["fail", "warn", "pass"].find(status => group.some(i => i.status === status));
+      return `<details class="adv"><summary>${name} · ${labels[worst] || "No results"}</summary>${group.length ? `<ul class="rows">${group.map(row).join("")}</ul>` : '<p class="empty">No results for this group yet.</p>'}</details>`;
+    }).join("")}<button type="button" data-health-check>Check now</button><p class="hint" role="status"></p></section>`;
+}
+document.addEventListener("click", async e => {
+  const button = e.target.closest("[data-health-check]");
+  if (!button) return;
+  const section = button.closest("section"), status = section.querySelector('[role="status"]');
+  button.disabled = true; status.textContent = "Checking… this can take a minute.";
+  try {
+    const health = await api("/api/health/check", { method: "POST" });
+    if (section.isConnected) { current.data.health = health; section.outerHTML = healthCard(health); document.querySelector("[data-health-check]")?.focus(); }
+    await loadOverview();
+  } catch (error) { status.textContent = "Check could not finish. Try again. " + error.message; }
+  finally { button.disabled = false; }
+});
 function cliUpdatesCard(updates) {
   if (!updates) return "";
   const box = (label, value) => value ? `<p>${label}</p><div class="prose"><pre class="log"><code>${esc(value)}</code></pre></div><button class="quiet" data-copy="${esc(value)}">Copy ${label.toLowerCase()}</button>` : "";
@@ -997,7 +1023,7 @@ const views = {
         [s.releases.length, s.releases.length === 1 ? "build cut" : "builds cut", "info"],
         [tokens, `tokens in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}`, "quiet", s.tokens.new || s.tokens.runs],
       ].filter(([n, , , show]) => (show === undefined ? n : show));
-      if (!stats.length && !s.tuning_changes?.length && !s.cli_updates?.length && !s.updates?.length && !s.cleanup) return "";
+      if (!stats.length && !s.tuning_changes?.length && !s.cli_updates?.length && !s.updates?.length && !s.cleanup && !s.health) return "";
       const what = { decision: "Needs your decision", ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
       const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${tnum(t.id)}${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? (t.kind === "research" ? "✓ Done" : "✓ Landed") : esc(t.kind === "research" && t.state === "ready" ? "Report ready" : what[t.state] || t.reason || "")}</span></span></a></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -1009,6 +1035,7 @@ const views = {
         ${s.releases.length ? `<div class="sum-group"><h3>Builds cut <span class="count">${s.releases.length}</span></h3>${recentRows(s.releases, (r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`, "rows flat sum-list", "builds-more")}</div>` : ""}
         ${s.cleanup ? `<p>Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.</p>` : ""}
         ${s.tuning_changes?.length ? `<div class="sum-group"><h3>Settings Foreman changed <span class="count">${s.tuning_changes.length}</span></h3>${recentRows(s.tuning_changes, (change) => `<li class="sum-setting"><span class="pchip" style="${pc(change.project)}">${pdot(change.project)}${esc(projectName(change.project))}</span><span>${esc(change.text)}</span><a href="/p/${esc(change.project)}/settings">Undo in Project settings</a></li>`, "rows flat sum-list", "tuning-more")}</div>` : ""}
+        ${s.health ? `<p>${esc(s.health.line)}</p>` : ""}
         ${(s.cli_updates || []).map(line => `<p>${esc(line)}</p>`).join("")}
         ${(s.updates || []).map(u => `<p>Foreman updated. ${esc(updateSentence(u.tasks))}</p>${updateList(u.tasks, "summary-update-" + esc(u.commit))}`).join("")}
       </section>`;
@@ -1029,6 +1056,7 @@ const views = {
       };
       patch(document.getElementById("home"), `
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
+        ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
         ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">In each project's settings, choose “Ask an agent to review these settings” then Apply, or turn on “Apply recommendations automatically”.</p>` : ""}<button type="button" class="quiet" data-dismiss-notice>Dismiss</button></div>`).join("")}
         ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
         ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
@@ -2016,6 +2044,7 @@ const views = {
         ${replySettings()}
         <div id="set" class="stack"><p class="empty">Loading…</p></div>`;
       await this.fetch();
+      if (location.hash === "#health") document.getElementById("health")?.scrollIntoView();
     },
     async fetch() {
       // Model lists come from the providers when Foreman can read them; the built-in list is the fallback.
@@ -2053,6 +2082,7 @@ const views = {
           <div class="actions"><button class="primary" id="work-save">Save work settings</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
         <section class="card form"><h2>Foreman updates</h2><label><input type="checkbox" id="self-update-auto" ${d.self_update_auto !== false ? "checked" : ""}> Update Foreman automatically after its tasks land</label><p class="hint">Saved as soon as you change it.</p><div class="actions"><button type="button" data-self-update="check">Check for updates now</button></div></section>
         ${selfUpdateCard(d.self_update)}
+        ${healthCard(d.health)}
         ${cliUpdatesCard(d.cli_updates)}
         <section class="card form"><h2>Start when you log in</h2><div class="form">${d.login_item
           ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>

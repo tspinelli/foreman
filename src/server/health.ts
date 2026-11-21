@@ -1,0 +1,142 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, rm, statfs } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { atomicWrite, textFile } from '../core/files.ts';
+import type { Agent, ForemanStore, Project } from '../core/index.ts';
+import { buildStorage, derivedDataRoot, worktreeRoot } from '../worker/cleanup.ts';
+import { runProcess, subscriptionEnvironment } from '../worker/runner.ts';
+
+// Headroom for a full Xcode build and archive.
+const GB = 1e9, warnGB = 20, failGB = 8;
+type Status = 'pass' | 'warn' | 'fail';
+type Item = { id: string; group: 'remote' | 'cli' | 'disk'; project?: string; agent?: Agent; title: string; status: Status; message: string; detail?: string; fix?: string };
+type Result = { checked_at: string | null; items: Item[] };
+export async function readHealth(store: ForemanStore): Promise<Result> {
+  return JSON.parse(await textFile(await store.path('health.json'), '{"checked_at":null,"items":[]}'));
+}
+
+export function classifyGitError(text: string, remote = 'origin'): Pick<Item, 'status' | 'message' | 'fix'> {
+  if (/could not resolve host|repository moved|repository has moved|does not appear to be a git repository/i.test(text))
+    return { status: 'fail', message: 'Remote host moved or could not be found. Confirm the new address with the host.', fix: 'git remote -v\ngit remote set-url ' + remote + ' <new-address>' };
+  if (/host key verification failed|remote host identification has changed/i.test(text))
+    return { status: 'fail', message: 'The SSH host key is untrusted. Verify the fingerprint with the host before replacing the saved key.', fix: 'ssh-keygen -R <host>\nssh -T git@<host>' };
+  if (/permission denied \(publickey\)|authentication failed|\b403\b/i.test(text))
+    return { status: 'fail', message: 'The host rejected Foreman’s sign-in. Check repository access and the key registered with the host.', ...(/publickey/i.test(text) ? { fix: 'ssh -T git@<host>' } : {}) };
+  if (/network is unreachable|timed? out/i.test(text)) return { status: 'warn', message: 'The network is unavailable. Try again when connected.' };
+  if (/non-fast-forward|fetch first|src refspec .* does not match any/i.test(text)) return { status: 'warn', message: 'The local remote branch may be out of date. Fetch and check again.', fix: 'git fetch ' + remote };
+  return { status: 'fail', message: 'Git could not verify the remote. Check its output below.' };
+}
+
+function detail(output: string) {
+  return output.replace(/(\w+:\/\/)[^\s/'"]+@/g, '$1').replace(/(https?:\/\/[^\s?'"]+)\?[^\s'"]+/gi, '$1')
+    .replace(/(using an API key)\b[^\n]*/gi, '$1').replace(/\bsk-[\w-]+/g, '[redacted]').trim().slice(-2000);
+}
+
+function errorDetail(error: unknown) {
+  return detail(error instanceof Error ? error.message : String(error));
+}
+
+export async function remoteCheck(p: Project): Promise<Item> {
+  const item = { group: 'remote' as const, id: 'remote-' + p.id, project: p.id, title: p.name + ' remote' };
+  const git = (...args: string[]) => promisify(execFile)('git', args, { cwd: resolve(p.repo, p.subdir || '.'), env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout: 30000 });
+  let remote = 'origin';
+  try {
+    const remotes = (await git('remote')).stdout.trim().split('\n').filter(Boolean);
+    if (!remotes.length) return { ...item, status: 'pass', message: 'This project has no remote. Landing stays on this computer.' };
+    remote = remotes.includes('origin') ? 'origin' : remotes[0];
+    const base = p.base || (await git('ls-remote', '--symref', '--', remote, 'HEAD')).stdout.match(/^ref: refs\/heads\/(.+)\tHEAD/m)?.[1];
+    if (!base) throw new Error('The remote did not announce a default branch.');
+    const configured = (await git('config', '--get', 'branch.' + base + '.remote').catch(() => ({ stdout: '' }))).stdout.trim();
+    if (remotes.includes(configured)) remote = configured;
+    const fetch = await git('fetch', '--no-tags', '--', remote, 'refs/heads/' + base);
+    const push = await git('push', '--no-verify', '--dry-run', '--', remote, 'refs/remotes/' + remote + '/' + base + ':refs/heads/' + base);
+    return { ...item, status: 'pass', message: 'Fetch and trial push succeeded for ' + base + '.', detail: detail(fetch.stderr + push.stderr + push.stdout) };
+  } catch (error: any) {
+    const output = detail((error.killed ? 'Connection timed out.\n' : '') + (error.stderr || error.message));
+    return { ...item, ...classifyGitError(output, /^[\w./-]+$/.test(remote) ? remote : "'" + remote.replaceAll("'", "'\\''") + "'"), detail: output };
+  }
+}
+
+async function command(agent: Agent, args: string[], cwd: string) {
+  let stdout = '';
+  const r = await runProcess(agent, args, { cwd, signal: AbortSignal.timeout(120000), env: subscriptionEnvironment(), stdout: chunk => { stdout = (stdout + chunk).slice(-65536); } });
+  if (r.exit) throw new Error(r.output.trim() || 'Command exited with status ' + r.exit);
+  return stdout.trim() || r.output.trim();
+}
+export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run = command): Promise<Item> {
+  const item = { group: 'cli' as const, agent, id: agent, title: agent === 'claude' ? 'Claude CLI' : 'Codex CLI' };
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-health-'));
+  try {
+    let version: string;
+    try {
+      const output = await run(agent, ['--version'], dir);
+      const match = output.match(/\b\d+\.\d+\.\d+\b/);
+      if (!match) throw new Error(output || 'No version output');
+      version = match[0];
+    }
+    catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'Foreman could not run the installed CLI. Check its location.', fix: 'type -a ' + agent }; }
+    try {
+      const login = await run(agent, agent === 'claude' ? ['auth', 'status', '--json'] : ['login', 'status'], dir);
+      let authMethod: unknown;
+      if (agent === 'claude') {
+        try { authMethod = JSON.parse(login)?.authMethod; } catch { /* Report the original CLI response below. */ }
+      }
+      if (!(agent === 'claude' ? authMethod === 'claude.ai' : /logged in using chatgpt/i.test(login))) throw new Error(login || 'No sign-in status output');
+    } catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'Sign in using your subscription and check again.', fix: agent === 'claude' ? 'claude /login' : 'codex login' }; }
+    if (!await idle()) return { ...item, status: 'warn', message: 'Subscription signed in. Choose Check now when the board is idle to test a reply.', detail: version };
+    const reply = await run(agent, agent === 'claude' ? ['-p', 'Reply with OK', '--max-turns', '1'] : ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK'], dir);
+    if (!/^OK[.!]?$/i.test(reply.trim())) throw new Error(reply || 'No prompt output');
+    return { ...item, status: 'pass', message: 'Signed in with a subscription and answered the test prompt.', detail: version + '\n' + reply.trim() };
+  } catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'The subscription prompt did not return OK. Try the CLI and check again.' }; }
+  finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+async function freeGB(path: string): Promise<number> {
+  try { const s = await statfs(path); return s.bavail * s.bsize / GB; }
+  catch (error: any) { if (error.code === 'ENOENT' && dirname(path) !== path) return freeGB(dirname(path)); throw error; }
+}
+
+export class HealthCheck {
+  readonly store: ForemanStore;
+  readonly options: { enabled: boolean; idle(): Promise<boolean>; run?: typeof command };
+  constructor(store: ForemanStore, options: HealthCheck['options']) { this.store = store; this.options = options; }
+  timer?: ReturnType<typeof setInterval>;
+  pending?: Promise<Result>;
+  view() { return readHealth(this.store); }
+  start() {
+    if (!this.options.enabled || this.timer) return;
+    const tick = async (startup = false) => {
+      try { if (startup || Date.now() - Date.parse((await this.view()).checked_at ?? '1970-01-01') >= 20 * 3600000) await this.check(); }
+      catch (error: any) { this.store.changes.emit('warning', error.message); }
+    };
+    void tick(true); this.timer = setInterval(() => void tick(), 3600000); this.timer.unref();
+  }
+  stop() { clearInterval(this.timer); this.timer = undefined; }
+  check() { return this.pending ??= this.collect().finally(() => { this.pending = undefined; }); }
+  private async collect(): Promise<Result> {
+    const projects = await this.store.listProjects(), settings = await this.store.readSettings();
+    const items: Item[] = [];
+    for (const project of projects) items.push(await remoteCheck(project));
+    for (const agent of ['claude', 'codex'] as const) items.push(await cliCheck(agent, this.options.idle, this.options.run));
+    const disk = { group: 'disk' as const, id: 'space', title: 'Space for a build and release' };
+    try {
+      const copies = await freeGB(worktreeRoot(settings)), builds = await freeGB(derivedDataRoot(settings)), free = Math.min(copies, builds);
+      items.push({ ...disk, status: free < failGB ? 'fail' : free < warnGB ? 'warn' : 'pass', message: 'Free for copies: ' + copies.toFixed(1) + ' GB. Free for builds: ' + builds.toFixed(1) + ' GB. Allow 20 GB for a build and release.' });
+    } catch { items.push({ ...disk, status: 'warn', message: 'Free space could not be measured. Check the configured storage folders.' }); }
+    for (const project of projects) {
+      const row = { group: 'disk' as const, id: 'storage-' + project.id, project: project.id, title: project.name + ' storage' };
+      try {
+        const storage = await buildStorage(this.store, project);
+        let copies = 0, builds = 0;
+        for (const copy of storage.copies) { copies += copy.bytes; builds += copy.build_bytes; }
+        items.push({ ...row, status: 'pass', message: 'Task copies: ' + (copies / GB).toFixed(2) + ' GB. Build folders: ' + (builds / GB).toFixed(2) + ' GB. Prepared cache: ' + (storage.prepared / GB).toFixed(2) + ' GB.' });
+      } catch { items.push({ ...row, status: 'warn', message: 'Storage could not be measured. Review the project storage settings.' }); }
+    }
+    const result = { checked_at: new Date().toISOString(), items }, path = await this.store.path('health.json');
+    await atomicWrite(path, JSON.stringify(result));
+    this.store.changes.emit('change', { path });
+    return result;
+  }
+}

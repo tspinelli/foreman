@@ -1,5 +1,6 @@
 import { undoPreview } from '../worker/undo.ts';
 import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
+import { HealthCheck } from './health.ts';
 import { CliUpdates } from './cli-updates.ts';
 import { agentRunsActive, cliAdmission } from '../worker/runner.ts';
 import { addSources, sourceAction, sourceView, sourceStatus } from '../core/sources.ts';
@@ -79,7 +80,6 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   const telegram = options.telegram ?? new Telegram(store, jira, { intake });
   const releases = options.releases ?? new ReleaseManager(store, jira);
   const cleanup = new CleanupSweep(store);
-  const morning = new MorningSummary(store, telegram);
   const tuning = new AutoTuning(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   let ui_version = uiVersion(uiDir);
@@ -118,6 +118,12 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     resume: () => { cliMaintenance = false; options.worker?.resume(); },
     refresh: () => models.get(true),
   });
+  const health = new HealthCheck(store, {
+    enabled: options.workerEnabled === true && process.env.FOREMAN_WORKER !== 'off' && !process.env.NODE_TEST_CONTEXT,
+    idle: async () => !cliMaintenance && !cliReserved && !agentRunsActive() && !trying.alive && !releases.alive &&
+      !(await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state)),
+  });
+  const morning = new MorningSummary(store, telegram, health.options.enabled ? () => health.check() : undefined);
   const admit = async (agent: 'claude' | 'codex') => {
     if (cliMaintenance) throw new ForemanError('Foreman is checking the CLIs. Try again shortly.', 409);
     const pause = (await store.chatPauses())[agent];
@@ -145,7 +151,12 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       return staticFile(res, uiDir, notePage ? '/index.html' : path, method === 'HEAD');
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
-    if (method === 'GET' && path === '/api/overview') return send(res, { ...await store.overview(), ui_version, worker_enabled: options.workerEnabled !== false, notices: await models.notices(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view() });
+    if (method === 'GET' && path === '/api/health') return send(res, await health.view());
+    if (method === 'POST' && path === '/api/health/check') return send(res, await health.check());
+    if (method === 'GET' && path === '/api/overview') {
+      const { checked_at, items } = await health.view();
+      return send(res, { ...await store.overview(), health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: await models.notices(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view() });
+    }
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
     if (method === 'GET' && path === '/api/models') return send(res, await models.get(url.searchParams.get('refresh') === '1'));
@@ -165,7 +176,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
     if (path === '/api/settings' && method === 'GET') {
       const settings = await publicSettings(store);
-      return send(res, { ...settings, cli_updates: cliUpdates.view(), self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
+      return send(res, { ...settings, health: await health.view(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
     }
     if (path === '/api/settings/login-item' && method === 'POST') {
       const { enabled } = await body(req);
@@ -647,7 +658,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('listening', () => { if (cliUpdates.options.enabled) cliAdmission.check = admit; cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
-  server.on('close', () => { cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', refreshUiVersion); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => { if (cliUpdates.options.enabled) cliAdmission.check = admit; health.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
+  server.on('close', () => { health.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', refreshUiVersion); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

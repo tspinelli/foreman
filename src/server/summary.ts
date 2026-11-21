@@ -1,3 +1,4 @@
+import { readHealth } from './health.ts';
 import { stuckReason } from '../core/stuck-reasons.ts';
 import { lastSweep } from '../worker/cleanup.ts';
 import { tuningJournal, tuningLines } from './tuning.ts';
@@ -11,6 +12,7 @@ import { html, type Telegram } from '../integrations/telegram.ts';
 type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
 export interface Summary {
+  health?: { failing: number; warning: number; first: string; line: string };
   cli_updates: string[];
   rework?: { tasks: number; events: number; top: { label: string; count: number } };
   cleanup?: { freed: number };
@@ -30,6 +32,13 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
     const update = JSON.parse(await readFile(await store.path('self-update.json'), 'utf8'));
     if (update.state === 'applied' && recent(update.at) && (!project || update.project === project)) result.updates.push({ commit: update.current, tasks: update.tasks.map((t: Item) => ({ ...t, project: update.project })), at: update.at });
   } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
+  const issues = (await readHealth(store)).items.filter(i => i.status !== 'pass' && (!project || !i.project || i.project === project));
+  if (issues.length) {
+    const failed = issues.filter(i => i.status === 'fail'), warning = issues.length - failed.length;
+    const item = failed[0] ?? issues[0], first = item.title + ': ' + item.message;
+    const counts = [failed.length && failed.length + (failed.length === 1 ? ' failure' : ' failures'), warning && warning + (warning === 1 ? ' warning' : ' warnings')].filter(Boolean);
+    result.health = { failing: failed.length, warning, first, line: 'Health: ' + counts.join(', ') + ' — ' + first + ' Open Settings → Health check.' };
+  }
   const cli = JSON.parse(await textFile(await store.path('cli-updates.json'), '{}'));
   for (const event of cli.history ?? []) if (recent(event.at)) result.cli_updates.push(event.text);
   const cleaned = await lastSweep(store);
@@ -81,11 +90,12 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
   return result;
 }
 
-function message(s: Summary, period: string): string {
+export function message(s: Summary, period: string): string {
   // Leave room for every category in Telegram's one-message limit, including the project prefix.
   const group = <T extends Item>(label: string, items: T[], line: (t: T) => string) => items.length ? [[`<b>${label}</b> · ${items.length} ${items.length === 1 ? 'task' : 'tasks'}`, ...items.slice(0, 3).map(t => '• ' + line(t)), ...(items.length > 3 ? [`<i>And ${items.length - 3} more. Open the board to see them.</i>`] : [])].join('\n')] : [];
   const short = (text: string, limit: number) => text.length > limit ? text.slice(0, limit - 1) + '…' : text;
   const lines = [
+    ...(s.health ? [html(s.health.line)] : []),
     ...(s.rework ? [`${s.rework.tasks} ${s.rework.tasks === 1 ? 'task' : 'tasks'} got stuck ${period}. Most frequent reason: ${html(short(s.rework.top.label, 100))} (${s.rework.top.count} ${s.rework.top.count === 1 ? 'event' : 'events'}).`] : []),
     ...group('Finished', s.finished, t => html(short(t.title, 140)) + (t.jira_key ? ' (' + html(short(t.jira_key, 30)) + ')' : '')),
     ...group('Waiting for you', s.waiting, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
@@ -110,7 +120,8 @@ const localDay = (now: Date) => `${now.getFullYear()}-${String(now.getMonth() + 
 export class MorningSummary {
   store: ForemanStore; telegram: Telegram;
   #timer?: ReturnType<typeof setInterval>;
-  constructor(store: ForemanStore, telegram: Telegram) { this.store = store; this.telegram = telegram; }
+  beforeSend?: () => Promise<unknown>;
+  constructor(store: ForemanStore, telegram: Telegram, beforeSend?: () => Promise<unknown>) { this.beforeSend = beforeSend; this.store = store; this.telegram = telegram; }
   start() { if (this.#timer) return; this.#timer = setInterval(() => { void this.tick().catch(() => {}); }, 60000); this.#timer.unref(); void this.tick().catch(() => {}); }
   stop() { clearInterval(this.#timer); this.#timer = undefined; }
   async tick(now = new Date()) { return this.#send(false, now); }
@@ -121,10 +132,12 @@ export class MorningSummary {
       const time = (await this.store.readSettings()).morning_summary ?? '08:00';
       if (!manual && (!time || now.getHours() * 60 + now.getMinutes() < Number(time.slice(0, 2)) * 60 + Number(time.slice(3)))) return { sent: 0 };
       const state: Digest = JSON.parse(await textFile(path, '{"projects":{}}'));
+      let checked = false;
       let sent = 0, failed = 0;
       for (const p of await this.store.listProjects()) {
         const previous = state.projects[p.id];
         if (!manual && previous?.day === localDay(now) || !(await projectConnections(this.store, p.id)).telegram.paired) continue;
+        if (!manual && !checked) { await this.beforeSend?.(); checked = true; }
         const yesterday = new Date(now); yesterday.setDate(yesterday.getDate() - 1); yesterday.setHours(Number((time || '08:00').slice(0, 2)), Number((time || '08:00').slice(3)), 0, 0);
         const text = message(await summary(this.store, manual ? undefined : previous?.at ?? yesterday.toISOString(), now, p.id, true), manual ? 'in the last 16 hours' : previous ? 'since the last summary' : 'since yesterday');
         if (!manual) {
