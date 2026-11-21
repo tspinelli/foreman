@@ -18,6 +18,7 @@ export interface Allowance {
   source: 'probe' | 'run'; executable?: string; error?: string;
 }
 export interface Settings {
+  escalation?: { off?: boolean; ceiling?: Partial<Record<Agent, string>> };
   ceilings?: Partial<Record<Agent, number | null>>;
   projects: string[];
   model_rules: (ModelRule & { step: Step })[] | ModelRules;
@@ -83,6 +84,7 @@ export interface ResearchReport {
   proposals: { title: string; request: string; size: Task['size']; finding: number }[]; flags: string[];
 }
 export interface Task {
+  escalation?: { rung: number; trigger: number; history: { at: string; reason: string; rule: ModelRule }[] };
   files?: string[];
   overlap?: { task: string; files: string[] };
   overlap_ok?: boolean;
@@ -142,13 +144,14 @@ export interface AgentUsage {
   modelUsage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; costUSD: number }>;
 }
 export interface RunReceipt {
+  escalation?: { rung: number; reason: string };
   context_bytes?: Record<string, number>;
   fallback?: { reason: 'ceiling' | 'limit'; from: string; percent?: number; ceiling?: number };
   run: number; agent: Agent; model: string; step: Step | 'critic' | 'chat' | 'mapping'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
   commits: string[]; session_id: string;
   effort_requested?: Effort | null; effort_reported?: string | null;
-  effort_source?: 'auto' | 'owner' | 'default' | 'trial'; effort_reason?: string;
+  effort_source?: 'auto' | 'owner' | 'default' | 'trial' | 'escalation'; effort_reason?: string;
   process_pid?: number; process_identity?: string;
   budget_epoch?: string; chat_step?: Step;
   exploration?: { reads: number; searches: number };

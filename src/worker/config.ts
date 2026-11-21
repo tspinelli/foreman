@@ -1,4 +1,6 @@
-import type { Effort, Gate, ModelRule, Project, RunReceipt, Settings, Step, Task } from '../core/index.ts';
+import { circling, stuckReason } from '../core/stuck-reasons.ts';
+import type { ModelCatalog } from '../core/models.ts';
+import type { Effort, Gate, ModelRule, Project, RunReceipt, Settings, Step, Task, TaskEvent } from '../core/index.ts';
 
 export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size']): ModelRule {
   if (step === 'research') return project.model_rules?.research ?? (Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === 'research') : settings.model_rules.research) ?? modelRule(settings, project, 'plan', size);
@@ -28,6 +30,70 @@ export function fallbackRule(settings: Settings, project: Project, step: Step, s
     for (const rule of rules) if (rule && rule.agent !== from.agent) return rule;
   }
   return reviewRule(from, from.agent);
+}
+
+export function escalationTrigger(events: TaskEvent[], gate?: Gate) {
+  if (gate && gate.rounds >= 1) {
+    const index = events.findLastIndex(e => e.data.gate === gate.key && e.data.status === 'failed');
+    if (index >= 0) return { index, reason: 'A fix round failed: ' + gate.name };
+  }
+  const index = events.findLastIndex(e => e.type === 'retried' && e.data.from === 'stuck');
+  if (index < 0) return;
+  const before = events.slice(0, index);
+  if (circling(before)) return { index, reason: 'Stuck twice: ' + stuckReason(before.findLast(e => e.type === 'stuck')!.text).label };
+}
+
+function retryTier(agent: ModelRule['agent'], id: string) {
+  if (agent === 'claude') return ['haiku', 'sonnet', 'opus', 'fable'].indexOf(id);
+  const family = /^gpt-\d+(?:\.\d+)*-(luna|sol|astra)$/.exec(id)?.[1];
+  return ['luna', 'sol', 'astra'].indexOf(family ?? '');
+}
+
+function compareModels(agent: ModelRule['agent'], a: string, b: string) {
+  return retryTier(agent, a) - retryTier(agent, b) || a.localeCompare(b, 'en', { numeric: true });
+}
+
+export function retryModels(catalog: ModelCatalog, agent: ModelRule['agent']) {
+  return catalog[agent].map(m => m.id).filter(id => retryTier(agent, id) >= 0)
+    .sort((a, b) => compareModels(agent, a, b));
+}
+
+export function defaultCeiling(catalog: ModelCatalog) {
+  return { claude: 'opus', codex: retryModels(catalog, 'codex').at(-1) ?? '' };
+}
+
+export function allowedRetry(settings: Settings, catalog: ModelCatalog, { agent, model }: ModelRule) {
+  const ceiling = settings.escalation?.ceiling?.[agent] || defaultCeiling(catalog)[agent];
+  return retryTier(agent, model) >= 0 && retryTier(agent, ceiling) >= 0 &&
+    catalog[agent].some(m => m.id === model) && compareModels(agent, model, ceiling) <= 0;
+}
+
+export function escalationLadder(settings: Settings, project: Project, size: Task['size'], catalog: ModelCatalog, task?: Task) {
+  const base = modelRule(settings, project, 'code', size);
+  const effort = task ? resolveEffort(base, project, task, 'code').requested : base.effort;
+  const start = effort === 'low' || effort === 'high' ? effort : 'medium';
+  const ladder: (ModelRule & { effort: Effort })[] = [];
+  const add = (rule: ModelRule, effort: Effort) => ladder.push({ agent: rule.agent, model: rule.model, effort });
+  // An unfamiliar reported model can keep the owner's coding choice for effort-only retries.
+  // An explicit ceiling still requires a known ordering.
+  const unrankedBase = base.model && retryTier(base.agent, base.model) < 0 &&
+    !settings.escalation?.ceiling?.[base.agent] && catalog[base.agent].some(m => m.id === base.model);
+  if (unrankedBase || allowedRetry(settings, catalog, base)) {
+    add(base, start);
+    if (start === 'low') add(base, 'medium');
+    if (start !== 'high') add(base, 'high');
+  }
+  // Prefer the newest allowed generation in each stronger tier.
+  const stronger = new Map<number, string>();
+  const baseTier = retryTier(base.agent, base.model);
+  for (const model of retryModels(catalog, base.agent)) {
+    const tier = retryTier(base.agent, model);
+    if (baseTier >= 0 && tier > baseTier && allowedRetry(settings, catalog, { ...base, model })) stronger.set(tier, model);
+  }
+  for (const model of stronger.values()) add({ ...base, model }, 'high');
+  const alternate = fallbackRule(settings, project, 'code', size, base);
+  if (allowedRetry(settings, catalog, alternate)) add(alternate, 'high');
+  return ladder;
 }
 
 const sensitiveDefaults = ['auth', 'login', 'token', 'secret', 'credential', 'keychain', 'sync', 'cloudkit', 'purchase', 'payment', 'network', 'package.json', 'package-lock.json', 'app.json', 'eas.json', 'Podfile', '.entitlements', 'Info.plist'];

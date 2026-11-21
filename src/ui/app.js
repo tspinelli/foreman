@@ -1366,7 +1366,7 @@ const views = {
           <ul class="rows"><li><span>Input</span><span>${tokens(cache.input)}</span></li><li><span>Cache read</span><span>${tokens(cache.read)}</span></li><li><span>Cache write</span><span>${tokens(cache.write)}</span></li><li><span>Cache-hit ratio</span><span>${(cache.ratio * 100).toFixed(1)}%</span></li><li><span>Tokens saved</span><span>${tokens(cache.saved)}</span></li>${cache.dollars !== null ? `<li><span>Estimated saving</span><span>≈ $${cache.dollars.toFixed(2)}</span></li>` : ""}</ul>
           <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th>Effort</th><th class="num">In</th><th class="num">Cached</th><th class="num">Cache write</th><th class="num">Out</th></tr></thead>
-          <tbody>${runs.map((r) => `<tr><td>${esc(r.step === "critic" ? "Plan check" : r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}${r.fallback ? `<br><span class="hint">${esc(fallbackText(r.fallback))}</span>` : ""}</td><td>${r.effort_requested ? `${esc(r.effort_requested)} (${r.effort_source === "trial" ? "trial" : r.effort_source === "auto" ? "auto" : "you"})` : "Agent default"}<br>Reported: ${esc(r.effort_reported || "unknown")}${r.effort_reason ? `<br><span class="hint">${esc(r.effort_reason)}</span>` : ""}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div><p class="hint">Requested is what Foreman asked for. Reported is what the agent said it used, or unknown if it didn’t say.</p></details>` : ""}`;
+          <tbody>${runs.map((r) => `<tr><td>${esc(r.step === "critic" ? "Plan check" : r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}${r.fallback ? `<br><span class="hint">${esc(fallbackText(r.fallback))}</span>` : ""}</td><td>${r.effort_requested ? `${esc(r.effort_requested)} (${r.effort_source === "escalation" ? "retry" : r.effort_source === "trial" ? "trial" : r.effort_source === "auto" ? "auto" : "you"})` : "Agent default"}<br>Reported: ${esc(r.effort_reported || "unknown")}${r.effort_reason ? `<br><span class="hint">${esc(r.effort_reason)}</span>` : ""}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div><p class="hint">Requested is what Foreman asked for. Reported is what the agent said it used, or unknown if it didn’t say.</p></details>` : ""}`;
       if (t.kind === "batch") {
         const b = t.batch, ready = t.state === "ready";
         if (ready && !this.batchOrder) this.batchOrder = [...b.order];
@@ -1427,6 +1427,7 @@ const views = {
         wireTaskEditor(t, () => this.refresh());
         return;
       }
+      const latestRetry = events.findLast(e => e.type === "escalated");
       const acts = actionsHtml(t);
       // One thing at a time: the summary and the action stay on top, everything else is a tab.
       const failing = (t.gates || []).filter((g) => g.status === "failed").length;
@@ -1439,6 +1440,7 @@ const views = {
         <div class="page-head pinned">
           ${trail([`/p/${t.project}`, projectName(t.project)])}
           <h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(this.data.research_title || "Research")}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft" aria-live="polite">${esc(t.jira_key)}${this.jira ? " · In Jira: " + esc(this.jira.status) : this.jiraError ? "" : " · Checking Jira…"}</span>` : ""}</div>
+          ${latestRetry ? `<p class="hint">${esc(latestRetry.text)}</p>` : ""}
           ${t.jira_key ? this.jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(this.jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
           ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && this.jira?.done_status && this.jira.status !== this.jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(this.jira.done_status)}”, but Jira now shows “${esc(this.jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
         </div>
@@ -2002,9 +2004,9 @@ const views = {
       await this.fetch();
     },
     async fetch() {
-      try { this.data = await api("/api/settings"); this.error = null; } catch (e) { this.error = e.message; }
       // Model lists come from the providers when Foreman can read them; the built-in list is the fallback.
       try { const m = await api("/api/models"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; } catch {}
+      try { this.data = await api("/api/settings"); this.error = null; } catch (e) { this.error = e.message; }
       this.paint();
     },
     async refresh() {},
@@ -2024,6 +2026,14 @@ const views = {
           ${MODEL_STEPS.map((step) => modelRuleFields(step, step, mr[step])).join("")}
           <p class="hint">Review always uses a different agent from the coder; Foreman switches to the other agent when needed.</p>
           <details class="adv" id="global-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`small-${step}`, step, d.model_rules_small?.[step], mr[step])).join("")}</div></details>
+          <details class="adv"><summary>When a task keeps failing</summary><div class="form">
+            <label><input id="retry-on" type="checkbox" ${d.escalation?.off ? "" : "checked"}> Raise coding effort or switch models on retry</label>
+            <p class="hint">After a fix fails its check again, or you retry a task stuck twice for the same reason, Foreman moves up one setting. Turn this off to keep using the project's coding rule.</p>
+            ${["codex", "claude"].map(agent => `<label>Strongest retry model for ${esc(agent)}<select id="retry-limit-${agent}"><option value="">Default (${esc(d.default_escalation_ceiling?.[agent] || "")})</option>${d.escalation?.ceiling?.[agent] && !d.retry_models?.[agent]?.includes(d.escalation.ceiling[agent]) ? `<option selected disabled value="${esc(d.escalation.ceiling[agent])}">Saved limit unavailable — choose another</option>` : ""}${(this.models?.agents?.[agent] || []).filter(m => d.retry_models?.[agent]?.includes(m.id)).map(m => `<option value="${esc(m.id)}" ${m.id === d.escalation?.ceiling?.[agent] ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>`).join("")}
+            <p class="hint">Choose the highest model each agent may use on retry. Save work settings to update the list below.</p>
+            <h3>Default coding ladder</h3><p class="hint">These settings use the global coding rule for a medium task. Project rules and task effort can change the starting point. With agent-default effort, the first increase requests high effort.</p>
+            ${d.coding_ladder?.length ? `<ol>${d.coding_ladder.map(r => `<li>${esc(modelLabel(r))}, ${esc(r.effort)} effort</li>`).join("")}</ol>` : '<p class="empty">No retry settings are available. Check for new models and choose a reported coding model.</p>'}
+          </div></details>
           ${(d.model_warnings || []).map((w) => `<p class="inline-error">${esc(w)}</p>`).join("")}
           ${this.models ? `<p class="hint">Model lists checked ${esc(when(this.models.checked))}${this.models.stale ? " (couldn't reach a CLI; showing the last list)" : ""}. <button type="button" class="quiet" id="models-refresh">Check for new models</button></p>` : ""}
           <div class="actions"><button class="primary" id="work-save">Save work settings</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
@@ -2046,7 +2056,7 @@ const views = {
         document.getElementById(`mr-${step}-a`).addEventListener("change", update);
         document.getElementById(`mr-${step}-slot`).addEventListener("change", update);
       }
-      document.getElementById("models-refresh")?.addEventListener("click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; } catch {} this.paint(); });
+      document.getElementById("models-refresh")?.addEventListener("click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; this.data = await api("/api/settings"); } catch {} this.paint(); });
       const fail = (id, e) => { const er = document.getElementById(id); er.textContent = e.message; er.hidden = false; };
       const busy = (b, t) => { b.disabled = true; b.textContent = t; };
       document.getElementById("morning-summary").addEventListener("submit", async (e) => {
@@ -2067,7 +2077,7 @@ const views = {
       document.getElementById("work").addEventListener("submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
-        try { this.data = await api("/api/settings", { method: "PUT", body: { ceilings: Object.fromEntries(["codex", "claude"].map(agent => { const field = document.getElementById("ceiling-" + agent); return [agent, field.value === "" ? null : field.valueAsNumber]; })), concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
+        try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, ceilings: Object.fromEntries(["codex", "claude"].map(agent => { const field = document.getElementById("ceiling-" + agent); return [agent, field.value === "" ? null : field.valueAsNumber]; })), concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save work settings"; }
       });
       paintTheme();

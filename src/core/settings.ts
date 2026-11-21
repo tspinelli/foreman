@@ -5,7 +5,7 @@ import type { ForemanStore } from './store.ts';
 import { withLock, missing, textFile, atomicWrite } from './files.ts';
 import { ForemanError } from './types.ts';
 import { ceilings } from '../worker/allowance.ts';
-import { modelRule } from '../worker/config.ts';
+import { defaultCeiling, escalationLadder, modelRule, retryModels } from '../worker/config.ts';
 import { modelCatalog } from './models.ts';
 import { object, mergeModelRules } from './validation.ts';
 export interface JiraConnection { site: string; email: string; token: string }
@@ -84,7 +84,10 @@ export async function projectConnections(store: ForemanStore, projectId: string)
 }
 export async function publicSettings(store: ForemanStore) {
   const settings = await store.readSettings();
-  return { ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
+  const catalog = await modelCatalog(store, false, true);
+  return { retry_models: { codex: retryModels(catalog, 'codex'), claude: retryModels(catalog, 'claude') }, escalation: settings.escalation ?? {}, default_escalation_ceiling: defaultCeiling(catalog),
+    coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
+    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_small: settings.model_rules_small ?? {},
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
 }
@@ -128,6 +131,15 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.concurrency !== undefined) {
       if (!Number.isInteger(input.concurrency) || input.concurrency < 1) throw new ForemanError('Concurrency must be a positive whole number.');
       settings.concurrency = settings.limits.max_parallel = input.concurrency;
+    }
+    if (input.escalation !== undefined) {
+      const value = input.escalation;
+      if (!object(value) || typeof value.off !== 'boolean' || !object(value.ceiling)) throw new ForemanError('Choose whether to raise settings and a model limit for each agent.');
+      const reported = await modelCatalog(store, false, true);
+      for (const agent of ['claude', 'codex'] as const) {
+        if (value.ceiling[agent] !== '' && !retryModels(reported, agent).includes(value.ceiling[agent])) throw new ForemanError(`Choose a model reported by ${agent}, or choose the default limit.`);
+      }
+      settings.escalation = { off: value.off, ceiling: { claude: value.ceiling.claude, codex: value.ceiling.codex } };
     }
     const catalog = await modelCatalog(store);
     for (const key of ['model_rules', 'model_rules_small'] as const) if (input[key] !== undefined) {

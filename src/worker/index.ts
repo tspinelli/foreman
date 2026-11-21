@@ -25,7 +25,8 @@ import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
 import { ceilings, currentReading, probeCodex } from './allowance.ts';
-import { criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
+import { modelCatalog } from '../core/models.ts';
+import { allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
 import { planFindings, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
@@ -1241,6 +1242,36 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const planner = step === 'critic' ? (await this.store.readRuns(ctx.id)).findLast(r => r.step === 'plan' || r.step === 'chat' && r.chat_step === 'plan') : undefined;
     let rule = step === 'critic' ? criticRule(settings, project, task.size, planner?.agent) : modelRule(settings, project, configuredStep, task.size);
     if (step === 'review' || step === 'security') rule = reviewRule(rule, task.agent);
+    let escalation: RunReceipt['escalation'];
+    let catalog: Awaited<ReturnType<typeof modelCatalog>> | undefined;
+    let retryEffort: 'low' | 'medium' | 'high' | undefined;
+    if ((step === 'code' || step === 'fix') && !settings.escalation?.off) {
+      const events = await this.store.readEvents(ctx.id);
+      const gate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
+      const trigger = escalationTrigger(events, gate);
+      let state = task.escalation;
+      const advance = trigger && trigger.index > (state?.trigger ?? -1);
+      if (advance || state) {
+        catalog = await modelCatalog(this.store, false, true);
+        const ladder = escalationLadder(settings, project, task.size, catalog, task);
+        const baseAllowed = ladder[0]?.agent === rule.agent && ladder[0].model === rule.model;
+        const retries = baseAllowed ? ladder.slice(1) : ladder;
+        const rung = Math.min((state?.rung ?? 0) + (advance ? 1 : 0), retries.length);
+        const selected = retries[rung - 1];
+        if (advance && trigger) {
+          const history = [...(state?.history ?? [])];
+          if (selected && rung > (state?.rung ?? 0)) history.push({ at: new Date().toISOString(), reason: trigger.reason, rule: selected });
+          else await this.#event(ctx.id, 'escalation-limit', 'Already at the highest allowed setting available for this task.');
+          state = { rung, trigger: trigger.index, history };
+          await this.#save(ctx, current => ({ ...current, escalation: state }));
+        }
+        if (selected && state?.history.length) {
+          escalation = { rung, reason: state.history.at(-1)!.reason };
+          rule = selected;
+          retryEffort = selected.effort;
+        }
+      }
+    }
     const limits = ceilings(settings);
     const pauses = [...Object.values(await this.store.chatPauses()), ...(await this.store.listTasks()).map(t => t.worker?.pause?.reason ? undefined : t.worker?.pause)];
     const blocker = async (candidate: typeof rule) => {
@@ -1258,6 +1289,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (optional && (block.kind === 'auth' || block.kind === 'upgrade')) throw new Error('The subscription agent is unavailable.');
       if (block.kind === 'auth' || block.kind === 'upgrade') await this.#pause(ctx, rule.agent, { kind: block.kind, until: block.until! });
       const alternate = fallbackRule(settings, project, configuredStep, task.size, rule);
+      if (escalation && catalog && !allowedRetry(settings, catalog, alternate))
+        await this.#pause(ctx, rule.agent, { kind: 'limit', until: block.until }, 'Waiting for allowance. The alternate model is unavailable or above your retry model limit.');
       const other = await blocker(alternate);
       if (other) {
         if (optional) throw new Error('Neither subscription agent is available.');
@@ -1283,12 +1316,13 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
     const receipts = await this.store.readRuns(ctx.id);
-    const effort = step === 'review' && task.state === 'running' && task.decision
+    const effort = escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : step === 'review' && task.state === 'running' && task.decision
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
-    const receipt: RunReceipt = { context_bytes, fallback, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
+    const receipt: RunReceipt = { context_bytes, escalation, fallback, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: configuredStep } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
+    if (escalation) await this.#event(ctx.id, 'escalated', `Retrying on ${rule.model}, ${effort.requested} effort because ${escalation.reason}.`);
     const taskDir = dirname(await this.store.taskFile(ctx.id));
     const transcript = join(taskDir, 'runs', String(receipt.run), 'transcript.jsonl');
     const startingTokens = ctx.tokens;

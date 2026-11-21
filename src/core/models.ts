@@ -109,11 +109,11 @@ const fallback: ModelCatalog = {
   ],
 };
 /** Use the last discovered catalog without spawning a CLI from validation or a checker. */
-export async function modelCatalog(store: ForemanStore, historical = false): Promise<ModelCatalog> {
+export async function modelCatalog(store: ForemanStore, historical = false, reportedOnly = false): Promise<ModelCatalog> {
   let cache: Partial<Cache>;
   try { cache = JSON.parse(await textFile(await store.path('models.json'), '{}')); } catch { cache = {}; }
   return Object.fromEntries(agents.map(agent => {
-    const list = cache.agents?.[agent] ?? fallback[agent];
+    const list = cache.agents?.[agent] ?? (reportedOnly ? [] : fallback[agent]);
     return [agent, [{ id: '', name: "CLI's own default", about: '' }, ...list,
       ...(historical ? [...fallback[agent], ...(cache.known?.[agent] ?? []), ...(cache.previous?.[agent] ?? [])] : [])]];
   })) as ModelCatalog;

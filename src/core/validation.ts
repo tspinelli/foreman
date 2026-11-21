@@ -125,7 +125,7 @@ export function planFindings(value: unknown): value is NonNullable<Task['plan_fi
 
 export function receiptFile(value: any): asserts value is RunReceipt {
   validFile((value?.effort_requested == null || ['low', 'medium', 'high'].includes(value.effort_requested))
-    && (value?.effort_source === undefined || ['auto', 'owner', 'default', 'trial'].includes(value.effort_source))
+    && (value?.effort_source === undefined || ['auto', 'owner', 'default', 'trial', 'escalation'].includes(value.effort_source))
     && (value?.effort_reason === undefined || typeof value.effort_reason === 'string')
     && (value?.effort_reported == null || typeof value.effort_reported === 'string'), 'run effort');
   validFile(value?.context_bytes === undefined || object(value.context_bytes) && Object.values(value.context_bytes).every(n => Number.isSafeInteger(n) && count(n)), 'run context sizes');

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { EventParser, subscriptionEnvironment, classifyFailure } from '../src/worker/runner.ts';
 
 import { codexReading } from '../src/worker/allowance.ts';
-import { resolveEffort } from '../src/worker/config.ts';
-import type { Project, RunReceipt, Task } from '../src/core/index.ts';
+import { escalationLadder, resolveEffort } from '../src/worker/config.ts';
+import type { Project, RunReceipt, Settings, Task } from '../src/core/index.ts';
 
 test('allowance readings use the busiest reported window and its reset', () => {
   const primary = { used_percent: 10, window_minutes: 10080, resets_at: 1795485929 };
@@ -233,4 +233,37 @@ test('research file tools read code and notes while refusing env files, credenti
   assert.match(await researchFiles([code, notes], 'search_files', { query: '42' }), /answer.ts:1/);
   for (const path of ['.env', 'credentials.json', 'secrets.json', join(store, 'secrets.json'), '../outside', 'linked']) await assert.rejects(researchFiles([code, notes], 'read_file', { path }));
   await assert.rejects(researchFiles([code], 'write_file', { path: 'answer.ts' }));
+});
+
+test('coding retries use reported models within each ceiling', () => {
+  const settings = { model_rules: { execute: { agent: 'claude', model: 'haiku', effort: 'low' } },
+    escalation: { ceiling: { claude: 'opus', codex: 'gpt-6-luna' } } } as Settings;
+  const models = (ids: string[]) => ids.map(id => ({ id, name: id, about: '' }));
+  const catalog = { claude: models(['haiku', 'opus', 'fable']), codex: models(['gpt-6.1-sol']) };
+  assert.deepEqual(escalationLadder(settings, {} as Project, 'medium', catalog).map(r => [r.model, r.effort]),
+    [['haiku', 'low'], ['haiku', 'medium'], ['haiku', 'high'], ['opus', 'high']]);
+});
+
+test('Codex retries raise effort before choosing the newest allowed stronger tier', () => {
+  const ids = ['gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.2-sol', 'gpt-6.1-sol'];
+  const catalog = { codex: ids.map(id => ({ id, name: id, about: '' })), claude: [] };
+  for (const [base, ceiling, next] of [
+    ['gpt-6.1-sol', '', 'gpt-6.2-astra'],
+    ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.2-astra'],
+    ['gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-astra'],
+  ]) {
+    const settings = { model_rules: { execute: { agent: 'codex', model: base, effort: 'medium' } },
+      escalation: { ceiling: { codex: ceiling } } } as Settings;
+    assert.deepEqual(escalationLadder(settings, {} as Project, 'medium', catalog).map(r => [r.model, r.effort]),
+      [[base, 'medium'], [base, 'high'], [next, 'high']]);
+  }
+});
+
+test('a reported coding model outside the known tiers can raise effort under the default limit', () => {
+  const base = { agent: 'codex', model: 'custom-sol', effort: 'medium' } as const;
+  const settings = { model_rules: { execute: base } } as Settings;
+  const catalog = { codex: [{ id: base.model, name: base.model, about: '' }], claude: [] };
+  assert.deepEqual(escalationLadder(settings, {} as Project, 'medium', catalog), [base, { ...base, effort: 'high' }]);
+  settings.escalation = { ceiling: { codex: 'gpt-6-astra' } };
+  assert.deepEqual(escalationLadder(settings, {} as Project, 'medium', catalog), []);
 });

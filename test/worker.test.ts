@@ -334,13 +334,26 @@ test('medium plans await approval; requested review runs on the review model', a
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'plan', 'code', 'review']);
 });
 
+async function retryModels(store: ForemanStore) {
+  await writeFile(await store.path('models.json'), JSON.stringify({ agents: { claude: [{ id: 'opus' }], codex: [{ id: 'gpt-6.1-sol' }] } }));
+  const settings = await store.readSettings();
+  await store.writeSettings({ ...settings, model_rules: { execute: { agent: 'codex', model: 'gpt-6.1-sol', effort: 'low' }, review: { agent: 'claude', model: 'opus' } } });
+}
+
 test('code at the Codex ceiling uses Claude and records the fallback', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
+  await retryModels(f.store);
+  for (const type of ['stuck', 'retried', 'stuck', 'retried']) await f.store.appendEvent(f.task.id, {
+    type, t: new Date().toISOString(), text: type === 'stuck' ? 'The agent finished without changing anything.' : 'Try again.',
+    data: type === 'retried' ? { from: 'stuck', to: 'queued' } : {},
+  });
   await f.store.noteAllowance('codex', { percent: 90, checked: Date.now(), source: 'probe' });
   await f.start();
   await f.state('ready');
   const code = (await f.store.readRuns(f.task.id)).find(r => r.step === 'code');
   assert.equal(code?.agent, 'claude');
+  assert.equal(code?.escalation?.rung, 1);
+  assert.equal(code?.effort_requested, 'medium');
   assert.equal(code?.fallback?.reason, 'ceiling');
 });
 
@@ -455,14 +468,36 @@ test('a test runner that cannot start stops without fixes and permits retry or a
   await f.state('done');
 });
 
+test('a repeated stuck retry keeps the coding rule without a reported model catalog', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  for (const type of ['stuck', 'retried', 'stuck', 'retried']) await f.store.appendEvent(f.task.id, {
+    type, t: new Date().toISOString(), text: type === 'stuck' ? 'The agent finished without changing anything.' : 'Try again.',
+    data: type === 'retried' ? { from: 'stuck', to: 'queued' } : {},
+  });
+  await f.start();
+  await f.state('ready');
+  const code = (await f.store.readRuns(f.task.id)).find(r => r.step === 'code');
+  assert.ok(code);
+  assert.equal(code.escalation, undefined);
+  assert.ok((await f.store.readEvents(f.task.id)).some(e => e.type === 'escalation-limit'));
+});
+
 test('a new gate regression gets two fix rounds then accept-anyway overrides and lands', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
+  await retryModels(f.store);
   const project = await f.store.getProject('trial');
   await f.store.writeProject({ ...project, checks: [`echo 'The changed answer is rejected'; ${process.execPath} -e "import('./answer.js').then(m => process.exit(m.answer === 0 ? 0 : 1))"`] });
   await f.start(); const stuck = await f.state('stuck');
   assert.match(stuck.needs_you_reason, /still fails after two fix attempts/);
   assert.equal(stuck.needs_you, true);
-  assert.equal((await f.store.readRuns(f.task.id)).length, 3);
+  const runs = await f.store.readRuns(f.task.id);
+  assert.equal(runs.length, 3);
+  assert.equal(runs[1].escalation, undefined);
+  assert.equal(runs[2].model, 'gpt-6.1-sol');
+  assert.equal(runs[2].effort_source, 'escalation');
+  assert.equal(runs[2].effort_requested, 'medium');
+  assert.equal(runs[2].escalation?.rung, 1);
+  assert.ok((await f.store.readEvents(f.task.id)).some(e => e.type === 'escalated' && e.text.includes('A fix round failed')));
   const failed = stuck.gates!.find(g => g.status === 'failed')!; assert.equal(failed.rounds, 2);
   assert.match(await readFile(join(dirname(await f.store.taskFile(stuck.id)), 'runs', failed.log!), 'utf8'), /./);
   const accepted = await f.store.transition(stuck.id, 'accept-anyway', undefined, undefined, { build: '105' });
