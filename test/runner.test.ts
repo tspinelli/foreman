@@ -2,8 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventParser, subscriptionEnvironment, classifyFailure } from '../src/worker/runner.ts';
 
+import { codexReading } from '../src/worker/allowance.ts';
 import { resolveEffort } from '../src/worker/config.ts';
 import type { Project, RunReceipt, Task } from '../src/core/index.ts';
+
+test('allowance readings use the busiest reported window and its reset', () => {
+  const primary = { used_percent: 10, window_minutes: 10080, resets_at: 1795485929 };
+  assert.deepEqual(codexReading({ primary, secondary: null }), { percent: 10, window_minutes: 10080, resets_at: 1795485929000 });
+  assert.equal(codexReading({ primary, secondary: { used_percent: 90 } })?.percent, 90);
+  const parser = new EventParser('claude');
+  parser.push({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { seven_day: { utilization: 0.34, resetsAt: 1795287600 } } } });
+  assert.deepEqual(parser.allowance, { percent: 34, resets_at: 1795287600000 });
+});
 
 test('effort trials cover only the selected step on new small tasks', () => {
   const started = '2026-11-20T12:00:00.000Z';

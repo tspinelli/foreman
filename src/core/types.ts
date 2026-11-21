@@ -13,7 +13,12 @@ export interface WorkerSettings {
   worktree_root?: string; derived_data_root?: string; stagger_ms?: number; poll_ms?: number;
   executables?: Partial<Record<Agent, { command: string; args?: string[] }>>;
 }
+export interface Allowance {
+  percent?: number; resets_at?: number; window_minutes?: number; checked: number;
+  source: 'probe' | 'run'; executable?: string; error?: string;
+}
 export interface Settings {
+  ceilings?: Partial<Record<Agent, number | null>>;
   projects: string[];
   model_rules: (ModelRule & { step: Step })[] | ModelRules;
   model_rules_small?: ModelRules;
@@ -61,7 +66,7 @@ export interface Project {
 export interface CodeResult { summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
-  pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number };
+  pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; reason?: string };
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
   pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string };
   process?: { pid: number; identity?: string };
@@ -120,6 +125,7 @@ export interface AgentUsage {
   modelUsage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; costUSD: number }>;
 }
 export interface RunReceipt {
+  fallback?: { reason: 'ceiling' | 'limit'; from: string; percent?: number; ceiling?: number };
   run: number; agent: Agent; model: string; step: Step | 'chat' | 'mapping'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
   commits: string[]; session_id: string;

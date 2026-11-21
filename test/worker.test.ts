@@ -32,6 +32,7 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   await store.writeProject({ id: 'trial', name: 'Trial', repo, subdir: '', setup, checks: [`${process.execPath} --test`], agent: 'codex', rules: 'Keep the change small.' });
   const settings = await store.readSettings();
   await store.writeSettings({ ...settings, projects: ['trial'], concurrency: 2, model_rules: { plan: { agent: 'claude', model: '' }, execute: { agent: 'codex', model: '' }, review: { agent: 'claude', model: '' } }, worker: { worktree_root: join(root, 'worktrees'), stagger_ms: 0, poll_ms: 25, executables: { claude: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] }, codex: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] } } } });
+  await store.noteAllowance('codex', { percent: 0, checked: Date.now(), source: 'probe' });
   let task = await store.createTask('trial', { title: 'Fix the answer', request });
   if (queued) task = await store.updateTask(task.id, task => ({ ...task, state: 'queued', size: 'small', plan: 'Fix the answer.\n\n## Done when\nThe test passes.' }));
   const workers: Worker[] = [];
@@ -272,6 +273,29 @@ test('medium plans await approval; requested review runs on the review model', a
   assert.match(prompt, /Owner's later instructions[^\n]*:\nPRIVATE_OWNER_NOTES/);
   assert.match(prompt, /The answer test passes/); assert.match(prompt, /diff|Diff/);
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'plan', 'code', 'review']);
+});
+
+test('code at the Codex ceiling uses Claude and records the fallback', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await f.store.noteAllowance('codex', { percent: 90, checked: Date.now(), source: 'probe' });
+  await f.start();
+  await f.state('ready');
+  const code = (await f.store.readRuns(f.task.id)).find(r => r.step === 'code');
+  assert.equal(code?.agent, 'claude');
+  assert.equal(code?.fallback?.reason, 'ceiling');
+});
+
+test('two allowance ceilings park the task until the first reset', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const checked = Date.now(), firstReset = checked + 600000;
+  await f.store.writeSettings({ ...await f.store.readSettings(), ceilings: { claude: 50 } });
+  await f.store.noteAllowance('claude', { percent: 50, checked, resets_at: firstReset, source: 'run' });
+  await f.store.noteAllowance('codex', { percent: 95, checked, resets_at: firstReset + 600000, source: 'probe' });
+  await f.start();
+  const pause = await until(async () => (await f.store.getTask(f.task.id)).worker?.pause);
+  assert.equal(pause.until, firstReset);
+  assert.match(pause.reason, /Both Codex and Claude/);
+  assert.equal((await f.store.readRuns(f.task.id)).length, 0);
 });
 
 test('subscription limit preserves state and resumes without owner action', async t => {

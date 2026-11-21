@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { createWriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
 import { basename, relative, resolve, isAbsolute } from 'node:path';
+import { claudeReading } from './allowance.ts';
 import type { Agent, Effort, AgentUsage, RunReceipt } from '../core/index.ts';
 
 type Tokens = RunReceipt['tokens'];
@@ -86,6 +87,7 @@ function commandActivity(command: string, cwd: string, root: string): Activity {
 
 /** Unknown messages are deliberately ignored; raw lines are always retained by runAgent. */
 export class EventParser {
+  allowance?: ReturnType<typeof claudeReading>;
   agent: Agent;
   cwd: string;
   root: string;
@@ -107,6 +109,7 @@ export class EventParser {
     }
     this.sessionId = event.session_id ?? event.thread_id ?? this.sessionId;
     if (event.type === 'thread.started') this.sessionId = event.thread_id ?? this.sessionId;
+    if (this.agent === 'claude' && event.type === 'rate_limit_event') this.allowance = claudeReading(event.rate_limit_info) ?? this.allowance;
     if (event.type === 'rate_limit_event' && event.rate_limit_info?.status === 'rejected') this.pause = classifyFailure({ message: 'Usage limit reached', ...event.rate_limit_info });
     if (event.type === 'error' || event.type === 'turn.failed' || event.error || event.is_error) {
       const failure = event.error ?? event.result ?? event;

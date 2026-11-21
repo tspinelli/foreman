@@ -4,6 +4,7 @@ import { randomUUID, randomInt } from 'node:crypto';
 import type { ForemanStore } from './store.ts';
 import { withLock, missing, textFile, atomicWrite } from './files.ts';
 import { ForemanError } from './types.ts';
+import { ceilings } from '../worker/allowance.ts';
 import { modelRule } from '../worker/config.ts';
 import { modelCatalog } from './models.ts';
 import { object, mergeModelRules } from './validation.ts';
@@ -83,7 +84,7 @@ export async function projectConnections(store: ForemanStore, projectId: string)
 }
 export async function publicSettings(store: ForemanStore) {
   const settings = await store.readSettings();
-  return { self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
+  return { ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_small: settings.model_rules_small ?? {},
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
 }
@@ -114,6 +115,15 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.morning_summary !== undefined) {
       if (typeof input.morning_summary !== 'string' || input.morning_summary !== '' && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.morning_summary)) throw new ForemanError('Choose a local time such as 08:00, or leave it empty to turn the morning summary off.');
       settings.morning_summary = input.morning_summary;
+    }
+    if (input.ceilings !== undefined) {
+      if (!object(input.ceilings)) throw new ForemanError('Enter an allowance limit for each agent.');
+      for (const agent of ['codex', 'claude'] as const) {
+        const value = input.ceilings[agent];
+        if (value === undefined) continue;
+        if (value !== null && (!Number.isInteger(value) || value < 1 || value > 100)) throw new ForemanError('Enter a whole percentage from 1 to 100, or leave it blank.');
+        settings.ceilings = { ...settings.ceilings, [agent]: value };
+      }
     }
     if (input.concurrency !== undefined) {
       if (!Number.isInteger(input.concurrency) || input.concurrency < 1) throw new ForemanError('Concurrency must be a positive whole number.');

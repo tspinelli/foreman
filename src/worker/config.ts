@@ -13,6 +13,17 @@ export function reviewRule(rule: ModelRule, coder: ModelRule['agent']): ModelRul
   return rule.agent !== coder ? rule : coder === 'codex' ? { ...rule, agent: 'claude', model: 'opus' } : { ...rule, agent: 'codex', model: 'gpt-6.1-sol' };
 }
 
+/** Capacity retries and escalation should use the same alternate model selection. */
+export function fallbackRule(settings: Settings, project: Project, step: Step, size: Task['size'], from: ModelRule) {
+  for (const candidate of [step, 'plan', 'review', 'research'] as Step[]) {
+    const key = candidate === 'research' || candidate === 'plan' ? candidate : ['security', 'review'].includes(candidate) ? 'review' : 'execute';
+    const global = Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === (key === 'execute' ? 'code' : key)) : settings.model_rules[key];
+    const rules = [size === 'small' && project.model_rules_small?.[key], project.model_rules?.[key], size === 'small' && settings.model_rules_small?.[key], global];
+    for (const rule of rules) if (rule && rule.agent !== from.agent) return rule;
+  }
+  return reviewRule(from, from.agent);
+}
+
 const sensitiveDefaults = ['auth', 'login', 'token', 'secret', 'credential', 'keychain', 'sync', 'cloudkit', 'purchase', 'payment', 'network', 'package.json', 'package-lock.json', 'app.json', 'eas.json', 'Podfile', '.entitlements', 'Info.plist'];
 
 export function sensitivePath(project: Project, file: string): boolean {

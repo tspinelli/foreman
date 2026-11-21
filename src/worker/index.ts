@@ -22,7 +22,8 @@ import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
-import { resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
+import { ceilings, currentReading, probeCodex } from './allowance.ts';
+import { fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
 import { fileList, npmSpec, podfileLockPaths, object, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
@@ -266,9 +267,10 @@ export class Worker {
           } catch (error) { await this.#event(task.id, 'cleanup-failed', `Kept the worktree: ${firstLine(error)}.`); }
         }
       }
-      const blocked = new Map<Agent, number>();
-      for (const pause of Object.values(await this.store.chatPauses())) if (pause && pause.until > Date.now()) blocked.set(pause.agent, pause.until);
-      for (const task of tasks) if (task.worker?.pause && task.worker.pause.until > Date.now()) blocked.set(task.worker.pause.agent, task.worker.pause.until);
+      const blocked = new Map<Agent, 'limit' | 'auth' | 'upgrade'>();
+      for (const pause of [...Object.values(await this.store.chatPauses()), ...tasks.map(t => t.worker?.pause?.reason ? undefined : t.worker?.pause)]) {
+        if (pause && pause.until > Date.now() && (!blocked.has(pause.agent) || pause.kind !== 'limit')) blocked.set(pause.agent, pause.kind);
+      }
       await this.#pumpChats(tasks, settings);
       const capacity = settings.concurrency ?? settings.limits.max_parallel ?? 3;
       const scheduled = tasks.map(task => task.state === 'queued' && this.#active.has(task.id) ? { ...task, state: 'running' as const } : task);
@@ -304,10 +306,10 @@ export class Worker {
         }
         if (task.overlap) await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
         if (this.#active.size + this.#improvements.active.size >= capacity || Date.now() < this.#nextStart) continue;
-        if (task.worker?.pause && task.worker.pause.until > Date.now()) continue;
+        if (task.worker?.pause && task.worker.pause.until > Date.now() && (task.worker.pause.reason || task.worker.pause.kind !== 'limit')) continue;
         const project = await this.store.getProject(task.project);
         const agent = modelRule(settings, project, task.kind === 'research' ? 'research' : task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code', task.size).agent;
-        if (!['checking', 'landing'].includes(task.state) && blocked.has(agent)) continue;
+        if (!['checking', 'landing'].includes(task.state) && blocked.has(agent) && (blocked.get(agent) !== 'limit' || blocked.size === 2)) continue;
         if (this.#closed || this.#paused) break;
         await this.#launch(task);
         if (task.state === 'queued') scheduled.unshift({ ...task, state: 'running' });
@@ -380,7 +382,7 @@ export class Worker {
     const rule = relevant ? { agent: relevant.agent, model: relevant.model } : modelRule(settings, project, task && ['plan-ready', 'questions'].includes(task.state) ? 'plan' : 'code', task?.size);
     let session = task ? undefined : await this.store.readChatSession(id);
     const chatPause = (await this.store.chatPauses())[rule.agent];
-    const pause = (chatPause && chatPause.until > Date.now() ? chatPause : undefined) ?? (await this.store.listTasks()).map(t => t.worker?.pause).find(p => p?.agent === rule.agent && p.until > Date.now()) ?? (session?.pause && session.pause.until > Date.now() ? session.pause : undefined);
+    const pause = (chatPause && chatPause.until > Date.now() ? chatPause : undefined) ?? (await this.store.listTasks()).map(t => t.worker?.pause).find(p => p?.agent === rule.agent && !p.reason && p.until > Date.now()) ?? (session?.pause && session.pause.until > Date.now() ? session.pause : undefined);
     const capacity = Math.min(3, settings.concurrency ?? settings.limits.max_parallel ?? 3);
     const waiting = pause ? `${rule.agent === 'claude' ? 'Claude' : 'Codex'} ${pause.kind === 'upgrade' ? 'failed its upgrade check. Open Settings → Claude and Codex updates' : pause.kind === 'auth' ? 'is not signed in; sign in on this Mac' : 'subscription limit reached; waiting for its reset'}.` : this.#active.size >= capacity || this.#chats.size - 1 >= capacity ? 'Waiting while the task slots are busy.' : undefined;
     if (waiting) {
@@ -608,6 +610,14 @@ export class Worker {
   async #flow(ctx: Context): Promise<void> {
     let task = await this.#task(ctx);
     const project = await this.store.getProject(task.project);
+    // Keep the provider limit available after this task clears its checkpoint to retry.
+    const previousPause = task.worker?.pause;
+    if (previousPause?.kind === 'limit' && !previousPause.reason && previousPause.until > Date.now()) {
+      const shared = (await this.store.chatPauses())[previousPause.agent];
+      if (!shared || shared.until <= Date.now() || shared.kind === 'limit' && shared.until < previousPause.until) {
+        await this.store.pauseChat(previousPause.agent, previousPause);
+      }
+    }
     if (task.kind === 'research') { await this.#research(ctx, project, task); return; }
     if (task.state === 'landing') {
       const release = await this.#landingSlot(ctx, project);
@@ -1078,9 +1088,33 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const settings = await this.store.readSettings();
     let rule = modelRule(settings, project, step === 'fix' ? 'code' : step, task.size);
     if (step === 'review' || step === 'security') rule = reviewRule(rule, task.agent);
-    const chatPause = (await this.store.chatPauses())[rule.agent];
-    const paused = (chatPause && chatPause.until > Date.now() ? chatPause : undefined) ?? (await this.store.listTasks()).map(t => t.worker?.pause).find(pause => pause?.agent === rule.agent && pause.until > Date.now());
-    if (paused) await this.#pause(ctx, rule.agent, paused);
+    const limits = ceilings(settings);
+    const pauses = [...Object.values(await this.store.chatPauses()), ...(await this.store.listTasks()).map(t => t.worker?.pause?.reason ? undefined : t.worker?.pause)];
+    const blocker = async (candidate: typeof rule) => {
+      const active = pauses.filter(p => p?.agent === candidate.agent && p.until > Date.now());
+      const pause = active.find(p => p?.kind !== 'limit') ?? active[0];
+      if (pause) return { kind: pause.kind, until: pause.until };
+      const ceiling = limits[candidate.agent];
+      if (ceiling === null) return;
+      const reading = candidate.agent === 'codex' ? await probeCodex(this.store, settings, candidate.model) : currentReading((await this.store.readAllowance()).claude);
+      if (reading?.percent !== undefined && reading.percent >= ceiling) return { kind: 'ceiling' as const, until: reading.resets_at, percent: reading.percent, ceiling };
+    };
+    let fallback: RunReceipt['fallback'];
+    const block = await blocker(rule);
+    if (block) {
+      if (block.kind === 'auth' || block.kind === 'upgrade') await this.#pause(ctx, rule.agent, { kind: block.kind, until: block.until! });
+      const alternate = fallbackRule(settings, project, step === 'fix' ? 'code' : step, task.size, rule);
+      const other = await blocker(alternate);
+      if (other) {
+        const reset = Math.min(block.until ?? Infinity, other.until ?? Infinity);
+        const reason = block.kind === 'ceiling' && other.kind === 'ceiling' ? 'Both Codex and Claude are above the usage limits you set.' : 'Neither Codex nor Claude is available for this step.';
+        await this.#pause(ctx, rule.agent, { kind: 'limit', until: Number.isFinite(reset) ? reset : undefined }, reason + (Number.isFinite(reset) ? ' Waiting until ' + new Date(reset).toLocaleString() + '.' : ' Checking again in 15 minutes.'));
+      }
+      fallback = { from: (rule.agent + ' ' + rule.model).trim(), reason: block.kind === 'ceiling' ? 'ceiling' : 'limit', percent: block.percent, ceiling: block.ceiling };
+      const why = block.kind === 'ceiling' ? `has used ${block.percent}% of its allowance (your limit is ${block.ceiling}%)` : 'has reached its subscription limit';
+      await this.#event(ctx.id, 'allowance-fallback', `${rule.agent} ${why}, so ${alternate.agent} ${alternate.model} is running this step.` + (['review', 'security'].includes(step) && alternate.agent === task.agent ? ' The limit means the same agent will review its work.' : ''));
+      rule = alternate;
+    }
     if (step === 'research' || step === 'code' || step === 'fix') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await shareFiles(project, task.worktree, text => this.#event(ctx.id, 'share', text));
     if (task.worktree) await this.#prepareTaskCopy(ctx, project, task);
@@ -1094,7 +1128,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     }
     const receipts = await this.store.readRuns(ctx.id);
     const effort = resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
-    const receipt: RunReceipt = { effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
+    const receipt: RunReceipt = { fallback, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: step === 'fix' ? 'code' as const : step } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
     const taskDir = dirname(await this.store.taskFile(ctx.id));
@@ -1122,7 +1156,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.writeRun(ctx.id, receipt, { prompt });
       }
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      outcome = await runAgent({ ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: continuation?.previous?.session_id || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+      outcome = await runAgent({ ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;
@@ -1135,6 +1169,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
           }
         },
       });
+      if (outcome.parser.allowance) await this.store.noteAllowance('claude', { ...outcome.parser.allowance, source: 'run', checked: Date.now() });
       if (chatImages) { await rm(chatImages, { recursive: true, force: true }); chatImages = undefined; }
       receipt.exit = outcome.exit;
       if (turnInterrupt.signal.aborted) {
@@ -1188,13 +1223,13 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if ((step === 'code' || step === 'fix') && Array.isArray(value.learned)) for (const text of new Set(value.learned as string[])) await appendLesson(this.store, project.id, { task: task.id, kind: 'learned', text, key: `learned:${task.id}:${receipt.run}:${text}` });
     return value;
   }
-  async #pause(ctx: Context, agent: Agent, pause: Pause | { kind: 'upgrade'; until: number }): Promise<never> {
+  async #pause(ctx: Context, agent: Agent, pause: Pause | { kind: 'upgrade'; until: number }, reason?: string): Promise<never> {
     const until = Math.max(Date.now() + 50, pause.until ?? Date.now() + 15 * 60000);
-    await this.#save(ctx, task => { task.worker!.pause = { agent, kind: pause.kind, until }; return task; });
+    await this.#save(ctx, task => { task.worker!.pause = { agent, kind: pause.kind, until, reason }; return task; });
     const name = agent === 'claude' ? 'Claude' : 'Codex';
     const upgradeReason = pause.kind === 'upgrade' ? `${name} failed its upgrade check. Open Settings → Claude and Codex updates and choose Test again to resume.` : undefined;
-    for (const message of await this.store.readChat('task', ctx.id)) if (message.role === 'you' && ['sent', 'waiting'].includes(message.state)) await this.store.saveChat('task', ctx.id, { ...message, state: 'waiting', waiting_reason: upgradeReason ?? (pause.kind === 'auth' ? `Sign in to ${name} on this Mac to continue.` : `Waiting for the ${name} subscription limit to reset.`) });
-    await this.#event(ctx.id, upgradeReason ? 'upgrade-paused' : 'limit-paused', upgradeReason ?? (pause.kind === 'auth' ? `Paused: ${name} isn't signed in. Sign in on this Mac and it will resume.` : `Paused: the ${name} limit was reached. Resuming at ${new Date(until).toISOString()}.`), { agent, until: new Date(until).toISOString(), kind: pause.kind });
+    for (const message of await this.store.readChat('task', ctx.id)) if (message.role === 'you' && ['sent', 'waiting'].includes(message.state)) await this.store.saveChat('task', ctx.id, { ...message, state: 'waiting', waiting_reason: reason ?? upgradeReason ?? (pause.kind === 'auth' ? `Sign in to ${name} on this Mac to continue.` : `Waiting for the ${name} subscription limit to reset.`) });
+    await this.#event(ctx.id, upgradeReason ? 'upgrade-paused' : 'limit-paused', reason ?? upgradeReason ?? (pause.kind === 'auth' ? `Paused: ${name} isn't signed in. Sign in on this Mac and it will resume.` : `Paused: the ${name} limit was reached. Resuming at ${new Date(until).toISOString()}.`), { agent, until: new Date(until).toISOString(), kind: pause.kind });
     throw new Paused();
   }
   async #checkSlot<T>(ctx: Context, project: Project, work: () => Promise<T>): Promise<T> {

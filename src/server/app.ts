@@ -41,6 +41,7 @@ import { searchKnowledge } from '../core/knowledge.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
 import { mergeReviewDiff, taskDiff } from './diff.ts';
+import { ceilings, currentReading } from '../worker/allowance.ts';
 import { reviewRules } from './rules-review.ts';
 import { sharedRules } from '../core/rules.ts';
 import { draftRule } from './rules.ts';
@@ -527,7 +528,9 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       const titles = Object.fromEntries((taskIds.size ? await store.listTasks(url.searchParams.get('project') || undefined) : []).filter(task => taskIds.has(task.id)).map(task => [task.id, task.title]));
       for (const id of taskIds) if (id.startsWith('map:')) titles[id] = 'Project map (mapping)';
       for (const id of taskIds) if (id.startsWith('source:')) titles[id] = 'Source summary';
-      return send(res, { usage, titles, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
+      const readings = await store.readAllowance(), limits = ceilings(await store.readSettings());
+      const allowance = Object.fromEntries((['codex', 'claude'] as const).map(agent => [agent, { ...readings[agent], percent: currentReading(readings[agent])?.percent, ceiling: limits[agent] }]));
+      return send(res, { allowance, usage, titles, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
     }
     const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/merge-diff|\/console|\/watch|\/watched|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);

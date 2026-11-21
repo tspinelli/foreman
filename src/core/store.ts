@@ -20,7 +20,7 @@ import { promisify } from 'node:util';
 import { atomicWrite, withLock, safePath, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
-import type { Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
+import type { Allowance, Agent, Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
 import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, preparationPolicy, required, string } from './validation.ts';
 
 const run = promisify(execFile);
@@ -430,6 +430,13 @@ export class ForemanStore {
     });
     await this.appendEvent(id, { t: new Date().toISOString(), type: 'owner-chat', text: text.trim(), data: {} });
     return task;
+  }
+  async readAllowance(): Promise<Partial<Record<Agent, Allowance>>> {
+    return json(await textFile(await this.path('allowance.json'), '{}'), 'allowance');
+  }
+  async noteAllowance(agent: Agent, reading: Allowance) {
+    const path = await this.path('allowance.json');
+    await withLock(path, async () => { await this.#write(path, JSON.stringify({ ...await this.readAllowance(), [agent]: reading }) + '\n'); });
   }
   async chatPauses(): Promise<Partial<Record<'claude' | 'codex', { agent: 'claude' | 'codex'; kind: 'auth' | 'limit' | 'upgrade'; until: number }>>> {
     return json(await textFile(await this.path('chat-pauses.json'), '{}'), 'chat pauses');
