@@ -182,6 +182,15 @@ test('planning, coding, fixing and research leave preparation and builds to Fore
   }
 });
 
+test('code prompts require a decision when files will stay unchanged', async t => {
+  const f = await fixture(t);
+  const { promptFor } = await import('../src/worker/prompts.ts');
+  const prompt = await promptFor(f.store, await f.store.getProject('trial'), f.task, 'code');
+  assert.match(prompt, /If you will leave the files unchanged, return \{"decision":/);
+  assert.match(prompt, /Foreman stops any code run that ends with no file changes and no decision as 'The agent finished without changing anything\.'/);
+  assert.doesNotMatch(prompt, /should plan normally/);
+});
+
 for (const request of ['build-blocked', 'build-blocked-changed', 'build-blocked-timeout', 'build-blocked-locked']) test(`${request} finishes with an owner device check`, async t => {
   const f = await fixture(t, request, true);
   // A failed configured check is still a real failure, independent of the agent's device check.
