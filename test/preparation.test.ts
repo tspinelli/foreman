@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { ForemanStore } from '../src/core/index.ts';
 import type { Project } from '../src/core/index.ts';
-import { prepareCopy, inspectPreparation, preparationStorage, clearPrepared } from '../src/worker/preparation.ts';
+import { prepareCopy, inspectPreparation, generatedPairs, generatedInScope, generatedReviewNote, preparationStorage, clearPrepared } from '../src/worker/preparation.ts';
 
 async function fixture(t: any) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-prepare-'))), repo = join(root, 'repo');
@@ -87,7 +87,7 @@ for (const approved of [false, true]) test(approved
     await prepareCopy(f.store, project, tree, { podfileLocks: ['ios/Podfile.lock'] });
     assert.equal(await readFile(join(tree, 'ios/Pods/Manifest.lock'), 'utf8'), 'PODS-B');
   } else {
-    await assert.rejects(prepareCopy(f.store, project, tree), /CocoaPods changed tracked files[^\n]*ios\/Podfile\.lock[\s\S]*Request changes/);
+    await assert.rejects(prepareCopy(f.store, project, tree, { base }), /CocoaPods changed tracked files[^\n]*ios\/Podfile\.lock[\s\S]*Request changes/);
     assert.equal(await readFile(join(tree, 'ios/Podfile.lock'), 'utf8'), 'PODS-A');
     await prepareCopy(f.store, project, tree, { acceptPodfileLock: true });
   }
@@ -98,6 +98,85 @@ for (const approved of [false, true]) test(approved
   assert.equal(git('status', '--porcelain'), '');
   await prepareCopy(f.store, project, tree);
   assert.equal(await readFile(calls, 'utf8'), approved ? 'B' : 'BB');
+});
+
+test('changed manifest regenerates and commits only its package and pod lockfiles', async t => {
+  const f = await fixture(t);
+  await mkdir(join(f.repo, 'ios'));
+  for (const [path, bytes] of Object.entries({ 'package.json': '{}', 'package-lock.json': 'old', 'ios/Podfile': '# stub', 'ios/Podfile.lock': 'old', 'ios/project.pbxproj': 'original' })) {
+    await writeFile(join(f.repo, path), bytes);
+  }
+  const tree = await f.tree('copy');
+  const git = (...args: string[]) => f.git('-C', tree, ...args);
+  git('switch', '-qc', 'task');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@localhost');
+  git('config', 'commit.gpgsign', 'false');
+  const base = git('rev-parse', 'HEAD');
+  await writeFile(join(tree, 'package.json'), '{"dependencies":{"example":"2"}}');
+  git('commit', '-qam', 'Change manifest');
+
+  const bin = join(f.root, 'bin'), calls = join(f.root, 'args');
+  await mkdir(bin);
+  await writeFile(join(bin, 'npm'), `#!/bin/sh
+echo "$*" >> '${calls}'
+echo updated > package-lock.json
+`, { mode: 0o755 });
+  const previousPath = process.env.PATH;
+  process.env.PATH = bin + ':' + previousPath;
+  t.after(() => { process.env.PATH = previousPath; });
+  const project = { ...f.project, prepare: { install_command: 'mkdir -p node_modules', pod_command: 'mkdir -p Pods; echo new > Podfile.lock; cp Podfile.lock Pods/Manifest.lock; echo churn > project.pbxproj' } };
+  await prepareCopy(f.store, project, tree, { base });
+  await prepareCopy(f.store, project, tree, { base });
+  assert.equal(await readFile(calls, 'utf8'), 'install --package-lock-only --ignore-scripts --no-audit --no-fund\n');
+  assert.equal(git('log', '-2', '--format=%s'), 'Update ios/Podfile.lock from pod install\nUpdate package-lock.json from package.json');
+  assert.equal(git('show', 'HEAD:ios/Podfile.lock'), 'new');
+  assert.equal(git('show', 'HEAD:package-lock.json'), 'updated');
+  assert.equal(git('show', 'HEAD:ios/project.pbxproj'), 'original');
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+for (const [manager, lock, args] of [
+  ['pnpm', 'pnpm-lock.yaml', 'install --lockfile-only --no-frozen-lockfile --ignore-scripts'],
+  ['yarn', 'yarn.lock', 'install --mode=update-lockfile'],
+]) {
+  test(`${manager} can regenerate its lockfile in CI with scripts disabled`, async t => {
+    const f = await fixture(t);
+    await writeFile(join(f.repo, 'package.json'), '{}');
+    await writeFile(join(f.repo, lock), 'old');
+    if (manager === 'yarn') await writeFile(join(f.repo, '.yarnrc.yml'), '');
+    const tree = await f.tree('copy');
+    const base = f.git('rev-parse', 'HEAD');
+    f.git('config', 'user.name', 'Test');
+    f.git('config', 'user.email', 'test@localhost');
+    f.git('config', 'commit.gpgsign', 'false');
+    await writeFile(join(tree, 'package.json'), '{"dependencies":{"example":"2"}}');
+    const bin = join(f.root, 'bin');
+    await mkdir(bin);
+    await writeFile(join(bin, manager), `#!/bin/sh
+set -e
+test "$CI" = 1
+test "$*" = '${args}'
+${manager === 'yarn' ? 'test "$YARN_ENABLE_IMMUTABLE_INSTALLS/$YARN_ENABLE_SCRIPTS" = false/false' : ''}
+echo updated > '${lock}'
+`, { mode: 0o755 });
+    const previousPath = process.env.PATH;
+    process.env.PATH = bin + ':' + previousPath;
+    t.after(() => { process.env.PATH = previousPath; });
+    await prepareCopy(f.store, { ...f.project, prepare: { install_command: 'mkdir -p node_modules' } }, tree, { base });
+    assert.equal(f.git('-C', tree, 'show', 'HEAD:' + lock), 'updated');
+  });
+}
+
+test('review scope follows the detected package and pod sources', async t => {
+  const f = await fixture(t);
+  await mkdir(join(f.repo, 'ios'));
+  for (const path of ['package.json', 'package-lock.json', 'ios/Podfile', 'ios/Podfile.lock']) await writeFile(join(f.repo, path), '{}');
+  const pairs = generatedPairs(f.project, await inspectPreparation(f.project, f.repo));
+  const changed = ['package.json', 'package-lock.json', 'ios/Podfile.lock', 'ios/x.pbxproj'];
+  assert.deepEqual(generatedInScope(pairs, changed), ['package-lock.json', 'ios/Podfile.lock']);
+  assert.match(generatedReviewNote(pairs, changed), /in scope[\s\S]+package-lock.json from package.json[\s\S]+ios\/Podfile.lock from ios\/Podfile \+ package-lock.json/);
+  assert.deepEqual(generatedInScope(pairs, ['ios/Podfile.lock']), []);
 });
 
 test('CocoaPods saves the rewritten lockfile and logs its diff beside the task log', async t => {

@@ -180,7 +180,7 @@ export class TryManager {
         snapshot = await syncBuildCopy(this.store, project, task, ctx.controller!.signal); copy = snapshot.copy;
         cwd = await workdir(copy, project.subdir); ctx.value.cwd = cwd;
       }
-      const prepared = await prepareCopy(this.store, project, copy, { signal: ctx.controller?.signal, taskId: ctx.id, log: async text => { ctx.value.reason = text; await this.#save(ctx); await this.#event(ctx.id, text); } });
+      const prepared = await prepareCopy(this.store, project, copy, { base: copy === task.worktree ? task.base : undefined, signal: ctx.controller?.signal, taskId: ctx.id, log: async text => { ctx.value.reason = text; await this.#save(ctx); await this.#event(ctx.id, text); } });
       if (snapshot) await verifyBuildTree(copy, snapshot, ctx.controller!.signal);
       ctx.value.reason = reason;
       if (ctx.value.mode === 'full' && !ctx.own) {

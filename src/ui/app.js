@@ -1787,7 +1787,7 @@ const views = {
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); if (!this.check) return run();
         const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"); btn.disabled = true; btn.textContent = "Adding…"; err.hidden = true;
-        try { const { project } = await api("/api/projects", { method: "POST", body: { ...readProjectFields(), repo: this.check.repo, subdir: this.check.subdir || "" } }); await loadOverview(); go(`/p/${project.id}`); }
+        try { const { project } = await api("/api/projects", { method: "POST", body: { ...readProjectFields(this.check.suggestion.prepare), repo: this.check.repo, subdir: this.check.subdir || "" } }); await loadOverview(); go(`/p/${project.id}`); }
         catch (ex) { err.textContent = ex.message; err.hidden = false; btn.disabled = false; btn.textContent = "Add project"; }
       });
     },
@@ -1835,7 +1835,7 @@ const views = {
       paintJiraOptions(p, project.jira); paintJiraPicker(p); wireRuleHelp(p); await paintProjectConnections(p);
       document.getElementById("pf").addEventListener("submit", async (e) => {
         e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
-        try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { ...readProjectFields(), project_map: document.getElementById("pf-map").checked } }); enabled = document.getElementById("pf-map").checked; await this.mapRefresh(); await loadOverview(); ok.textContent = "Saved"; }
+        try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { ...readProjectFields(project.prepare), project_map: document.getElementById("pf-map").checked } }); enabled = document.getElementById("pf-map").checked; await this.mapRefresh(); await loadOverview(); ok.textContent = "Saved"; }
         catch (ex) { err.textContent = ex.message; err.hidden = false; }
         btn.disabled = false; btn.textContent = "Save project settings";
       });
@@ -2398,14 +2398,14 @@ async function paintJiraFlow(p, jira) {
       ${sel("pf-jdone-who-" + K, "And assign it to", "Foreman also adds one internal note with the build number you give at Accept. Nothing else is written to Jira.", people, jira.done_assignee, "Leave the assignee")}`;
   } catch (e) { el.innerHTML = `<p class="hint">Ticket workflow choices appear here once Jira is connected. ${esc(e.message)}</p>`; }
 }
-function readProjectFields() {
+function readProjectFields(prepare) {
   const v = (id) => document.getElementById(id).value.trim(), jira = v("pf-jira").toUpperCase();
   const pick = (id) => document.getElementById(id)?.value || undefined;
   const keys = [...new Set(jira.split(/[\s,]+/).filter(Boolean))];
   const flowOf = (K) => { const who = document.getElementById("pf-jdone-who-" + K); return who ? { start_status: pick("pf-jstart-" + K), done_status: pick("pf-jdone-" + K), done_assignee: who.value || undefined, done_assignee_name: who.value ? who.selectedOptions[0].textContent : undefined } : (savedJiraFlows[K] || {}); };
   const flow = keys.length ? { ...flowOf(keys[0]), ...(keys.length > 1 ? { also: keys.slice(1).map((K) => ({ project: K, ...flowOf(K) })) } : {}) } : {};
   return { keep_local_base: document.getElementById("pf-keep-local").checked, keep_finished_days: Number(v("pf-keep-finished")), checks_one_at_a_time: document.getElementById("pf-checks-serial").checked, research_web: document.getElementById("pf-research-web").checked, research_budget: { minutes: Number(v("pf-research-minutes")), tokens: Number(v("pf-research-tokens")) }, model_rules: { research: readModelRule("research") }, name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), shared_rules: v("pf-shared-mode") === "off" ? "" : v("pf-shared-mode") === "file" ? v("pf-shared-rules") : null, ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
-    prepare: { ...Object.fromEntries([["packages", "pf-packages"], ["pods", "pf-pods"], ["generated", "pf-generated"]].filter(([, id]) => v(id)).map(([key, id]) => [key, v(id).split(",").map(x => x.trim()).filter(Boolean)])), ...(v("pf-install") ? { install_command: v("pf-install") } : {}), ...(v("pf-pod-command") ? { pod_command: v("pf-pod-command") } : {}), ...(v("pf-build-dir") ? { build_dir: v("pf-build-dir") } : {}) },
+    prepare: { generated_from: prepare?.generated_from, ...Object.fromEntries([["packages", "pf-packages"], ["pods", "pf-pods"], ["generated", "pf-generated"]].filter(([, id]) => v(id)).map(([key, id]) => [key, v(id).split(",").map(x => x.trim()).filter(Boolean)])), ...(v("pf-install") ? { install_command: v("pf-install") } : {}), ...(v("pf-pod-command") ? { pod_command: v("pf-pod-command") } : {}), ...(v("pf-build-dir") ? { build_dir: v("pf-build-dir") } : {}) },
     share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
     release: v("pf-release"),
     ...(document.querySelector('input[name="pf-color"]:checked') ? { color: document.querySelector('input[name="pf-color"]:checked').value } : {}),

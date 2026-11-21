@@ -1,14 +1,15 @@
+import { defaultGeneratedPairs, packageLocks } from '../core/repositories.ts';
 import { prunePrepared } from './cleanup.ts';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, rename, chmod, utimes } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { ForemanError, withLock } from '../core/index.ts';
+import { atomicWrite, ForemanError, withLock } from '../core/index.ts';
 import type { ForemanStore, Project } from '../core/index.ts';
 import { buildCopyPath } from './build-copy.ts';
 import { git, workdir } from './git.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
-export interface PreparationInfo { packages: string[]; pods: string[]; generated: string[]; key?: string; log?: string; redone?: string[] }
+export interface PreparationInfo { packages: string[]; pods: string[]; generated: string[]; locks?: string[]; key?: string; log?: string; redone?: string[] }
 export class PreparationError extends ForemanError {
   constructor(message: string) { super(message, 409, 'PREPARATION_REQUIRED'); }
 }
@@ -32,12 +33,15 @@ async function inside(root: string, path: string) {
 export async function inspectPreparation(project: Project, tree: string): Promise<PreparationInfo> {
   const root = await workdir(tree, project.subdir);
   const packages: string[] = [], pods: string[] = [], generated: string[] = [];
+  const locks: string[] = [];
   let reactNative = false;
   async function visit(folder: string, depth = 0) {
     const dir = join(root, folder);
     const entries = await readdir(dir, { withFileTypes: true });
     const names = new Set(entries.map(entry => entry.name));
-    if (names.has('package-lock.json') || names.has('npm-shrinkwrap.json') || names.has('yarn.lock') || names.has('pnpm-lock.yaml')) packages.push(folder || '.');
+    const foundLocks = packageLocks.filter(name => names.has(name));
+    if (foundLocks.length) packages.push(folder || '.');
+    locks.push(...foundLocks.map(name => join(folder, name)));
     if (names.has('package.json')) {
       const manifest = await inside(root, join(folder, 'package.json'));
       try {
@@ -55,7 +59,36 @@ export async function inspectPreparation(project: Project, tree: string): Promis
   if (config?.generated) generated.push(...config.generated);
   else for (const folder of podFolders) if (reactNative || await exists(join(root, folder, 'build/generated')) || await exists(join(project.repo, project.subdir, folder, 'build/generated'))) generated.push(join(folder === '.' ? '' : folder, 'build/generated'));
   for (const path of [...packageFolders, ...podFolders, ...generated]) await inside(root, path);
-  return { packages: [...new Set(packageFolders)].sort(), pods: [...new Set(podFolders)].sort(), generated: [...new Set(generated)].sort() };
+  return { locks: locks.filter(path => packageFolders.includes(dirname(path))).sort(), packages: [...new Set(packageFolders)].sort(), pods: [...new Set(podFolders)].sort(), generated: [...new Set(generated)].sort() };
+}
+
+export function generatedPairs(project: Project, info: PreparationInfo) {
+  return project.prepare?.generated_from ?? defaultGeneratedPairs(info.locks ?? [], info.pods);
+}
+
+function generatedFromChanges(pairs: Record<string, string[]>, files: string[]) {
+  const affected = new Set(files);
+  const generated = new Set<string>();
+  let size;
+  do {
+    size = affected.size;
+    for (const [path, sources] of Object.entries(pairs)) if (sources.some(source => affected.has(source))) {
+      generated.add(path);
+      affected.add(path);
+    }
+  } while (size !== affected.size);
+  return generated;
+}
+
+export function generatedInScope(pairs: Record<string, string[]>, files: string[]) {
+  return [...generatedFromChanges(pairs, files)].filter(path => files.includes(path));
+}
+
+export function generatedReviewNote(pairs: Record<string, string[]>, files: string[]) {
+  const paths = generatedInScope(pairs, files);
+  if (!paths.length) return '';
+  return '\n\nThese generated files are in scope because the task changed their source. Foreman regenerates lockfiles with the package manager. Do not flag these files as unrequested or ask the owner to approve or list their entries. Check that each change is explained by its source, including package versions and checksums.\n' +
+    paths.map(path => path + ' from ' + pairs[path].join(' + ')).join('\n');
 }
 
 async function keyFor(project: Project, root: string, info: PreparationInfo) {
@@ -69,6 +102,14 @@ async function keyFor(project: Project, root: string, info: PreparationInfo) {
   }
   for (const folder of info.pods) for (const name of ['Podfile.lock', 'Podfile']) hash.update(join(folder, name)).update(await readFile(await inside(root, join(folder, name))));
   return hash.digest('hex');
+}
+
+async function packageKeyFor(project: Project, root: string, info: PreparationInfo) {
+  const packageHash = createHash('sha256').update(JSON.stringify([project.subdir, project.setup, project.prepare?.install_command, info.packages]));
+  for (const folder of info.packages) for (const name of ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml']) {
+    try { packageHash.update(join(folder, name)).update(await readFile(await inside(root, join(folder, name)))); } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
+  }
+  return packageHash.digest('hex');
 }
 
 export async function buildDirectoryPath(store: ForemanStore, project: Project): Promise<string> {
@@ -106,7 +147,7 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 
 /** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
 export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
-  signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
+  base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
 } = {}): Promise<PreparationInfo> {
   const redone: string[] = [];
   const signal = options.signal ?? new AbortController().signal;
@@ -115,14 +156,8 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
   if (!ownerRelative || ownerRelative !== '..' && !ownerRelative.startsWith('..' + sep) && !ownerRelative.startsWith(sep)) throw new PreparationError('Foreman prepares task copies only, never your own checkout.');
   const root = await workdir(actual, project.subdir), info = await inspectPreparation(project, actual);
   const force = options.force ?? (options.acceptPodfileLock ? 'pods' : undefined);
-  let key = await keyFor(project, root, info);
+  let key: string | undefined;
   const cacheRoot = await store.path('cache', 'prepared', project.id);
-  const packageHash = createHash('sha256').update(JSON.stringify([project.subdir, project.setup, project.prepare?.install_command, info.packages]));
-  for (const folder of info.packages) for (const name of ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml']) {
-    try { packageHash.update(join(folder, name)).update(await readFile(await inside(root, join(folder, name)))); } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
-  }
-  const packageKey = packageHash.digest('hex');
-  let cache = join(cacheRoot, key);
   const stateRoot = await store.path('cache', 'copies', project.id);
   const state = join(stateRoot, createHash('sha256').update(actual).digest('hex') + '.json');
   const logFile = options.taskId ? join(dirname(await store.taskFile(options.taskId)), 'preparation.log') : join(stateRoot, createHash('sha256').update(actual).digest('hex') + '.log');
@@ -140,7 +175,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
     await log(`$ cd ${quote(cwd)} && ${command}`);
     let outputWrites = Promise.resolve();
     const output = (text: string) => { outputWrites = outputWrites.then(() => appendFile(logFile, text)); };
-    const result = await runProcess('/bin/sh', ['-c', command], { cwd, signal, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
+    const result = await runProcess('/bin/sh', ['-c', command], { cwd, signal, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
     await outputWrites;
     if (signal.aborted) throw signal.reason;
     if (result.exit) throw new PreparationError(result.output.trim() || `Preparation exited with status ${result.exit}.`);
@@ -148,6 +183,49 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
   try {
     return await withLock(cacheRoot, async () => {
       await mkdir(cacheRoot, { recursive: true });
+      const pairs = generatedPairs(project, info);
+      const changed = options.base ? (await git(root, ['diff', '--name-only', '--relative', '--no-renames', '-z', options.base, '--', '.'], signal)).split('\0').filter(Boolean) : [];
+      const affected = generatedFromChanges(pairs, changed);
+      const hashesFile = state.replace(/\.json$/, '.lockfiles.json');
+      const hashes = JSON.parse(await readFile(hashesFile, 'utf8').catch((error) => { if (error.code === 'ENOENT') return '{}'; throw error; }));
+      for (const lock of info.locks ?? []) {
+        if (!affected.has(lock)) continue;
+        const path = await inside(root, lock), folder = dirname(path), name = basename(lock);
+        const signature = async () => {
+          const hash = createHash('sha256');
+          for (const source of [...pairs[lock], lock]) {
+            const bytes = await readFile(await inside(root, source)).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
+            hash.update(JSON.stringify([source, bytes?.length])).update(bytes ?? '');
+          }
+          return hash.digest('hex');
+        };
+        if (hashes[lock] === await signature()) continue;
+        const legacy = /(?:^|\s)--legacy-peer-deps(?:\s|$)/.test([project.setup, project.prepare?.install_command].join(' '));
+        const command = name === 'pnpm-lock.yaml' ? 'pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts' :
+          name === 'yarn.lock' ? (await exists(join(folder, '.yarnrc.yml')) ? 'YARN_ENABLE_IMMUTABLE_INSTALLS=false YARN_ENABLE_SCRIPTS=false yarn install --mode=update-lockfile' : 'yarn install --ignore-scripts') :
+          'npm install --package-lock-only --ignore-scripts --no-audit --no-fund' + (legacy ? ' --legacy-peer-deps' : '');
+        const before = await readFile(path);
+        await log(`Updating ${lock}.`);
+        try { await shell(command, folder); }
+        catch (error) {
+          await writeFile(await inside(root, lock), before);
+          if (!(error instanceof PreparationError)) throw error;
+          const code = error.message.match(/\b(ERESOLVE|ETARGET|E404|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ECONNRESET|E401|E403)\b/)?.[1];
+          const reason = code === 'ERESOLVE' ? 'Two packages need incompatible versions of a peer dependency. Choose versions that agree.' :
+            code === 'ETARGET' || code === 'E404' ? 'The package or version does not exist in the registry. Check the requested version.' :
+            code === 'E401' || code === 'E403' ? 'The registry refused access. Check the registry login on this Mac.' :
+            code ? 'Foreman could not reach the registry. Check the connection and retry.' : 'The package manager failed. See its output below.';
+          throw new PreparationError(`${name === 'yarn.lock' ? 'yarn' : name === 'pnpm-lock.yaml' ? 'pnpm' : 'npm'} could not update ${lock}${code ? ' (' + code + ')' : ''}. ${reason}\n${error.message.split('\n').slice(-20).join('\n')}\nFull output: ${logFile}`);
+        }
+        if (await git(root, ['--literal-pathspecs', 'diff', '--name-only', 'HEAD', '--', lock], signal)) {
+          await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', `Update ${lock} from ${pairs[lock].join(' + ')}`, '-m', `Foreman ran ${command}.`, '--', lock], signal);
+        }
+        hashes[lock] = await signature();
+        await atomicWrite(hashesFile, JSON.stringify(hashes));
+      }
+      key = await keyFor(project, root, info);
+      let cache = join(cacheRoot, key);
+      const packageKey = await packageKeyFor(project, root, info);
       await prunePrepared(store, project.id, key);
       let previous: any; try { previous = JSON.parse(await readFile(state, 'utf8')); } catch {}
       if (!force && previous?.key === key && !(await missingFiles(root, info)).length) {
@@ -175,7 +253,8 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
         await log('Used prepared files from Foreman’s cache.');
       }
       const needs = await missingFiles(root, info);
-      if ((!ready && previous?.key !== key) || !artifacts.length && previous?.key !== key || force || needs.length) {
+      const needsPodUpdate = previous?.key !== key && info.pods.some(folder => affected.has(join(folder, 'Podfile.lock')));
+      if (needsPodUpdate || (!ready && previous?.key !== key) || !artifacts.length && previous?.key !== key || force || needs.length) {
         if (needs.length) await log(needs.join('\n') + '\nForeman is repairing this copy once.');
         let reinstalled = false;
         if (project.setup && (!ready && !retainPackages && previous?.key !== key || !artifacts.length && previous?.key !== key || force === 'all')) { redone.push('setup'); await shell(project.setup, root); reinstalled = true; }
@@ -193,7 +272,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           for (const folder of info.pods) {
             const podInfo = { packages: [], pods: [folder], generated: info.generated.filter(path => path.startsWith(folder === '.' ? '' : folder + '/')) };
             // A fresh dependency install drops the files pod install wrote into packages, so pods must be installed again after it.
-            if (!reinstalled && !['pods', 'all'].includes(force ?? '') && !(await missingFiles(root, podInfo)).length) continue;
+            if (!reinstalled && !['pods', 'all'].includes(force ?? '') && !(previous?.key !== key && affected.has(join(folder, 'Podfile.lock'))) && !(await missingFiles(root, podInfo)).length) continue;
             const podRoot = await inside(root, folder);
             const tracked = (await git(podRoot, ['ls-files', '-z', '--', '.'], signal)).split('\0').filter(file => /(?:^|\/)(?:Podfile(?:\.lock)?|project\.pbxproj|contents\.xcworkspacedata|[^/]+\.xcconfig)$/.test(file));
             const snapshots = new Map<string, { bytes: Buffer; mode: number }>();
@@ -211,10 +290,10 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
                 const path = join(podRoot, file), stat = await lstat(path).catch(() => undefined);
                 const rewritten = stat?.isFile() ? await readFile(path) : undefined;
                 if (rewritten && snapshot.bytes.equals(rewritten)) continue;
-                if (installed && (options.acceptPodfileLock || options.podfileLocks?.includes(join(folder, file))) && file === 'Podfile.lock' && rewritten) {
+                if (installed && (options.acceptPodfileLock || options.podfileLocks?.includes(join(folder, file)) || affected.has(join(folder, file))) && file === 'Podfile.lock' && rewritten) {
                   const path = join(folder, file);
                   accepted.set(path, snapshot.bytes);
-                  await log(`Kept Podfile.lock rewritten by CocoaPods: ${path}.`);
+                  await log(affected.has(path) ? `Updating ${path}.` : `Kept Podfile.lock rewritten by CocoaPods: ${path}.`);
                   continue;
                 }
                 if (rewritten && basename(file) === 'Podfile.lock') {
@@ -243,7 +322,9 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
             const mismatches = await missingFiles(root, { packages: [], pods: [...accepted.keys()].map(path => dirname(path)), generated: [] });
             if (mismatches.length) throw new PreparationError(mismatches.join('\n'));
             const authorization = options.acceptPodfileLock ? "at the owner's request" : 'as the approved plan allows';
-            await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', 'Accept CocoaPods Podfile.lock rewritten by pod install', '-m', `Foreman kept the lockfile pod install wrote during preparation, ${authorization}.`, '--', ...accepted.keys()], signal);
+            const automatic = !options.acceptPodfileLock && [...accepted.keys()].every(path => affected.has(path));
+            if (automatic) await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', `Update ${[...accepted.keys()].join(', ')} from pod install`, '-m', 'Foreman regenerated this file because the task changed its dependencies.', '--', ...accepted.keys()], signal);
+            else await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', 'Accept CocoaPods Podfile.lock rewritten by pod install', '-m', `Foreman kept the lockfile pod install wrote during preparation, ${authorization}.`, '--', ...accepted.keys()], signal);
           }
         } catch (error) {
           for (const [path, bytes] of accepted) await writeFile(await inside(root, path), bytes);
@@ -281,7 +362,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       return { ...info, key, log: logFile, redone };
     });
   } catch (error: any) {
-    if (error instanceof PreparationError && !error.message.startsWith("This task's ")) {
+    if (error instanceof PreparationError && !/^(?:npm|pnpm|yarn) could not update /.test(error.message) && !error.message.startsWith("This task's ")) {
       const missing = await missingFiles(root, info).catch(() => []);
       if (missing.length) error.message = missing.join('\n') + '\n' + error.message;
     }

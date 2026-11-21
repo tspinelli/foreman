@@ -43,7 +43,7 @@ export interface Project {
   checks_one_at_a_time?: boolean; // serialize this project’s check suites
   gates?: GatePolicy;
   share?: string[]; try?: TryTarget[];
-  prepare?: { packages?: string[]; pods?: string[]; generated?: string[]; pod_command?: string; install_command?: string; build_dir?: string };
+  prepare?: { generated_from?: Record<string, string[]>; packages?: string[]; pods?: string[]; generated?: string[]; pod_command?: string; install_command?: string; build_dir?: string };
   last_full_build_ms?: number;
   last_build?: string;
   disabled_skills?: string[];

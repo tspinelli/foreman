@@ -81,8 +81,8 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
   if ((await store.listTasks()).some(other => other.project === project.id && (other.trying?.running || ['planning', 'running', 'checking', 'landing'].includes(other.state)))) throw new ForemanError('Stop this project’s running work before repairing its files.', 409);
   if (input.action === 'accept-lock') {
     if (!/Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? '')) throw new ForemanError('This action is only for a task whose Podfile.lock does not match its dependencies.', 409);
-    await prepareCopy(store, project, task.worktree, { taskId: id, acceptPodfileLock: true, log });
-  } else if (['dependencies', 'pods'].includes(input.action)) await prepareCopy(store, project, task.worktree, { taskId: id, force: input.action, log });
+    await prepareCopy(store, project, task.worktree, { base: task.base, taskId: id, acceptPodfileLock: true, log });
+  } else if (['dependencies', 'pods'].includes(input.action)) await prepareCopy(store, project, task.worktree, { base: task.base, taskId: id, force: input.action, log });
   else if (input.action === 'leftover') {
     const folder = await buildDirectory(store, project), builds = await findBuilds(folder);
     if (input.pid !== undefined) { if (!builds.some(build => build.pid === input.pid)) throw new ForemanError('That build is no longer using this folder.', 409); await stopBuild(folder, input.pid); }

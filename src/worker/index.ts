@@ -9,7 +9,7 @@ import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.
 import { prepareTaskContext, prepareSkills, appendLesson, contextIndex } from '../core/context.ts';
 import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
-import { prepareCopy, buildDirectory, PreparationError } from './preparation.ts';
+import { prepareCopy, buildDirectory, PreparationError, inspectPreparation, generatedPairs, generatedReviewNote } from './preparation.ts';
 import { acquireBuildSlot, markBuildPid } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -91,6 +91,7 @@ const firstLine = (error: unknown) => String(error instanceof Error ? error.mess
 function preparationErrorLine(error: unknown) {
   if (!(error instanceof PreparationError)) return firstLine(error);
   const lines = error.message.split('\n').map(line => line.trim()).filter(Boolean);
+  if (/^(?:npm|pnpm|yarn) could not update /.test(lines[0])) return error.message;
   const mismatch = lines.find(line => line.includes('does not match its dependencies'));
   const detail = lines.find(line => line.startsWith('[!]')) ??
     lines.find(line => /^(?:npm (?:err!|error)|error\b|fatal:)|\bcommand (?:failed|not found)\b/i.test(line));
@@ -680,7 +681,7 @@ export class Worker {
         const cwd = await workdir(task.worktree!, project.subdir);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
         await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
-        await prepareCopy(this.store, project, task.worktree!, { podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+        await this.#prepareTaskCopy(ctx, project, task);
         await this.#prepareNpm(ctx, task);
       } catch (error) {
         if (error instanceof Interrupted) throw error;
@@ -702,6 +703,7 @@ export class Worker {
         }
         task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
       }
+      if (!rechecking) await this.#prepareTaskCopy(ctx, project, task);
       const files = await changedFiles(task, project.subdir, ctx.controller.signal);
       await this.#save(ctx, task => ({ ...task, gates: rechecking && task.gates ? task.gates : requiredGates(project, task, files) }));
       task = await this.#move(ctx, 'check');
@@ -1081,7 +1083,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (paused) await this.#pause(ctx, rule.agent, paused);
     if (step === 'research' || step === 'code' || step === 'fix') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await shareFiles(project, task.worktree, text => this.#event(ctx.id, 'share', text));
-    if (task.worktree) await prepareCopy(this.store, project, task.worktree, { podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+    if (task.worktree) await this.#prepareTaskCopy(ctx, project, task);
     if (step === 'fix') await this.#prepareNpm(ctx, task);
     if (task.worktree && step !== 'research') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
@@ -1243,7 +1245,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (recorded) await this.#gateSave(ctx, gate.key, { status: 'running', ...(command ? { command } : {}) });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()} after merging newer work.`, { gate: gate.key });
       await this.#checkSlot(ctx, project, async () => {
-        await prepareCopy(this.store, project, task.worktree!, { podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+        await this.#prepareTaskCopy(ctx, project, task);
         const result = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
         // Same rule as the gates: only problems that are not already on the newer base count.
         let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '';
@@ -1275,6 +1277,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   async #gateSave(ctx: Context, key: string, update: Partial<Gate>) {
     return this.#save(ctx, task => { Object.assign(task.gates!.find(g => g.key === key)!, update); return task; });
   }
+  async #prepareTaskCopy(ctx: Context, project: Project, task: Task) {
+    await prepareCopy(this.store, project, task.worktree!, { base: task.base, podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+  }
   async #codingResult(ctx: Context, project: Project, step: 'code' | 'fix', cwd: string, extra = '', completed?: CodeResult): Promise<CodeResult> {
     let value = completed ?? await this.#agent(ctx, project, step, cwd, extra);
     if (!hasCheckSteps(value)) {
@@ -1287,6 +1292,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const task = await this.#task(ctx);
     const pending = task.worker!.pending_fix!;
     const result = await this.#codingResult(ctx, project, 'fix', cwd, pending.extra);
+    await this.#prepareTaskCopy(ctx, project, task);
     const changed = pending.before !== await snapshot(task, ctx.controller.signal);
     const files = await changedFiles(task, project.subdir, ctx.controller.signal);
     await this.#save(ctx, task => {
@@ -1318,6 +1324,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const pendingChat = (await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
       if (pendingChat) {
         const result = await this.#codingResult(ctx, project, 'code', cwd);
+        await this.#prepareTaskCopy(ctx, project, task);
         const files = await changedFiles(task, project.subdir, ctx.controller.signal);
         task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
         await this.#event(ctx.id, 'check-restarted', 'Checking again after your message.');
@@ -1336,8 +1343,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const other = gate.key === 'review' ? 'Security review' : 'Adversarial review';
         const asked = [...new Set((await this.store.readEvents(ctx.id)).filter(e => e.text.startsWith(`${other} failed`)).map(e => e.text))].slice(-2);
         const scope = asked.length ? `\n\nThe coder was told to fix these findings from the ${other.toLowerCase()}. Changes that resolve them are in scope; do not report them as unrequested, and do not ask for them to be undone:\n${asked.map(text => `- ${text}`).join('\n')}` : '';
+        const generated = generatedReviewNote(generatedPairs(project, await inspectPreparation(project, task.worktree!)), files);
         let review;
-        try { review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}${scope}`); }
+        try { review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}${scope}${generated}`); }
         catch (error) { if (error instanceof Recheck) continue; throw error; }
         if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) throw new Error('The reviewer did not return the required review JSON.');
         detail = review.blocking.length ? `${review.blocking.length} blocking finding${review.blocking.length === 1 ? '' : 's'}: ${review.blocking.join('; ')}` : ['No blocking findings.', ...review.notes].join(' ');
@@ -1347,7 +1355,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.#checkSlot(ctx, project, async () => {
           const runs = await this.store.readRuns(ctx.id);
           log = `${Math.max(0, ...runs.map(run => run.run))}/gate-${gate.key}-${gate.rounds}.log`;
-          await prepareCopy(this.store, project, task.worktree!, { podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id, log: text => this.#event(ctx.id, 'setup-started', text) });
+          await this.#prepareTaskCopy(ctx, project, task);
           const output = await this.#shell(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log));
           if (output.exit) {
             const roots = [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)];

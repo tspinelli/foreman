@@ -1,11 +1,21 @@
 import { stat, lstat, realpath, readFile, readdir } from 'node:fs/promises';
-import { resolve, relative, basename, join, isAbsolute } from 'node:path';
+import { resolve, relative, basename, dirname, join, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ForemanError } from './types.ts';
 import { createServer } from 'node:net';
 const run = promisify(execFile);
+export const packageLocks = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml'];
+export function defaultGeneratedPairs(locks: string[], pods: string[]): Record<string, string[]> {
+  const pairs = Object.fromEntries(locks.map(path => [path, [join(dirname(path), 'package.json')]]));
+  for (const folder of pods) {
+    let nearest = folder;
+    while (nearest !== '.' && !locks.some(path => dirname(path) === nearest)) nearest = dirname(nearest);
+    pairs[join(folder, 'Podfile.lock')] = [join(folder, 'Podfile'), ...locks.filter(path => dirname(path) === nearest)];
+  }
+  return pairs;
+}
 export const expandHome = (path: string) => path === '~' ? homedir() : path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 export async function git(repo: string, ...args: string[]) {
   return (await run('git', ['-C', repo, ...args], { timeout: 20000, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
@@ -223,7 +233,7 @@ export async function repoCheck(path: unknown): Promise<any> {
   for (const path of inventory) if (!path.endsWith('/') && /(?:(?:^|\/)\.env[^/]*$|\.xcconfig$|(?:^|\/)Podfile\.local$|\.(?:mobileprovision|provisionprofile|p12|keystore|jks)$|(?:^|\/)(?:signing|config)[^/]*\.(?:json|plist|ya?ml)$)/i.test(path) && await ignored(folder, path) && !share.includes(path)) share.push(path);
   const packageFolders = inventory.filter(path => /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(path)).map(path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.');
   const podFolders = inventory.filter(path => /(?:^|\/)Podfile\.lock$/.test(path)).map(path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.');
-  const prepare = { packages: [...new Set(packageFolders)], pods: [...new Set(podFolders)], generated: deps['react-native'] ? podFolders.map(path => (path === '.' ? '' : path + '/') + 'build/generated') : [] };
+  const prepare = { generated_from: defaultGeneratedPairs(inventory.filter(path => packageLocks.includes(basename(path))), podFolders), packages: [...new Set(packageFolders)], pods: [...new Set(podFolders)], generated: deps['react-native'] ? podFolders.map(path => (path === '.' ? '' : path + '/') + 'build/generated') : [] };
   for (const dir of prepare.packages.filter(path => path !== '.')) {
     try {
       const nested = JSON.parse(await setupSource(folder, dir + '/package.json'));
