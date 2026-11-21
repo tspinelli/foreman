@@ -20,6 +20,21 @@ const causes = [
   { id: 'signing', pattern: /provisioning|signing.*(?:error|failed|requires)|No signing certificate|requires a development team|CodeSign.*failed/i, meaning: 'Xcode needs a signing certificate, team or provisioning profile. Check signing in this task’s copy using Xcode.', fixes: ['build'] },
   { id: 'disk', pattern: /No space left on device|disk (?:is )?full|ENOSPC/i, meaning: 'This Mac has run out of disk space. Clear this project’s build folder or free space, then build again.', fixes: ['clear', 'build'] },
 ];
+const pushCauses = [
+  { pattern: /remote rejected|hook declined/i, meaning: "The remote's rules refused this push. Check the remote message before using Push again." },
+  { pattern: /host key verification failed/i, meaning: 'Verify the host key and connect once with SSH in Terminal to trust this host, then use Push again.' },
+  { pattern: /authentication failed|could not read username|permission denied \(publickey\)|\b403\b/i, meaning: 'Sign in to Git on this Mac with write access to this remote, then use Push again.' },
+  { pattern: /could not resolve (?:host|hostname)|connection (?:timed out|refused)|unable to access/i, meaning: 'Check the internet connection and remote address, then use Push again.' },
+];
+export function pushProblem(output: string) {
+  const lines = stripVTControlCharacters(output).split(/[\r\n]+/).map(line => line.trim()).filter(line => line && !/^To /.test(line));
+  const cause = pushCauses.find(cause => lines.some(line => cause.pattern.test(line)));
+  const rejection = lines.find(line => /^!\s+\[rejected\].*\((?:fetch first|non-fast-forward)\)/i.test(line));
+  const moved = !cause && !!rejection;
+  const line = (cause === pushCauses[0] && lines.find(line => /^remote:\s*\S/i.test(line))) ||
+    (cause && lines.find(line => cause.pattern.test(line))) || rejection || lines.find(line => /^(?:!|error:|fatal:|remote:|hint:)/i.test(line)) || lines[0] || 'Git returned no details';
+  return { moved, line, meaning: cause?.meaning ?? (moved ? 'Someone else pushed first. Use Push again to land on the latest work.' : 'Check the landing log, fix the reported problem, then use Push again.') };
+}
 export function buildProblems(output: string, command = '', matchCauses = true) {
   const lines = stripVTControlCharacters(output).replaceAll('\r', '\n').split('\n').map(line => line.trim()).filter(Boolean);
   const real = /(?:\berror(?:\[\w+\])?:|error [A-Z]+\d+|\bTS\d+:|timed out|fatal error|undefined symbols|ld: |Unicode Normalization not appropriate|Unable to open base configuration|Build input file cannot be found|database is locked|CoreSimulatorService|command not found|ENOTCACHED|Cannot find (?:module|package)|Module not found|ERR_MODULE_NOT_FOUND|provisioning|signing|No space left|ENOSPC|missing (?:CocoaPods|node_modules)|not found)/i;

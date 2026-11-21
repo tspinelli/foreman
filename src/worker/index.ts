@@ -1,3 +1,4 @@
+import { pushProblem } from './build-errors.ts';
 import { keepLocalBase } from './local-base.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild } from './build-copy.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
@@ -14,7 +15,7 @@ import { findBuilds, stopCommand } from './command.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, relative, basename, isAbsolute, sep } from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
+import { aborted, stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
@@ -124,6 +125,7 @@ export class Worker {
 
   store: ForemanStore;
   #improvements: ImprovementRunner;
+  #landings = new Map<string, { holder: string; tail: Promise<void> }>();
   #active = new Map<string, Context>();
   #recoveredChats = new Set<string>();
   #endingChats = new Set<string>();
@@ -576,8 +578,11 @@ export class Worker {
     const project = await this.store.getProject(task.project);
     if (task.kind === 'research') { await this.#research(ctx, project, task); return; }
     if (task.state === 'landing') {
-      if (task.proposal_id && !task.proposal_applied) task = await this.#prepareProposal(ctx, project, task);
-      await this.#land(ctx, project, task);
+      const release = await this.#landingSlot(ctx, project);
+      try {
+        if (task.proposal_id && !task.proposal_applied) task = await this.#prepareProposal(ctx, project, task);
+        await this.#land(ctx, project, task);
+      } finally { release(); }
       const latest = await this.store.getTask(task.id);
       if (latest.proposal_id && latest.state === 'done') for (const id of latest.proposal_ids ?? [latest.proposal_id]) await saveProposal(this.store, { ...await getProposal(this.store, id), status: 'approved' });
       return;
@@ -717,6 +722,23 @@ export class Worker {
     if (staged.length) await git(candidate.worktree, ['commit', '-m', task.title], ctx.controller.signal);
     return this.#save(ctx, task => ({ ...task, base, branch: candidate.branch, worktree: candidate.worktree, proposal_applied: true }));
   }
+  async #landingSlot(ctx: Context, project: Project) {
+    const previous = this.#landings.get(project.id);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const tail = previous ? previous.tail.then(() => promise) : promise;
+    this.#landings.set(project.id, { holder: ctx.id, tail });
+    void tail.then(() => {
+      if (this.#landings.get(project.id)?.tail === tail) this.#landings.delete(project.id);
+    });
+    try {
+      if (previous) {
+        await this.store.activity(ctx.id, `Waiting to land behind ${previous.holder}`, true);
+        await Promise.race([previous.tail, aborted(ctx.controller.signal, promise)]);
+      }
+      ctx.controller.signal.throwIfAborted();
+      return resolve;
+    } catch (error) { resolve(); throw error; }
+  }
   async #land(ctx: Context, project: Project, task: Task): Promise<void> {
     const signal = ctx.controller.signal;
     let base = project.base ?? '';
@@ -745,34 +767,49 @@ export class Worker {
         let merging = false;
         try { await git(task.worktree!, ['rev-parse', '--verify', 'MERGE_HEAD'], signal); merging = true; } catch {}
         if (merging) await git(task.worktree!, ['commit', '--no-edit'], signal);
-        await git(task.worktree!, ['fetch', '--no-tags', remote, `refs/heads/${base}`], signal);
-        let changes = false;
-        try { await git(task.worktree!, ['merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD'], signal); } catch { changes = true; }
-        // Persist before merging: checks must still run after a conflict or a restart.
-        if (changes) task = await this.#save(ctx, task => ({ ...task, landing: { checks_pending: true } }));
-        try { await git(task.worktree!, ['merge', '--no-edit', 'FETCH_HEAD'], signal); }
-        catch (error) {
-          const files = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
-          if (!files) { await stop(`Couldn't merge: ${firstLine(error)}.`); return; }
-          if (!await this.#resolveConflict(ctx, project, task, base, files.split('\n'))) return;
-          await this.#event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.includes('\n') ? 's' : ''} (${files.split('\n').join(', ')}). An agent merged both changes; checks are running again.`);
-        }
-        if (task.landing?.checks_pending) {
-          const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir), base);
-          const failed = checks.find(check => check.exit);
-          if (failed) { await stop(`The checks failed after merging newer work: ${firstLine(failed.output || failed.command)}.`); return; }
-          await this.#save(ctx, task => ({ ...task, landing: { checks_pending: false } }));
-        }
-        await this.#task(ctx);
-        // One commit per task on the base branch: collapse the task's working commits onto the latest base.
-        await git(task.worktree!, ['reset', '--soft', 'FETCH_HEAD'], signal);
-        let staged = true;
-        try { await git(task.worktree!, ['diff', '--cached', '--quiet'], signal); staged = false; } catch {}
-        if (staged) await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`, '-m', `Foreman task ${task.id}`], signal);
-        try { await git(task.worktree!, ['push', remote, `HEAD:refs/heads/${base}`], signal); }
-        catch (error) {
-          await writeFile(join(dirname(await this.store.taskFile(ctx.id)), 'landing.log'), error instanceof Error ? error.message : String(error));
-          await stop(`The push was rejected: ${firstLine(error)}.`); return;
+        let previousBase: string | undefined;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          await git(task.worktree!, ['fetch', '--no-tags', remote, `refs/heads/${base}`], signal);
+          const fetched = await git(task.worktree!, ['rev-parse', 'FETCH_HEAD'], signal);
+          let changes = false;
+          try { await git(task.worktree!, ['merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD'], signal); } catch { changes = true; }
+          // Persist before merging: checks must still run after a conflict or a restart.
+          if (changes) task = await this.#save(ctx, task => ({ ...task, landing: { checks_pending: true } }));
+          try { await git(task.worktree!, ['merge', '--no-edit', 'FETCH_HEAD'], signal); }
+          catch (error) {
+            const files = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
+            if (!files) { await stop(`Couldn't merge: ${firstLine(error)}.`); return; }
+            if (!await this.#resolveConflict(ctx, project, task, base, files.split('\n'))) return;
+            await this.#event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.includes('\n') ? 's' : ''} (${files.split('\n').join(', ')}). An agent merged both changes; checks are running again.`);
+          }
+          if (task.landing?.checks_pending) {
+            const files = previousBase ? (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', previousBase, fetched], signal))
+              .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file)) : undefined;
+            const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir), base, files);
+            const failed = checks.find(check => check.exit);
+            if (failed) { await stop(`The checks failed after merging newer work: ${firstLine(failed.output || failed.command)}.`); return; }
+            task = await this.#save(ctx, task => ({ ...task, landing: { checks_pending: false } }));
+          }
+          await this.#task(ctx);
+          // One commit per task on the base branch: collapse the task's working commits onto the latest base.
+          await git(task.worktree!, ['reset', '--soft', fetched], signal);
+          let staged = true;
+          try { await git(task.worktree!, ['diff', '--cached', '--quiet'], signal); staged = false; } catch {}
+          if (staged) await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`, '-m', `Foreman task ${task.id}`], signal);
+          try { await git(task.worktree!, ['push', remote, `HEAD:refs/heads/${base}`], signal); }
+          catch (error) {
+            signal.throwIfAborted();
+            const output = error instanceof Error ? error.message : String(error);
+            await writeFile(join(dirname(await this.store.taskFile(ctx.id)), 'landing.log'), output);
+            const problem = pushProblem(output);
+            if (problem.moved && attempt < 3) {
+              previousBase = fetched;
+              await this.#event(ctx.id, 'landing-retry', `The latest ${base} moved while landing. Merging the newer work and pushing again (attempt ${attempt + 1} of 3).`, { attempt });
+              continue;
+            }
+            await stop(`The push was rejected: ${problem.line.replace(/\.$/, '')}. ${problem.meaning}`); return;
+          }
+          break;
         }
         await this.#event(ctx.id, 'landing-pushed', `Pushed to ${base}.`);
         // Updating the owner's branch is best-effort and cannot fail the landing.
@@ -1083,12 +1120,13 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (rerun.exit && !problems.length) confirmed.push('Command exited with status ' + rerun.exit + '.');
     return { confirmed, flaky: added.filter(line => !problems.includes(line)) };
   }
-  async #checks(ctx: Context, project: Project, cwd: string, base: string): Promise<Check[]> {
+  async #checks(ctx: Context, project: Project, cwd: string, base: string, newFiles?: string[]): Promise<Check[]> {
     const results: Check[] = [];
     const task = await this.#task(ctx);
     const files = await changedFiles(task, project.subdir, ctx.controller.signal);
     const runs = await this.store.readRuns(ctx.id);
-    for (const gate of requiredGates(project, task, files).filter(g => g.key !== 'review' && g.key !== 'security')) {
+    for (const gate of requiredGates(project, task, newFiles ?? files).filter(g => g.key !== 'review' && g.key !== 'security')) {
+      if (newFiles && (!newFiles.length || !gateCommand(project, gate, newFiles).command)) continue;
       const { command } = gateCommand(project, gate, files);
       if (!command) continue;
       const log = `${Math.max(0, ...runs.map(run => run.run))}/landing-${gate.key}.log`;

@@ -511,6 +511,25 @@ test('landing merges newer work, checks and pushes to a bare remote without chan
   assert.ok(f.git('branch', '--list', ready.branch));
 });
 
+test('landing retries when another commit reaches the remote during checks', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); await f.state('ready');
+  f.git('commit', '--allow-empty', '-qm', 'Trigger landing checks'); f.git('push', '-q');
+  await writeFile(join(f.repo, 'other.txt'), 'Other work');
+  f.git('add', 'other.txt'); f.git('commit', '-qm', 'Concurrent work');
+  // The first landing check advances the remote. Subsequent pushes are already up to date.
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [`git -C "${f.repo}" push -q origin main`] });
+  await f.store.transition(f.task.id, 'accept'); await f.state('done');
+  const retries = (await f.store.readEvents(f.task.id)).filter(event => event.type === 'landing-retry');
+  assert.deepEqual(retries.map(event => event.data.attempt), [1]);
+  const show = (file: string) => execFileSync('git', ['--git-dir', remote, 'show', 'main:' + file], { encoding: 'utf8' }).trim();
+  assert.equal(show('other.txt'), 'Other work');
+  assert.equal(show('answer.js'), 'export const answer = 42;');
+});
+
 test('landing conflict gets stuck and retry lands the resolved work without coding again', async t => {
   const f = await fixture(t, 'Fix answer.js merge-markers-left'); const remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
@@ -530,7 +549,8 @@ test('landing conflict gets stuck and retry lands the resolved work without codi
   const hook = join(remote, 'hooks', 'pre-receive');
   await writeFile(hook, '#!/bin/sh\necho "Remote refused this push" >&2\nexit 1\n'); await chmod(hook, 0o755);
   await f.store.transition(f.task.id, 'retry');
-  assert.match((await f.state('stuck')).needs_you_reason, /^The push was rejected: [^\n]+\.$/);
+  assert.match((await f.state('stuck')).needs_you_reason, /^The push was rejected: [^\n]*Remote refused this push[^\n]+\.$/);
+  assert.ok(!(await f.store.readEvents(f.task.id)).some(event => event.type === 'landing-retry'));
   assert.equal((await buildDetails(f.store, f.task.id)).source, 'none');
   assert.match(await readFile(join(dirname(await f.store.taskFile(f.task.id)), 'landing.log'), 'utf8'), /Remote refused this push/);
   await rm(hook);

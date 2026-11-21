@@ -247,11 +247,12 @@ function actionsFor(t) {
     { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
   ];
   if (t.state === "stuck") {
+    const push = t.landing && t.needs_you_reason?.startsWith("The push was rejected:");
     const list = [
-      { key: "retry", action: "retry", label: "Try again", busy: "Starting again…", primary: true },
+      { key: "retry", action: "retry", label: push ? "Push again" : "Try again", busy: push ? "Pushing…" : "Starting again…", primary: true, hint: push && "Pushes the accepted work again. Nothing is coded again." },
       { key: "retry-note", action: "retry", label: "Try again with a note", busy: "Starting again…", note: "What should it know this time?", send: "Try again with this note" },
     ];
-    if (/budget|time|token/i.test(t.needs_you_reason || "")) list.unshift({ key: "more-budget", action: "more-budget", label: "Give it more time", busy: "Continuing…", primary: true }), (list[1].primary = false);
+    if (!push && /budget|time|token/i.test(t.needs_you_reason || "")) list.unshift({ key: "more-budget", action: "more-budget", label: "Give it more time", busy: "Continuing…", primary: true }), (list[1].primary = false);
     if ((t.gates || []).some((g) => g.status === "failed" && (g.rounds === 2 && (t.needs_you_reason || "").startsWith(`${g.name} still fails after two fix attempts:`) || (g.detail || "").startsWith("The check itself couldn't run:") && t.needs_you_reason === g.detail || t.landing && (t.needs_you_reason || "").startsWith("The checks failed after merging newer work:")))) list.push({ key: "accept-anyway", action: "accept-anyway", label: "Accept anyway", busy: "Accepting…", ...buildBox(t) });
     if (t.kind !== "research" && t.needs_you_reason === "The agent finished without changing anything." && !t.mismatch && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: t.result?.trim() ? "Accept the earlier work" : "Accept as done", busy: "Accepting…", ...buildBox(t) });
     if (t.mismatch && !t.mismatch.handoff) list.push({ key: "handoff", action: "handoff", label: `Hand off to ${t.mismatch.project}`, busy: "Handing off…" });
@@ -501,6 +502,7 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
     html += `<div class="actions">` + list.map((a) =>
       `<button class="${a.primary ? "primary" : a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && a.primary ? busy : a.label)}</button>`).join("") +
       (busy && !list.some((a) => a.primary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
+    if (list[0].hint) html += `<p class="hint">${esc(list[0].hint)}</p>`;
   }
   const err = store.errors.get(t.id);
   if (err) html += `<p class="inline-error" role="alert">${esc(err)}</p>`;
