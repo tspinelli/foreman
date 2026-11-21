@@ -14,7 +14,7 @@ export class PreparationError extends ForemanError {
   constructor(message: string) { super(message, 409, 'PREPARATION_REQUIRED'); }
 }
 const exists = (path: string) => lstat(path).then(() => true, () => false);
-const ignored = new Set(['.git', '.foreman', 'node_modules', 'Pods', 'build', 'DerivedData', 'dist', 'coverage']);
+import { isManaged } from './managed-paths.ts';
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** Never follow a project path through a symlink when preparing disposable files. */
@@ -50,7 +50,7 @@ export async function inspectPreparation(project: Project, tree: string): Promis
       } catch { /* The install command reports malformed manifests. */ }
     }
     if (names.has('Podfile') && names.has('Podfile.lock')) pods.push(folder || '.');
-    if (depth < 6) for (const entry of entries) if (entry.isDirectory() && !entry.name.startsWith('.') && !ignored.has(entry.name)) await visit(join(folder, entry.name), depth + 1);
+    if (depth < 6) for (const entry of entries) if (entry.isDirectory() && !entry.name.startsWith('.') && !isManaged(entry.name)) await visit(join(folder, entry.name), depth + 1);
   }
   await visit('');
   const config = project.prepare;

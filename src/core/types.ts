@@ -2,7 +2,7 @@ export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued',
 export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
-export type Action = 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
+export type Action = 'plan-stale' | 'plan-wrong' | 'replan' | 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
   'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'use-resolution' | 'resolve-myself' | 'retry' | 'more-budget' | 'decide' | 'choose' | 'stop-here' | 'stuck' | 'cancel';
 export const ownerActions = ['choose', 'stop-here', 'follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'use-resolution', 'resolve-myself', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
@@ -107,6 +107,13 @@ export interface Task {
   after_hint?: string[];
   decision?: { headline?: string; report: string; choices: { label: string; effect: string }[] };
   agent_note?: string;
+  outcome?: 'code' | 'decision' | 'research' | 'staged';
+  stages?: { outcome: 'decision' | 'code'; what: string }[];
+  plan_version?: number;
+  plan_stale?: boolean;
+  plan_problem?: { reason: string; corrected_plan: string };
+  managed_write?: string;
+  report_finding?: string;
   auto_plan?: boolean; // the owner queued this without wanting to approve its plan
   check_steps?: string[]; watch_for?: string[];
   trying?: { pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; reason: string; queued?: boolean; waiting_for?: string; log?: string; exit?: number; duration_ms?: number; command?: string; cwd?: string; leftovers?: { pid: number; command: string; owned: boolean }[] };

@@ -2,6 +2,7 @@ import type { Task, Action, TransitionResult, State, TaskEvent } from './types.t
 import { randomUUID } from 'node:crypto';
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
+  'plan-stale': { queued: 'plan-ready' }, replan: { checking: 'planning' }, 'plan-wrong': { checking: 'plan-ready' },
   decide: { running: 'decision', checking: 'decision' }, choose: { decision: 'queued' }, 'stop-here': { decision: 'done' },
   research: { inbox: 'running', queued: 'running' }, 'report-ready': { running: 'ready' }, 'follow-up': { ready: 'running' }, finish: { ready: 'done' },
   'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
@@ -13,6 +14,7 @@ const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'more-budget': { stuck: 'queued' },
 };
 const eventTypes: Record<Action, string> = {
+  'plan-stale': 'plan-stale', replan: 'replan', 'plan-wrong': 'plan-wrong',
   decide: 'decision-needed', choose: 'decided', 'stop-here': 'done',
   research: 'research-started', 'report-ready': 'report-ready', 'follow-up': 'research-started', finish: 'done',
   ask: 'questions', answer: 'plan-started', 'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved', 'approve-later': 'approved',
@@ -20,6 +22,7 @@ const eventTypes: Record<Action, string> = {
   'use-resolution': 'landing', 'resolve-myself': 'manual-resolution', landed: 'done', 'accept-anyway': 'landing', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
 };
 const copy: Record<Action, string> = {
+  'plan-stale': 'Foreman changed how tasks run after this plan was approved.', replan: 'Planning again to correct an impossible plan.', 'plan-wrong': 'The corrected plan needs your approval.',
   decide: 'Needs your decision.', choose: 'Queued the task with your decision.', 'stop-here': 'Finished with the report as the result.',
   research: 'Started researching the question.', 'report-ready': 'The research report is ready.', 'follow-up': 'Researching your follow-up.', finish: 'Marked the research done.',
   ask: 'Foreman has questions before it can plan this.', answer: 'Saved your answers and resumed planning.',
@@ -57,7 +60,11 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   const reason = state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.kind === 'batch' ? 'Review the batch plan.' : task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (action === 'resolve-myself' ? `You chose to resolve the conflict yourself. ${copy[action]}${task.worktree ? " Working folder: " + task.worktree : ""}` : note?.trim() || copy.stuck) : '';
   const ownerNote = note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
-    ...(action === 'choose' ? { request: `${task.request}\n\nOwner's decision: ${note!.trim()}`, worker: undefined, decision: undefined } : {}),
+    ...(action === 'plan-stale' ? { plan_stale: true } : {}),
+    ...(action === 'change-plan' ? { plan_stale: undefined } : {}),
+    ...(['replan', 'plan-wrong'].includes(action) ? { gates: undefined, worker: undefined, auto_plan: action === 'replan' } : {}),
+    ...(action === 'plan-ready' && task.plan_problem ? { auto_plan: undefined } : {}),
+    ...(action === 'choose' ? { outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${note!.trim()}`, worker: undefined, decision: undefined } : {}),
     ...(action === 'stop-here' ? { result: [task.decision?.headline, task.decision?.report].filter(Boolean).join('\n\n') } : {}),
     ...(action === 'use-resolution' ? { merge_review: { ...task.merge_review!, approved: true }, worker: undefined } : {}),
     ...(['retry', 'more-budget'].includes(action) && task.merge_review ? { merge_review: { ...task.merge_review, approved: false } } : {}),

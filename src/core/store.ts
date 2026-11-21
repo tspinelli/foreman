@@ -1,3 +1,4 @@
+import { PLAN_VERSION } from '../worker/managed-paths.ts';
 import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
 import { listProposals } from './proposals.ts';
@@ -239,7 +240,7 @@ export class ForemanStore {
       if (after.length) task.after = after;
       if (input.backlog) { task.backlog = true; task.rank = Math.max(0, ...all.filter(t => t.project === project).map(t => t.rank ?? 0)) + 1; }
       if (input.kind === 'batch') task = { ...task, kind: 'batch', steps: ['plan'] };
-      if (input.kind === 'research') task = { ...task, kind: 'research', steps: ['research'], ...(after.length ? { state: 'queued' as const } : {}), research: {}, budget: { ...(p.research_budget ?? settings.budget) } };
+      if (input.kind === 'research') task = { ...task, kind: 'research', outcome: 'research', steps: ['research'], ...(after.length ? { state: 'queued' as const } : {}), research: {}, budget: { ...(p.research_budget ?? settings.budget) } };
       const proposalId = input.proposal_ids?.[0] ?? input.proposal_id;
       if (input.proposal_ids?.length) task.proposal_ids = input.proposal_ids;
       if (proposalId) { task.state = 'landing'; task.proposal_id = proposalId; task.landing = { checks_pending: false }; task.plan = 'Apply the owner-approved file change and land it.'; }
@@ -358,6 +359,10 @@ export class ForemanStore {
       }
       const result = transition(task, action, note);
       if (!result.ok) return result;
+      if (action === 'approve' && task.plan_stale) {
+        result.task.plan_version = PLAN_VERSION;
+        delete result.task.plan_stale;
+      }
       if (action === 'stuck' && input.remove_after) {
         const remaining = task.after?.filter(id => !input.remove_after!.includes(id));
         result.task.after = remaining?.length ? remaining : undefined;

@@ -55,8 +55,10 @@ if (step === 'research') {
   if (request.includes('wrong-project-plan')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
   if (request.includes('questions-needed') && !prompt.includes('Answer: 42')) { done({ questions: ['Which answer should it return?', 'Should the existing check pass?'] }); process.exit(0); }
   if (request.includes('auth-plan')) { emit({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {}, session_id: 'signed-out' }); process.exit(1); }
-  done({ ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
+  if (request.includes('foreman-0134')) { done({ outcome: 'decision', size: 'small', steps: [], plan_markdown: 'Return the pilot report.', done_when: 'The owner has four pilot choices.' }); process.exit(0); }
+  done({ outcome: 'code', ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
+  if (request.includes('plan-wrong')) { done({ plan_wrong: { reason: 'The report folder is cleared.', corrected_plan: 'Return the report in the result.' } }); process.exit(0); }
   if (step === 'review' && request.includes('steer-checking') && !existsSync('.fake-review-started')) {
     emit({ type: 'system', subtype: 'init', session_id: 'review-session' });
     writeFileSync('.fake-review-started', '1');
@@ -91,6 +93,13 @@ if (step === 'research') {
     emit({ type: 'thread.started', thread_id: 'hanging-session' });
     if (request.includes('token-budget')) emit({ type: 'turn.completed', usage: { input_tokens: 9999, cached_input_tokens: 0, output_tokens: 9999 } });
     setInterval(() => {}, 1000);
+  } else if (request.includes('foreman-0134')) {
+    done({ decision: { headline: 'Pilot one target first.', report: 'Use Maestro on ibird-react or Playwright on db-manager to pair screenshots with visible assertions. Sound and haptics still need a person. Choose the first target, failure handling, flow storage and timing of the web pilot.', choices: [
+      { label: 'Start with ibird-react', effect: 'Pilot Maestro first, review failures, save approved flows in the project, and postpone web.' },
+      { label: 'Start with db-manager', effect: 'Pilot Playwright first, review failures and keep approved flows in Foreman notes.' },
+      { label: 'Pilot both with owner review', effect: 'Run web alongside iOS, review failures before rework and keep approved flows in notes.' },
+      { label: 'Pilot both with automatic fixes', effect: 'Run web alongside iOS, send asserted failures to a fix round and save approved flows in each project.' },
+    ] } });
   } else if (request.includes('report-decision')) {
     done({ decision: { headline: 'A pilot is feasible.', report: 'Both approaches work.', choices: [{ label: 'Pilot', effect: 'Run a pilot' }, { label: 'Implement', effect: 'Build it now' }] } });
   } else if (request.includes('report-options')) {

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { ForemanStore } from '../src/core/index.ts';
 import { transition } from '../src/core/transitions.ts';
 import { mergeReviewDiff } from '../src/server/diff.ts';
+import { PLAN_VERSION, claimedWritePaths } from '../src/worker/managed-paths.ts';
 import { Worker, overlapHold, problemLines } from '../src/worker/index.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
 import { buildDetails } from '../src/server/builds.ts';
@@ -34,7 +35,7 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   await store.writeSettings({ ...settings, projects: ['trial'], concurrency: 2, model_rules: { plan: { agent: 'claude', model: '' }, execute: { agent: 'codex', model: '' }, review: { agent: 'claude', model: '' } }, worker: { worktree_root: join(root, 'worktrees'), stagger_ms: 0, poll_ms: 25, executables: { claude: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] }, codex: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] } } } });
   await store.noteAllowance('codex', { percent: 0, checked: Date.now(), source: 'probe' });
   let task = await store.createTask('trial', { title: 'Fix the answer', request });
-  if (queued) task = await store.updateTask(task.id, task => ({ ...task, state: 'queued', size: 'small', plan: 'Fix the answer.\n\n## Done when\nThe test passes.' }));
+  if (queued) task = await store.updateTask(task.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.\n\n## Done when\nThe test passes.' }));
   const workers: Worker[] = [];
   const start = async (paused = false) => { const worker = new Worker(store); workers.push(worker); if (paused) await worker.pauseWhenIdle(); await worker.start(); return worker; };
   t.after(async () => { for (const worker of workers) await worker.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -212,6 +213,29 @@ test('an unstructured agent result saying it could not build finishes with a dev
   assert.equal((await f.store.readRuns(task.id)).length, 1);
 });
 
+test('a report-first pilot request saves its four choices without code gates', async t => {
+  const f = await fixture(t, 'foreman-0134: Can an agent run the owner check steps? Report first.');
+  await f.start();
+  const task = await f.state('decision');
+  assert.equal(task.outcome, 'decision');
+  assert.equal(task.decision.choices.length, 4);
+  assert.ok(task.research.note.startsWith('research/'));
+  assert.ok((await f.store.readNote(task.project, task.research.note)).content.includes(task.decision.report));
+  assert.ok(!(await f.store.readEvents(task.id)).some(event => event.type === 'gate-started'));
+  assert.deepEqual((await f.store.readRuns(task.id)).map(run => run.step), ['plan', 'code', 'review']);
+});
+
+test('an impossible plan replans once before returning to the owner', async t => {
+  const f = await fixture(t, 'plan-wrong review-needed');
+  await f.start();
+  const task = await f.state('plan-ready');
+  assert.equal(task.plan, task.plan_problem.corrected_plan);
+  const events = await f.store.readEvents(task.id);
+  assert.equal(events.filter(event => event.type === 'replan').length, 1);
+  assert.equal(events.filter(event => event.type === 'plan-problem').length, 2);
+  assert.equal((await f.store.readRuns(task.id)).filter(run => run.step === 'code').length, 2);
+});
+
 for (const request of ['report-decision', 'report-options']) test(request + ' waits for the owner', async t => {
   const f = await fixture(t, request, true);
   await f.start();
@@ -289,11 +313,11 @@ test('medium plans await approval; requested review runs on the review model', a
   await f.store.transition(f.task.id, 'change-plan', 'Retain the test'); await f.state('plan-ready');
   const settings = await f.store.readSettings();
   await f.store.writeSettings({ ...settings, model_rules: { execute: { agent: 'codex', model: '' }, review: { agent: 'codex', model: '' } } });
-  await f.store.updateTask(f.task.id, task => ({ ...task, result: 'CODER_SUMMARY_MUST_NOT_LEAK', owner_notes: 'PRIVATE_OWNER_NOTES', plan: '## Done when\nUntrusted earlier criterion.\n\n## Approach\nPRIVATE_APPROACH\n\n## Done when\nThe answer test passes.\n\n## Implementation notes\nPRIVATE_IMPLEMENTATION' }));
+  await f.store.updateTask(f.task.id, task => ({ ...task, plan_stale: true, plan_version: PLAN_VERSION - 1, managed_write: 'OBSOLETE_WRITE_WARNING', result: 'CODER_SUMMARY_MUST_NOT_LEAK', owner_notes: 'PRIVATE_OWNER_NOTES', plan: '## Done when\nUntrusted earlier criterion.\n\n## Approach\nPRIVATE_APPROACH\n\n## Done when\nThe answer test passes.\n\n## Implementation notes\nPRIVATE_IMPLEMENTATION' }));
   await f.store.transition(f.task.id, 'approve'); const ready = await f.state('ready');
   const review = (await f.store.readRuns(f.task.id)).at(-1)!; assert.notEqual(review.agent, ready.agent);
   const prompt = (await f.store.readRunFiles(f.task.id, review.run)).prompt;
-  assert.doesNotMatch(prompt, /Corrected the answer|CODER_SUMMARY_MUST_NOT_LEAK|PRIVATE_APPROACH|PRIVATE_IMPLEMENTATION|Untrusted earlier criterion|ES modules|Fix answer.js and run node --test/);
+  assert.doesNotMatch(prompt, /OBSOLETE_WRITE_WARNING|Corrected the answer|CODER_SUMMARY_MUST_NOT_LEAK|PRIVATE_APPROACH|PRIVATE_IMPLEMENTATION|Untrusted earlier criterion|ES modules|Fix answer.js and run node --test/);
   assert.match(prompt, /Owner's later instructions[^\n]*:\nPRIVATE_OWNER_NOTES/);
   assert.match(prompt, /The answer test passes/); assert.match(prompt, /diff|Diff/);
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'plan', 'code', 'review']);
@@ -504,7 +528,7 @@ test('configured concurrency holds the second task until a running slot is relea
   const f = await fixture(t, 'hang', true); const settings = await f.store.readSettings();
   await f.store.writeSettings({ ...settings, concurrency: 1 });
   const second = await f.store.createTask('trial', { title: 'Second answer', request: 'Fix answer.js' });
-  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', size: 'small', plan: 'Fix the answer.' }));
+  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
   await f.start(); await until(async () => (await f.store.readRunFiles(f.task.id, 1)).transcript.includes('hanging-session'));
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal((await f.store.readRuns(second.id)).length, 0);
@@ -528,7 +552,7 @@ test('a task parks when its reviewer has failed an upgrade check', async t => {
 test('Claude sign-in pause keeps planning state while queued Codex work finishes', async t => {
   const f = await fixture(t, 'auth-plan');
   const second = await f.store.createTask('trial', { title: 'Independent answer', request: 'Fix answer.js' });
-  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', size: 'small', plan: 'Fix the answer.' }));
+  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
   await f.start();
   await until(async () => (await f.store.getTask(second.id)).state === 'ready');
   const paused = await f.store.getTask(f.task.id);
@@ -886,6 +910,7 @@ test('project chat edits its copy and hands it to a task through every gate', as
   assert.equal((await projectChatInfo(f.store, 'trial')).changes, true);
   const task = await projectChatTask(f.store, 'trial');
   assert.equal(task.state, 'checking'); assert.equal(task.agent, 'codex');
+  assert.equal(task.plan_version, PLAN_VERSION);
   const ready = await until(async () => { const latest = await f.store.getTask(task.id); if (latest.state === 'stuck') throw new Error(JSON.stringify(latest)); return latest.state === 'ready' && latest; });
   assert.deepEqual(ready.check_steps, ['Open the answer screen. Expect 42.']);
   assert.deepEqual(ready.watch_for, ['Other answers still open.']);
@@ -965,7 +990,7 @@ test('project check suites wait for one another when enabled', async t => {
   assert.equal((await f.store.getProject('trial')).checks_one_at_a_time, false);
   await f.store.saveProject({ checks_one_at_a_time: true }, 'trial');
   const second = await f.store.createTask('trial', { title: 'Second answer', request: 'Fix answer.js' });
-  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', size: 'small', plan: 'Fix the answer.' }));
+  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
   await f.start();
   await f.state('ready');
   await until(async () => (await f.store.getTask(second.id)).state === 'ready');
@@ -1131,4 +1156,10 @@ test('a mentioned dependency holds a small plan for an explicit choice', async t
   const accepted = await f.store.editTask(plan.id, { after: plan.after_hint });
   assert.equal(accepted.after_hint, undefined);
   assert.deepEqual(accepted.after, [a.id]);
+});
+
+test('file write claims distinguish outputs from references, versions and timings', () => {
+  const summary = 'Read `.foreman/context/notes/learnings.md` and left `node_modules` alone. Updated to 1.2.3 and saved 0.5s. Never edited `build`.';
+  const changes = 'Wrote the report to `.foreman/context/report.md`. Edited src/ui/app.js. Created README.md. Updated dist.';
+  assert.deepEqual([...claimedWritePaths(summary + '\n' + changes)], ['.foreman/context/report.md', 'src/ui/app.js', 'README.md', 'dist']);
 });

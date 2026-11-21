@@ -275,6 +275,10 @@ function actionsFor(t) {
     { key: "follow-up", action: "follow-up", label: "Ask a follow-up", busy: "Researching…", note: "What else should it investigate?", send: "Research this" },
     { key: "finish", action: "finish", label: "Done", busy: "Finishing…", primary: true },
   ];
+  if (t.state === "plan-ready" && t.plan_stale) return [
+    { key: "change-plan", action: "change-plan", label: "Update the plan", hint: "Foreman changed how reports and temporary folders work after this plan was approved. Update the plan to use the new rules, or run the existing plan as written.", busy: "Updating…", primary: true },
+    { key: "approve", action: "approve", label: "Run as planned", busy: "Approving…", quiet: true },
+  ];
   if (t.state === "plan-ready") return [
     { key: "approve", action: "approve", label: "Approve plan", busy: "Approving…", primary: true },
     { key: "approve-later", action: "approve-later", label: "Approve and save to backlog", busy: "Saving…", quiet: true },
@@ -566,8 +570,11 @@ function actionsHtml(t, { showCancelOnly = true } = {}) {
 }
 
 function agentNote(t) {
-  const report = t.state === "decision" ? t.decision.report : t.state === "stuck" && t.needs_you_reason === "The agent finished without changing anything." ? t.agent_note : "";
-  return reportHtml(report, t.id);
+  const report = t.state === "decision" ? t.decision.report : t.state === "stuck" && (t.needs_you_reason === "The agent finished without changing anything." || t.needs_you_reason.startsWith("The plan asked for a report")) ? t.agent_note : "";
+  const finding = t.state === "decision" && t.report_finding ? `<p class="hint">Report check: ${esc(t.report_finding)}</p>` : "";
+  const problem = t.state === "plan-ready" && t.plan_problem ? `<p class="hint">The plan needs a correction. ${esc(t.plan_problem.reason)} Read the proposed plan, then approve it or ask for changes.</p>` : "";
+  const note = t.research?.note && t.kind !== "research" ? `<p class="hint"><a href="/p/${esc(t.project)}/notes/${encodeURIComponent(t.research.note)}">Read the saved research note</a></p>` : "";
+  return problem + finding + reportHtml(report, t.id) + note;
 }
 function reportHtml(report, id) {
   if (!report) return "";

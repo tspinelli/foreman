@@ -78,6 +78,8 @@ export function fileList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(path => typeof path === 'string' && !/[\\\x00-\x1f]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..'));
 }
 export function taskFile(value: any): asserts value is Task {
+  validFile(value.outcome === undefined || ['code', 'decision', 'research', 'staged'].includes(value.outcome), 'plan outcome');
+  validFile(value.outcome !== 'staged' || Array.isArray(value.stages) && value.stages.length === 2 && value.stages.every((stage: any, i: number) => object(stage) && stage.outcome === (i ? 'code' : 'decision') && typeof stage.what === 'string' && stage.what.trim()), 'plan stages');
   validFile(value.files === undefined || fileList(value.files) && value.files.length <= 100, 'planned files');
   validFile(value.overlap === undefined || object(value.overlap) && typeof value.overlap.task === 'string' && fileList(value.overlap.files), 'overlap');
   validFile(value.overlap_ok === undefined || typeof value.overlap_ok === 'boolean', 'overlap override');

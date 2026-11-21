@@ -1,3 +1,4 @@
+import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { choicesFromNote, parseDecision } from '../core/decision.ts';
 import { pushProblem } from './build-errors.ts';
 import { keepLocalBase } from './local-base.ts';
@@ -657,7 +658,7 @@ export class Worker {
       await ensureWorktree(project, task, ctx.controller.signal);
       task = await this.#freshStart(ctx, project, task);
       const cwd = await workdir(task.worktree!, project.subdir);
-      const value = await this.#agent(ctx, project, 'plan', cwd);
+      const value = await this.#agent(ctx, project, 'plan', cwd, task.plan_problem ? JSON.stringify(task.plan_problem) : '');
       const mismatch = projectMismatch(value);
       if (mismatch) {
         await this.#save(ctx, task => ({ ...task, plan: '', mismatch: { ...mismatch, handoff: task.mismatch?.handoff } }));
@@ -675,6 +676,10 @@ export class Worker {
       if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
       if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
       if (value.files !== undefined && (!fileList(value.files) || value.files.length > 100)) throw new Error('The planner returned invalid project-relative files.');
+      const outcome = value.outcome;
+      if (!['code', 'decision', 'research', 'staged'].includes(outcome)) throw new Error('The planner must choose a task outcome.');
+      const descriptions = { code: 'Code changes', decision: 'A report with choices for you (no code changes)', research: 'A research report saved in project notes' };
+      const description = outcome === 'staged' ? value.stages?.map((stage: any, i: number) => `Stage ${i + 1} (${stage.outcome}): ${stage.what}`).join('\n\n') : descriptions[outcome as keyof typeof descriptions];
       const files: string[] | undefined = value.files && [...new Set<string>(value.files)];
       const fileSection = files?.length ? '\n\n## Files expected to change\n\n' + files.map(file => `- \`${file}\``).join('\n') : '';
       const lockfiles: string[] = value.lockfiles ?? [];
@@ -684,9 +689,16 @@ export class Worker {
       const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
       const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({ ...task, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
       task = await this.#move(ctx, 'plan-ready');
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
+    }
+    if (task.state === 'queued' && task.plan_version !== PLAN_VERSION) {
+      await this.#move(ctx, 'plan-stale'); return;
+    }
+    if (task.state === 'queued' && task.outcome === 'research') {
+      task = await this.#save(ctx, t => ({ ...t, kind: 'research' }));
+      await this.#research(ctx, project, task); return;
     }
     if (task.state === 'queued') task = await this.#move(ctx, 'start');
     if (task.state === 'running') {
@@ -711,13 +723,19 @@ export class Worker {
         await this.#move(ctx, 'stuck', reason); return;
       }
       const cwd = await workdir(task.worktree!, project.subdir);
+      if (task.decision) { await this.#finishReport(ctx, project, task, cwd); return; }
       const rechecking = Boolean(task.worker!.result);
       if (!task.worker!.result) {
         let result: CodeResult;
         try {
           result = await this.#codingResult(ctx, project, 'code', cwd);
         } catch (error) {
-          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || (await this.store.readEvents(ctx.id)).findLast(event => event.data?.to === 'queued')?.type !== 'retried' || !await hasChanges(task, ctx.controller.signal)) throw error;
+          const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges && !(error.value as any)?.wrong_project ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
+          if (decision) {
+            task = await this.#save(ctx, t => ({ ...t, decision, agent_note: decision.report }));
+            await this.#finishReport(ctx, project, task, cwd); return;
+          }
+          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || !task.plan_problem && (await this.store.readEvents(ctx.id)).findLast(event => event.data?.to === 'queued')?.type !== 'retried' || !await hasChanges(task, ctx.controller.signal)) throw error;
           await this.#event(ctx.id, 'rechecking', 'Nothing new to change; checking the work already on the branch.');
           result = await this.#codingResult(ctx, project, 'code', cwd, '', codeResult(error.value, false));
         }
@@ -1051,6 +1069,35 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     // Callers normalize diagnostics against the task roots; keep subdirectory paths intact.
     return { ...result, output: copyRoot ? text.replaceAll(copyRoot + '/', taskRoot + '/') : text };
   }
+  async #saveReport(project: Project, task: Task, title: string, date: string, rendered: string) {
+    return withLock(join(this.store.root, project.id, 'research-notes'), async () => {
+      const base = `research/${date}-${researchSlug(title)}`;
+      let name = task.research?.note ?? base + '.md';
+      let existing;
+      try { existing = await this.store.readNote(project.id, name); } catch (error) { if (!(error instanceof ForemanError) || error.code !== 'NOT_FOUND') throw error; }
+      if (existing && frontMatter(existing.content).header.task !== task.id) name = `${base}-${task.id}.md`;
+      const content = existing && task.research?.follow_up ? existing.content + `\n## Follow-up: ${task.research.follow_up} (${date})\n` + rendered.replace(/^---\n[\s\S]*?\n---\n/, '') : rendered;
+      return this.store.writeNote(project.id, name, content);
+    });
+  }
+  async #finishReport(ctx: Context, project: Project, task: Task, cwd: string) {
+    const decision = task.decision!;
+    const date = new Date().toISOString().slice(0, 10);
+    const choices = decision.choices.map(choice => `- ${choice.label}: ${choice.effect}`).join('\n');
+    const { file: note } = await this.#saveReport(project, task, task.title, date, `---\ntask: ${task.id}\n---\n# ${decision.headline || task.title}\n\n${decision.report}\n\n## Owner choices\n\n${choices}\n`);
+    await this.#save(ctx, t => ({ ...t, research: { ...t.research, note } }));
+    let finding: string | undefined;
+    try {
+      const check = await this.#agent(ctx, project, 'review', cwd);
+      if (!Array.isArray(check?.blocking) || !check.blocking.every((item: unknown) => typeof item === 'string')) throw new Error('Invalid report check.');
+      finding = check.blocking.join('\n');
+    } catch (error) {
+      if (error instanceof Interrupted || error instanceof Paused || ctx.controller.signal.aborted) throw error;
+      finding = 'Foreman could not finish the report check.';
+    }
+    await this.#save(ctx, t => ({ ...t, report_finding: finding }));
+    await this.#move(ctx, 'decide');
+  }
   async #research(ctx: Context, project: Project, task: Task): Promise<void> {
     if (task.worker?.pause) task = await this.#save(ctx, t => { delete t.worker!.pause; return t; });
     if (task.state === 'inbox' || task.state === 'queued') task = await this.#move(ctx, 'research');
@@ -1074,14 +1121,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const date = new Date().toISOString().slice(0, 10);
     const runs = await this.store.readRuns(task.id);
     const rendered = renderResearch(report, { date, model: runs.at(-1)?.model || `${runs.at(-1)?.agent ?? 'agent'} default`, task: task.id });
-    let name = task.research?.note ?? `research/${date}-${researchSlug(report.question)}.md`;
-    if (!task.research?.note) {
-      let existing;
-      try { existing = await this.store.readNote(project.id, name); } catch (error) { if (!(error instanceof ForemanError) || error.code !== 'NOT_FOUND') throw error; }
-      if (existing && frontMatter(existing.content).header.task !== task.id) name = `research/${date}-${researchSlug(report.question)}-${task.id}.md`;
-    }
-    const content = task.research?.note ? (await this.store.readNote(project.id, name)).content + `\n## Follow-up: ${task.research.follow_up} (${date})\n` + rendered.replace(/^---\n[\s\S]*?\n---\n/, '') : rendered;
-    await this.store.writeNote(project.id, name, content);
+    const { file: name, content } = await this.#saveReport(project, task, report.question, date, rendered);
     await this.store.writeAttachment(task.id, { name: 'research-report.md', base64: Buffer.from(content).toString('base64') });
     await this.#save(ctx, t => ({ ...t, result: content, research: { ...t.research, report, note: name, follow_up: undefined, seen: false } }));
     await this.#move(ctx, 'report-ready');
@@ -1141,13 +1181,16 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
     const receipts = await this.store.readRuns(ctx.id);
-    const effort = resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
+    const effort = step === 'review' && task.state === 'running' && task.decision
+      ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
+      : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
     const receipt: RunReceipt = { fallback, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: step === 'fix' ? 'code' as const : step } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
     const taskDir = dirname(await this.store.taskFile(ctx.id));
     const transcript = join(taskDir, 'runs', String(receipt.run), 'transcript.jsonl');
     const startingTokens = ctx.tokens;
+    const edited = new Set<string>();
     let activityWrites = Promise.resolve();
     let outcome: Awaited<ReturnType<typeof runAgent>> | undefined;
     const turnInterrupt = new AbortController(); ctx.turnInterrupt = turnInterrupt; ctx.chatId = continuation?.message.id;
@@ -1179,6 +1222,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
           ctx.tokens = startingTokens + parser.tokens.input - parser.tokens.cached + parser.tokens.output;
           if (ctx.tokens >= task.budget.tokens) ctx.controller.abort(new BudgetStop('Ran out of its token budget.'));
           if (activity) {
+            if (activity.text.startsWith('Editing ')) edited.add(activity.text.slice(8));
             activityWrites = activityWrites.then(() => this.store.activity(ctx.id, activity.text, activity.meaningful));
           }
         },
@@ -1202,6 +1246,31 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const value = agentResult(lastJson(outcome.parser.final), outcome.parser.final);
         if (projectMismatch(value)) throw new NoChanges(value);
         if (step === 'code' && value?.decision !== undefined) throw new NeedsDecision(value.decision);
+        if (step === 'code' && (task.outcome === 'decision' || task.outcome === 'staged')) {
+          const changed = initialSnapshot !== await snapshot(task, ctx.controller.signal);
+          await this.#save(ctx, t => ({ ...t, agent_note: value?.summary, result: value?.summary || '' }));
+          await this.#move(ctx, 'stuck', changed ? 'The plan asked for a report, but the agent changed files instead.' : 'The plan asked for a report with choices, but the agent did not return one.');
+          throw new Interrupted();
+        }
+        const claimed = String(value?.summary ?? '') + '\n' + String(value?.how_to_test ?? '');
+        for (const path of claimedWritePaths(claimed)) edited.add(path);
+        const warnings: string[] = [];
+        for (const claimedPath of edited) {
+          const file = relative(task.worktree!, resolve(cwd, claimedPath));
+          if (!file || file === '..' || file.startsWith('../')) continue;
+          if (!isManaged(file) && (await lstat(join(task.worktree!, file)).catch(() => undefined) || await git(task.worktree!, ['diff', '--name-only', task.base!, '--', file], ctx.controller.signal))) continue;
+          const text = isManaged(file) ? `The agent wrote ${file} into a folder Foreman clears` : `The agent said it wrote ${file}, but that file is missing.`;
+          warnings.push(text);
+          await this.#event(ctx.id, 'managed-write', text);
+        }
+        if (warnings.length || task.managed_write) await this.#save(ctx, t => ({ ...t, managed_write: warnings.join('\n') || undefined }));
+        if (warnings.length) {
+          const files = await git(task.worktree!, ['diff', '--name-only', '-z', task.base!], ctx.controller.signal);
+          const added = await git(task.worktree!, ['ls-files', '--others', '--exclude-standard', '-z'], ctx.controller.signal);
+          if (![...files.split('\0'), ...added.split('\0')].some(file => file && !isManaged(file))) {
+            await this.#move(ctx, 'stuck', warnings.join('\n')); throw new Interrupted();
+          }
+        }
         codeResult(value, false);
         await this.#task(ctx);
         if (step === 'code' && !continuation && !needsDeviceCheck(value) && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges(value);
@@ -1395,8 +1464,17 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const scope = asked.length ? `\n\nThe coder was told to fix these findings from the ${other.toLowerCase()}. Changes that resolve them are in scope; do not report them as unrequested, and do not ask for them to be undone:\n${asked.map(text => `- ${text}`).join('\n')}` : '';
         const generated = generatedReviewNote(generatedPairs(project, await inspectPreparation(project, task.worktree!)), files);
         let review;
-        try { review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}${scope}${generated}`); }
+        try { review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}${scope}${generated}\n${task.managed_write ?? ''}`); }
         catch (error) { if (error instanceof Recheck) continue; throw error; }
+        if (review?.plan_wrong) {
+          const problem = review.plan_wrong;
+          if (![problem.reason, problem.corrected_plan].every(item => typeof item === 'string' && item.trim())) throw new Error('The reviewer did not explain the plan problem and its correction.');
+          const repeated = Boolean(task.plan_problem);
+          await this.#save(ctx, t => ({ ...t, plan_problem: problem, plan: repeated ? problem.corrected_plan : t.plan }));
+          await this.#event(ctx.id, 'plan-problem', problem.reason);
+          await this.#move(ctx, repeated ? 'plan-wrong' : 'replan');
+          throw new Interrupted();
+        }
         if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) throw new Error('The reviewer did not return the required review JSON.');
         detail = review.blocking.length ? `${review.blocking.length} blocking finding${review.blocking.length === 1 ? '' : 's'}: ${review.blocking.join('; ')}` : ['No blocking findings.', ...review.notes].join(' ');
         if (review.blocking.length) failure = review.blocking.join('\n');
@@ -1561,7 +1639,7 @@ export async function projectChatTask(store: ForemanStore, id: string, title?: s
     }
     const attachments = await Promise.all(messages.flatMap(m => m.attachments ?? []).map(async a => ({ name: a.name, base64: (await store.readChatAttachment('project', id, a.name)).toString('base64') })));
     const task = await store.createTask(id, { attachments, title: title?.trim() || session?.title?.trim() || messages.find(m => m.role === 'you')!.text.slice(0, 100) || 'Chat images', request: session?.request?.trim() || messages.map(m => `${m.role}: ${m.text}`).join('\n\n') }, task => changes ? {
-      ...task, state: 'checking', steps: ['code', 'check'], agent: session.agent ?? task.agent, model: session.model ?? task.model, branch: session.branch, base: session.base, worktree: session.worktree,
+      ...task, state: 'checking', plan_version: PLAN_VERSION, steps: ['code', 'check'], agent: session.agent ?? task.agent, model: session.model ?? task.model, branch: session.branch, base: session.base, worktree: session.worktree,
       plan: '## Done when\nThe requested change passes the project gates.',
       worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: { summary: [...messages].reverse().find(m => m.role === 'agent')?.text ?? task.title, how_to_test: 'Run the project gates and review the diff against the request.', learned: [] } },
     } : task);
