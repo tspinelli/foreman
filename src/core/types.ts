@@ -59,6 +59,7 @@ export interface Project {
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
   model_rules_small?: ModelRules;
+  plan_critic?: boolean;
   research_web?: boolean; research_budget?: Budget;
   effort_trial?: { step: 'plan' | 'code' | 'review'; effort: Effort; started: string };
   auto_tune?: boolean;
@@ -108,6 +109,7 @@ export interface Task {
   decision?: { headline?: string; report: string; choices: { label: string; effect: string }[] };
   agent_note?: string;
   outcome?: 'code' | 'decision' | 'research' | 'staged';
+  plan_findings?: { problem: string; suggestion: string }[];
   stages?: { outcome: 'decision' | 'code'; what: string }[];
   plan_version?: number;
   plan_stale?: boolean;
@@ -140,7 +142,7 @@ export interface AgentUsage {
 }
 export interface RunReceipt {
   fallback?: { reason: 'ceiling' | 'limit'; from: string; percent?: number; ceiling?: number };
-  run: number; agent: Agent; model: string; step: Step | 'chat' | 'mapping'; started: string; ended: string | null;
+  run: number; agent: Agent; model: string; step: Step | 'critic' | 'chat' | 'mapping'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
   commits: string[]; session_id: string;
   effort_requested?: Effort | null; effort_reported?: string | null;

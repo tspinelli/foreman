@@ -51,12 +51,16 @@ if (step === 'research') {
       ? 'I changed answer.js to return 42.' : 'Updated the answer to 42.';
     done({ reply, title: 'Fix the answer', request: 'Fix answer.js to return 42 and pass its tests.' });
   }
+} else if (step === 'critic') {
+  if (request.includes('broken-critic')) { done({}); process.exit(0); }
+  if (!claude && !args.some(arg => arg.includes('sandbox_mode="read-only"')) && !args.includes('read-only')) throw new Error('Plan check needs read-only permissions.');
+  done({ findings: request.includes('contradictory-files') ? [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] : [] });
 } else if (step === 'plan') {
   if (request.includes('wrong-project-plan')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
   if (request.includes('questions-needed') && !prompt.includes('Answer: 42')) { done({ questions: ['Which answer should it return?', 'Should the existing check pass?'] }); process.exit(0); }
   if (request.includes('auth-plan')) { emit({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {}, session_id: 'signed-out' }); process.exit(1); }
   if (request.includes('foreman-0134')) { done({ outcome: 'decision', size: 'small', steps: [], plan_markdown: 'Return the pilot report.', done_when: 'The owner has four pilot choices.' }); process.exit(0); }
-  done({ outcome: 'code', ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
+  done({ outcome: 'code', ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}), ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
   if (request.includes('plan-wrong')) { done({ plan_wrong: { reason: 'The report folder is cleared.', corrected_plan: 'Return the report in the result.' } }); process.exit(0); }
   if (step === 'review' && request.includes('steer-checking') && !existsSync('.fake-review-started')) {

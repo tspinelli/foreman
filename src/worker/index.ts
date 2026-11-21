@@ -26,14 +26,25 @@ import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
 import { ceilings, currentReading, probeCodex } from './allowance.ts';
-import { fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
+import { criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
-import { fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
+import { planFindings, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
 import { promptFor, troubleshootingPrompt, agentBuildBoundary } from './prompts.ts';
+
+function validatePlan(value: any) {
+  if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review', 'security'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
+  if (value.gates !== undefined && (!Array.isArray(value.gates) || !value.gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)))) throw new Error('The planner returned an unknown gate.');
+  if (value.lockfiles !== undefined && !podfileLockPaths(value.lockfiles)) throw new Error('The planner returned invalid CocoaPods lockfile paths.');
+  if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
+  if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
+  if (value.files !== undefined && (!fileList(value.files) || value.files.length > 100)) throw new Error('The planner returned invalid project-relative files.');
+  if (!['code', 'decision', 'research', 'staged'].includes(value.outcome)) throw new Error('The planner must choose a task outcome.');
+  if (value.outcome === 'staged' && !(Array.isArray(value.stages) && value.stages.length === 2 && value.stages.every((stage: any, i: number) => object(stage) && stage.outcome === (i ? 'code' : 'decision') && typeof stage.what === 'string' && stage.what.trim()))) throw new Error('The planner returned invalid stages.');
+}
 
 export function overlapHold(task: Task, tasks: Task[]): Task['overlap'] {
   if (task.state !== 'queued' || task.overlap_ok || !task.files?.length) return;
@@ -687,7 +698,7 @@ export class Worker {
       await ensureWorktree(project, task, ctx.controller.signal);
       task = await this.#freshStart(ctx, project, task);
       const cwd = await workdir(task.worktree!, project.subdir);
-      const value = await this.#agent(ctx, project, 'plan', cwd, task.plan_problem ? JSON.stringify(task.plan_problem) : '');
+      let value = await this.#agent(ctx, project, 'plan', cwd, task.plan_problem ? JSON.stringify(task.plan_problem) : '');
       const mismatch = projectMismatch(value);
       if (mismatch) {
         await this.#save(ctx, task => ({ ...task, plan: '', mismatch: { ...mismatch, handoff: task.mismatch?.handoff } }));
@@ -699,14 +710,32 @@ export class Worker {
         await this.#save(ctx, task => ({ ...task, questions: value.questions.map((question: string) => question.trim()) }));
         await this.#move(ctx, 'ask'); return;
       }
-      if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review', 'security'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
-      if (value.gates !== undefined && (!Array.isArray(value.gates) || !value.gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)))) throw new Error('The planner returned an unknown gate.');
-      if (value.lockfiles !== undefined && !podfileLockPaths(value.lockfiles)) throw new Error('The planner returned invalid CocoaPods lockfile paths.');
-      if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
-      if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
-      if (value.files !== undefined && (!fileList(value.files) || value.files.length > 100)) throw new Error('The planner returned invalid project-relative files.');
+      validatePlan(value);
+      let findings: NonNullable<Task['plan_findings']> = [];
+      if (project.plan_critic !== false) {
+        let count = 0;
+        let failure = '';
+        try {
+          const open = (await this.store.listTasks()).filter(other => other.id !== task.id && !['done', 'cancelled'].includes(other.state));
+          const check = await this.#agentTurn(ctx, project, 'critic', cwd, `Proposed plan: ${JSON.stringify(value)}\nConfigured checks: ${JSON.stringify({ checks: project.checks, gates: project.gates })}\nOpen tasks: ${JSON.stringify(open.map(({ id, title }) => ({ id, title })))}`, undefined, false, true);
+          if (!planFindings(check?.findings)) throw new Error('The plan check returned invalid findings.');
+          findings = check.findings;
+          count = findings.length;
+          if (count) {
+            const revised = await this.#agentTurn(ctx, project, 'plan', cwd, `Revise this plan once to address the findings you agree with. Return the complete plan JSON with an unresolved array of remaining {problem,suggestion} items.\nPlan: ${JSON.stringify(value)}\nFindings: ${JSON.stringify(findings)}`, undefined, false, true);
+            validatePlan(revised);
+            if (!planFindings(revised.unresolved)) throw new Error('The revised plan did not list its remaining findings.');
+            value = revised;
+            findings = revised.unresolved;
+          }
+        } catch (error) {
+          if (ctx.controller.signal.aborted || error instanceof Interrupted || error instanceof BudgetStop) throw error;
+          failure = ' Using the original plan. ' + (error instanceof Error ? error.message : 'The plan check failed.');
+        }
+        await this.#event(ctx.id, 'plan-critic', `Plan check found ${count} issue(s), with ${findings.length} still open.${failure}`, { findings: count, unresolved: findings.length });
+      }
+      const beforeApproval = findings.length ? '## Before you approve\n\n' + findings.map(f => `- ${f.problem} — Suggested fix: ${f.suggestion}`).join('\n') + '\n\n' : '';
       const outcome = value.outcome;
-      if (!['code', 'decision', 'research', 'staged'].includes(outcome)) throw new Error('The planner must choose a task outcome.');
       const descriptions = { code: 'Code changes', decision: 'A report with choices for you (no code changes)', research: 'A research report saved in project notes' };
       const description = outcome === 'staged' ? value.stages?.map((stage: any, i: number) => `Stage ${i + 1} (${stage.outcome}): ${stage.what}`).join('\n\n') : descriptions[outcome as keyof typeof descriptions];
       const files: string[] | undefined = value.files && [...new Set<string>(value.files)];
@@ -718,7 +747,7 @@ export class Worker {
       const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
       const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan: `## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({ ...task, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
       task = await this.#move(ctx, 'plan-ready');
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }
@@ -1194,7 +1223,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#save(ctx, t => ({ ...t, result: content, research: { ...t.research, report, note: name, follow_up: undefined, seen: false } }));
     await this.#move(ctx, 'report-ready');
   }
-  async #agent(ctx: Context, project: Project, step: 'research' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
+  async #agent(ctx: Context, project: Project, step: 'research' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
     let previous: RunReceipt | undefined;
     const latestRuns = await this.store.readRuns(ctx.id);
     previous = [...latestRuns].reverse().find(r => r.step === (step === 'fix' ? 'code' : step) || r.step === 'chat' && r.chat_step === (step === 'fix' ? 'code' : step));
@@ -1205,10 +1234,12 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security') throw new Recheck(); previous = error.receipt; }
     }
   }
-  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false): Promise<any> {
+  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false): Promise<any> {
     const task = await this.#task(ctx);
     const settings = await this.store.readSettings();
-    let rule = modelRule(settings, project, step === 'fix' ? 'code' : step, task.size);
+    const configuredStep = step === 'critic' ? 'plan' : step === 'fix' ? 'code' : step;
+    const planner = step === 'critic' ? (await this.store.readRuns(ctx.id)).findLast(r => r.step === 'plan' || r.step === 'chat' && r.chat_step === 'plan') : undefined;
+    let rule = step === 'critic' ? criticRule(settings, project, task.size, planner?.agent) : modelRule(settings, project, configuredStep, task.size);
     if (step === 'review' || step === 'security') rule = reviewRule(rule, task.agent);
     const limits = ceilings(settings);
     const pauses = [...Object.values(await this.store.chatPauses()), ...(await this.store.listTasks()).map(t => t.worker?.pause?.reason ? undefined : t.worker?.pause)];
@@ -1224,10 +1255,12 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     let fallback: RunReceipt['fallback'];
     const block = await blocker(rule);
     if (block) {
+      if (optional && (block.kind === 'auth' || block.kind === 'upgrade')) throw new Error('The subscription agent is unavailable.');
       if (block.kind === 'auth' || block.kind === 'upgrade') await this.#pause(ctx, rule.agent, { kind: block.kind, until: block.until! });
-      const alternate = fallbackRule(settings, project, step === 'fix' ? 'code' : step, task.size, rule);
+      const alternate = fallbackRule(settings, project, configuredStep, task.size, rule);
       const other = await blocker(alternate);
       if (other) {
+        if (optional) throw new Error('Neither subscription agent is available.');
         const reset = Math.min(block.until ?? Infinity, other.until ?? Infinity);
         const reason = block.kind === 'ceiling' && other.kind === 'ceiling' ? 'Both Codex and Claude are above the usage limits you set.' : 'Neither Codex nor Claude is available for this step.';
         await this.#pause(ctx, rule.agent, { kind: 'limit', until: Number.isFinite(reset) ? reset : undefined }, reason + (Number.isFinite(reset) ? ' Waiting until ' + new Date(reset).toLocaleString() + '.' : ' Checking again in 15 minutes.'));
@@ -1253,7 +1286,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
     const receipt: RunReceipt = { fallback, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
-      run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: step === 'fix' ? 'code' as const : step } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
+      run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: configuredStep } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
     const taskDir = dirname(await this.store.taskFile(ctx.id));
     const transcript = join(taskDir, 'runs', String(receipt.run), 'transcript.jsonl');
@@ -1281,7 +1314,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.writeRun(ctx.id, receipt, { prompt });
       }
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      outcome = await runAgent({ ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+      outcome = await runAgent({ ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'critic' || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;
@@ -1368,6 +1401,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#save(ctx, task => task).catch(() => {});
     }
     await this.#task(ctx);
+    if (optional && outcome.parser.pause) throw new Error('The subscription agent paused.');
     if (outcome.parser.pause) await this.#pause(ctx, rule.agent, outcome.parser.pause);
     if (outcome.exit !== 0 || outcome.parser.error) throw new Error(outcome.parser.error || 'The agent exited before finishing.');
     const value = step === 'code' || step === 'fix' ? agentResult(lastJson(outcome.parser.final), outcome.parser.final) : lastJson(outcome.parser.final);

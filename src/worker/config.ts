@@ -13,6 +13,12 @@ export function reviewRule(rule: ModelRule, coder: ModelRule['agent']): ModelRul
   return rule.agent !== coder ? rule : coder === 'codex' ? { ...rule, agent: 'claude', model: 'opus' } : { ...rule, agent: 'codex', model: 'gpt-6.1-sol' };
 }
 
+export function criticRule(settings: Settings, project: Project, size: Task['size'], planner?: ModelRule['agent']): ModelRule {
+  const rule = modelRule(settings, project, 'plan', size);
+  const agent = planner ?? rule.agent;
+  return { ...reviewRule({ ...rule, agent }, agent), effort: 'low' };
+}
+
 /** Capacity retries and escalation should use the same alternate model selection. */
 export function fallbackRule(settings: Settings, project: Project, step: Step, size: Task['size'], from: ModelRule) {
   for (const candidate of [step, 'plan', 'review', 'research'] as Step[]) {
@@ -49,7 +55,8 @@ export function chooseEffort(project: Project, task: Task, step: Step): { level:
   return { level: 'medium', reason: 'Planning and research use medium effort for small routine tasks.' };
 }
 
-export function resolveEffort(rule: ModelRule, project: Project, task: Task, step: Step, receipts: RunReceipt[] = []) {
+export function resolveEffort(rule: ModelRule, project: Project, task: Task, step: Step | 'critic', receipts: RunReceipt[] = []) {
+  if (step === 'critic') return { requested: 'low', source: 'auto', reason: 'Low effort for the plan check.' } as const;
   const trial = project.effort_trial;
   if (trial && task.size === 'small' && task.created >= trial.started && trial.step === (step === 'security' ? 'review' : step)) {
     // A replan must stay in the cohort established by its first planning run.

@@ -143,6 +143,7 @@ for (const symlinkContext of [false, true]) test(`task context uses ignored work
   assert.equal(execFileSync('git', ['-C', tree, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }), '');
   assert.equal(execFileSync('git', ['-C', tree, 'add', '--all', '--dry-run'], { encoding: 'utf8' }), '');
   const settings = await f.store.readSettings();
+  await f.store.writeProject({ ...project, plan_critic: false });
   let executable = fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url));
   const protectedContext = join(f.root, 'protected', 'context');
   if (symlinkContext) {

@@ -2,7 +2,7 @@
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const number = (n) => Number(n || 0).toLocaleString();
 const share = (n) => `${Math.round((n || 0) * 100)}%`;
-const stepName = (s) => ({ code: 'Coding', plan: 'Planning', check: 'Checks', review: 'Review', security: 'Security review', research: 'Research', chat: 'Chat' })[s] || s;
+const stepName = (s) => ({ code: 'Coding', plan: 'Planning', critic: 'Plan check', check: 'Checks', review: 'Review', security: 'Security review', research: 'Research', chat: 'Chat' })[s] || s;
 export function outcomeText(group) {
   if (!group.tasks) return '0 finished tasks. Waiting for results.';
   return `${number(group.tasks)} finished tasks · ${share(group.accepted)} accepted · ${group.fixes.toFixed(2)} fix rounds per task · ${number(group.median_tokens)} median tokens per task`;
@@ -12,7 +12,7 @@ function bars(rows, steps = false) {
 }
 export const suggestionKey = (s) => s.apply ? `${s.apply.project}:${s.apply.key}` : '';
 export function changeSentence(c) {
-  const name = ({ plan: 'Planning', execute: 'Coding', review: 'Review' })[c.step] || c.step;
+  const name = ({ plan: 'Planning', critic: 'Plan check', execute: 'Coding', review: 'Review' })[c.step] || c.step;
   const before = c.from || c.was || c.before, after = c.to || c.after;
   const label = (rule) => rule?.agent !== before?.agent || after?.agent !== before?.agent ? `${rule?.agent === 'codex' ? 'Codex' : 'Claude'} ${rule?.model || 'default'}` : rule?.model || "agent's default";
   return `${name}${c.scope === 'small' ? ' on small tasks' : ''}: ${before === 'inherited' ? 'inherited setting' : label(before)} to ${label(after)}`;

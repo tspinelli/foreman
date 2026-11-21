@@ -55,6 +55,7 @@ export const preparationPolicy = (value: any) => object(value) && Object.keys(va
 export function projectFile(value: any, catalog?: ModelCatalog): asserts value is Project {
   validFile(value.keep_finished_days === undefined || Number.isInteger(value.keep_finished_days) && value.keep_finished_days >= 0 && value.keep_finished_days <= 30, 'finished copy retention');
   validFile(value.project_map === undefined || typeof value.project_map === 'boolean', 'project map setting');
+  validFile(value.plan_critic === undefined || typeof value.plan_critic === 'boolean', 'plan check setting');
   validFile(value.research_web === undefined || typeof value.research_web === 'boolean', 'research web setting');
   validFile(value.research_budget === undefined || budget(value.research_budget) && value.research_budget.minutes > 0 && value.research_budget.tokens > 0, 'research budget');
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && [value.jira, ...(Array.isArray(value.jira.also) ? value.jira.also : value.jira.also === undefined ? [] : [null])].every(flow => object(flow) && typeof flow.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => flow[key] === undefined || typeof flow[key] === 'string'))), 'project');
@@ -110,6 +111,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.auto_plan === undefined || typeof value.auto_plan === 'boolean', 'task');
   validFile(value.lockfiles === undefined || podfileLockPaths(value.lockfiles), 'task CocoaPods lockfiles');
   validFile(value.npm === undefined || npmSpec(value.npm), 'task npm metadata');
+  validFile(value.plan_findings === undefined || planFindings(value.plan_findings), 'plan findings');
   validFile(value.requested_gates === undefined || strings(value.requested_gates) && value.requested_gates.every(key => ['types', 'lint', 'tests', 'review', 'security'].includes(key)), 'task');
   validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every(gate => object(gate) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= 2 && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');
   validFile(['check_steps', 'watch_for'].every(key => value[key] === undefined || strings(value[key])), 'task');
@@ -117,6 +119,10 @@ export function taskFile(value: any): asserts value is Task {
   const worker = value.worker;
   if (worker !== undefined) validFile(object(worker) && typeof worker.epoch === 'string' && count(worker.spent_ms) && count(worker.tokens) && (!worker.pause || object(worker.pause) && agent(worker.pause.agent) && ['auth', 'limit', 'upgrade'].includes(worker.pause.kind) && count(worker.pause.until)) && (!worker.process || object(worker.process) && Number.isInteger(worker.process.pid) && worker.process.pid > 0 && (worker.process.identity === undefined || typeof worker.process.identity === 'string')) && (!worker.pending_fix || object(worker.pending_fix) && ['check', 'review'].includes(worker.pending_fix.kind) && typeof worker.pending_fix.extra === 'string'), 'task worker');
 }
+export function planFindings(value: unknown): value is NonNullable<Task['plan_findings']> {
+  return Array.isArray(value) && value.every(item => object(item) && ['problem', 'suggestion'].every(key => typeof item[key] === 'string' && item[key].trim()));
+}
+
 export function receiptFile(value: any): asserts value is RunReceipt {
   validFile((value?.effort_requested == null || ['low', 'medium', 'high'].includes(value.effort_requested))
     && (value?.effort_source === undefined || ['auto', 'owner', 'default', 'trial'].includes(value.effort_source))
@@ -125,7 +131,7 @@ export function receiptFile(value: any): asserts value is RunReceipt {
   validFile(value?.exploration === undefined || object(value.exploration) && count(value.exploration.reads) && count(value.exploration.searches), 'run exploration');
   validFile((value?.map_notes_opened === undefined || strings(value.map_notes_opened)) && (value?.map_index === undefined || typeof value.map_index === 'boolean'), 'run map usage');
   validFile(value?.skills_used === undefined || strings(value.skills_used), 'run receipt');
-  validFile(object(value) && Number.isInteger(value.run) && value.run > 0 && agent(value.agent) && typeof value.model === 'string' && (steps.includes(value.step) || value.step === 'chat' || value.step === 'mapping') && date(value.started) && (value.ended === null || date(value.ended)) && (value.exit === null || Number.isInteger(value.exit)) && object(value.tokens) && ['input', 'cached', 'output'].every(key => count(value.tokens[key])) && strings(value.commits) && typeof value.session_id === 'string', 'run receipt');
+  validFile(object(value) && Number.isInteger(value.run) && value.run > 0 && agent(value.agent) && typeof value.model === 'string' && (steps.includes(value.step) || value.step === 'critic' || value.step === 'chat' || value.step === 'mapping') && date(value.started) && (value.ended === null || date(value.ended)) && (value.exit === null || Number.isInteger(value.exit)) && object(value.tokens) && ['input', 'cached', 'output'].every(key => count(value.tokens[key])) && strings(value.commits) && typeof value.session_id === 'string', 'run receipt');
   validFile((value.process_pid === undefined || Number.isInteger(value.process_pid) && value.process_pid > 0) && ['process_identity', 'budget_epoch'].every(key => value[key] === undefined || typeof value[key] === 'string'), 'run receipt');
 }
 export function eventFile(value: any): asserts value is TaskEvent {

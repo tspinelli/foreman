@@ -32,7 +32,7 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   await writeFile(join(repo, 'answer.test.js'), "import { answer } from './answer.js'; import assert from 'node:assert/strict'; import test from 'node:test'; test('answer', () => assert.equal(answer, 42));\n");
   git('add', '.'); git('commit', '-qm', 'Base fixture');
   const store = await ForemanStore.open(join(root, 'data'), { watch: false });
-  await store.writeProject({ id: 'trial', name: 'Trial', repo, subdir: '', setup, checks: [`${process.execPath} --test`], agent: 'codex', rules: 'Keep the change small.' });
+  await store.writeProject({ id: 'trial', name: 'Trial', repo, subdir: '', setup, checks: [`${process.execPath} --test`], agent: 'codex', rules: 'Keep the change small.', plan_critic: false });
   const settings = await store.readSettings();
   await store.writeSettings({ ...settings, projects: ['trial'], concurrency: 2, model_rules: { plan: { agent: 'claude', model: '' }, execute: { agent: 'codex', model: '' }, review: { agent: 'claude', model: '' } }, worker: { worktree_root: join(root, 'worktrees'), stagger_ms: 0, poll_ms: 25, executables: { claude: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] }, codex: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] } } } });
   await store.noteAllowance('codex', { percent: 0, checked: Date.now(), source: 'probe' });
