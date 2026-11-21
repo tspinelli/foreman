@@ -106,6 +106,18 @@ test('exec events produce final JSON, session, tokens and readable tool activity
   assert.equal(parser.pause?.until, Date.parse('2026-11-15T12:00:00Z'));
 });
 
+test('Codex reconnect notices allow a turn to finish while turn failures still surface', () => {
+  const parser = new EventParser('codex');
+  parser.push({ type: 'error', message: 'Reconnecting... 3/5 (Selected model is at capacity. Please try a different model.)' });
+  parser.push({ type: 'item.completed', item: { type: 'agent_message', text: 'Finished' } });
+  parser.push({ type: 'turn.completed' });
+  assert.equal(parser.error, '');
+  assert.equal(parser.pause, undefined);
+  assert.equal(parser.final, 'Finished');
+  parser.push({ type: 'turn.failed', error: { message: 'Connection failed' } });
+  assert.equal(parser.error, 'Connection failed');
+});
+
 test('tool activity hides shell syntax and paths outside the project', () => {
   const parser = new EventParser('codex', '/tmp/task');
   for (const [command, text] of [

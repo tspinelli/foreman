@@ -103,6 +103,7 @@ export class EventParser {
   constructor(agent: Agent, cwd = process.cwd(), root = cwd) { this.agent = agent; this.cwd = cwd; this.root = root; }
   push(event: any): Activity | undefined {
     if (!event || typeof event !== 'object') return;
+    if (this.agent === 'codex' && event.type === 'error' && /^Reconnecting\.\.\. \d+\/\d+/.test(String(event.message ?? ''))) return;
     if (this.agent === 'claude' ? event.type === 'system' && event.subtype === 'init' : ['thread.started', 'turn.context'].includes(event.type)) {
       const effort = event.effort ?? event.reasoning_effort ?? event.model_reasoning_effort;
       if (typeof effort === 'string' && effort.trim()) this.effort = effort;
