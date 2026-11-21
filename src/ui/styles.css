@@ -682,6 +682,8 @@ ul.rows.two-col > li + li { border-top: 0; }
 #source-add input, .note-nav input, .note-nav select { max-width: 100%; }
 .notes .editor { min-width: 0; overflow-wrap: anywhere; }
 
+.page-head h1.long { font-size: var(--s5); overflow-wrap: anywhere; }
+
 .allowance { overflow-wrap: anywhere; }
 .allowance-bar { position: relative; background: var(--soft); margin-block: var(--s2); }
 .allowance-bar .bar { min-width: 0; }

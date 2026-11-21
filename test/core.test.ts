@@ -90,7 +90,7 @@ test('atomic writes and task locks preserve concurrent file updates', async t =>
   assert.ok(!(await readdir(dir)).some(name => name.endsWith('.tmp')));
 });
 
-test('backlog tasks persist links, support edits and priority, and reject edits after starting', async t => {
+test('backlog tasks persist links, support edits and priority, and allow only renaming after planning starts', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-backlog-'));
   const store = await ForemanStore.open(dir, { watch: false });
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
@@ -110,11 +110,12 @@ test('backlog tasks persist links, support edits and priority, and reject edits 
   assert.deepEqual(edited.links, ['http://example.org']);
   assert.ok((await store.readEvents(first.id)).some(event => event.type === 'released'));
   await store.transition(first.id, 'start-planning');
-  await assert.rejects(store.editTask(first.id, { title: 'Too late' }), { status: 409 });
+  assert.equal((await store.editTask(first.id, { title: 'Renamed' })).title, 'Renamed');
+  await assert.rejects(store.editTask(first.id, { title: 'Renamed', request: 'Too late' }), { status: 409 });
 });
 
 
-test('approved plans can wait in the backlog and only be edited to release them', async t => {
+test('approved plans can wait in the backlog through a rename until released', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-approved-backlog-'));
   const store = await ForemanStore.open(dir, { watch: false });
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
@@ -126,7 +127,10 @@ test('approved plans can wait in the backlog and only be edited to release them'
   assert.equal(saved.backlog, true);
   assert.equal(saved.needs_you, false);
   assert.equal((await store.readEvents(task.id)).at(-1)?.type, 'approved');
-  for (const input of [{ title: 'Too late' }, { backlog: true }, {}, { backlog: false, request: 'Changed' }]) {
+  const renamed = await store.editTask(task.id, { title: 'Renamed' });
+  assert.equal(renamed.title, 'Renamed');
+  assert.equal(renamed.backlog, true);
+  for (const input of [{ request: 'Too late' }, { backlog: true }, {}, { backlog: false, request: 'Changed' }]) {
     await assert.rejects(store.editTask(task.id, input), { status: 409 });
   }
   const released = await store.editTask(task.id, { backlog: false });

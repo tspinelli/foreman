@@ -65,7 +65,7 @@ export function jsonLines<T>(source: string): T[] {
   return result;
 }
 export function frontMatter(source: string): { header: Record<string, any>; body: string } {
-  const match = source.replaceAll('\r\n', '\n').match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  const match = (source.startsWith('---\r\n') ? source.replaceAll('\r\n', '\n') : source).match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
   if (!match) throw new ForemanError('The markdown file needs YAML front matter.', 500, 'INVALID_FILE');
   try {
     const header = parse(match[1], { maxAliasCount: 50 });

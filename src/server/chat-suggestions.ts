@@ -1,3 +1,4 @@
+import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
 import type { ForemanStore } from '../core/store.ts';
 import type { ChatSuggestion } from '../core/types.ts';
 import { ForemanError } from '../core/types.ts';
@@ -29,7 +30,7 @@ export function chatSuggestions(input: unknown, scope: 'task' | 'project'): Chat
   });
 }
 
-export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | 'project', id: string, messageId: string, index: number, destination?: string) {
+export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | 'project', id: string, messageId: string, index: number, destination?: string, intake = inferIntake) {
   return withLock(await store.chatPath(scope, id, 'chat-suggestions'), async () => {
     const message = (await store.readChat(scope, id)).find(m => m.id === messageId && m.role === 'agent');
     const suggestion = message?.suggestions?.[index];
@@ -54,7 +55,8 @@ export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | '
           if (earlier.done !== 'Done') after.push(earlier.done);
         }
       }
-      task = await store.createTask(target, { after, title: s.title, request: s.request, ...(s.type === 'research' ? { kind: 'research' as const } : {}) }); done = task.id;
+      task = await store.createTask(target, { after, title: s.title.length > 70 ? fallbackTitle(s.title) : s.title, request: s.request, ...(s.type === 'research' ? { kind: 'research' as const } : {}) }); done = task.id;
+      if (s.title.length > 70) void retitleLater(store, task, intake(store, target, s.request));
     } else if (s.type === 'amend') {
       task = await store.amendTask(id, s.text); done = task.id;
     } else if (s.type === 'setting') await updatePublicSettings(store, s.changes);

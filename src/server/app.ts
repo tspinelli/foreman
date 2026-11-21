@@ -1,3 +1,4 @@
+import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
 import { CliUpdates } from './cli-updates.ts';
 import { agentRunsActive, cliAdmission } from '../worker/runner.ts';
 import { addSources, sourceAction, sourceView, sourceStatus } from '../core/sources.ts';
@@ -65,9 +66,10 @@ export function uiVersion(dir: string): string {
   return hash.digest('hex').slice(0, 12);
 }
 
-export function createServer(store: ForemanStore, options: { uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; workerEnabled?: boolean; loginItem?: LoginItemOptions; models?: ModelOptions; selfUpdate?: SelfUpdate } = {}): Server {
+export function createServer(store: ForemanStore, options: { intake?: typeof inferIntake; uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; workerEnabled?: boolean; loginItem?: LoginItemOptions; models?: ModelOptions; selfUpdate?: SelfUpdate } = {}): Server {
+  const intake = options.intake ?? inferIntake;
   const jira = options.jira ?? new Jira(store);
-  const telegram = options.telegram ?? new Telegram(store, jira);
+  const telegram = options.telegram ?? new Telegram(store, jira, { intake });
   const releases = options.releases ?? new ReleaseManager(store, jira);
   const cleanup = new CleanupSweep(store);
   const morning = new MorningSummary(store, telegram);
@@ -261,7 +263,7 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'GET') return send(res, await improvementStatus(store, match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'POST') { await body(req); return send(res, await requestImprovement(store, match[1])); }
     if ((match = path.match(/^\/api\/(tasks|projects)\/([^/]+)\/chat\/suggestions\/([^/]+)\/(\d+)$/)) && method === 'POST') {
-      const input = await body(req); return send(res, await applyChatSuggestion(store, match[1] === 'tasks' ? 'task' : 'project', match[2], match[3], Number(match[4]), typeof input.project === 'string' ? input.project : undefined));
+      const input = await body(req); return send(res, await applyChatSuggestion(store, match[1] === 'tasks' ? 'task' : 'project', match[2], match[3], Number(match[4]), typeof input.project === 'string' ? input.project : undefined, intake));
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/amend$/)) && method === 'POST') return send(res, { task: await store.amendTask(match[1], (await body(req)).text) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/chat\/attachments\/([^/]+)$/)) && method === 'GET') {
@@ -346,7 +348,10 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
-      return send(res, { task: await store.createTask(match[1], { title: input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links, after: input.after }) }, 201);
+      const infer = (input.title == null || typeof input.title === 'string' && !input.title.trim()) && typeof input.request === 'string' && input.request.trim();
+      const task = await store.createTask(match[1], { title: infer ? fallbackTitle(input.request) : input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links, after: input.after });
+      if (infer) void retitleLater(store, task, intake(store, task.project, task.request));
+      return send(res, { task }, 201);
     }
     if (method === 'GET' && path === '/api/tasks') return send(res, { tasks: (await store.listTasks()).filter(t => !['done', 'cancelled'].includes(t.state)).map(t => ({ id: t.id, title: t.title, project: t.project, state: t.state })) });
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/seen$/)) && method === 'POST') {
@@ -434,6 +439,11 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       if (match[2] === 'diagnose' && method === 'POST') return send(res, await diagnoseBuild(store, match[1]));
       if (match[2] === 'repair' && method === 'POST') return send(res, { task: await repairBuild(store, trying, match[1], await body(req)) });
       if (match[2] === 'finish' && method === 'POST') return send(res, { task: await finishAgentBuild(store, match[1]) });
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/title-suggestion$/)) && method === 'POST') {
+      const task = await store.getTask(match[1]);
+      const { title } = await intake(store, task.project, task.title + '\n' + task.request);
+      return send(res, { title });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'PUT') return send(res, { task: await store.editTask(match[1], await body(req)) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/backlog$/)) && method === 'PUT') {

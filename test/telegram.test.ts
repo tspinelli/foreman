@@ -1,3 +1,4 @@
+import { fallbackTitle, type inferIntake } from '../src/worker/intake.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './server-fixture.ts';
@@ -14,7 +15,8 @@ async function until(check: () => Promise<any>) {
   while (Date.now() < end) { const value = await check().catch(error => { if (error.code === 'NOT_FOUND') return undefined; throw error; }); if (value) return value; await new Promise(resolve => setTimeout(resolve, 15)); }
   throw new Error('Timed out waiting for fake Telegram.');
 }
-async function telegramFixture(t: test.TestContext, forum = false) {
+const stubIntake: typeof inferIntake = async (_store, _project, text) => ({ title: fallbackTitle(text), project: '', questions: [] });
+async function telegramFixture(t: test.TestContext, forum = false, intake = stubIntake) {
   const calls: { method: string; body: any }[] = []; const updates: any[] = []; let nextId = 100; let nextThread = 77; let fail = false;
   const remote = await fakeHTTP(t, (path, body, req, res) => {
     if (path.startsWith('/rest/api/3/search/jql')) return { issues: [{ key: 'HELP-57', fields: { summary: 'Ticket to import', status: { name: 'Open' } } }] };
@@ -42,7 +44,7 @@ async function telegramFixture(t: test.TestContext, forum = false) {
   let telegram!: Telegram; let jira!: Jira;
   const { store, json, beforeClose } = await fixture(t, store => {
     jira = new Jira(store, { fetch: remote.fetch });
-    telegram = new Telegram(store, jira, { fetch: transport }); return { telegram };
+    telegram = new Telegram(store, jira, { fetch: transport, intake }); return { telegram };
   });
   t.after(() => telegram.stop());
   const connection = (await json('/api/projects/ibird-react/telegram', 'PUT', { token: 'fixture-private' })).data;
@@ -156,7 +158,7 @@ test('Telegram persisted routes survive restart and ticket imports use Jira core
   const ref = (await routing(f.store)).messages.find((r: any) => r.task === task.id)!;
   const sentBefore = f.calls.filter(c => c.method === 'sendMessage' && c.body.text.includes('Persisted task')).length;
   await f.telegram.stop();
-  const restarted = new Telegram(f.store, f.jira, { fetch: f.transport }); restarted.start(); f.beforeClose(() => restarted.stop());
+  const restarted = new Telegram(f.store, f.jira, { fetch: f.transport, intake: stubIntake }); restarted.start(); f.beforeClose(() => restarted.stop());
   // A worker checkpoint save must not stale a notification or send it again.
   await f.store.updateTask(task.id, task => task); await restarted.idle();
   assert.equal(f.calls.filter(c => c.method === 'sendMessage' && c.body.text.includes('Persisted task')).length, sentBefore);
@@ -179,7 +181,7 @@ test('Telegram persisted routes survive restart and ticket imports use Jira core
   assert.equal((await f.store.listTasks()).filter(task => task.jira_key === 'HELP-57').length, 1);
   f.push(f.message('/new Another issue\nCheck this.', { message_thread_id: 77 }));
   const created = await until(async () => (await f.store.listTasks()).find(task => task.title === 'Another issue'));
-  assert.equal(created.project, 'ibird-react'); assert.equal(created.request, 'Check this.');
+  assert.equal(created.project, 'ibird-react'); assert.equal(created.request, 'Another issue\nCheck this.');
 });
 
 test('Telegram reconnects after polling failure and ignores another pairing attempt', async t => {
@@ -212,7 +214,9 @@ test('Telegram sends proposal buttons in the project topic and remembers owner r
 
 
 test('projects sharing a bot poll once and pairing codes bind the correct chat and topic', async t => {
-  const f = await telegramFixture(t, true);
+  const f = await telegramFixture(t, true, async (_store, _project, text) => ({
+    title: fallbackTitle(text), project: text.includes('export') ? 'second' : '', questions: text === 'Fix it' ? ['What should change?'] : [],
+  }));
   await f.store.writeProject({ ...await f.store.getProject('ibird-react'), id: 'second', name: 'Second' });
   await f.json('/api/projects/second/telegram', 'PUT', { token: 'fixture-private' });
   const { data: second } = await f.json('/api/projects/second/telegram', 'PUT', { same_as: 'ibird-react' });
@@ -253,6 +257,15 @@ test('projects sharing a bot poll once and pairing codes bind the correct chat a
   await until(async () => (await readSecrets(f.store)).projects?.second?.telegram?.thread === 79);
   f.push(f.message('/new Shared topic', { message_thread_id: 79 }));
   await until(async () => (await f.store.listTasks()).some(task => task.title === 'Shared topic' && task.project === 'second'));
+  f.push(f.message('/new Fix export'));
+  await until(async () => (await f.store.listTasks()).some(task => task.title === 'Fix export' && task.project === 'second'));
+  f.push(f.message('/new Fix it'));
+  const choice = await until(async () => (await routing(f.store)).messages.find((r: any) => r.choices && r.draft.text === 'Fix it'));
+  f.callback(`f:${choice.id}:pick-${choice.choices.indexOf('second')}`, choice.message);
+  const prompt = await until(async () => (await routing(f.store)).messages.find((r: any) => !r.choices && r.draft?.text === 'Fix it'));
+  assert.ok(!(await f.store.listTasks()).some(task => task.title === 'Fix it'));
+  f.push(f.message('Restore the export button.', { reply_to_message: { message_id: prompt.message } }));
+  await until(async () => (await f.store.listTasks()).some(task => task.project === 'second' && task.request === 'Fix it\n\nAnswers:\nRestore the export button.'));
   // Plain chats need a project only when more than one connection matches.
   f.setForum(false);
   const firstPlain = (await f.json('/api/projects/ibird-react/telegram', 'PUT', { same_as: 'second' })).data;
@@ -265,7 +278,7 @@ test('projects sharing a bot poll once and pairing codes bind the correct chat a
   await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Which project do you mean?')));
   f.push(f.message('/new second: Plain task'));
   await until(async () => (await f.store.listTasks()).some(task => task.title === 'Plain task' && task.project === 'second'));
-  assert.ok(f.calls.some(c => c.method === 'sendMessage' && c.body.text === '<b>Second</b>\n<b>Created: Plain task</b>'));
+  await until(async () => f.calls.some(c => c.method === 'sendMessage' && /Plain task.*Project: Second.*Kind: change/s.test(c.body.text)));
   assert.ok(!(await f.store.listTasks()).some(task => task.title === 'Ambiguous'));
   await f.json('/api/projects/second/telegram', 'DELETE');
   assert.equal(Object.keys((await readSecrets(f.store)).bots ?? {}).length, 1);
@@ -316,4 +329,24 @@ test('Telegram retries rejected HTML once as plain text, preserving literal text
   assert.equal(calls[1].parse_mode, undefined);
   assert.equal(calls[1].text, 'Title & <literal>');
   assert.equal(calls[1].chat_id, calls[0].chat_id);
+});
+
+test('Telegram infers a title without altering the request and keeps a fallback when inference fails', async t => {
+  const f = await telegramFixture(t, false, async (_store, _project, text) => {
+    if (text.startsWith('Add')) throw new Error('Unavailable');
+    return { title: 'Compare agent settings', project: '', questions: [] };
+  });
+  const question = 'Compare “agent” settings.\r\n  Which options fit?  ';
+  f.push(f.message('/new backlog: ' + question));
+  const research = await until(async () => (await f.store.listTasks()).find(t => t.title === 'Compare agent settings'));
+  assert.equal(research.request, question);
+  assert.equal(research.kind, 'research');
+  assert.equal(research.backlog, true);
+  await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Kind: research')));
+  const confirmation = await until(async () => (await routing(f.store)).messages.find((r: any) => r.intake && !r.incoming && r.task === research.id));
+  f.push(f.message('Include the current choices.', { reply_to_message: { message_id: confirmation.message } }));
+  await until(async () => (await f.store.getTask(research.id)).request.endsWith('Include the current choices.'));
+  f.push(f.message('/new Add settings. Keep both agents available.'));
+  const change = await until(async () => (await f.store.listTasks()).find(t => t.title === 'Add settings.'));
+  assert.equal(change.kind, undefined);
 });

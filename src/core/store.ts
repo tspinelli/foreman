@@ -277,7 +277,7 @@ export class ForemanStore {
         if (task.state !== 'queued' || input.overlap_ok !== true || Object.keys(input).length !== 1 || !task.overlap) throw new ForemanError('Only a task waiting for overlapping files can start anyway.', 409);
         return { ...task, overlap_ok: true, overlap: undefined };
       }
-      if (task.state !== 'inbox' && !(['plan-ready', 'queued'].includes(task.state) && input.after !== undefined && Object.keys(input).length === 1) && !(task.state === 'queued' && task.backlog && input.backlog === false && Object.keys(input).length === 1)) throw new ForemanError('Only tasks that have not started can be edited.', 409);
+      if (task.state !== 'inbox' && !(input.title !== undefined && Object.keys(input).length === 1) && !(['plan-ready', 'queued'].includes(task.state) && input.after !== undefined && Object.keys(input).length === 1) && !(task.state === 'queued' && task.backlog && input.backlog === false && Object.keys(input).length === 1)) throw new ForemanError('Only tasks that have not started can be edited.', 409);
       if (input.title !== undefined) { required(input.title, 'a title'); task.title = input.title.trim(); }
       if (input.request !== undefined) { string(input.request, 'request'); task.request = input.request; }
       if (input.after !== undefined) {

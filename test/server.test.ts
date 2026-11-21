@@ -506,3 +506,15 @@ test('overview caches the served UI version and notifies open pages after an in-
     }
   } finally { clearTimeout(timeout); abort.abort(); }
 });
+
+test('a details-only task gets a fallback title and can be renamed after planning starts', async t => {
+  const { store, json } = await fixture(t, () => ({ intake: async () => { throw new Error('Unavailable'); } }));
+  const request = 'Configure available agents. Keep the existing selection.';
+  const created = await json('/api/projects/ibird-react/tasks', 'POST', { title: '', request });
+  assert.equal(created.data.task.title, 'Configure available agents.');
+  const id = created.data.task.id;
+  await store.transition(id, 'start-planning');
+  const renamed = await json('/api/tasks/' + id, 'PUT', { title: 'Choose agents' });
+  assert.equal(renamed.data.task.title, 'Choose agents');
+  assert.equal(renamed.data.task.request, request);
+});
