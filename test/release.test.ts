@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { ForemanStore } from '../src/core/index.ts';
 import { ReleaseManager } from '../src/worker/release.ts';
+import { fixture as serverFixture } from './server-fixture.ts';
 import type { Jira } from '../src/integrations/jira.ts';
 
 process.env.FOREMAN_WORKER = 'off';
@@ -252,4 +253,28 @@ test('release rebases its version commit when the base advances during upload', 
   assert.equal(f.git(f.repo, 'rev-parse', 'HEAD'), state.commit); // the owner's clean local base follows the push
   assert.equal(f.git(f.repo, 'ls-remote', 'origin', 'refs/heads/main').split('\t')[0], state.commit);
   assert.equal(state.build, '2');
+});
+
+test('tester notes use result, check steps and project style, account for tasks and cache a valid draft', async t => {
+  const { dir, store, json } = await serverFixture(t);
+  const id = 'trial', style = 'Friendly Italian', fake = join(dir, 'tester-notes.mjs');
+  await store.writeProject({ id, name: 'Trial', repo: dir, base: 'main', subdir: '', setup: '', checks: [], agent: 'codex', rules: '', release_style: style, model_rules_small: { plan: { agent: 'codex', model: '' } } });
+  const visible = await store.createTask(id, { title: 'Fix search', request: '', jira_key: 'TEST-1' });
+  const internal = await store.createTask(id, { title: 'Build tools', request: '' });
+  const result = 'Search remembers the selected filter.', check = 'Reopen Search and check the filter.';
+  await store.updateTask(visible.id, task => ({ ...task, state: 'done', result, check_steps: [check] }));
+  await store.updateTask(internal.id, task => ({ ...task, state: 'done' }));
+  const answer = { new: [], improved: [], fixed: [{ text: 'Search keeps your filter.', tasks: [visible.id] }], left_out: [{ task: internal.id, why: 'Only the build tools changed.' }] };
+  await writeFile(fake, `let prompt = ''; for await (const c of process.stdin) prompt += c;
+    if (!process.argv.includes('model_reasoning_effort="low"')) process.exit(2);
+    if (!${JSON.stringify([style, result, check])}.every(s => prompt.includes(s))) process.exit(2);
+    console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:${JSON.stringify(JSON.stringify(answer))}}}));`);
+  await store.writeSettings({ ...await store.readSettings(), worker: { executables: { codex: { command: process.execPath, args: [fake] } } } });
+  const path = `/api/projects/${id}/release/notes`, draft = await json(path, 'POST', {});
+  assert.equal(draft.status, 200);
+  assert.equal(draft.data.notes, 'Fixed\n- Search keeps your filter. [TEST-1]');
+  assert.deepEqual(draft.data.left_out, [{ id: internal.id, title: internal.title, why: answer.left_out[0].why }]);
+  await writeFile(fake, `for await (const c of process.stdin) {} console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:'invalid'}}));`);
+  assert.deepEqual((await json(path, 'POST', {})).data, draft.data);
+  assert.equal((await json(path, 'POST', { fresh: true })).status, 502);
 });

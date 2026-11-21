@@ -48,6 +48,7 @@ import { ceilings, currentReading } from '../worker/allowance.ts';
 import { reviewRules } from './rules-review.ts';
 import { sharedRules } from '../core/rules.ts';
 import { draftRule } from './rules.ts';
+import { draftReleaseNotes } from './release-notes.ts';
 import { draftSetup } from './setup.ts';
 import { buildDetails, diagnoseBuild, repairBuild, finishAgentBuild } from './builds.ts';
 import { buildDirectoryPath, inspectPreparation, preparationStorage, clearPrepared } from '../worker/preparation.ts';
@@ -299,6 +300,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (path === '/api/skills/fetch' && method === 'POST') return send(res, await fetchSkill(await body(req)));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/setup-draft$/)) && method === 'POST') return send(res, await draftSetup(store, await body(req), match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules\/draft$/)) && method === 'POST') return send(res, await draftRule(store, match[1], await body(req)));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/notes$/)) && method === 'POST') return send(res, await draftReleaseNotes(store, match[1], (await body(req)).fresh === true || url.searchParams.get('fresh') === '1'));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/preflight$/)) && method === 'GET') return send(res, await releasePreflight(store, match[1], url.searchParams.get('refresh') === '1'));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') {

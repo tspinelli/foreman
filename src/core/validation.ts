@@ -73,7 +73,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.shared_rules === undefined || typeof value.shared_rules === 'string', 'project');
   validFile(value.disabled_skills === undefined || strings(value.disabled_skills), 'project');
   validFile(value.color === undefined || typeof value.color === 'string', 'project');
-  validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
+  validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release_style === undefined || typeof value.release_style === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
 }
 export function fileList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(path => typeof path === 'string' && !/[\\\x00-\x1f]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..'));
