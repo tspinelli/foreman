@@ -37,7 +37,8 @@ export async function buildDetails(store: ForemanStore, id: string) {
   const buildDir = await buildDirectory(store, project);
   const savedDiagnosis = await read(join(folder, 'diagnosis', 'result.json'));
   let diagnosis; try { diagnosis = savedDiagnosis ? JSON.parse(savedDiagnosis) : undefined; } catch {}
-  return { ...buildProblems(log, reproduce, source !== 'check'), log, preparation, source, command: reproduce, commands: cwd ? `cd ${quoteCommand(cwd)}\nexport FOREMAN_BUILD_DIR=${quoteCommand(buildDir)}\n${reproduce}` : reproduce, legacy: oldAgentBuild(task), leftovers: task.trying?.leftovers ?? [], ...(diagnosis ? { diagnosis } : {}) };
+  const problems = buildProblems(source === 'preparation' && task.preparation?.error ? task.preparation.error : log, reproduce, source !== 'check');
+  return { ...problems, log, preparation, source, command: reproduce, commands: cwd ? `cd ${quoteCommand(cwd)}\nexport FOREMAN_BUILD_DIR=${quoteCommand(buildDir)}\n${reproduce}` : reproduce, legacy: oldAgentBuild(task), leftovers: task.trying?.leftovers ?? [], ...(diagnosis ? { diagnosis } : {}) };
 }
 export async function diagnoseBuild(store: ForemanStore, id: string) {
   if (diagnosing.has(id)) throw new ForemanError('A diagnosis is already running for this task.', 409);
@@ -78,7 +79,10 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
     return trying.start(id, { target: task.trying?.target || project.try?.[0]?.name, mode: 'full', force: true });
   }
   if ((await store.listTasks()).some(other => other.project === project.id && (other.trying?.running || ['planning', 'running', 'checking', 'landing'].includes(other.state)))) throw new ForemanError('Stop this project’s running work before repairing its files.', 409);
-  if (['dependencies', 'pods'].includes(input.action)) await prepareCopy(store, project, task.worktree, { taskId: id, force: input.action, log });
+  if (input.action === 'accept-lock') {
+    if (!/Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? '')) throw new ForemanError('This action is only for a task whose Podfile.lock does not match its dependencies.', 409);
+    await prepareCopy(store, project, task.worktree, { taskId: id, acceptPodfileLock: true, log });
+  } else if (['dependencies', 'pods'].includes(input.action)) await prepareCopy(store, project, task.worktree, { taskId: id, force: input.action, log });
   else if (input.action === 'leftover') {
     const folder = await buildDirectory(store, project), builds = await findBuilds(folder);
     if (input.pid !== undefined) { if (!builds.some(build => build.pid === input.pid)) throw new ForemanError('That build is no longer using this folder.', 409); await stopBuild(folder, input.pid); }

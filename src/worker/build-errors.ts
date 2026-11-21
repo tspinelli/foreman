@@ -1,12 +1,12 @@
 import { stripVTControlCharacters } from 'node:util';
 
 export const repairNames: Record<string, string> = {
-  dependencies: "Install this copy's dependencies again", pods: 'Reinstall CocoaPods here',
+  dependencies: "Install this copy's dependencies again", pods: 'Reinstall CocoaPods here', 'accept-lock': 'Accept CocoaPods lockfile',
   leftover: 'Stop the leftover build', clear: "Clear this project's build folder",
   simulator: 'Restart the simulator service', build: 'Build again',
 };
 const causes = [
-  { id: 'podfile-lock', pattern: /CocoaPods changed tracked files[^\n]*\bPodfile\.lock\b/i, meaning: "This task's Podfile.lock does not match its dependencies. Foreman keeps tracked files as they were before preparation. Use Request changes to have the task update and commit Podfile.lock.", fixes: ['build'] },
+  { id: 'podfile-lock', pattern: /Podfile\.lock does not match its dependencies|CocoaPods changed tracked files[^\n]*\bPodfile\.lock\b/i, meaning: "This task's Podfile.lock does not match its dependencies. Foreman keeps tracked files as they were before preparation. Use Accept CocoaPods lockfile to commit the lockfile pod install writes, or Request changes.", fixes: ['accept-lock', 'build'] },
   { id: 'pods', pattern: /Unable to open base configuration|Pods.*(?:not found|missing)|missing CocoaPods|CocoaPods.*(?:missing|not installed)|Manifest.lock|could not find compatible versions for pod/i, meaning: "This task's copy is missing CocoaPods files, or they do not match its lockfile.", fixes: ['pods', 'build'] },
   { id: 'codegen', pattern: /(?:codegen|generated.*(?:ios|native)).*(?:missing|not found|does not exist)|Build input file cannot be found.*(?:generated|codegen)/i, meaning: "Generated native files are missing from this task's copy. Preparing CocoaPods generates them.", fixes: ['pods', 'build'] },
   { id: 'pods-not-installed', pattern: /cannot find '[^']+' in scope[\s\S]{0,400}node_modules\/[^\n]*\/ios\/|node_modules\/[^\n]*\/ios\/[^\n]*\n?[^\n]*(?:no such module|file not found)/i, meaning: "A package's native code did not compile in this task's copy. That usually means CocoaPods was copied in instead of installed here, so files that installing generates inside the packages are missing.", fixes: ['pods', 'build'] },

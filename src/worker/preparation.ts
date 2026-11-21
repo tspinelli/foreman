@@ -105,7 +105,7 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 
 /** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
 export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
-  signal?: AbortSignal; taskId?: string; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
+  signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
 } = {}): Promise<PreparationInfo> {
   const redone: string[] = [];
   const signal = options.signal ?? new AbortController().signal;
@@ -113,13 +113,16 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
   const ownerRelative = relative(owner, actual);
   if (!ownerRelative || ownerRelative !== '..' && !ownerRelative.startsWith('..' + sep) && !ownerRelative.startsWith(sep)) throw new PreparationError('Foreman prepares task copies only, never your own checkout.');
   const root = await workdir(actual, project.subdir), info = await inspectPreparation(project, actual);
-  const key = await keyFor(project, root, info), cacheRoot = await store.path('cache', 'prepared', project.id);
+  const force = options.force ?? (options.acceptPodfileLock ? 'pods' : undefined);
+  let key = await keyFor(project, root, info);
+  const cacheRoot = await store.path('cache', 'prepared', project.id);
   const packageHash = createHash('sha256').update(JSON.stringify([project.subdir, project.setup, project.prepare?.install_command, info.packages]));
   for (const folder of info.packages) for (const name of ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml']) {
     try { packageHash.update(join(folder, name)).update(await readFile(await inside(root, join(folder, name)))); } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
   }
   const packageKey = packageHash.digest('hex');
-  const cache = join(cacheRoot, key), stateRoot = await store.path('cache', 'copies', project.id);
+  let cache = join(cacheRoot, key);
+  const stateRoot = await store.path('cache', 'copies', project.id);
   const state = join(stateRoot, createHash('sha256').update(actual).digest('hex') + '.json');
   const logFile = options.taskId ? join(dirname(await store.taskFile(options.taskId)), 'preparation.log') : join(stateRoot, createHash('sha256').update(actual).digest('hex') + '.log');
   const artifacts = [...info.packages.map(folder => join(folder, 'node_modules')), ...info.pods.map(folder => join(folder, 'Pods')), ...info.generated];
@@ -146,17 +149,17 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       await mkdir(cacheRoot, { recursive: true });
       await prunePrepared(store, project.id, key);
       let previous: any; try { previous = JSON.parse(await readFile(state, 'utf8')); } catch {}
-      if (!options.force && previous?.key === key && !(await missingFiles(root, info)).length) {
+      if (!force && previous?.key === key && !(await missingFiles(root, info)).length) {
         if (await exists(cache)) await utimes(cache, new Date(), new Date());
         return { ...info, key, log: logFile, redone };
       }
       const retainPackages = previous?.packageKey === packageKey;
       await save(); await log('Preparing this task’s copy.');
       if (previous?.key && previous.key !== key) for (const path of artifacts) if (!retainPackages || !path.endsWith('node_modules')) await rm(await inside(root, path), { recursive: true, force: true });
-      if (options.force) {
-        for (const path of artifacts) if (options.force === 'all' || options.force === 'dependencies' && path.endsWith('node_modules') || options.force === 'pods' && !path.endsWith('node_modules')) await rm(await inside(root, path), { recursive: true, force: true });
+      if (force) {
+        for (const path of artifacts) if (force === 'all' || force === 'dependencies' && path.endsWith('node_modules') || force === 'pods' && !path.endsWith('node_modules')) await rm(await inside(root, path), { recursive: true, force: true });
       }
-      const ready = !options.force && await exists(join(cache, 'ready.json'));
+      const ready = !force && await exists(join(cache, 'ready.json'));
       const materialized = new Set<string>();
       // Pods and node_modules are only valid as a pair from one install (pod install writes into packages), so nothing is copied from the owner's checkout.
       if (ready) {
@@ -171,60 +174,81 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
         await log('Used prepared files from Foreman’s cache.');
       }
       const needs = await missingFiles(root, info);
-      if ((!ready && previous?.key !== key) || !artifacts.length && previous?.key !== key || options.force || needs.length) {
+      if ((!ready && previous?.key !== key) || !artifacts.length && previous?.key !== key || force || needs.length) {
         if (needs.length) await log(needs.join('\n') + '\nForeman is repairing this copy once.');
         let reinstalled = false;
-        if (project.setup && (!ready && !retainPackages && previous?.key !== key || !artifacts.length && previous?.key !== key || options.force === 'all')) { redone.push('setup'); await shell(project.setup, root); reinstalled = true; }
-        for (const folder of info.packages) if (!await exists(await inside(root, join(folder, 'node_modules'))) || previous?.key !== key && !ready && !retainPackages || options.force === 'dependencies' || options.force === 'all') {
+        if (project.setup && (!ready && !retainPackages && previous?.key !== key || !artifacts.length && previous?.key !== key || force === 'all')) { redone.push('setup'); await shell(project.setup, root); reinstalled = true; }
+        for (const folder of info.packages) if (!await exists(await inside(root, join(folder, 'node_modules'))) || previous?.key !== key && !ready && !retainPackages || force === 'dependencies' || force === 'all') {
           const command = project.prepare?.install_command ?? (await exists(join(root, folder, 'pnpm-lock.yaml')) ? 'pnpm install --frozen-lockfile' : await exists(join(root, folder, 'yarn.lock')) ? 'yarn install --frozen-lockfile' : 'npm ci');
           // Setup often already installed the root. Do not run it a second time.
-          if (!options.force && (project.setup || materialized.has(join(folder, 'node_modules'))) && await exists(await inside(root, join(folder, 'node_modules'))) && previous?.key !== key) continue;
+          if (!force && (project.setup || materialized.has(join(folder, 'node_modules'))) && await exists(await inside(root, join(folder, 'node_modules'))) && previous?.key !== key) continue;
           redone.push(`packages in ${folder}`);
           await log(`Installing dependencies in ${folder}.`);
           await shell(command.replaceAll('{folder}', quote(folder)), await inside(root, folder)); reinstalled = true;
         }
         const restored: string[] = [];
-        for (const folder of info.pods) {
-          const podInfo = { packages: [], pods: [folder], generated: info.generated.filter(path => path.startsWith(folder === '.' ? '' : folder + '/')) };
-          // A fresh dependency install drops the files pod install wrote into packages, so pods must be installed again after it.
-          if (!reinstalled && !['pods', 'all'].includes(options.force ?? '') && !(await missingFiles(root, podInfo)).length) continue;
-          const podRoot = await inside(root, folder);
-          const tracked = (await git(podRoot, ['ls-files', '-z', '--', '.'], signal)).split('\0').filter(file => /(?:^|\/)(?:Podfile(?:\.lock)?|project\.pbxproj|contents\.xcworkspacedata|[^/]+\.xcconfig)$/.test(file));
-          const snapshots = new Map<string, { bytes: Buffer; mode: number }>();
-          for (const file of tracked) {
-            const path = await inside(podRoot, file);
-            const stat = await lstat(path).catch(() => undefined);
-            if (stat?.isFile()) snapshots.set(file, { bytes: await readFile(path), mode: stat.mode });
-          }
-          redone.push(`pods in ${folder}`);
-          await log(`Installing CocoaPods in ${folder}.`);
-          try { await shell(project.prepare?.pod_command ?? 'pod install', podRoot); }
-          finally {
-            for (const [file, snapshot] of snapshots) {
-              const path = join(podRoot, file), stat = await lstat(path).catch(() => undefined);
-              const rewritten = stat?.isFile() ? await readFile(path) : undefined;
-              if (rewritten && snapshot.bytes.equals(rewritten)) continue;
-              if (rewritten && basename(file) === 'Podfile.lock') {
-                const filename = 'podfile-lock-from-pod-install.lock';
-                try {
-                  const savedPath = await inside(dirname(logFile), filename);
-                  await writeFile(savedPath, rewritten);
-                  const diff = await git(podRoot, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=1', 'HEAD', '--', file], signal);
-                  const lines = diff.split('\n');
-                  const omitted = lines.length - 40;
-                  await log([`Saved the Podfile.lock that CocoaPods wrote to ${savedPath}. Differences from the committed file:`,
-                    ...lines.slice(0, 40), ...(omitted > 0 ? [`(${omitted} more diff lines omitted.)`] : [])].join('\n'));
-                } catch {
-                  await log('Could not save the CocoaPods lockfile or log its differences.').catch(() => {});
+        const accepted = new Map<string, Buffer>();
+        try {
+          for (const folder of info.pods) {
+            const podInfo = { packages: [], pods: [folder], generated: info.generated.filter(path => path.startsWith(folder === '.' ? '' : folder + '/')) };
+            // A fresh dependency install drops the files pod install wrote into packages, so pods must be installed again after it.
+            if (!reinstalled && !['pods', 'all'].includes(force ?? '') && !(await missingFiles(root, podInfo)).length) continue;
+            const podRoot = await inside(root, folder);
+            const tracked = (await git(podRoot, ['ls-files', '-z', '--', '.'], signal)).split('\0').filter(file => /(?:^|\/)(?:Podfile(?:\.lock)?|project\.pbxproj|contents\.xcworkspacedata|[^/]+\.xcconfig)$/.test(file));
+            const snapshots = new Map<string, { bytes: Buffer; mode: number }>();
+            for (const file of tracked) {
+              const path = await inside(podRoot, file);
+              const stat = await lstat(path).catch(() => undefined);
+              if (stat?.isFile()) snapshots.set(file, { bytes: await readFile(path), mode: stat.mode });
+            }
+            redone.push(`pods in ${folder}`);
+            await log(`Installing CocoaPods in ${folder}.`);
+            let installed = false;
+            try { await shell(project.prepare?.pod_command ?? 'pod install', podRoot); installed = true; }
+            finally {
+              for (const [file, snapshot] of snapshots) {
+                const path = join(podRoot, file), stat = await lstat(path).catch(() => undefined);
+                const rewritten = stat?.isFile() ? await readFile(path) : undefined;
+                if (rewritten && snapshot.bytes.equals(rewritten)) continue;
+                if (installed && options.acceptPodfileLock && file === 'Podfile.lock' && rewritten) {
+                  const path = join(folder, file);
+                  accepted.set(path, snapshot.bytes);
+                  await log(`Kept Podfile.lock rewritten by CocoaPods: ${path}.`);
+                  continue;
                 }
+                if (rewritten && basename(file) === 'Podfile.lock') {
+                  const filename = 'podfile-lock-from-pod-install.lock';
+                  try {
+                    const savedPath = await inside(dirname(logFile), filename);
+                    await writeFile(savedPath, rewritten);
+                    const diff = await git(podRoot, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=1', 'HEAD', '--', file], signal);
+                    const lines = diff.split('\n');
+                    const omitted = lines.length - 40;
+                    await log([`Saved the Podfile.lock that CocoaPods wrote to ${savedPath}. Differences from the committed file:`,
+                      ...lines.slice(0, 40), ...(omitted > 0 ? [`(${omitted} more diff lines omitted.)`] : [])].join('\n'));
+                  } catch {
+                    await log('Could not save the CocoaPods lockfile or log its differences.').catch(() => {});
+                  }
+                }
+                await git(podRoot, ['checkout', '--', file], signal);
+                await writeFile(path, snapshot.bytes); await chmod(path, snapshot.mode);
+                const restoredPath = join(folder, file);
+                restored.push(restoredPath);
+                await log(`Restored tracked file rewritten by CocoaPods: ${restoredPath}.`);
               }
-              await git(podRoot, ['checkout', '--', file], signal);
-              await writeFile(path, snapshot.bytes); await chmod(path, snapshot.mode);
-              const restoredPath = join(folder, file);
-              restored.push(restoredPath);
-              await log(`Restored tracked file rewritten by CocoaPods: ${restoredPath}.`);
             }
           }
+          if (accepted.size) {
+            await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', 'Accept CocoaPods Podfile.lock rewritten by pod install', '-m', "Foreman kept the lockfile pod install wrote during preparation, at the owner's request.", '--', ...accepted.keys()], signal);
+          }
+        } catch (error) {
+          for (const [path, bytes] of accepted) await writeFile(await inside(root, path), bytes);
+          throw error;
+        }
+        if (accepted.size) {
+          await log(`Committed ${[...accepted.keys()].join(', ')} to this task's branch.`);
+          key = await keyFor(project, root, info);
+          cache = join(cacheRoot, key);
         }
         const remaining = await missingFiles(root, info);
         if (remaining.length) {
