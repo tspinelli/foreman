@@ -38,7 +38,11 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   const workers: Worker[] = [];
   const start = async (paused = false) => { const worker = new Worker(store); workers.push(worker); if (paused) await worker.pauseWhenIdle(); await worker.start(); return worker; };
   t.after(async () => { for (const worker of workers) await worker.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
-  const state = (wanted: string) => until(async () => { const current = await store.getTask(task.id); return current.state === wanted && current; }).catch(async error => { throw new Error(`${error.message}; wanted ${wanted}: ${JSON.stringify(await store.getTask(task.id))}; events: ${JSON.stringify(await store.readEvents(task.id))}`); });
+  const state = (wanted: string) => until(async () => {
+    const current = await store.getTask(task.id);
+    if (current.state === 'stuck' && wanted !== 'stuck') throw new Error('Worker task became stuck');
+    return current.state === wanted && current;
+  }).catch(async error => { throw new Error(`${error.message}; wanted ${wanted}: ${JSON.stringify(await store.getTask(task.id))}; events: ${JSON.stringify(await store.readEvents(task.id))}`); });
   return { root, repo, store, task, start, state, git };
 }
 
