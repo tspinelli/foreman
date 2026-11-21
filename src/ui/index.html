@@ -16,19 +16,18 @@
   <header class="rail">
     <a class="wordmark" href="/">Foreman</a>
     <nav aria-label="Main" id="nav"></nav>
-    <form class="goto" id="goto" role="search">
-      <input id="goto-id" type="text" placeholder="Go to task" aria-label="Go to task" list="goto-list" autocomplete="off" spellcheck="false" aria-describedby="goto-msg">
-      <datalist id="goto-list"></datalist>
-      <p id="goto-msg" class="hint" role="status" aria-live="polite"></p>
-    </form>
-    <form class="goto knowledge-bar" role="search" aria-label="Search all projects" action="/search">
-      <input type="search" name="q" placeholder="All projects" aria-label="Search knowledge across all projects" required>
-      <button>Search knowledge</button>
-    </form>
-    <p class="link-state" id="link-state" role="status" aria-live="polite"></p>
-    <div class="theme" role="group" aria-label="Theme" data-theme-control>
-      <button type="button" data-theme-set="system">System</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button>
+    <div class="rail-searches">
+      <form class="goto" id="goto" role="search">
+        <input id="goto-id" type="text" placeholder="Go to task" aria-label="Go to task" list="goto-list" autocomplete="off" spellcheck="false" aria-describedby="goto-msg">
+        <datalist id="goto-list"></datalist>
+        <p id="goto-msg" class="hint" role="status" aria-live="polite"></p>
+      </form>
+      <form class="goto knowledge-bar" role="search" aria-label="Search all projects" action="/search">
+        <input type="search" name="q" placeholder="All projects" aria-label="Search knowledge across all projects" required>
+        <button>Search knowledge</button>
+      </form>
     </div>
+    <p class="link-state" id="link-state" role="status" aria-live="polite"></p>
   </header>
   <div id="update-notice" class="card notice meta-line" role="status" hidden><span>Foreman was updated. Reload to use the new version.</span><button type="button" class="primary" data-reload>Reload</button></div>
   <p id="test-copy-notice" role="status" hidden>Test copy of Foreman. Agents will not run here. New tasks stay waiting.</p>
