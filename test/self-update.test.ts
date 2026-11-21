@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ForemanStore } from '../src/core/index.ts';
 import { SelfUpdate } from '../src/server/self-update.ts';
+import { smokeTest } from '../src/server/smoke.ts';
 
 const run = promisify(execFile);
 async function fixture(t: test.TestContext, enabled = true) {
@@ -23,7 +24,7 @@ async function fixture(t: test.TestContext, enabled = true) {
   const store = await ForemanStore.open(join(dir, 'data'), { watch: false });
   await store.writeProject({ ...await store.getProject('ibird-react'), repo: root, base: 'main' });
   let exits = 0, idle = true, releasing = false;
-  const updater = new SelfUpdate(store, { root, ...(enabled ? { enabled: true } : {}), idle: async () => idle, launchd: async () => true, releasing: () => releasing, exit: () => { exits++; } });
+  const updater = new SelfUpdate(store, { root, smoke: async () => {}, ...(enabled ? { enabled: true } : {}), idle: async () => idle, launchd: async () => true, releasing: () => releasing, exit: () => { exits++; } });
   t.after(async () => { updater.stop(); store.close(); await rm(dir, { recursive: true, force: true }); });
   const change = async (file: string, message = 'update') => { await mkdir(join(source, file, '..'), { recursive: true }); await writeFile(join(source, file), 'new'); await git(source, 'add', '.'); await git(source, 'commit', '-m', message); await git(source, 'push', 'origin', 'main'); return git(source, 'rev-parse', 'HEAD'); };
   return { source, root, store, updater, git, change, exits: () => exits, busy: () => { idle = false; }, free: () => { idle = true; }, release: () => { releasing = true; } };
@@ -187,4 +188,76 @@ process.exit(fs.existsSync(${JSON.stringify(failure)}) ? 1 : 0);
   assert.equal(installed.notifier, 'false');
   assert.equal(exits, fails ? 0 : 1);
   if (fails) { assert.equal(updater.view().state, 'blocked'); assert.match(updater.view().message!, /Dependency installation failed.*npm ci --ignore-scripts.*before restarting/); }
+});
+
+test('failed smoke check keeps the live checkout and keeps one open repair', async t => {
+  const f = await fixture(t);
+  const old = await f.git(f.root, 'rev-parse', 'HEAD');
+  const task = await f.store.createTask('ibird-react', { title: 'Board change', request: 'Update the board.' });
+  let probes = 0;
+  f.updater.options.smoke = async ({ code, task: sample }) => {
+    probes++;
+    assert.equal(sample, task.id);
+    assert.equal(await f.git(code, 'rev-parse', 'HEAD'), await f.git(f.source, 'rev-parse', 'HEAD'));
+    throw new Error('chat.js is broken');
+  };
+  await f.change('src/ui/chat.js', 'Foreman task ' + task.id);
+  await f.updater.check('landed');
+  await f.updater.check('startup');
+  assert.equal(probes, 1);
+  await f.change('src/ui/another.js');
+  await f.updater.check('landed');
+  assert.equal(probes, 2);
+  assert.equal(f.updater.view().state, 'blocked');
+  assert.match(f.updater.view().message!, /Board change landed: chat.js is broken/);
+  const repairs = (await f.store.listTasks()).filter(t => t.title === 'Fix again: Board change');
+  assert.equal(repairs.length, 1);
+  const repairCommit = await f.change('src/ui/repair.js', 'Foreman task ' + repairs[0].id);
+  await f.store.updateTask(repairs[0].id, task => ({ ...task, state: 'done', landed_commit: repairCommit }));
+  f.updater.options.smoke = async () => { throw new Error('repair still fails'); };
+  await f.updater.check('landed');
+  const replacements = (await f.store.listTasks()).filter(t => t.title === 'Fix again: ' + repairs[0].title);
+  assert.equal(replacements.length, 1);
+  assert.ok(f.updater.view().message!.endsWith('Created Fix again: ' + replacements[0].id + '.'));
+  assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), old);
+  assert.equal((await f.git(f.root, 'worktree', 'list')).split('\n').length, 1);
+  assert.equal(f.exits(), 0);
+  f.updater.options.smoke = async () => {};
+  assert.equal((await f.updater.check('owner', true)).state, 'applied');
+});
+
+test('a rejected landing preserves the previous update and its pending restart', async t => {
+  const f = await fixture(t);
+  f.busy();
+  await f.updater.start();
+  const running = await f.git(f.root, 'rev-parse', 'HEAD');
+  const task = await f.store.createTask('ibird-react', { title: 'Good server update', request: '' });
+  const good = await f.change('src/server/example.ts', 'Foreman task ' + task.id);
+  await f.updater.check('landed');
+  f.updater.options.smoke = async () => { throw new Error('bad module'); };
+  await f.change('src/ui/bad.js');
+  const pending = await f.updater.check('landed');
+  assert.equal(pending.state, 'restart-pending');
+  assert.equal(pending.current, good);
+  assert.equal(pending.previous, running);
+  assert.deepEqual(pending.tasks.map(t => t.id), [task.id]);
+  assert.deepEqual(pending.actions, ['restart', 'go-back']);
+  assert.match(pending.message!, new RegExp('bad module.*keeps running ' + running.slice(0, 7)));
+  assert.equal(f.exits(), 0);
+  f.free();
+  await f.updater.maybeRestart();
+  assert.equal(f.exits(), 1);
+});
+
+test('smoke checks the board with temporary data and reports a startup crash', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.store.root, 'models.json'), JSON.stringify({ checked: new Date().toISOString(), agents: {}, previous: {}, unseen: [] }));
+  const settings = await f.store.readSettings();
+  await f.store.writeSettings({ ...settings, worker: { ...settings.worker, worktree_root: join(f.source, '..', 'worktrees') } });
+  const task = await f.store.createTask('ibird-react', { title: 'Sample', request: 'Smoke check' });
+  const options = { data: f.store.root, project: task.project, task: task.id };
+  await smokeTest({ ...options, code: process.cwd() });
+  await mkdir(join(f.source, 'src/server'), { recursive: true });
+  await writeFile(join(f.source, 'src/server/index.ts'), 'throw new Error("candidate crashed")');
+  await assert.rejects(smokeTest({ ...options, code: f.source }), /candidate crashed/);
 });

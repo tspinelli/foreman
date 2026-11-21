@@ -1,0 +1,85 @@
+import { execFile, spawn } from 'node:child_process';
+import { cp, lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { ForemanStore } from '../core/index.ts';
+import { tryPort } from '../core/repositories.ts';
+import { subscriptionEnvironment } from '../worker/runner.ts';
+
+type Options = { code: string; data: string; project?: string; task?: string; signal?: AbortSignal };
+export async function smokeTest({ code, data, project, task, signal }: Options) {
+  const limit = AbortSignal.any([AbortSignal.timeout(45000), ...(signal ? [signal] : [])]);
+  const copy = await mkdtemp(join(tmpdir(), 'foreman-smoke-data-'));
+  const excluded = new Set(['secrets.json', 'logs', '.git', 'telegram-state.json', 'cache', 'self-update-npm-cache', 'transcript.jsonl']);
+  let child: ReturnType<typeof spawn> | undefined, closed: Promise<void> | undefined;
+  let stderr = '';
+  try {
+    await cp(data, copy, { recursive: true, filter: async path => {
+      limit.throwIfAborted();
+      const name = basename(path);
+      return !excluded.has(name) && !/\.(log|tmp|lock)$/.test(name) && !(await lstat(path)).isSymbolicLink();
+    } });
+    const store = await ForemanStore.open(copy, { watch: false });
+    try {
+      const tasks = await store.listTasks();
+      // A copied build record must never claim a live process during startup recovery.
+      for (const t of tasks) if (t.trying?.running) await store.updateTask(t.id, current => ({ ...current, trying: undefined }));
+      project ??= tasks[0]?.project ?? (await store.listProjects())[0]?.id;
+      if (!project) throw new Error('The smoke check needs a project.');
+      task ??= tasks[0]?.id ?? (await store.createTask(project, { title: 'Smoke check', request: 'Open the task page in this temporary copy.' })).id;
+    } finally { store.close(); }
+    const port = await tryPort();
+    if (port === 4317) throw new Error('Could not reserve a spare port.');
+    const env = { ...subscriptionEnvironment(), FOREMAN_PORT: String(port), FOREMAN_WORKER: 'off', FOREMAN_DATA: copy };
+    child = spawn(process.execPath, ['src/server/index.ts'], { cwd: code, env, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    child.stderr!.on('data', chunk => { stderr = (stderr + chunk).slice(-3000); });
+    const stopped = new AbortController();
+    child.once('error', error => { stderr += error.message; });
+    closed = new Promise(done => child!.once('close', () => { stopped.abort(); done(); }));
+    const running = AbortSignal.any([limit, stopped.signal]);
+    const get = async (path: string, signal = running) => {
+      const response = await fetch('http://127.0.0.1:' + port + path, { signal, redirect: 'error' });
+      if (response.status !== 200) throw new Error(path + ' returned ' + response.status);
+      const body = await response.text();
+      if (path.startsWith('/api/')) try { JSON.parse(body); } catch { throw new Error(path + ' returned invalid JSON'); }
+      return body;
+    };
+    const startup = AbortSignal.any([running, AbortSignal.timeout(20000)]);
+    for (;;) {
+      try { await get('/api/overview', startup); break; }
+      catch (error) {
+        if (startup.aborted) throw new Error(stderr.trim() || 'Foreman did not answer /api/overview in time.');
+        if (!(error instanceof TypeError)) throw error;
+        await delay(100);
+      }
+    }
+    for (const path of ['/', '/p/' + project, '/t/' + task, '/api/projects', '/api/projects/' + project, '/api/tasks', '/api/tasks/' + task, '/api/settings', '/api/summary', '/styles.css']) await get(path);
+    const modules = (await readdir(join(code, 'src/ui'))).filter(name => name.endsWith('.js'));
+    if (!modules.includes('app.js')) throw new Error('Missing app.js');
+    for (const name of modules) {
+      const source = await get('/' + name);
+      await promisify(execFile)(process.execPath, ['--check', join('src/ui', name)], { cwd: code, env, signal: running });
+      for (const match of source.matchAll(/\bfrom\s*["']((?:\.\/|\/)[^"']+\.js)["']/g)) {
+        if (!modules.includes(match[1].replace(/^\.?\//, ''))) throw new Error(name + ' imports missing module ' + match[1]);
+      }
+    }
+    running.throwIfAborted();
+  } finally {
+    try {
+      if (child?.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch (error: any) { if (error.code !== 'ESRCH') throw error; }
+      await closed;
+    } finally { await rm(copy, { recursive: true, force: true }); }
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const [code, data] = process.argv.slice(2);
+    if (!code || !data) throw new Error('Usage: node src/server/smoke.ts <code-dir> <data-dir>');
+    await smokeTest({ code: resolve(code), data: resolve(data) });
+    console.log('PASS');
+  } catch (error: any) { console.error(error.message); process.exitCode = 1; }
+}
