@@ -891,11 +891,19 @@ test('steering during checking continues coding and restarts gates without fix r
 test('decision chat stores a read-only reply without changing state or files', async t => {
   const f = await fixture(t); await f.start(); const ready = await f.state('ready');
   const before = await readFile(await f.store.taskFile(ready.id), 'utf8');
+  await mkdir(join(ready.worktree!, '.foreman-chat')); // Left behind by an interrupted turn.
   await f.store.sendChat('task', ready.id, 'Why did you use 42?');
   await until(async () => (await f.store.readChat('task', ready.id)).some(m => m.role === 'agent'));
   assert.equal(await readFile(await f.store.taskFile(ready.id), 'utf8'), before);
   assert.equal(await readFile(join(ready.worktree!, 'answer.js'), 'utf8'), 'export const answer = 42;\n');
-  assert.equal((await f.store.readRuns(ready.id)).at(-1)!.step, 'chat');
+  const run = (await f.store.readRuns(ready.id)).at(-1)!;
+  assert.equal(run.step, 'chat');
+  const { prompt } = await f.store.readRunFiles(ready.id, run.run);
+  for (const label of ['Accept (owner only)', 'Request changes', 'Cancel and clean up']) assert.ok(prompt.includes(`\n- ${label}\n`));
+  assert.doesNotMatch(prompt, /^- Try again/m);
+  assert.ok(prompt.includes(await f.store.taskFile(ready.id)));
+  assert.ok(prompt.includes(join(ready.worktree!, '.foreman-chat', 'changes.diff')));
+  assert.ok(!(await readdir(ready.worktree!)).includes('.foreman-chat'));
   const sent = await f.store.sendChat('task', ready.id, 'Please change the answer.');
   assert.equal(sent.suggest_action, 'request-changes');
   await until(async () => (await f.store.readChat('task', ready.id)).some(m => /Request changes/.test(m.text)));

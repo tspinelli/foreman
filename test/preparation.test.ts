@@ -87,7 +87,7 @@ for (const approved of [false, true]) test(approved
     await prepareCopy(f.store, project, tree, { podfileLocks: ['ios/Podfile.lock'] });
     assert.equal(await readFile(join(tree, 'ios/Pods/Manifest.lock'), 'utf8'), 'PODS-B');
   } else {
-    await assert.rejects(prepareCopy(f.store, project, tree, { base }), /CocoaPods changed tracked files[^\n]*ios\/Podfile\.lock[\s\S]*Request changes/);
+    await assert.rejects(prepareCopy(f.store, project, tree, { base }), /CocoaPods changed tracked files[^\n]*ios\/Podfile\.lock[\s\S]*Accept CocoaPods lockfile/);
     assert.equal(await readFile(join(tree, 'ios/Podfile.lock'), 'utf8'), 'PODS-A');
     await prepareCopy(f.store, project, tree, { acceptPodfileLock: true });
   }

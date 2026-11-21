@@ -340,7 +340,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           if (restored.length) {
             remaining.push(`CocoaPods changed tracked files in this task's copy: ${restored.join(', ')}. Foreman put them back, because changing tracked files is outside preparation.`);
             for (const lockfile of restored.filter(path => basename(path) === 'Podfile.lock')) {
-              remaining.push(`This task's ${lockfile} does not match its dependencies, so CocoaPods cannot match it. Use Accept CocoaPods lockfile on this task's page to keep and commit the ${lockfile} that pod install wrote, or Request changes if the dependency change itself is wrong. Reinstalling CocoaPods alone will not fix it.`);
+              remaining.push(`This task's ${lockfile} does not match its dependencies, so CocoaPods cannot match it. Use Accept CocoaPods lockfile on this task's page to keep and commit the ${lockfile} that pod install wrote. Reinstalling CocoaPods alone will not fix it.`);
             }
           }
           remaining.push('Foreman tried to repair this copy once. Check the preparation log.');
