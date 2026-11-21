@@ -1342,7 +1342,7 @@ const views = {
       const open = this.proposals.filter((p) => p.status === "open"), applying = this.proposals.filter((p) => p.status === "applying");
       const bulk = open.length > 1 ? `<div class="actions"><button class="primary" data-context-action="approve-selected" ${this.busy || !this.picked.size ? "disabled" : ""}>Approve selected (${this.picked.size})</button><button class="quiet" data-context-action="pick-all" data-keep="pick-all" ${this.busy ? "disabled" : ""}>${this.picked.size === open.length ? "Clear selection" : "Select all"}</button></div><p class="hint">Tick the changes you want, then choose Approve selected. Ticked rule suggestions for the same file are combined into one change. Selected repository file changes are combined into one commit and merged once. Shared rules and shared skills are saved in place. Changes you leave unticked stay here.</p>` : "";
       const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Shared rules are saved in place with a local commit when the folder is a git repository. Other repository changes use the usual task landing steps.</p>${bulk}${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p>${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<p>File: <code>${esc(p.path)}</code></p>${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}<details class="adv" id="proposal-diff-${esc(p.id)}"><summary>Read the proposed edits</summary><p class="hint">Green lines are added, red lines are removed.</p>${p.kind.startsWith("rule-") ? '<p class="hint">This change merges into your current rules when it lands, keeping other approved rules.</p>' : ""}${p.before == null ? '<p class="hint">This file does not exist yet.</p>' : ""}${p.after == null ? `<p class="hint">${p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."}</p>` : ""}${textDiffHtml(p.before, p.kind === "skill-promote" ? p.before : p.after)}</details>${p.kind.startsWith("rule-") && rules.claude_warning ? '<p class="hint">Approving also adds the line @AGENTS.md to the end of CLAUDE.md so Claude reads these rules. The rest of CLAUDE.md is kept as it is.</p>' : ""}<div class="actions">${open.length > 1 ? `<label class="pick"><input type="checkbox" data-pick-proposal="${esc(p.id)}" data-keep="pick-${esc(p.id)}" ${this.picked.has(p.id) ? "checked" : ""} ${this.busy ? "disabled" : ""}> Include in “Approve selected”</label>` : ""}<button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
-      const ruleBlock = `<div class="stack"><div class="card prose"><h3>What every run is given</h3><ul class="rows">${receives.map(r => `<li><strong>${esc(r.label)}</strong><span class="sub"><code>${esc(r.path || "Turned off")}</code></span><span class="sub">${esc(r.lines)} lines. ${esc(r.note)}</span></li>`).join("")}</ul><p class="hint">Hand-off files are never given to Foreman’s agents and must not be read or followed.</p></div>
+      const ruleBlock = `<div class="stack"><div class="card prose"><h3>What every run is given</h3><ul class="rows">${receives.map(r => `<li><strong>${esc(r.label)}</strong><span class="sub"><code>${esc(r.path || "Turned off")}</code></span><span class="sub">${esc(r.lines)} lines. ${esc(r.note)}</span></li>`).join("")}</ul><details class="adv"><summary>Read the Notes index</summary><div class="source-text">${esc(this.data.notesIndex || "No notes are available to agents yet.")}</div></details><p class="hint">Hand-off files are never given to Foreman’s agents and must not be read or followed.</p></div>
         <div class="card prose"><h3>Shared rules</h3>${shared_rules ? `<p><code>${esc(shared_rules.path)}</code></p><p>${esc(shared_rules.lines)} lines. Used by ${shared_rules.projects.map(p => esc(p.name)).join(", ")}.</p>${this.fileEditor("shared", shared_rules.content, "Shared rules")}<p class="hint">Approval writes this file in place and commits only this file in its workspace repository, without pushing; outside git it just saves the file.</p>` : `<p class="hint">No shared rules are loaded. Choose a file or use the detected workspace file in <a href="/p/${esc(this.p)}/settings">Project settings</a>.</p>`}</div>
         <div class="card prose"><h3>Your rules</h3><p class="hint">These are saved in Foreman and included in agents' instructions. Edits save at once, as they do in Project settings.</p>${this.fileEditor("managed", rules.managed, "Your rules")}</div>
         <div class="card prose"><h3>The whole file agents read</h3><p>File: <code>${esc(rules.path)}</code> on the base branch. ${esc(rules.whole_lines)} lines.</p>${rules.over_budget ? `<p class="hint">This file has ${esc(rules.whole_lines)} lines. Aim for 150 or fewer so agents can find the rules that matter.</p>` : ""}${rules.read_error ? `<p class="inline-error">${esc(rules.read_error)}</p>` : ""}${rules.claude_warning ? `<p class="hint">${esc(rules.claude_warning)}</p>` : ""}<p class="hint">Saving an edit creates a proposal under Waiting for you; it lands through the usual task steps after approval. Keep Foreman's managed markers unchanged.</p>${this.fileEditor("whole", rules.whole, "The whole rules file", Boolean(rules.read_error))}</div></div>`;
@@ -1439,16 +1439,56 @@ const views = {
   },
   notes: {
     async load({ p, file }) {
-      this.p = p; this.file = file ? decodeURIComponent(file) : null; this.editing = false; this.saved = false;
+      this.query = ""; this.tag = ""; this.p = p; this.file = file ? decodeURIComponent(file) : null; this.editing = false; this.saved = false;
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Notes</h1>
-        <p class="lede">What this project has learned. Agents read these before they start and add to them when they finish.</p></div><div id="notes-body"><p class="empty">Loading…</p></div>`;
+        <p class="lede">What this project has learned. Agents read these before they start and add to them when they finish.</p></div>
+        <details class="adv card"><summary>Add to knowledge</summary>
+        <form class="form" id="source-add"><label>Choose or drop files <input type="file" multiple id="source-files"></label>
+        <label>Web addresses, one per line <textarea id="source-urls" rows="3"></textarea></label>
+        <p class="hint">Add up to 20 Markdown, text, email or HTML files (.md, .txt, .eml, .html, .htm) and web addresses. Each file can be up to 10 MB and each web page up to 5 MB. Originals stay on this Mac. One subscription agent run receives extracted text to write a summary and tags.</p>
+        <button class="primary">Add</button><p role="status" id="source-message"></p></form></details><div id="notes-body"><p class="empty">Loading…</p></div>`;
       document.title = "Notes — " + projectName(p);
+      const form = document.getElementById("source-add"), picker = form.querySelector("input");
+      form.ondragover = e => e.preventDefault();
+      form.ondrop = e => { e.preventDefault(); picker.files = e.dataTransfer.files; };
+      form.onsubmit = async e => {
+        e.preventDefault();
+        const message = form.querySelector("[role=status]"), button = form.querySelector("button");
+        button.disabled = true;
+        let added = 0;
+        try {
+          const urls = form.querySelector("textarea").value.split(/\s+/).filter(Boolean);
+          const count = picker.files.length + urls.length;
+          if (!count || count > 20) throw new Error("Choose between 1 and 20 files or web addresses.");
+          const endpoint = `/api/projects/${encodeURIComponent(p)}/sources`;
+          // Submit files individually to stay within the server's JSON request limit.
+          for (const file of [...picker.files]) {
+            if (file.size > 10 * 1024 * 1024) throw new Error("Choose a file of 10 MB or smaller.");
+            message.textContent = "Adding " + file.name + "…";
+            const base64 = await new Promise((ok, fail) => {
+              const reader = new FileReader(); reader.onload = () => ok(reader.result.split(",")[1]);
+              reader.onerror = () => fail(new Error("Choose the file again.")); reader.readAsDataURL(file);
+            });
+            await api(endpoint, { method: "POST", body: { files: [{ name: file.name, base64 }] } }); added++;
+            const remaining = new DataTransfer();
+            for (const f of [...picker.files].slice(1)) remaining.items.add(f);
+            picker.files = remaining.files;
+          }
+          if (urls.length) { await api(endpoint, { method: "POST", body: { urls } }); added += urls.length; }
+          form.reset(); message.textContent = `Added ${added} to Sources.`;
+        } catch (error) { message.textContent = (added ? `Added ${added}. ` : "") + error.message; }
+        finally { button.disabled = false; if (form.isConnected) await this.refresh(); }
+      };
       await this.refresh();
     },
     async refresh() {
-      if (this.editing) return; // never pull the page out from under an edit
+      if (this.editing || document.getElementById("source-rename")?.open || document.activeElement?.matches("#source-search, #source-tag")) return; // never pull the page out from under an edit
       try { this.list = (await api(`/api/notes/${encodeURIComponent(this.p)}`)).notes; this.error = null; } catch (e) { this.error = e.message; }
       this.paint();
+      clearTimeout(this.summaryTimer);
+      if (this.list?.some(n => n.source?.summary === "pending")) {
+        this.summaryTimer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
+      }
     },
     paint() {
       const body = document.getElementById("notes-body"); if (!body) return;
@@ -1460,13 +1500,63 @@ const views = {
         const notes = list.filter(n => prefix ? n.file.startsWith(prefix) : !n.file.includes("/"));
         return (heading && notes.length ? `<h2>${heading}</h2>` : "") + notes.map(n => `<a href="${href(n.file)}" ${cur && n.file === cur.file ? 'aria-current="true"' : ""}>${esc(n.file.slice(prefix.length).replace(/\.md$/, ""))}</a>`).join("");
       }).join("")}
+        <h2>Sources</h2><label>Search sources <input id="source-search" type="search" value="${esc(this.query)}"></label>
+        <label>Filter by tag <select id="source-tag"><option value="">All tags</option>${[...new Set(list.flatMap(n => n.source?.tags || []))].sort().map(t => `<option ${t === this.tag ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+        <div id="source-list" class="stack"></div>
         <form id="new-note" class="form inset-top"><label for="nn">New note</label><input id="nn" type="text" placeholder="Name" required><button>Create</button></form></nav>`;
       let main;
       if (!cur) main = `<p class="empty">${list.length ? "That note doesn't exist; choose a note or create one." : "No notes yet. Create the first one, or let a finished task write it."}</p>`;
-      else if (this.editing) main = `<div class="card editor"><h2>${esc(cur.file.replace(/\.md$/, ""))}</h2><label for="note-text" class="soft">Markdown</label><textarea id="note-text">${esc(this.draft ?? cur.content)}</textarea>
+      else if (this.editing) main = `<div class="card editor"><h2>${esc(cur.source?.title || cur.file.replace(/\.md$/, ""))}</h2><label for="note-text" class="soft">${cur.source ? "Extracted text" : "Markdown"}</label><textarea id="note-text">${esc(this.draft ?? cur.content)}</textarea>
         <div class="actions"><button class="primary" id="note-save">Save note</button><button class="quiet" id="note-cancel">Discard changes</button></div><p class="inline-error" id="note-err" role="alert" hidden></p></div>`;
-      else main = `<div class="card editor"><div class="composer-foot"><h2>${esc(cur.file.replace(/\.md$/, ""))}</h2><span>${this.saved ? `<span class="saved" role="status">Saved</span> ` : `<span class="soft">Updated ${esc(when(cur.updated))}</span> `}<button id="note-edit">Edit note</button></span></div><div class="prose">${md(cur.content) || `<p class="soft">Edit this note to add what the project should remember.</p>`}</div></div>`;
+      else if (cur.source) {
+        const h = cur.source, endpoint = `/api/projects/${encodeURIComponent(this.p)}/sources/${encodeURIComponent(cur.file.slice(8, -3))}`;
+        main = `<section class="card editor"><h2>${esc(h.title)}</h2>
+          <p>${h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noreferrer">Open web page</a> · Fetched ${esc(when(h.fetched))}` : `Added ${esc(when(h.added))}`} · <a href="${endpoint}/original" download>Download ${esc(h.original)}</a></p>
+          <p role="status">${h.summary === "done" ? esc(h.description) : h.summary === "pending" ? "Writing summary and tags…" : esc(h.error)}</p>
+          ${h.tags.length ? `<p>Tags · ${esc(h.tags.join(", "))}</p>` : ""}
+          <details class="adv" id="source-text"><summary>Read extracted text</summary><div class="source-text">${esc(cur.content)}</div></details>
+          <label><input id="source-agents" type="checkbox" ${h.agents ? "checked" : ""}> Use for agents</label><p class="hint">Include this reference in the Notes index for future agent runs.</p>
+          <details class="adv" id="source-rename"><summary>Rename</summary><form class="form"><label>Source title <input required maxlength="200" value="${esc(h.title)}"></label><button>Save title</button></form></details>
+          <div class="actions"><button id="note-edit">Edit note</button>${h.url ? '<button data-source="refresh">Refresh page</button>' : ""}${h.summary === "error" ? '<button data-source="summarise">Summarise again</button>' : ""}<button data-source="delete">Delete source</button></div>
+          <p class="inline-error" role="alert" id="source-error"></p></section>`;
+      }
+      else main = `<div class="card editor"><div class="composer-foot"><h2>${esc(cur.source?.title || cur.file.replace(/\.md$/, ""))}</h2><span>${this.saved ? `<span class="saved" role="status">Saved</span> ` : `<span class="soft">Updated ${esc(when(cur.updated))}</span> `}<button id="note-edit">Edit note</button></span></div><div class="prose">${md(cur.content) || `<p class="soft">Edit this note to add what the project should remember.</p>`}</div></div>`;
+      const reading = body.querySelector("#source-text")?.open;
       body.innerHTML = `<div class="notes">${side}<div>${main}</div></div>`;
+      if (reading && body.querySelector("#source-text")) body.querySelector("#source-text").open = true;
+      const filter = () => {
+        const sources = list.filter(n => n.source && (!this.tag || n.source.tags.includes(this.tag)) && [n.source.title, n.source.description, n.content].some(s => s.toLowerCase().includes(this.query.toLowerCase())));
+        body.querySelector("#source-list").innerHTML = sources.map(n => `<a href="${href(n.file)}" ${n === cur ? 'aria-current="true"' : ""}>${esc(n.source.title)}</a>`).join("") || `<p class="empty">${list.some(n => n.source) ? "No matches. Change the search or tag." : "Open Add to knowledge to save your first source."}</p>`;
+      };
+      filter();
+      for (const control of body.querySelectorAll("#source-search, #source-tag")) control.onblur = () => {
+        if (list.some(n => n.source?.summary === "pending")) {
+          clearTimeout(this.summaryTimer);
+          this.summaryTimer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
+        }
+      };
+      body.querySelector("#source-search").oninput = e => { this.query = e.target.value; filter(); };
+      body.querySelector("#source-tag").onchange = e => { this.tag = e.target.value; filter(); };
+      if (cur?.source && !this.editing) {
+        const endpoint = `/api/projects/${encodeURIComponent(this.p)}/sources/${encodeURIComponent(cur.file.slice(8, -3))}`;
+        const act = async (action, input, control) => {
+          control.disabled = true;
+          try {
+            await api(endpoint + (["refresh", "summarise"].includes(action) ? "/" + action : ""), { method: action === "delete" ? "DELETE" : action === "update" ? "PATCH" : "POST", body: input });
+            if (action === "delete") return go(`/p/${this.p}/notes`);
+            body.querySelector("#source-rename").open = false; await this.refresh();
+          } catch (err) {
+            body.querySelector("#source-error").textContent = err.message;
+            if (control.type === "checkbox") control.checked = cur.source.agents;
+          } finally { control.disabled = false; }
+        };
+        body.querySelector("#source-agents").onchange = e => act("update", { agents: e.target.checked }, e.target);
+        body.querySelector("#source-rename form").onsubmit = e => { e.preventDefault(); act("update", { title: e.target.querySelector("input").value }, e.submitter); };
+        for (const button of body.querySelectorAll("[data-source]")) button.onclick = () => {
+          const action = button.dataset.source;
+          if (action !== "delete" || confirm("Delete this source note and its saved original?")) act(action, {}, button);
+        };
+      }
       document.getElementById("new-note").addEventListener("submit", async (e) => {
         e.preventDefault(); const name = document.getElementById("nn").value.trim().replace(/[^\w .-]+/g, "").replace(/\s+/g, "-").toLowerCase(); if (!name) return;
         const file = name.endsWith(".md") ? name : name + ".md";
@@ -1535,7 +1625,7 @@ const views = {
         <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
         ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
         ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
-        ${section("Biggest tasks", null, table("Task", tasks, (g) => { if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
+        ${section("Biggest tasks", null, table("Task", tasks, (g) => { if (g.k.startsWith("source:")) return "Source summary"; if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
         <section class="sheet"><details class="adv" id="effort-outcomes"><summary>Effort outcomes by task</summary>
           <p class="hint">Each task counts once per step, using its first effort for that step. Accepted tasks finished without owner changes or review and check fixes. Tokens include every run, including retries and fixes.</p>
           ${this.insights.effort_outcomes?.length ? `<ul class="rows">${this.insights.effort_outcomes.map(g => `<li><div><strong>${esc(g.size)} · ${esc(g.step)} · ${esc(g.agent)} ${esc(g.model || "default")} · ${esc(g.effort || "Agent default")}</strong><p>${outcomeText(g)}</p>${g.enough ? "" : '<p class="hint">Not enough evidence yet. Five finished tasks are needed.</p>'}</div></li>`).join("")}</ul>` : '<p class="empty">Not enough evidence yet. Finish tasks or choose a longer period to see outcomes.</p>'}

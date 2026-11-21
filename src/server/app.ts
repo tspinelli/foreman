@@ -1,3 +1,4 @@
+import { addSources, sourceAction, sourceView, sourceStatus } from '../core/sources.ts';
 import { localBaseNotice } from '../worker/local-base.ts';
 import { clearBuildArtifacts } from './builds.ts';
 import { buildSpeed } from '../worker/build-copy.ts';
@@ -428,10 +429,35 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       if (method === 'POST') { await body(req); return send(res, match[2] ? await approveMap(store, project) : await startMap(store, project)); }
       if (method === 'GET' && !match[2]) return send(res, await mapState(store, project));
     }
-    if ((match = path.match(/^\/api\/notes\/([^/]+)$/)) && method === 'GET') return send(res, { notes: await store.listNotes(match[1]) });
-    if ((match = path.match(/^\/api\/notes\/([^/]+)\/((?:(?:research|map)\/)?[^/]+)$/))) {
+    const sourceRoute = path.match(/^\/api\/projects\/([^/]+)\/sources(?:\/([^/]+)(?:\/(original|refresh|summarise))?)?$/);
+    if (sourceRoute) {
+      const [, id, slug, action] = sourceRoute, project = await store.getProject(id);
+      if (!slug && method === 'POST') return send(res, await addSources(store, project, await body(req)), 201);
+      if (slug && action === 'original' && method === 'GET') {
+        const original = (await sourceAction(store, project, slug, action, {}))!;
+        res.writeHead(200, { 'Content-Type': contentType(original.name), 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(original.name)}`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(original.bytes);
+      }
+      if (slug && (!action && ['DELETE', 'PATCH'].includes(method) || method === 'POST' && ['refresh', 'summarise'].includes(action))) {
+        await sourceAction(store, project, slug, action || (method === 'PATCH' ? 'update' : 'delete'), await body(req));
+        return send(res, { ok: true });
+      }
+    }
+    if ((match = path.match(/^\/api\/notes\/([^/]+)$/)) && method === 'GET') {
+      const id = match[1], notes = await store.listNotes(id);
+      return send(res, { notes: notes.map(n => {
+        if (!n.file.startsWith('sources/')) return n;
+        const { header, text } = sourceView(n.content);
+        return { ...n, content: text, source: sourceStatus(store.root, id, n.file.slice(8, -3), header) };
+      }) });
+    }
+    if ((match = path.match(/^\/api\/notes\/([^/]+)\/((?:(?:research|map|sources)\/)?[^/]+)$/))) {
       if (method === 'GET') return send(res, await store.readNote(match[1], match[2]));
       if (method === 'PUT') {
+        if (match[2].startsWith('sources/')) {
+          await sourceAction(store, await store.getProject(match[1]), match[2].slice(8, -3), 'update', await body(req));
+          return send(res, await store.readNote(match[1], match[2]));
+        }
         if (match[2].startsWith('map/')) await store.readNote(match[1], match[2]);
         const input = await body(req); return send(res, await store.writeNote(match[1], match[2], input.content));
       }
@@ -441,9 +467,10 @@ export function createServer(store: ForemanStore, options: { uiDir?: string; jir
       const taskIds = new Set(usage.map(line => line.task));
       const titles = Object.fromEntries((taskIds.size ? await store.listTasks(url.searchParams.get('project') || undefined) : []).filter(task => taskIds.has(task.id)).map(task => [task.id, task.title]));
       for (const id of taskIds) if (id.startsWith('map:')) titles[id] = 'Project map (mapping)';
+      for (const id of taskIds) if (id.startsWith('source:')) titles[id] = 'Source summary';
       return send(res, { usage, titles, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
     }
-    const known = /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/console|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
+    const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/console|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);
   }
   const server = httpServer((req, res) => {

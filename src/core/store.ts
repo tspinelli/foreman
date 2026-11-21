@@ -538,15 +538,15 @@ export class ForemanStore {
     const usage = jsonLines<Usage>(await textFile(await this.path('usage.jsonl'), '')); usage.forEach(receiptFile);
     return usage.filter(line => (!filters.project || line.project === filters.project) && Date.parse(line.started) >= from && Date.parse(line.started) <= to);
   }
-  #noteName(file: string) { component(file.replace(/^(?:research|map)\//, ''), 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }
+  #noteName(file: string) { component(file.replace(/^(?:research|map|sources)\//, ''), 'note filename'); if (!file.endsWith('.md')) throw new ForemanError('Use a markdown filename ending in .md.'); return file; }
   async readNote(project: string, file: string): Promise<Note> {
     await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
     const content = await textFile(path); return { file, content, updated: (await stat(path)).mtime.toISOString() };
   }
-  async listNotes(project: string): Promise<Note[]> {
+  async listNotes(project: string, includeSources = true): Promise<Note[]> {
     await this.getProject(project); const dir = await this.path('projects', project, 'notes');
     const names = (await entries(dir)).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => e.name);
-    for (const folder of ['research', 'map']) names.push(...(await entries(join(dir, folder))).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => `${folder}/${e.name}`));
+    for (const folder of ['research', 'map', ...(includeSources ? ['sources'] : [])]) names.push(...(await entries(join(dir, folder))).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => `${folder}/${e.name}`));
     return Promise.all(names.sort().map(name => this.readNote(project, name)));
   }
   async writeNote(project: string, file: string, content: string, expected?: string): Promise<Note> {

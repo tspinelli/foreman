@@ -674,3 +674,7 @@ ul.rows.two-col > li + li { border-top: 0; }
 #update-notice { margin: var(--s3) var(--s5); }
 #update-notice[hidden] { display: none; }
 #test-copy-notice { margin: var(--s3) var(--s5); padding: var(--s3); border: 1px solid var(--accent); border-radius: var(--s2); }
+
+.source-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 52rem; }
+#source-add input, .note-nav input, .note-nav select { max-width: 100%; }
+.notes .editor { min-width: 0; overflow-wrap: anywhere; }

@@ -5,7 +5,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import type { ForemanStore } from '../core/store.ts';
 import type { Task } from '../core/types.ts';
 import { listSkills, repoPath } from '../core/context.ts';
-import { jsonLines, textFile } from '../core/files.ts';
+import { frontMatter, jsonLines, textFile } from '../core/files.ts';
 
 interface Item { id: string; kind: 'note' | 'skill' | 'rules' | 'task' | 'file'; label: string; href?: string; detail?: string; state?: Task['state'] | 'waiting'; weight: number }
 interface Graph { nodes: Item[]; edges: { from: string; to: string; why: string }[] }
@@ -28,7 +28,12 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
   const nodes: Item[] = [], edges: Graph['edges'] = [], texts = new Map<string, string>(), aliases = new Map<string, string[]>(), seen = new Set<string>();
   const add = (item: Omit<Item, 'weight'>, text = '', names: string[] = []) => { nodes.push({ ...item, weight: 0 }); texts.set(item.id, text); aliases.set(item.id, names.filter(Boolean)); };
   const connect = (from: string, to: string, why: string) => { const key = JSON.stringify([from, to, why]); if (from !== to && !seen.has(key)) { seen.add(key); edges.push({ from, to, why }); } };
-  for (const note of notes) add({ id: `note:${note.file}`, kind: 'note', label: title(note.content, note.file), href: `${home}/notes/${encodeURIComponent(note.file)}`, detail: note.file }, note.content, [note.file, note.file.replace(/\.md$/, ''), title(note.content, '')]);
+  for (const note of notes) {
+    const source = note.file.startsWith('sources/') ? frontMatter(note.content).header : null;
+    const label = source?.title ?? title(note.content, note.file);
+    add({ id: `note:${note.file}`, kind: 'note', label, href: `${home}/notes/${encodeURIComponent(note.file)}`, detail: source ? 'Source · ' + (source.url || source.original) : note.file },
+      note.content, [note.file, note.file.replace(/\.md$/, ''), source ? label : title(note.content, ''), source?.url || source?.original]);
+  }
   for (const skill of skills) add({ id: `skill:${skill.name}`, kind: 'skill', label: skill.name, href: `${home}/context`, detail: skill.description }, skill.content, [skill.name]);
   for (const file of ['AGENTS.md', 'CLAUDE.md']) {
     // Repository-wide rules win; a selected subfolder can also carry its own rules.
@@ -62,10 +67,10 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
   const paths = (text: string) => [...new Set((text.match(/(?:\.?\/?[\w@.-]+\/)+[\w@.\/-]*|\b[\w-]+\.(?:[cm]?[jt]sx?|swift|py|rs|go|c|h|cpp|hpp|m|mm|java|kt|kts|vue|svelte|rb|php|cs|md|json|ya?ml|css|html|sh|toml)\b/g) ?? []).map(cleanPath).filter(Boolean))];
   const valid = new Map<string, Promise<boolean>>();
   const exists = (path: string) => { if (!valid.has(path)) valid.set(path, (async () => { try { const info = await stat(await repoPath(project, path)); return info.isFile() || info.isDirectory(); } catch { return false; } })()); return valid.get(path)!; };
-  const mentions = async (from: string, text: string) => {
-    for (const path of paths(text)) if (await exists(path) || changed.has(path)) linkPath(from, path, 'Mentions this path');
+  const mentions = async (from: string, text: string, citations = false) => {
+    if (!citations) for (const path of paths(text)) if (await exists(path) || changed.has(path)) linkPath(from, path, 'Mentions this path');
     const lower = normalized(text);
-    for (const [to, names] of aliases) if (names.some(name => {
+    for (const [to, names] of aliases) if ((!citations || to.startsWith('note:sources/')) && names.some(name => {
       const needle = normalized(name);
       let index = lower.indexOf(needle);
       while (index >= 0) {
@@ -73,10 +78,11 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
         index = lower.indexOf(needle, index + 1);
       }
       return false;
-    })) connect(from, to, 'Mentions this item');
+    })) connect(from, to, citations ? 'Cites this source' : 'Mentions this item');
   };
   for (const task of tasks) {
     const from = `task:${task.id}`, events = await store.readEvents(task.id);
+    await mentions(from, [task.plan, task.result, ...events.map(e => e.text + ' ' + JSON.stringify(e.data))].join('\n'), true);
     let found = false;
     const tree = task.worktree || field(task, '(?:Worktree|Worktree path)');
     if (tree && isAbsolute(tree)) {

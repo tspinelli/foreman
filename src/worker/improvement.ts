@@ -51,7 +51,7 @@ export class ImprovementRunner {
     await withLock(path, async () => { await atomicWrite(path, JSON.stringify({ ...state, pending: true, running: true, last_started: started, error: undefined, retry_after: undefined }, null, 2)); });
     const lessons = jsonLines<any>(await textFile(await store.path('projects', project.id, 'lessons.jsonl'), ''));
     const since = lessons.slice(state.lesson_count ?? 0);
-    const notes = await store.listNotes(project.id), skills = await listSkills(store, project), agents = await listAgents(project);
+    const notes = await store.listNotes(project.id, false), skills = await listSkills(store, project), agents = await listAgents(project);
     const prior = await listProposals(store, project.id);
     const runDir = await store.path('projects', project.id, 'improvements', randomUUID()); await mkdir(runDir, { recursive: true });
     const tree = await temporaryCopy(store, project, 'improvement');
@@ -69,7 +69,7 @@ ${agentBoundaries}
 Shared rules (read-only; do not propose rules this file already covers):
 ${(await sharedRules(project))?.content ?? '(none)'}
 
-${await contextIndex(store, project, tree)}
+${await contextIndex(store, project, tree, true, undefined, false)}
 
 Skill checks: ${JSON.stringify(skills.map(s => ({ name: s.name, scope: s.scope, problems: s.problems })))}
 Agents: ${JSON.stringify(agents.map(({ id, name, description, path }) => ({ id, name, description, path })))}. You may propose editing or removing an agent file when repeated lessons support it. Preserve valid name and description front matter when editing.
@@ -108,7 +108,7 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
         try { const proposal = await propose(store, project.id, item); count++; if (proposal.status === 'open' && !prior.some(p => p.id === proposal.id)) proposed++; } catch (e) { if ((e as any).status !== 400 && (e as any).status !== 409) throw e; }
       }
       for (const note of value.notes) {
-        if (!note || typeof note.file !== 'string' || note.file.startsWith('map/') || note.content !== null && typeof note.content !== 'string') continue;
+        if (!note || typeof note.file !== 'string' || /^(map|sources)\//.test(note.file) || note.content !== null && typeof note.content !== 'string') continue;
         const original = notes.find(n => n.file === note.file)?.content ?? '';
         if (note.content !== original && (note.content !== null || original)) changedNotes++;
         if (note.content === null) await store.deleteNote(project.id, note.file, original);

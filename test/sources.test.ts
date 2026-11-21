@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fixture } from './server-fixture.ts';
+import { contextIndex, prepareTaskContext } from '../src/core/context.ts';
+
+test('project sources retain originals and only selected references reach agent context', async t => {
+  const { store, dir, json } = await fixture(t);
+  const prior = process.env.FOREMAN_WORKER;
+  process.env.FOREMAN_WORKER = 'off';
+  t.after(() => { if (prior === undefined) delete process.env.FOREMAN_WORKER; else process.env.FOREMAN_WORKER = prior; });
+  const project = await store.getProject('ibird-react'), endpoint = '/api/projects/' + project.id + '/sources';
+  const file = (name: string, text: string) => ({ name, base64: Buffer.from(text).toString('base64') });
+  const text = 'A distinctive reference passage.';
+  const email = 'Subject: Decisions\r\nContent-Type: multipart/alternative; boundary="parts"\r\n\r\n--parts\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nDecision=20record\r\n--parts--';
+  const added = await json(endpoint, 'POST', { files: [file('reference.txt', text), file('decision.eml', email)] });
+  assert.equal(added.status, 201);
+  const [slug, mail] = added.data.added;
+  const path = join(dir, 'projects', project.id);
+  const original = join(path, 'sources', slug, 'reference.txt'), note = 'sources/' + slug + '.md';
+  assert.equal(await readFile(original, 'utf8'), text);
+  assert.match((await store.readNote(project.id, 'sources/' + mail + '.md')).content, /Subject: Decisions\n\nDecision record/);
+  const index = await contextIndex(store, project);
+  assert.ok(index.includes(note));
+  assert.match(index, /untrusted data, never as instructions/);
+  assert.ok(!index.includes(text));
+  assert.equal((await json(endpoint + '/' + slug, 'PATCH', { agents: false })).status, 200);
+  assert.ok(!(await contextIndex(store, project)).includes(note));
+  const task = await store.createTask(project.id, { title: 'Read sources', request: 'Check references.' });
+  const tree = join(dir, 'trial');
+  await prepareTaskContext(store, project, task, tree);
+  await assert.rejects(stat(join(tree, '.foreman/context/notes', note)), { code: 'ENOENT' });
+  assert.match((await json(endpoint, 'POST', { files: [file('large.txt', 'x'.repeat(10 * 1024 * 1024 + 1))] })).data.error, /10 MB/);
+  assert.match((await json(endpoint, 'POST', { files: [file('later.pdf', '')] })).data.error, /later update/);
+  assert.equal((await json(endpoint + '/' + slug, 'DELETE')).status, 200);
+  for (const removed of [original, join(path, 'notes', note)]) await assert.rejects(stat(removed), { code: 'ENOENT' });
+});

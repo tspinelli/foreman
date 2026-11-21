@@ -32,7 +32,7 @@ export async function reviewRules(store: ForemanStore, projectId: string) {
         if (event.type === 'retried' || event.type === 'stuck' || event.data.from === 'ready' && event.data.to === 'queued' || event.data.from === 'plan-ready' && event.data.to === 'planning') corrections.push({ task: task.id, reason: event.data.note ?? event.text });
         if (event.type === 'check-failed') { const check = String(event.data.gate ?? event.data.command ?? event.data.note ?? event.text); checks.set(check, (checks.get(check) ?? 0) + 1); }
       }
-      const notes = (await store.listNotes(p.id)).filter(n => mapOn(p) || !n.file.startsWith('map/')).map(n => {
+      const notes = (await store.listNotes(p.id, false)).filter(n => mapOn(p) || !n.file.startsWith('map/')).map(n => {
         let description = ''; try { const h = frontMatter(n.content).header; description = typeof h.description === 'string' ? h.description : ''; } catch {}
         return { name: n.file, description: description || n.content.match(/^# (.+)$/m)?.[1] || n.file };
       });
