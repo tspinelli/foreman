@@ -486,7 +486,18 @@ document.addEventListener("click", async e => {
   } catch (error) { status.textContent = error.message; }
   finally { button.disabled = false; }
 });
-const selfUpdateCard = (u) => u?.message ? `<section class="card" role="status"><p>${esc(u.message)}</p>${(u.tasks || []).map(t => `<a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>`).join(", ")}<div class="actions">${(u.actions || []).map(a => `<button data-self-update="${a}">${esc({ apply: "Update now", restart: "Restart now", "go-back": "Go back to the previous version" }[a])}</button>`).join("")}</div>${u.actions?.includes("go-back") ? `<p class="hint">Going back creates and switches to a branch at ${esc(u.previous?.slice(0, 7))}. Automatic updates pause until you switch back to the base branch.</p>` : ""}</section>` : "";
+const selfUpdateCard = (u) => {
+  if (!u?.message) return "";
+  const tasks = u.tasks || [];
+  return `<section class="card" role="status">
+    <h3>${esc(u.message)}</h3>
+    ${tasks.length ? `<p class="hint">These finished tasks are in this update. Open one to see what changed.</p>
+    <details class="adv"><summary>What's in this update (${tasks.length} ${tasks.length === 1 ? "task" : "tasks"})</summary>
+      <ul class="rows">${tasks.map(t => `<li><a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a></li>`).join("")}</ul>
+    </details>` : ""}
+    <div class="actions">${(u.actions || []).map(a => `<button data-self-update="${a}">${esc({ apply: "Update now", restart: "Restart now", "go-back": "Go back to the previous version" }[a])}</button>`).join("")}</div>${u.actions?.includes("go-back") ? `<p class="hint">Going back creates and switches to a branch at ${esc(u.previous?.slice(0, 7))}. Automatic updates pause until you switch back to the base branch.</p>` : ""}
+  </section>`;
+};
 document.addEventListener("click", async e => {
   const button = e.target.closest("[data-self-update]"); if (!button) return;
   button.disabled = true;
