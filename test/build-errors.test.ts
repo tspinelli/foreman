@@ -43,6 +43,7 @@ test('cause matching can be disabled without losing error lines', () => {
   assert.deepEqual(result.diagnoses, []);
   assert.deepEqual(result.errors, [output]);
   assert.deepEqual(buildProblems(output).diagnoses.map(cause => cause.id), ['pods', 'leftover']);
+  assert.deepEqual(buildProblems(`missing CocoaPods\nCocoaPods changed tracked files in this task's copy: ios/Podfile.lock.`).diagnoses.map(cause => cause.id), ['podfile-lock']);
 });
 
 test('build errors keep the first evidence and diagnose pods, locks, nested clients and unknown failures', () => {

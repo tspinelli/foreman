@@ -6,6 +6,7 @@ export const repairNames: Record<string, string> = {
   simulator: 'Restart the simulator service', build: 'Build again',
 };
 const causes = [
+  { id: 'podfile-lock', pattern: /CocoaPods changed tracked files[^\n]*\bPodfile\.lock\b/i, meaning: "This task's Podfile.lock does not match its dependencies. Foreman keeps tracked files as they were before preparation. Use Request changes to have the task update and commit Podfile.lock.", fixes: ['build'] },
   { id: 'pods', pattern: /Unable to open base configuration|Pods.*(?:not found|missing)|missing CocoaPods|CocoaPods.*(?:missing|not installed)|Manifest.lock|could not find compatible versions for pod/i, meaning: "This task's copy is missing CocoaPods files, or they do not match its lockfile.", fixes: ['pods', 'build'] },
   { id: 'codegen', pattern: /(?:codegen|generated.*(?:ios|native)).*(?:missing|not found|does not exist)|Build input file cannot be found.*(?:generated|codegen)/i, meaning: "Generated native files are missing from this task's copy. Preparing CocoaPods generates them.", fixes: ['pods', 'build'] },
   { id: 'pods-not-installed', pattern: /cannot find '[^']+' in scope[\s\S]{0,400}node_modules\/[^\n]*\/ios\/|node_modules\/[^\n]*\/ios\/[^\n]*\n?[^\n]*(?:no such module|file not found)/i, meaning: "A package's native code did not compile in this task's copy. That usually means CocoaPods was copied in instead of installed here, so files that installing generates inside the packages are missing.", fixes: ['pods', 'build'] },
@@ -27,6 +28,7 @@ export function buildProblems(output: string, command = '', matchCauses = true) 
   const errors = [...new Set([...marked, ...lines.filter(line => real.test(line) && !/^(?:error|fatal error|build failed):?$/i.test(line) && !/^└─/.test(line) && !noise.test(line))])].slice(0, 12);
   if (!errors.length) errors.push(...lines.slice(-12));
   const diagnoses = matchCauses ? causes.filter(cause => cause.pattern.test(output)).map(({ id, meaning, fixes }) => ({ id, meaning, fixes })) : [];
+  if (diagnoses[0]?.id === 'podfile-lock') return { errors, diagnoses: diagnoses.filter(cause => cause.id !== 'pods') };
   if (matchCauses && !diagnoses.length) diagnoses.push({ id: 'unknown', meaning: 'Foreman does not recognize this error yet. The log and commands below show what failed.', fixes: ['build'] });
   return { errors, diagnoses };
 }

@@ -1,7 +1,7 @@
 import { prunePrepared } from './cleanup.ts';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, rename, chmod, utimes } from 'node:fs/promises';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { ForemanError, withLock } from '../core/index.ts';
 import type { ForemanStore, Project } from '../core/index.ts';
 import { buildCopyPath } from './build-copy.ts';
@@ -96,8 +96,8 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
   for (const folder of info.packages) if (!await exists(await inside(root, join(folder, 'node_modules')))) missing.push(`This task's copy is missing dependencies in ${folder}.`);
   for (const folder of info.pods) {
     const lock = await readFile(await inside(root, join(folder, 'Podfile.lock')));
-    const manifest = await readFile(await inside(root, join(folder, 'Pods/Manifest.lock'))).catch(() => Buffer.alloc(0));
-    if (!lock.equals(manifest)) missing.push(`This task's copy is missing CocoaPods in ${folder}, or its CocoaPods do not match Podfile.lock.`);
+    const manifest = await readFile(await inside(root, join(folder, 'Pods/Manifest.lock'))).catch(() => undefined);
+    if (!manifest || !lock.equals(manifest)) missing.push(`This task's copy is missing CocoaPods in ${folder}, or its CocoaPods do not match Podfile.lock.`);
   }
   for (const folder of info.generated) if (!await exists(await inside(root, folder))) missing.push(`This task's copy is missing generated native output in ${folder}.`);
   return missing;
@@ -183,6 +183,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           await log(`Installing dependencies in ${folder}.`);
           await shell(command.replaceAll('{folder}', quote(folder)), await inside(root, folder)); reinstalled = true;
         }
+        const restored: string[] = [];
         for (const folder of info.pods) {
           const podInfo = { packages: [], pods: [folder], generated: info.generated.filter(path => path.startsWith(folder === '.' ? '' : folder + '/')) };
           // A fresh dependency install drops the files pod install wrote into packages, so pods must be installed again after it.
@@ -204,12 +205,23 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
               if (stat?.isFile() && snapshot.bytes.equals(await readFile(path))) continue;
               await git(podRoot, ['checkout', '--', file], signal);
               await writeFile(path, snapshot.bytes); await chmod(path, snapshot.mode);
-              await log(`Restored tracked file rewritten by CocoaPods: ${join(folder, file)}.`);
+              const restoredPath = join(folder, file);
+              restored.push(restoredPath);
+              await log(`Restored tracked file rewritten by CocoaPods: ${restoredPath}.`);
             }
           }
         }
         const remaining = await missingFiles(root, info);
-        if (remaining.length) throw new PreparationError(remaining.join('\n') + '\nForeman tried to repair this copy once. Check the preparation log.');
+        if (remaining.length) {
+          if (restored.length) {
+            remaining.push(`CocoaPods changed tracked files in this task's copy: ${restored.join(', ')}. Foreman put them back, because changing tracked files is outside preparation.`);
+            for (const lockfile of restored.filter(path => basename(path) === 'Podfile.lock')) {
+              remaining.push(`This task's ${lockfile} does not match its dependencies, so CocoaPods cannot match it. The task needs a code change that updates and commits ${lockfile} (use Request changes). Reinstalling CocoaPods alone will not fix it.`);
+            }
+          }
+          remaining.push('Foreman tried to repair this copy once. Check the preparation log.');
+          throw new PreparationError(remaining.join('\n'));
+        }
       }
       const remaining = await missingFiles(root, info);
       if (remaining.length) throw new PreparationError(remaining.join('\n'));

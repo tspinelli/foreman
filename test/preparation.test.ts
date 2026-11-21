@@ -67,6 +67,17 @@ test('CocoaPods restores only rewritten tracked files, preserving task edits, an
   assert.equal(await readFile(join(second, 'ios/project.pbxproj'), 'utf8'), 'base');
 });
 
+test('CocoaPods reports a rewritten lockfile and restores the committed bytes', async t => {
+  const f = await fixture(t);
+  await mkdir(join(f.repo, 'ios'));
+  await writeFile(join(f.repo, 'ios/Podfile'), '# Stub');
+  await writeFile(join(f.repo, 'ios/Podfile.lock'), 'PODS-A');
+  const tree = await f.tree('first');
+  const project = { ...f.project, prepare: { pod_command: 'mkdir -p Pods; printf PODS-B > Podfile.lock; cp Podfile.lock Pods/Manifest.lock' } };
+  await assert.rejects(prepareCopy(f.store, project, tree), /CocoaPods changed tracked files[^\n]*ios\/Podfile\.lock[\s\S]*Request changes/);
+  assert.equal(await readFile(join(tree, 'ios/Podfile.lock'), 'utf8'), 'PODS-A');
+});
+
 test('validation repairs once, then reports the missing files by name and saves the log', async t => {
   const f = await fixture(t), calls = join(f.root, 'calls');
   await writeFile(join(f.repo, 'package.json'), '{}');
