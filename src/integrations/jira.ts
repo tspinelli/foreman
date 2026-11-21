@@ -313,8 +313,8 @@ export class Jira {
     const project = await this.store.getProject(task.project), credentials = (await readSecrets(this.store)).projects?.[task.project]?.jira;
     const flow = flowFor(project, task.jira_key);
     if (!credentials || !flow) return;
-    if (task.state === 'done' && project.release?.trim() && !task.build) return; // updated when its release is cut
-    if (task.state === 'done') { await this.syncDone(task.id); return; }
+    if (!task.reverts && task.state === 'done' && project.release?.trim() && !task.build) return; // updated when its release is cut
+    if (!task.reverts && task.state === 'done') { await this.syncDone(task.id); return; }
     const path = '/rest/api/3/issue/' + encodeURIComponent(task.jira_key);
     const attempt = async (write: () => Promise<unknown>) => {
       try { await write(); }

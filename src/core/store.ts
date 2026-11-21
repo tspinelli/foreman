@@ -219,7 +219,7 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[] }, prepare?: (task: Task) => Task): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'] }, prepare?: (task: Task) => Task): Promise<Task> {
     if (input.kind !== undefined && input.kind !== 'research' && !(input.kind === 'batch' && prepare)) throw new ForemanError('Choose a task kind.');
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
@@ -244,6 +244,12 @@ export class ForemanStore {
       const proposalId = input.proposal_ids?.[0] ?? input.proposal_id;
       if (input.proposal_ids?.length) task.proposal_ids = input.proposal_ids;
       if (proposalId) { task.state = 'landing'; task.proposal_id = proposalId; task.landing = { checks_pending: false }; task.plan = 'Apply the owner-approved file change and land it.'; }
+      if (input.reverts) {
+        task.reverts = input.reverts;
+        task.state = 'landing';
+        task.plan = `Undo ${input.reverts.task} by reverting its landing commit.`;
+        task.landing = { checks_pending: true };
+      }
       if (prepare) task = prepare(task);
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
       return withLock(join(this.root, id), async () => {

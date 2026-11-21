@@ -122,6 +122,9 @@ export interface Task {
   lockfiles?: string[];
   npm?: { packages: string[]; files?: string[] };
   gates?: Gate[]; requested_gates?: string[];
+  revert_applied?: boolean;
+  reverts?: { task: string; commit: string };
+  undone?: { by: string; commit: string };
   landed_commit?: string;
   jira_pending?: { build: string; reason: string };
   build?: string; landing?: { review_head?: string; checks_pending: boolean };

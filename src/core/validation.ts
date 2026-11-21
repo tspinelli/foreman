@@ -78,6 +78,11 @@ export function fileList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(path => typeof path === 'string' && !/[\\\x00-\x1f]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..'));
 }
 export function taskFile(value: any): asserts value is Task {
+  validFile(value.revert_applied === undefined || typeof value.revert_applied === 'boolean', 'applied undo');
+  for (const [field, id] of [['reverts', 'task'], ['undone', 'by']]) {
+    const link = value[field];
+    validFile(link === undefined || object(link) && typeof link[id] === 'string' && typeof link.commit === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(link.commit), field);
+  }
   validFile(value.outcome === undefined || ['code', 'decision', 'research', 'staged'].includes(value.outcome), 'plan outcome');
   validFile(value.outcome !== 'staged' || Array.isArray(value.stages) && value.stages.length === 2 && value.stages.every((stage: any, i: number) => object(stage) && stage.outcome === (i ? 'code' : 'decision') && typeof stage.what === 'string' && stage.what.trim()), 'plan stages');
   validFile(value.files === undefined || fileList(value.files) && value.files.length <= 100, 'planned files');

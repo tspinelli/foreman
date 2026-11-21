@@ -1,3 +1,4 @@
+import { laterTasks, undoBase } from './undo.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { choicesFromNote, parseDecision } from '../core/decision.ts';
 import { pushProblem } from './build-errors.ts';
@@ -220,6 +221,12 @@ export class Worker {
       }
       for (const task of tasks) {
         if (this.#closed) break;
+        if (task.state === 'done' && task.reverts && task.landed_commit && !tasks.find(t => t.id === task.reverts!.task)?.undone) {
+          const undone = { by: task.id, commit: task.landed_commit };
+          await this.store.updateTask(task.reverts.task, original => ({ ...original, undone, jira_pending: undefined }));
+          await this.#event(task.reverts.task, 'undone', `Undone by ${task.id}.`);
+          await this.#event(task.id, 'undo-landed', `Undid ${task.reverts.task}.`);
+        }
         if (task.state === 'done' && task.proposal_id && !this.#active.has(task.id)) {
           for (const id of task.proposal_ids ?? [task.proposal_id]) {
             const proposal = await getProposal(this.store, id);
@@ -643,6 +650,18 @@ export class Worker {
     if (task.state === 'landing') {
       const release = await this.#landingSlot(ctx, project);
       try {
+        if (task.reverts) {
+          const original = await this.store.getTask(task.reverts.task);
+          if (original.build || original.undone || original.landed_commit !== task.reverts.commit) {
+            await this.#move(ctx, 'stuck', 'The original landing changed or went out in a build. Make a new task to prepare the undo.');
+            return;
+          }
+          if (!task.revert_applied) {
+            const prepared = await this.#prepareRevert(ctx, project, task);
+            if (!prepared) return;
+            task = prepared;
+          }
+        }
         if (task.proposal_id && !task.proposal_applied) task = await this.#prepareProposal(ctx, project, task);
         await this.#land(ctx, project, task);
       } finally { release(); }
@@ -780,6 +799,40 @@ export class Worker {
     await this.#learnings(project.id, result.learned);
     await this.#task(ctx);
     await this.#move(ctx, 'ready');
+  }
+  async #prepareRevert(ctx: Context, project: Project, task: Task) {
+    const signal = ctx.controller.signal, commit = task.reverts!.commit;
+    const settings = await this.store.readSettings();
+    const base = task.base ?? await undoBase(project, commit, signal, true);
+    const worktree = task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id);
+    task = await this.#save(ctx, current => ({ ...current, base, branch: `foreman/${task.id}`, worktree }));
+    await ensureWorktree(project, task, signal);
+    const run = (args: string[]) => git(worktree, args, signal);
+    if (!await run(['merge-base', '--is-ancestor', commit, base]).then(() => true, () => false)) {
+      await this.#move(ctx, 'stuck', 'The landing commit is outside the current base history. Ask an agent to prepare the undo.');
+      return;
+    }
+    if (await run(['rev-parse', 'HEAD']) === base) {
+      const conflicts = () => run(['diff', '--diff-filter=U', '--name-only', '-z']);
+      if (await conflicts()) await run(['revert', '--abort']);
+      try { await run(['revert', '--no-edit', commit]); }
+      catch (error) {
+        signal.throwIfAborted();
+        const files = (await conflicts()).split('\0').filter(Boolean);
+        if (!files.length) throw error;
+        const later = await laterTasks(worktree, commit, base, files, signal);
+        await run(['revert', '--abort']);
+        await this.#move(ctx, 'stuck', `Couldn't undo: ${later.join(', ') || 'Later work'} changed the same lines in ${files.join(', ')}.`);
+        return;
+      }
+    } else if (!(await run(['log', '-1', '--format=%B'])).includes(`This reverts commit ${commit}.`)) {
+      throw new Error('The undo branch changed. Make a new task to review it.');
+    }
+    if (!await run(['remote'])) {
+      const checks = await this.#checks(ctx, project, await workdir(worktree, project.subdir), base);
+      if (checks.some(check => check.exit)) { await this.#move(ctx, 'stuck', 'The undo failed its landing checks. Review the checks before retrying.'); return; }
+    }
+    return this.#save(ctx, current => ({ ...current, revert_applied: true }));
   }
   async #prepareProposal(ctx: Context, project: Project, task: Task): Promise<Task> {
     const settings = await this.store.readSettings();
@@ -959,6 +1012,11 @@ export class Worker {
     const merging = async () => { try { await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']); return true; } catch { return false; } };
     const log = await run(['--literal-pathspecs', 'log', '--format=%B', 'HEAD..FETCH_HEAD', '--', ...files]);
     const collision = log.match(/^Foreman task ([a-z0-9]+-\d{4})$/m)?.[1];
+    if (task.reverts) {
+      await run(['merge', '--abort']);
+      await this.#move(ctx, 'stuck', `Couldn't undo: ${collision || 'Later work'} changed the same lines in ${files.join(', ')}.`);
+      return false;
+    }
     if (collision !== task.merge_with) await this.#save(ctx, current => ({ ...current, merge_with: collision }));
     const source = collision ? `${base} (from ${collision}'s landing)` : base;
     const stop = async (why: string) => { await this.#move(ctx, 'stuck', `Couldn't merge: the latest ${source} changed the same lines in ${files.join(', ')}, and ${why}.`); return false; };

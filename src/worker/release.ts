@@ -80,7 +80,7 @@ export class ReleaseManager {
   constructor(store: ForemanStore, jira: Jira) { this.store = store; this.jira = jira; }
   #file(id: string, name = 'release.json') { return this.store.path('projects', id, name); }
   get alive() { return this.#starting || [...this.#state.values(), ...this.#made.values()].some(state => state.running); }
-  async #waiting(id: string): Promise<Task[]> { return (await this.store.listTasks(id)).filter(task => !task.kind && task.state === 'done' && !task.build); }
+  async #waiting(id: string): Promise<Task[]> { return (await this.store.listTasks(id)).filter(task => !task.kind && task.state === 'done' && !task.build && !task.undone && !task.reverts); }
   #recover(): Promise<void> {
     return this.#recovering ??= this.#load().finally(() => { this.#recovering = undefined; });
   }
@@ -157,7 +157,7 @@ export class ReleaseManager {
     const project = await this.store.getProject(id);
     await this.#recover();
     const tasks = await this.store.listTasks(id);
-    return { exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()), next_build: await this.nextBuild(id), waiting: tasks.filter(task => !task.kind && task.state === 'done' && !task.build), jira_pending: tasks.filter(task => task.jira_pending), state: this.#state.get(id) };
+    return { exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()), next_build: await this.nextBuild(id), waiting: tasks.filter(task => !task.kind && task.state === 'done' && !task.build && !task.undone && !task.reverts), jira_pending: tasks.filter(task => task.jira_pending), state: this.#state.get(id) };
   }
   async start(id: string, notes = ''): Promise<ReleaseState> {
     if (this.alive) throw new ForemanError('A release is already being cut.', 409);
@@ -227,12 +227,13 @@ export class ReleaseManager {
     const carried: string[] = [];
     const skipped: NonNullable<ReleaseState['skipped']> = [];
     for (const taskId of state.tasks) {
+      const task = await this.store.getTask(taskId);
+      if (task.undone || task.reverts) continue;
       const commit = state.commits?.[taskId];
       if (!commit) { skipped.push({ id: taskId, reason: 'no-commit' }); continue; }
       try { await git(copy, ['merge-base', '--is-ancestor', commit, state.commit!], signal()); } catch { skipped.push({ id: taskId, reason: 'not-in-release' }); continue; }
       shipped++; carried.push(taskId);
       await this.store.updateTask(taskId, task => ({ ...task, build: state.build || undefined }));
-      const task = await this.store.getTask(taskId);
       if (!task.jira_key) continue;
       try { await this.jira.syncDone(taskId, state.build); tickets++; } catch (error) {
         const reason = (error as Error).message;

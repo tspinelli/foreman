@@ -1,3 +1,4 @@
+import { undoPreview } from '../worker/undo.ts';
 import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
 import { CliUpdates } from './cli-updates.ts';
 import { agentRunsActive, cliAdmission } from '../worker/runner.ts';
@@ -300,7 +301,16 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/rules\/draft$/)) && method === 'POST') return send(res, await draftRule(store, match[1], await body(req)));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/preflight$/)) && method === 'GET') return send(res, await releasePreflight(store, match[1], url.searchParams.get('refresh') === '1'));
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') return send(res, { state: await releases.start(match[1], (await body(req)).notes) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') {
+      const project = match[1], { notes } = await body(req);
+      return await withLock('release-or-undo:' + project, async () => {
+        const tasks = await store.listTasks(project);
+        if (tasks.some(task => task.reverts && (task.state === 'landing' || task.state === 'done' && !tasks.find(t => t.id === task.reverts!.task)?.undone))) {
+          throw new ForemanError('An undo is landing. Start the release after its original task shows Undone.', 409);
+        }
+        return send(res, { state: await releases.start(project, notes) });
+      });
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/push$/)) && method === 'POST') return send(res, { state: await releases.pushNow(match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/make$/)) && method === 'POST') return send(res, { made: await releases.make(match[1], String((await body(req)).name ?? '')) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1], (await body(req)).file));
@@ -462,6 +472,19 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       });
       await store.transition(match[1], 'cancel', `Handed off to ${child!.project} as ${child!.id}.`);
       return send(res, { task: child }, 201);
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/undo$/)) && ['GET', 'POST'].includes(method)) {
+      const id = match[1];
+      const { project } = await store.getTask(id);
+      return await withLock('release-or-undo:' + project, async () => {
+        const task = await store.getTask(id);
+        const preview = await undoPreview(await store.getProject(task.project), task, await store.listTasks(task.project));
+        if (method === 'GET') return send(res, preview);
+        if (!preview.allowed) throw new ForemanError(preview.reason, 409);
+        if ((await releases.view(project)).state?.running) throw new ForemanError('A release is running. Reopen this section after it finishes.', 409);
+        const undo = await store.createTask(task.project, { title: `Undo ${id}: ${task.title}`, request: `Revert the landing commit for ${id}.`, jira_key: task.jira_key, reverts: { task: id, commit: task.landed_commit! } });
+        return send(res, { task: undo }, 201);
+      });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reopen$/)) && method === 'POST') {
       const task = await store.getTask(match[1]), input = await body(req);

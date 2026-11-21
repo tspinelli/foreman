@@ -172,3 +172,7 @@ stop and keep only the notes and the Jira connection.
 
 Agent swarms, workflow-graph engines, spec frameworks, auto-merge, sandboxes/Docker, video replay,
 a database, a Mac app.
+
+## Backlog
+
+- [ ] **Redo an undone task.** Offer Redo while its undo is unreleased. Revert the undo through normal landing checks. When it lands, clear the original task’s Undone marker, include it in the next build, and apply the normal Jira done flow when that build is cut.
