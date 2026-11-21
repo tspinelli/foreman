@@ -808,8 +808,8 @@ document.addEventListener("input", (e) => {
 function ticket(t, { where = true } = {}) {
   return `<article class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
     ${t.state === "decision" ? '<span class="state wait tone-wait">Needs your decision</span>' : ""}
-    ${where ? `<p class="where"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>` : t.jira_key ? `<p class="where">${esc(t.jira_key)}</p>` : ""}
-    <h3><a href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a></h3>${replyMarker(t.id)}
+    <p class="where">${where ? `<a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a> ` : ""}<a class="tnum" href="/t/${esc(t.id)}">${esc(t.id)}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>
+    <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>${replyMarker(t.id)}
     <p class="why">${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${agentNote(t)}
     ${actionsHtml(t, { showCancelOnly: false })}
   </article>`;
@@ -1670,8 +1670,15 @@ const views = {
     async load() {
       const q = new URLSearchParams(location.search).get("q")?.trim();
       document.title = "Search knowledge — Foreman";
-      document.querySelector(".knowledge-bar input").value = q || "";
-      view.innerHTML = `<h1>Search knowledge</h1><p class="hint">Use the header to search notes, research, project maps and finished tasks across all projects.</p>${q ? `<h2 class="knowledge-results">Results for “${esc(q)}”</h2>` : ""}<div class="knowledge-results" aria-live="polite"></div>`;
+      view.innerHTML = `<h1>Search knowledge</h1>
+        <form class="form" role="search" aria-label="Search all projects" action="/search">
+          <label for="knowledge-query">What do you want to find?</label>
+          <input type="search" id="knowledge-query" name="q" value="${esc(q)}" required aria-describedby="knowledge-search-hint"${q ? "" : " autofocus"}>
+          <p class="hint" id="knowledge-search-hint">Enter words or a quoted phrase to find notes, research, project maps and finished tasks across all projects.</p>
+          <button>Search</button>
+        </form>
+        ${q ? `<h2 class="knowledge-results">Results for “${esc(q)}”</h2>` : ""}<div class="knowledge-results" aria-live="polite"></div>`;
+      if (!q) view.querySelector("#knowledge-query").focus({ preventScroll: true });
       if (q) await showKnowledge(view.querySelector("div.knowledge-results"), q);
     },
     refresh() {},
@@ -2609,7 +2616,7 @@ async function render() {
   catch (error) { if (!uiStale()) throw error; }
   finally { showStale(); }
 }
-function go(url) { if (url !== location.pathname + location.search) history.pushState(null, "", url); render().then(() => { view.focus({ preventScroll: true }); if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review")?.scrollIntoView(); else scrollTo(0, 0); }); }
+function go(url) { if (url !== location.pathname + location.search) history.pushState(null, "", url); render().then(() => { (view.querySelector("#knowledge-query[autofocus]") || view).focus({ preventScroll: true }); if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review")?.scrollIntoView(); else scrollTo(0, 0); }); }
 addEventListener("popstate", render);
 
 function paintNav() {
