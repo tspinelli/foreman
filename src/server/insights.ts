@@ -1,3 +1,4 @@
+import { reworkReport } from './rework.ts';
 import { projectMapSummary } from '../core/map-usage.ts';
 import { createHash } from 'node:crypto';
 import type { ForemanStore } from '../core/store.ts';
@@ -116,9 +117,9 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
   }
   const ids = [...usageByTask.keys()].filter(id => byTask.has(id));
   const history = new Map(await Promise.all(ids.map(async id => [id, { events: await store.readEvents(id), runs: await store.readRuns(id) }] as const)));
-  const retryCounts = await Promise.all(tasks.map(async task => {
+  const taskHistory = await Promise.all(tasks.map(async task => {
     const events = history.get(task.id)?.events ?? await store.readEvents(task.id);
-    return events.filter(e => e.type === 'landing-retry' && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length;
+    return { task, events };
   }));
   let changesTask: { title: string; changes: number; project: string } | undefined;
   for (const id of ids) {
@@ -243,8 +244,8 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     hinted.add(cheaper.step);
   }
   const fixKeys = new Set([...flags].filter(([, f]) => f.fix).map(([u]) => JSON.stringify([u.task, u.run, u.started])));
-  return { ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
+  return { stuck: reworkReport(taskHistory, since, until, days, gates), ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
     by_step_model, effort_outcomes, by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
     by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id), tasks: taskTotals,
-    rework: { push_retries: retryCounts.reduce((a, b) => a + b, 0), fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions: [...suggestions.filter(s => s.project), ...suggestions.filter(s => !s.project).slice(0, 5)] };
+    rework: { push_retries: taskHistory.reduce((n, { events }) => n + events.filter(e => e.type === 'landing-retry' && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length, 0), fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions: [...suggestions.filter(s => s.project), ...suggestions.filter(s => !s.project).slice(0, 5)] };
 }

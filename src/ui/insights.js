@@ -41,11 +41,27 @@ function projectMapHtml(map) {
     <p class="hint">For each eligible size, the drop in median new tokens is multiplied by its after-task count. The estimate subtracts all mapping tokens in the period.</p>
     <h3>Map notes</h3>${map.notes.length ? `<ul class="rows">${map.notes.map(n => `<li><strong>${esc(n.id)}</strong> · Opened in ${n.opens} runs (n=${n.n} tasks) · ${number(n.tokens)} new tokens across ${n.runs} mapping runs${n.not_used ? ' · not used in 30 days' : ''}</li>`).join('')}</ul>` : '<p class="empty">No map notes recorded.</p>'}</details></section>`;
 }
+function reworkHtml(r) {
+  if (!r) return '';
+  const rows = items => `<ul class="rows">${items.map(item => `<li>${item}</li>`).join('')}</ul>`;
+  const gates = Object.entries(r.fix_rounds_by_gate);
+  return `<section class="card"><details class="adv" id="usage-stuck"><summary>Rework: where tasks got stuck</summary>
+    <p>${number(r.stuck_tasks)} of ${number(r.tasks)} tasks got stuck at least once (${number(r.stuck_events)} stuck events, ${number(r.retries)} retries).</p>
+    <p class="hint">Tasks count once if they had activity in the selected period. Each stop and each retry counts separately.</p>
+    ${r.stuck_events ? '' : '<p class="empty">No task got stuck in this period.</p>'}
+    ${r.reasons.length ? '<h3>Reasons for stopping</h3>' + rows(r.reasons.map(row => `${esc(row.label)}: ${number(row.count)}${row.previous === null ? '' : ` (last period: ${number(row.previous)}, ${row.count > row.previous ? 'up' : row.count < row.previous ? 'down' : 'same'})`}`)) : ''}
+    <h3>Fix rounds by gate</h3><p class="hint">Each round is a coding run following a failed check or review.</p>
+    ${gates.length ? rows(gates.map(([gate, count]) => esc(gate) + ': ' + number(count))) : '<p class="empty">No fix rounds in this period.</p>'}
+    <h3>Time from first stop to done</h3><p>${r.median_hours_to_done === null ? 'No previously stuck task finished in this period.' : `Median: ${Number(r.median_hours_to_done.toFixed(1))} hours. This is the middle time among previously stuck tasks that finished in this period.`}</p>
+    ${r.worst.length ? '<h3>Tasks with the most stops</h3><p class="hint">Open a task to see its history.</p>' + rows(r.worst.map(t => `<a href="/t/${encodeURIComponent(t.id)}">${esc(t.title)}</a> · ${number(t.stuck)} stops · ${esc(t.top_reason)}`)) : ''}
+    </details></section>`;
+}
 export function insightsHtml(data, options = {}) {
   if (!data) return '';
   const r = data.rework;
   return `<section class="stack insights" aria-label="Where the tokens went"><div class="card form"><h2>Where the tokens went</h2><p>${number(data.totals.new_tokens)} new tokens over ${number(data.totals.runs)} runs. ${share(data.totals.cached_share)} of input was cached.</p></div>
     ${data.totals.runs ? `<div class="ins-breakdowns">${[['By step', data.by_step, true], ['By model', data.by_model], ['By project', data.by_project]].map(([title, rows, steps]) => `<div class="card"><h3>${title}</h3>${bars(rows, steps)}</div>`).join('')}</div><div class="card"><h3>First pass and rework</h3>${bars([{ label: 'First pass', share: r.first_pass_share, new_tokens: r.first_pass_tokens }, { label: 'Fixes and owner changes', share: r.share, new_tokens: r.new_tokens }])}<p class="hint">Fixes follow recorded check failures. Owner changes count until the task is ready again. Retries alone do not count as rework.</p></div>` : '<p class="empty">Start a task to see its token breakdowns here.</p>'}
+    ${reworkHtml(data.stuck)}
     ${r.push_retries > 0 ? `<p class="hint">Pushes retried because main moved: ${number(r.push_retries)}</p>` : ''}
     ${projectMapHtml(data.project_map)}
     <h2>Suggestions</h2>${data.suggestions.length ? `<div class="ins-suggestions">${data.suggestions.map((s, i) => suggestionHtml(s, i, options.states?.get(suggestionKey(s)), options.projectChip?.(s) || '', options.allowDismiss)).join('')}</div>` : '<p class="empty">Suggestions appear here once agent runs provide enough evidence.</p>'}</section>`;

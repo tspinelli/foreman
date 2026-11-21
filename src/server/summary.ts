@@ -1,3 +1,4 @@
+import { stuckReason } from '../core/stuck-reasons.ts';
 import { lastSweep } from '../worker/cleanup.ts';
 import { tuningJournal, tuningLines } from './tuning.ts';
 import { readFile, stat } from 'node:fs/promises';
@@ -11,6 +12,7 @@ type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
 export interface Summary {
   cli_updates: string[];
+  rework?: { tasks: number; events: number; top: { label: string; count: number } };
   cleanup?: { freed: number };
   tuning_changes: { project: string; text: string }[];
   updates: { commit: string; tasks: Item[]; at: string }[]; tuning: string[]; since: string; finished: (Item & { jira_key?: string })[]; waiting: Waiting[]; stuck: Waiting[]; running: number;
@@ -35,8 +37,20 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
   if (cleaned.at && recent(cleaned.at) && freed > 1073741824) result.cleanup = { freed };
   const tasks = (await store.listTasks(project)).sort((a, b) => a.id.localeCompare(b.id));
   const finishedAt = new Map<string, number>();
+  const reasons = new Map<string, { label: string; count: number }>();
   for (const task of tasks) {
     const item = { id: task.id, title: task.title, project: task.project, ...(task.kind ? { kind: task.kind } : {}) }, events = await store.readEvents(task.id);
+    const stops = events.filter(e => e.type === 'stuck' && recent(e.t));
+    for (const e of stops) {
+      const { key, label } = stuckReason(e.text);
+      const reason = reasons.get(key) ?? { label, count: 0 };
+      reason.count++;
+      reasons.set(key, reason);
+      result.rework ??= { tasks: 0, events: 0, top: reason };
+      result.rework.events++;
+      if (reason.count > result.rework.top.count) result.rework.top = reason;
+    }
+    if (stops.length) result.rework!.tasks++;
     const completed = events.filter(e => ['ready', 'done'].includes(e.type) || ['ready', 'done'].includes(String(e.data.to)));
     if ((task.kind === 'research' ? task.state === 'done' : ['ready', 'done'].includes(task.state)) && (completed.length ? completed.some(e => recent(e.t)) : recent(task.updated))) {
       result.finished.push({ ...item, ...(task.jira_key ? { jira_key: task.jira_key } : {}) });
@@ -67,11 +81,12 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
   return result;
 }
 
-function message(s: Summary): string {
+function message(s: Summary, period: string): string {
   // Leave room for every category in Telegram's one-message limit, including the project prefix.
   const group = <T extends Item>(label: string, items: T[], line: (t: T) => string) => items.length ? [[`<b>${label}</b> · ${items.length} ${items.length === 1 ? 'task' : 'tasks'}`, ...items.slice(0, 3).map(t => '• ' + line(t)), ...(items.length > 3 ? [`<i>And ${items.length - 3} more. Open the board to see them.</i>`] : [])].join('\n')] : [];
   const short = (text: string, limit: number) => text.length > limit ? text.slice(0, limit - 1) + '…' : text;
   const lines = [
+    ...(s.rework ? [`${s.rework.tasks} ${s.rework.tasks === 1 ? 'task' : 'tasks'} got stuck ${period}. Most frequent reason: ${html(short(s.rework.top.label, 100))} (${s.rework.top.count} ${s.rework.top.count === 1 ? 'event' : 'events'}).`] : []),
     ...group('Finished', s.finished, t => html(short(t.title, 140)) + (t.jira_key ? ' (' + html(short(t.jira_key, 30)) + ')' : '')),
     ...group('Waiting for you', s.waiting, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
     ...group('Stuck', s.stuck, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
@@ -106,7 +121,7 @@ export class MorningSummary {
         const previous = state.projects[p.id];
         if (!manual && previous?.day === localDay(now) || !(await projectConnections(this.store, p.id)).telegram.paired) continue;
         const yesterday = new Date(now); yesterday.setDate(yesterday.getDate() - 1); yesterday.setHours(Number((time || '08:00').slice(0, 2)), Number((time || '08:00').slice(3)), 0, 0);
-        const text = message(await summary(this.store, manual ? undefined : previous?.at ?? yesterday.toISOString(), now, p.id, true));
+        const text = message(await summary(this.store, manual ? undefined : previous?.at ?? yesterday.toISOString(), now, p.id, true), manual ? 'in the last 16 hours' : previous ? 'since the last summary' : 'since yesterday');
         if (!manual) {
           // Reserve before the network call: a restart after Telegram accepts must not send twice.
           // An interrupted/failed delivery is not retried automatically; Send it now remains available.

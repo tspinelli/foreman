@@ -74,6 +74,7 @@ test('a busy project digest keeps decisions, stuck work and token totals within 
   assert.equal((await json('/api/summary/send', 'POST', {})).data.sent, 1);
   assert.equal(messages[0].parse_mode, 'HTML'); assert.match(messages[0].text, /<b>Morning summary<\/b>/);
   assert.equal(messages.length, 1); assert.ok(messages[0].text.length <= 4000);
+  assert.match(messages[0].text, /1 task got stuck in the last 16 hours.*Checks failed \(1 event\)/);
   assert.match(messages[0].text, /35 tasks/); assert.match(messages[0].text, /32 more/);
   assert.match(messages[0].text, /Approve this plan/); assert.match(messages[0].text, /Broken &lt;build&gt; &amp; co/); assert.match(messages[0].text, /500 new tokens/);
 });

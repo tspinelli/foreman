@@ -1,6 +1,8 @@
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { sharedRules, agentBoundaries } from '../core/rules.ts';
-import { mkdir, rm } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { proposeStuckFixes } from '../server/rework.ts';
+import { mkdir, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ForemanStore } from '../core/store.ts';
@@ -18,13 +20,25 @@ export class ImprovementRunner {
   store: ForemanStore;
   active = new Map<string, { controller: AbortController; promise: Promise<void> }>();
   #next = 0;
+  #stuckNext = 0;
   constructor(store: ForemanStore) { this.store = store; }
   wake() { this.#next = 0; }
   async stop() { for (const job of this.active.values()) job.controller.abort(); await Promise.allSettled([...this.active.values()].map(j => j.promise)); }
   async pump(capacity: number) {
     if (Date.now() < this.#next || capacity <= this.active.size) return;
     this.#next = Date.now() + 60000;
-    for (const project of await this.store.listProjects()) {
+    const projects = await this.store.listProjects();
+    if (Date.now() >= this.#stuckNext) {
+      this.#stuckNext = Date.now() + 3600000;
+      const root = await realpath(fileURLToPath(new URL('../../', import.meta.url)));
+      for (const project of projects) {
+        if (await realpath(project.repo).catch(() => undefined) === root) {
+          await proposeStuckFixes(this.store, project.id);
+          break;
+        }
+      }
+    }
+    for (const project of projects) {
       if (capacity <= this.active.size) break;
       if (this.active.has(project.id)) continue;
       const state = await passState(this.store, project.id);

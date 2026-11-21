@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fixture } from './context-fixture.ts';
+import { circling, stuckReason } from '../src/core/stuck-reasons.ts';
+import { proposeStuckFixes, reworkReport } from '../src/server/rework.ts';
+
+test('rework compares local periods and drafts one open backlog fix per recurring reason', async t => {
+  const { store } = await fixture(t);
+  const a = await store.createTask('trial', { title: 'First', request: '' });
+  const b = await store.createTask('trial', { title: 'Second', request: '' });
+  const event = (day: number, type: string, text: string) => ({ t: new Date(2026, 10, day, 12).toISOString(), type, text, data: {} });
+  const merge = "Couldn't merge: overlapping changes", push = 'The push was rejected: main moved';
+  const proposal = "Couldn't finish the task: The managed rules changed since this proposal; review a new proposal.";
+  assert.deepEqual([merge, push, proposal].map(text => stuckReason(text).key), ['merge', 'push', 'proposals']);
+  const first = [event(10, 'stuck', proposal), event(20, 'stuck', push), event(20, 'retried', 'Retried the task.'), event(21, 'stuck', merge), event(21, 'stuck', merge)];
+  const second = [event(20, 'stuck', push), event(21, 'stuck', push), event(21, 'done', 'Finished the task.')];
+  assert.ok(circling(first));
+  const history = [{ task: a, events: first }, { task: b, events: second }];
+  for (const { task, events } of history) for (const e of events) await store.appendEvent(task.id, e);
+  const now = new Date(2026, 10, 21, 13);
+  const report = reworkReport(history, +new Date(2026, 10, 15), +now, 7, new Map([['Tests', 1]]));
+  assert.deepEqual([report.tasks, report.stuck_tasks, report.stuck_events, report.retries, report.median_hours_to_done], [2, 2, 5, 1, 24]);
+  assert.deepEqual(report.fix_rounds_by_gate, { Tests: 1 });
+  assert.deepEqual(report.reasons.map(r => [r.key, r.count, r.previous]), [['push', 3, 0], ['merge', 2, 0], ['proposals', 0, 1]]);
+  assert.deepEqual(report.worst.map(r => r.id), [a.id, b.id]);
+  await proposeStuckFixes(store, 'trial', now);
+  await proposeStuckFixes(store, 'trial', now);
+  const drafts = (await store.listTasks('trial')).filter(task => task.backlog);
+  assert.deepEqual(drafts.map(task => task.title).sort(), ['Systemic fix: Could not merge (merge conflicts)', 'Systemic fix: Push rejected']);
+  assert.ok(drafts.every(task => task.request.includes('/t/' + a.id)));
+  await store.updateTask(drafts[0].id, task => ({ ...task, created: now.toISOString(), state: 'cancelled' }));
+  await proposeStuckFixes(store, 'trial', new Date(+now + 3600000));
+  assert.equal((await store.listTasks('trial')).length, 4);
+});

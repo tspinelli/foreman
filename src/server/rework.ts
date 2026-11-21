@@ -1,0 +1,82 @@
+import type { ForemanStore } from '../core/store.ts';
+import { stuckReason } from '../core/stuck-reasons.ts';
+import type { Task, TaskEvent } from '../core/types.ts';
+
+type History = { task: Task; events: TaskEvent[] };
+type Reason = { key: string; label: string; count: number; previous: number | null; example: string };
+type Evidence = { id: string; count: number; total: number };
+export function reworkReport(history: History[], since: number, until: number, days: number, gates: Map<string, number>, evidence?: Map<string, Evidence[]>) {
+  const prior = new Date(since);
+  prior.setDate(prior.getDate() - days);
+  const reasons = new Map<string, Reason>(), hours: number[] = [];
+  const worst: { id: string; title: string; project: string; stuck: number; top_reason: string }[] = [];
+  let tasks = 0, retries = 0, stuck_events = 0;
+  for (const { task, events } of history) {
+    const counts = new Map<string, number>();
+    let active = false, stuck = 0, first = Infinity, done = -Infinity;
+    for (const e of events) {
+      const time = Date.parse(e.t);
+      if (time > until) continue;
+      const current = time >= since;
+      if (current) {
+        active = true;
+        if (e.type === 'retried') retries++;
+        if (e.type === 'done' || e.data.to === 'done') done = Math.max(done, time);
+      }
+      if (e.type !== 'stuck') continue;
+      first = Math.min(first, time);
+      if (!current && time < +prior) continue;
+      const { key, label } = stuckReason(e.text);
+      const row = reasons.get(key) ?? { key, label, count: 0, previous: days ? 0 : null, example: e.text };
+      reasons.set(key, row);
+      if (current) {
+        if (!row.count) row.example = e.text;
+        row.count++; stuck++; stuck_events++;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      } else row.previous = (row.previous ?? 0) + 1;
+    }
+    if (active) tasks++;
+    if (done >= first) hours.push((done - first) / 3600000);
+    if (!stuck) continue;
+    const [top] = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+    worst.push({ id: task.id, title: task.title, project: task.project, stuck, top_reason: reasons.get(top)!.label });
+    if (evidence) for (const [key, count] of counts) {
+      const rows = evidence.get(key) ?? [];
+      rows.push({ id: task.id, count, total: key === top ? stuck : count });
+      evidence.set(key, rows);
+    }
+  }
+  hours.sort((a, b) => a - b);
+  const mid = Math.floor(hours.length / 2);
+  return { tasks, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
+    median_hours_to_done: hours.length ? (hours[mid] + hours[Math.floor((hours.length - 1) / 2)]) / 2 : null,
+    fix_rounds_by_gate: Object.fromEntries(gates), worst: worst.sort((a,b) => b.stuck - a.stuck || a.id.localeCompare(b.id)).slice(0, 5) };
+}
+
+const hints: Record<string, string> = {
+  prepare: 'Identify the first failing preparation step.', 'no-change': 'Check how the expected change is communicated to the agent.',
+  push: 'Check why the remote rejected the push.', merge: 'Check whether conflicts can be resolved before the task stops.',
+  'fix-rounds': 'Identify the recurring failure the fix rounds missed.', 'after-merge': 'Check how newer work invalidated earlier checks.',
+  budget: 'Identify the step exhausting its budget.', waiting: 'Check how cancelled dependencies are handled.',
+  proposals: 'Check whether the approved change still matches its target.',
+};
+
+export async function proposeStuckFixes(store: ForemanStore, self: string, now = new Date()) {
+  const start = new Date(now); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 6);
+  const tasks = await store.listTasks();
+  const history = await Promise.all(tasks.map(async task => ({ task, events: await store.readEvents(task.id) })));
+  const evidence = new Map<string, Evidence[]>();
+  const report = reworkReport(history, +start, +now, 7, new Map(), evidence);
+  const coveredTitles = new Set(tasks.filter(t => t.project === self &&
+    (!['done', 'cancelled'].includes(t.state) || Date.parse(t.created) >= +start)).map(t => t.title.toLowerCase()));
+  for (const reason of report.reasons) {
+    const rows = evidence.get(reason.key) ?? [];
+    if (reason.count < 3 && !rows.some(row => row.total >= 3)) continue;
+    const title = 'Systemic fix: ' + reason.label;
+    if (coveredTitles.has(title.toLowerCase())) continue;
+    const links = rows.sort((a,b) => b.total - a.total).slice(0, 10).map(r => `- [${r.id}](/t/${r.id}): ${r.count} for this reason${r.total > r.count ? ` (${r.total} stuck events overall)` : ''}`);
+    const request = `Cause\n${reason.label}. Recorded example: ${reason.example}\n\nEvidence\n${reason.count} events in the last seven local days, compared with ${reason.previous} in the preceding seven.\n${links.join('\n')}\n\nSmallest fix\n${hints[reason.key] ?? 'Trace the repeated failure in the linked tasks.'} Confirm the cause and propose the smallest systemic fix.`;
+    await store.createTask(self, { title, request, backlog: true });
+    coveredTitles.add(title.toLowerCase());
+  }
+}

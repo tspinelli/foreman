@@ -1,0 +1,25 @@
+import type { TaskEvent } from './types.ts';
+
+const reasons: [RegExp, string, string][] = [
+  [/changed since this proposal|Existing CLAUDE\.md does not reference AGENTS\.md|approved (companion manifest|skill manifest|proposal files)|companion target is not a regular file/i, 'proposals', 'Context proposals failing to apply'],
+  [/^(Couldn't get the project ready:|Foreman's check failed at|Build blocked at)/i, 'prepare', 'Build blocked or could not prepare'],
+  [/^The agent finished without changing anything/i, 'no-change', 'Agent changed nothing'],
+  [/^The push was rejected:/i, 'push', 'Push rejected'],
+  [/^Couldn't merge:/i, 'merge', 'Could not merge (merge conflicts)'],
+  [/still fails after two fix attempts/i, 'fix-rounds', 'Checks or review still failing after two fix rounds'],
+  [/^The checks failed after merging newer work:/i, 'after-merge', 'Checks failing after merging newer work'],
+  [/^Ran out of its (time|token) budget/i, 'budget', 'Ran out of budget'],
+  [/was cancelled, so this task will not start/i, 'waiting', 'A task it waited for was cancelled'],
+];
+
+export function stuckReason(text: string) {
+  for (const [pattern, key, label] of reasons) if (pattern.test(text)) return { key, label };
+  const clause = text.replace(/"[^"]*"|`[^`]*`|(?<!\w)'[^']*'|(?:\.?\.?\/|[\w.-]+\/)[^\s]+|\b[0-9a-f]{7,}\b|\d+/gi, '')
+    .split(/[:.\n]/, 1)[0].replace(/\s+/g, ' ').trim();
+  return { key: 'other:' + clause.toLowerCase(), label: clause || 'Other reason' };
+}
+
+export function circling(events: TaskEvent[]) {
+  const last = events.filter(e => e.type === 'stuck').slice(-2);
+  return last.length === 2 && stuckReason(last[0].text).key === stuckReason(last[1].text).key;
+}
