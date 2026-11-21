@@ -312,7 +312,10 @@ test('manual improve runs before the automatic threshold and reports its result'
   const status = await json('/api/projects/ibird-react/improve');
   assert.equal(status.status, 200); assert.equal(status.data.running, false);
   assert.ok(status.data.last_started); assert.ok(status.data.last_finished >= status.data.last_started);
-  assert.match(status.data.last_result, /note/); assert.equal(status.data.tasks_since, 0);
+  assert.match(status.data.last_result, /1 note updated/);
+  const [run] = await store.readUsage({ project: 'ibird-react' });
+  assert.deepEqual(Object.keys(run.context_bytes ?? {}).sort(), ['map_index', 'notes_index', 'project_rules', 'shared_rules', 'skills_index']);
+  assert.equal(status.data.tasks_since, 0);
   assert.equal((await json('/api/projects/ibird-react/improve', 'POST', {})).data.started, true);
 });
 

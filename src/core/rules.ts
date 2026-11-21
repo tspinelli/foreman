@@ -60,9 +60,9 @@ export async function repositoryRules(project: Project, root?: string): Promise<
   }
   return [...result, ...files.filter(f => f.label === 'Project AGENTS.md'), ...files.filter(f => f.label === 'CLAUDE.md')];
 }
-export async function repositoryRulesPrompt(project: Project, root: string) {
-  const files = await repositoryRules(project, root);
-  return `${agentBoundaries}\n\nProject rules:\n${files.filter(f => f.included).map(f => `${f.label} (${f.path})${f.label === 'Shared rules' ? ' (read-only)' : ''}:\n${f.content}`).join('\n\n')}\n\nYour Foreman rules:\n${project.rules}`;
+export async function repositoryRulesPrompt(project: Project, root: string, files?: RuleFile[]) {
+  const entries = files ?? await repositoryRules(project, root);
+  return `${agentBoundaries}\n\nProject rules:\n${entries.filter(f => f.included).map(f => `${f.label} (${f.path})${f.label === 'Shared rules' ? ' (read-only)' : ''}:\n${f.content}`).join('\n\n')}\n\nYour Foreman rules:\n${project.rules}`;
 }
 
 export const rulesReviewPath = (store: ForemanStore, path: string) => store.path('context', 'rules-reviews', createHash('sha256').update(path).digest('hex') + '.json');

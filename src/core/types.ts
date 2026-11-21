@@ -141,6 +141,7 @@ export interface AgentUsage {
   modelUsage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; costUSD: number }>;
 }
 export interface RunReceipt {
+  context_bytes?: Record<string, number>;
   fallback?: { reason: 'ceiling' | 'limit'; from: string; percent?: number; ceiling?: number };
   run: number; agent: Agent; model: string; step: Step | 'critic' | 'chat' | 'mapping'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };

@@ -128,6 +128,7 @@ export function receiptFile(value: any): asserts value is RunReceipt {
     && (value?.effort_source === undefined || ['auto', 'owner', 'default', 'trial'].includes(value.effort_source))
     && (value?.effort_reason === undefined || typeof value.effort_reason === 'string')
     && (value?.effort_reported == null || typeof value.effort_reported === 'string'), 'run effort');
+  validFile(value?.context_bytes === undefined || object(value.context_bytes) && Object.values(value.context_bytes).every(n => Number.isSafeInteger(n) && count(n)), 'run context sizes');
   validFile(value?.exploration === undefined || object(value.exploration) && count(value.exploration.reads) && count(value.exploration.searches), 'run exploration');
   validFile((value?.map_notes_opened === undefined || strings(value.map_notes_opened)) && (value?.map_index === undefined || typeof value.map_index === 'boolean'), 'run map usage');
   validFile(value?.skills_used === undefined || strings(value.skills_used), 'run receipt');

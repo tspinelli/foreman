@@ -12,7 +12,7 @@ const done = value => {
   if (step === 'code' || step === 'fix') {
     if (!request.includes('missing-check-steps') || prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) Object.assign(value, { check_steps: ['Open the answer screen. Expect 42.'], watch_for: ['Other answers still open.'] });
   }
-  const result = request.includes('wrapped-code') && step === 'code' ? '```json\n' + JSON.stringify(value) + '\n```' : JSON.stringify(value);
+  const result = step === 'improve' ? '```json\n' + JSON.stringify(value) + '\n```\nI updated the note.' : request.includes('wrapped-code') && step === 'code' ? '```json\n' + JSON.stringify(value) + '\n```' : JSON.stringify(value);
   if (claude) emit({ type: 'result', subtype: 'success', num_turns: 2, duration_ms: 1234, session_id: `claude-${Date.now()}`, result, total_cost_usd: 0.012, modelUsage: { 'claude-fixture': { inputTokens: 80, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 0, costUSD: 0.012 } }, usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: result } }); emit({ type: 'turn.completed', usage }); }
 };
@@ -31,6 +31,7 @@ if (step === 'research') {
 } else if (step === 'map') {
   done({ summary: 'Fixture map description.', proposals: [] });
 } else if (step === 'improve') {
+  if (claude && !JSON.parse(args[args.indexOf('--settings') + 1]).permissions.additionalDirectories.some(dir => dir.endsWith('/notes'))) throw new Error('Missing project notes directory');
   done({ notes: [{ file: 'stale.md', content: '# Current note\nUse project checks.\n' }], proposals: [{ kind: 'rule-add', title: 'Use project checks', why: 'Two corrections asked for the project check.', after: 'Use the project check.', tasks: ['trial-0002', 'trial-0003'] }] });
 } else if (step === 'chat') {
   if (prompt.includes('verify-chat-image')) {

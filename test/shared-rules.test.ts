@@ -35,9 +35,14 @@ test('prompts load workspace then worktree rules, skip CLAUDE imports, and retai
   assert.match(legacy, /Worktree rule/); assert.match(legacy, /Legacy Claude rule/);
   assert.ok(!(await promptFor(f.store, { ...project, shared_rules: '' }, task, 'code')).includes('Workspace rule.'));
   await writeFile(join(f.repo, 'CLAUDE.md'), '@AGENTS.md\nCLAUDE extra.\n'); f.git('add', 'CLAUDE.md'); f.git('commit', '-qm', 'Pointer');
+  const bytes: Record<string, number> = {};
+  await promptFor(f.store, project, task, 'plan', '', [], bytes);
+  assert.equal(bytes.shared_rules, Buffer.byteLength('Workspace rule.\n'));
+  await f.store.appendUsage({ project: project.id, task: task.id, run: 1, agent: 'claude', model: '', step: 'plan', started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', context_bytes: bytes });
   const context = await projectContext(f.store, 'trial');
-  assert.deepEqual(context.receives.map((r: any) => r.label), ['Shared rules', 'Project AGENTS.md', 'CLAUDE.md', 'Your Foreman rules', 'Notes index', 'Skills index']);
-  assert.match(context.receives[2].note, /Not included.*imports AGENTS/);
+  assert.equal(context.receives[0].avg_bytes_30d, bytes.shared_rules);
+  assert.deepEqual(context.receives.map((r: any) => r.label), ['Shared rules', 'Project rules', 'Notes index', 'Map index', 'Skills index']);
+  assert.match(context.rule_files[1].note, /Not included.*imports AGENTS/);
   assert.equal(context.shared_rules?.path, await realpath(join(f.root, 'AGENTS.md')));
 });
 

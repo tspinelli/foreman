@@ -202,6 +202,20 @@ export async function improvementStatus(store: ForemanStore, id: string) {
     last_finished: state.last_finished ?? state.last_pass ?? null, last_result: state.last_result ?? state.error ?? null,
     tasks_since: tasksSince, next_automatic: { at, tasks_remaining: Math.max(0, 10 - tasksSince), due: tasksSince >= 10 || Date.now() >= Date.parse(at) } };
 }
+function indexParts(index: string) {
+  const notesIndex = index.split('Notes index (read files when relevant):\n')[1]?.split('\n\nSkills index')[0] ?? '';
+  const skillsIndex = index.split('Skills index (read SKILL.md when relevant):\n')[1]?.split('\n\nAgents index')[0] ?? '';
+  const lines = notesIndex.split('\n');
+  return { notesIndex, notes_index: lines.filter(line => !line.startsWith('map/')).join('\n'),
+    map_index: lines.filter(line => line.startsWith('map/')).join('\n'), skills_index: skillsIndex };
+}
+
+export function contextSizes(shared: string, projectRules: string[], index: string) {
+  const { notes_index, map_index, skills_index } = indexParts(index);
+  return { shared_rules: Buffer.byteLength(shared), project_rules: projectRules.reduce((sum, rule) => sum + Buffer.byteLength(rule), 0),
+    notes_index: Buffer.byteLength(notes_index), map_index: Buffer.byteLength(map_index), skills_index: Buffer.byteLength(skills_index) };
+}
+
 export async function projectContext(store: ForemanStore, id: string) {
   const project = await store.getProject(id), tasks = (await store.listTasks(id)).filter(t => !t.proposal_id);
   const state = await passState(store, id);
@@ -228,13 +242,22 @@ export async function projectContext(store: ForemanStore, id: string) {
   for (const run of recent) for (const name of run.names) if (!known.has(name)) { const o = other.get(name) ?? { name, used: 0, last_used: run.started }; o.used++; other.set(name, o); }
   const files = await repositoryRules(project), shared = files[0].included ? files[0] : null;
   const index = await contextIndex(store, project);
-  const notesIndex = index.split('Notes index (read files when relevant):\n')[1]?.split('\n\nSkills index')[0] ?? '';
-  const skillsIndex = index.split('Skills index (read SKILL.md when relevant):\n')[1]?.split('\n\nAgents index')[0] ?? '';
-  const receives = [...files.map(({ label, path, content, note }) => ({ label, path, bytes: Buffer.byteLength(content), lines: ruleLines(content), note })),
-    { label: 'Your Foreman rules', path: join(store.root, 'projects', id, 'project.md'), bytes: Buffer.byteLength(project.rules), lines: ruleLines(project.rules), note: 'Included after repository rules.' },
-    { label: 'Notes index', path: join(store.root, 'projects', id, 'notes'), bytes: Buffer.byteLength(notesIndex), lines: ruleLines(notesIndex), note: 'Names, descriptions and paths; note bodies are read when relevant.' },
-    { label: 'Skills index', path: 'Generated from project and Foreman skill folders', bytes: Buffer.byteLength(skillsIndex), lines: ruleLines(skillsIndex), note: 'Enabled skills: names, descriptions and paths; bodies are read when relevant.' }];
+  const { notesIndex, notes_index, map_index, skills_index } = indexParts(index);
+  const rules = [...files.slice(1).filter(file => file.included).map(file => file.content), project.rules];
+  const sizes = contextSizes(shared?.content ?? '', rules, index);
+  const cutoff = Date.now() - 30 * 86400000;
+  const measured = usage.filter(run => run.context_bytes && Date.parse(run.started) >= cutoff);
+  function row(part: keyof typeof sizes, label: string, lines: number, path: string, note: string) {
+    const values = measured.flatMap(run => run.context_bytes?.[part] ?? []);
+    return { label, path, note, lines, bytes: sizes[part], avg_bytes_30d: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null };
+  }
+  const receives = [
+    row('shared_rules', 'Shared rules', ruleLines(shared?.content ?? ''), files[0].path, files[0].note),
+    row('project_rules', 'Project rules', rules.reduce((sum, rule) => sum + ruleLines(rule), 0), 'Repository files and Your Foreman rules', 'Includes repository rules and the rules you entered in Foreman.'),
+    row('notes_index', 'Notes index', ruleLines(notes_index), join(store.root, 'projects', id, 'notes'), 'Names, descriptions and paths. Agents open notes when relevant.'),
+    row('map_index', 'Map index', ruleLines(map_index), 'Project map notes', 'Entries that point agents to the project map.'),
+    row('skills_index', 'Skills index', ruleLines(skills_index), 'Project and Foreman skill folders', 'Enabled skill names, descriptions and paths.')];
   const shared_rules = shared ? { path: shared.path, content: shared.content, lines: ruleLines(shared.content), projects: (await sharedProjects(await store.listProjects(), shared.path)).map(({ id, name }) => ({ id, name })) } : null;
   const rules_review = shared ? JSON.parse(await textFile(await rulesReviewPath(store, shared.path), 'null')) : null;
-  return { receives, notesIndex, shared_rules, rules_review, rules: await rulesInfo(project), agents: await listAgents(project), skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
+  return { receives, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: await rulesInfo(project), agents: await listAgents(project), skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
 }

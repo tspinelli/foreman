@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto';
 import type { ForemanStore } from '../core/store.ts';
 import type { Project, RunReceipt } from '../core/types.ts';
 import { atomicWrite, textFile, jsonLines, withLock } from '../core/files.ts';
-import { contextIndex, listSkills, listAgents, passState, projectContext, prepareSkills } from '../core/context.ts';
+import { lastJson } from './index.ts';
+import { contextSizes, contextIndex, listSkills, listAgents, passState, projectContext, prepareSkills } from '../core/context.ts';
 import { propose, listProposals } from '../core/proposals.ts';
 import { modelRule } from './config.ts';
 import { runAgent } from './runner.ts';
@@ -73,6 +74,9 @@ export class ImprovementRunner {
     try {
       await git(project.repo, ['worktree', 'add', '--detach', tree, await baseHead(project.repo, signal, project.base)], signal);
       await prepareSkills(store, project, tree);
+      const shared = await sharedRules(project);
+      const index = await contextIndex(store, project, tree, true, undefined, false);
+      const managed = index.slice(index.indexOf('\n') + 1).split('\n\nNotes index (read files when relevant):\n')[0];
       const prompt = `FOREMAN_STEP: improve
 Use the plan model to review project context READ ONLY. Smallest change that works: surgical edits, no rewrites or unrelated work. Never push, merge, deploy, install dependencies, read credentials or edit files. Read relevant notes and skills yourself using the paths in the index. Return STRICT JSON only:
 {"notes":[{"file":"existing-or-new.md","content":"full revised note or null to delete"}],"proposals":[{"kind":"rule-add|rule-remove|skill-new|skill-update|skill-remove|skill-promote|agent-update|agent-remove","name":"skill-name or agent filename without .md when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id","other-task-id"],"after":"complete managed rules, SKILL.md or agent file; null for removal/promote"}]}
@@ -81,9 +85,9 @@ Notes may be deduplicated, corrected, merged or removed. Do not copy note bodies
 ${agentBoundaries}
 
 Shared rules (read-only; do not propose rules this file already covers):
-${(await sharedRules(project))?.content ?? '(none)'}
+${shared?.content ?? '(none)'}
 
-${await contextIndex(store, project, tree, true, undefined, false)}
+${index}
 
 Skill checks: ${JSON.stringify(skills.map(s => ({ name: s.name, scope: s.scope, problems: s.problems })))}
 Agents: ${JSON.stringify(agents.map(({ id, name, description, path }) => ({ id, name, description, path })))}. You may propose editing or removing an agent file when repeated lessons support it. Preserve valid name and description front matter when editing.
@@ -94,14 +98,14 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
 `;
       await atomicWrite(join(runDir, 'prompt.md'), prompt);
       const budgetController = new AbortController();
-      const result = await runAgent({ ...rule, readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: await workdir(tree, project.subdir), prompt, transcript: join(runDir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budgetController.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budgetController.abort(new Error('Improvement reached its token budget.')); } });
-      const receipt: RunReceipt = { run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId, skills_used: detectSkillsUsed(await textFile(join(runDir, 'transcript.jsonl'), '')) };
+      const result = await runAgent({ ...rule, readonly: true, readDirectories: [join(store.root, 'projects', project.id, 'notes')], executable: settings.worker?.executables?.[rule.agent], cwd: await workdir(tree, project.subdir), prompt, transcript: join(runDir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budgetController.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budgetController.abort(new Error('Improvement reached its token budget.')); } });
+      const receipt: RunReceipt = { context_bytes: contextSizes(shared?.content ?? '', [managed], index), run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId, skills_used: detectSkillsUsed(await textFile(join(runDir, 'transcript.jsonl'), '')) };
       await atomicWrite(join(runDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
       await store.appendUsage({ ...receipt, project: project.id, task: 'improvement-' + runDir.split('/').at(-1) });
       if (signal.aborted || budgetController.signal.aborted) throw new Error('Improvement pass reached its budget or was stopped.');
       if (result.exit || result.parser.error || result.parser.pause) throw new Error(result.parser.error || 'The plan model could not finish the improvement pass.');
-      let value: any;
-      try { value = JSON.parse(result.parser.final.replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch { throw new Error('The improvement agent did not return JSON.'); }
+      const value = lastJson(result.parser.final);
+      if (!value) throw new Error('The improvement agent did not return JSON.');
       if (!Array.isArray(value.notes) || !Array.isArray(value.proposals)) throw new Error('The improvement agent did not return notes and proposals.');
       let count = 0, proposed = 0, changedNotes = 0;
       for (const item of value.proposals) {
