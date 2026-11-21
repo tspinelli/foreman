@@ -57,6 +57,10 @@ import { LoginItem } from './login-item.ts';
 import type { LoginItemOptions } from './login-item.ts';
 import type { Worker } from '../worker/index.ts';
 
+function unplannedBacklog(task: Task) {
+  return task.backlog && !task.declined && !task.kind && !task.plan.trim() && ['inbox', 'queued'].includes(task.state);
+}
+
 export function uiVersion(dir: string): string {
   const hash = createHash('sha256');
   for (const name of readdirSync(dir).sort()) {
@@ -354,6 +358,67 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       return send(res, { task }, 201);
     }
     if (method === 'GET' && path === '/api/tasks') return send(res, { tasks: (await store.listTasks()).filter(t => !['done', 'cancelled'].includes(t.state)).map(t => ({ id: t.id, title: t.title, project: t.project, state: t.state })) });
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/batches$/)) && method === 'POST') {
+      const project = match[1], input = await body(req);
+      return send(res, await withLock(`batch-create:${project}`, async () => {
+        const tasks = await store.listTasks(project);
+        const reserved = new Set(tasks.filter(t => t.kind === 'batch' && !['done', 'cancelled'].includes(t.state)).flatMap(t => t.batch!.items));
+        const eligible = (t: Task) => unplannedBacklog(t) && !reserved.has(t.id);
+        let ids = input.tasks ?? [];
+        const keys = input.jira ?? [];
+        if (![ids, keys].every(a => Array.isArray(a) && a.every(x => typeof x === 'string'))) throw new ForemanError('Tick backlog items or Jira tickets.');
+        if (input.next !== undefined) {
+          if (ids.length || keys.length || !Number.isInteger(input.next) || input.next < 2 || input.next > 10) throw new ForemanError('Choose 2 to 10 by priority, or tick items yourself.');
+          ids = tasks.filter(eligible).sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.created.localeCompare(b.created)).slice(0, input.next).map(t => t.id);
+          if (ids.length < input.next) throw new ForemanError('There are too few available backlog items. Choose a smaller batch.');
+        }
+        const count = ids.length + keys.length;
+        if (count < 2 || count > 10 || new Set(ids).size !== ids.length || new Set(keys.map((key: string) => key.toUpperCase())).size !== keys.length) throw new ForemanError('Choose 2 to 10 different items.');
+        const items: Task[] = [];
+        function add(t?: Task) {
+          if (!t || !eligible(t) || items.some(item => item.id === t.id)) throw new ForemanError('Choose different unplanned backlog items from this project that are free of other open batches.');
+          items.push(t);
+        }
+        for (const id of ids) add(tasks.find(t => t.id === id));
+        for (const key of keys) add(await jira.importTicket(project, key, false, true));
+        const request = items.map(t => `${t.id}: ${t.title}\n${t.request}${t.after?.length ? '\nAlready starts after ' + t.after.join(', ') : ''}`).join('\n\n');
+        return { task: await store.createTask(project, { title: `Plan a batch: ${count} items`, request, kind: 'batch' }, t => ({ ...t, batch: { items: items.map(item => item.id) } })) };
+      }), 201);
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/batch-approve$/)) && method === 'POST') {
+      const id = match[1], { order } = await body(req);
+      const task = await store.updateTask(id, async parent => {
+        const batch = parent.batch;
+        if (parent.kind !== 'batch' || parent.state !== 'ready' || !batch?.plans) throw new ForemanError('Open a batch with a plan ready to approve.');
+        if (!Array.isArray(order) || !order.length || new Set(order).size !== order.length || order.some(id => !batch.items.includes(id))) throw new ForemanError('Keep at least one item and list each kept item once.');
+        const members = await Promise.all(batch.items.map(id => store.getTask(id)));
+        const started = members.filter(t => t.approved_in_batch === id);
+        if (started.some(t => order[t.rank!] !== t.id)) throw new ForemanError('Some items were already queued. Keep those items in their approved positions and try again.');
+        const kept = order.map(id => members.find(t => t.id === id)!);
+        const plans = kept.map(t => batch.plans!.find(p => p.task === t.id)!);
+        for (const [i, t] of kept.entries()) {
+          if (t.approved_in_batch !== id && !unplannedBacklog(t)) throw new ForemanError(`${t.title} has already started. Drop it before approving.`);
+          const dependencies = new Set([...(t.after ?? []), ...plans[i].after.filter(dep => order.includes(dep))]);
+          if (dependencies.size > 10) throw new ForemanError(`${t.title} would wait for more than ten tasks. Drop a prerequisite or plan a smaller batch.`);
+          for (const dep of dependencies) {
+            if (order.indexOf(dep) >= i) throw new ForemanError(`Move ${t.title} below ${kept[order.indexOf(dep)].title}, because it starts after that item.`);
+          }
+        }
+        for (const [i, plan] of plans.entries()) {
+          if (kept[i].approved_in_batch === id) continue;
+          await store.updateTask(plan.task, t => {
+            if (!unplannedBacklog(t)) throw new ForemanError(`${t.title} is no longer waiting in the backlog.`);
+            return { ...t, size: plan.size, steps: [...new Set<Task['steps'][number]>([...plan.steps, 'code', 'check'])], files: plan.files, plan: plan.plan,
+              after: [...new Set([...(t.after ?? []), ...plan.after.filter(dep => order.includes(dep))])], requested_gates: plan.steps.includes('security') ? ['security'] : t.requested_gates,
+              backlog: false, state: 'queued', approved_in_batch: id, rank: i };
+          });
+          await store.appendEvent(plan.task, { type: 'approved', t: new Date().toISOString(), text: `Plan approved in batch ${id}`, data: { from: kept[i].state, to: 'queued' } });
+        }
+        return { ...parent, batch: { ...batch, approved: order }, state: 'done', needs_you: false, needs_you_reason: '' };
+      });
+      await store.appendEvent(id, { type: 'done', t: new Date().toISOString(), text: 'Approved the batch plan.', data: { from: 'ready', to: 'done' } });
+      return send(res, { task });
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/seen$/)) && method === 'POST') {
       return send(res, { task: await store.updateTask(match[1], task => task.kind === 'research' && task.state === 'ready' ? { ...task, needs_you: false, needs_you_reason: '', research: { ...task.research, seen: true } } : task) });
     }
@@ -398,7 +463,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reopen$/)) && method === 'POST') {
       const task = await store.getTask(match[1]), input = await body(req);
-      if (task.state !== 'done' || task.kind === 'research') throw new ForemanError('Only a finished task can be reported as broken.', 409);
+      if (task.state !== 'done' || task.kind) throw new ForemanError('Only a finished task can be reported as broken.', 409);
       const note = typeof input.note === 'string' ? input.note.trim() : '';
       if (!note) throw new ForemanError('Describe what is wrong now.');
       const request = `${note}\n\nThis came back after ${task.id} ("${task.title}") was done${task.landed_commit ? `, landed in ${task.landed_commit}` : ''}.\n\n${task.request}`;

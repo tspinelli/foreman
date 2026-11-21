@@ -26,7 +26,7 @@ import type { Pause } from './runner.ts';
 import { ceilings, currentReading, probeCodex } from './allowance.ts';
 import { fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, sensitivePath } from './config.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
-import { fileList, npmSpec, podfileLockPaths, object, researchReport } from '../core/validation.ts';
+import { fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
@@ -313,7 +313,7 @@ export class Worker {
         if (this.#active.size + this.#improvements.active.size >= capacity || Date.now() < this.#nextStart) continue;
         if (task.worker?.pause && task.worker.pause.until > Date.now() && (task.worker.pause.reason || task.worker.pause.kind !== 'limit')) continue;
         const project = await this.store.getProject(task.project);
-        const agent = modelRule(settings, project, task.kind === 'research' ? 'research' : task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code', task.size).agent;
+        const agent = modelRule(settings, project, task.kind === 'research' ? 'research' : task.kind === 'batch' ? 'plan' : task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code', task.size).agent;
         if (!['checking', 'landing'].includes(task.state) && blocked.has(agent) && (blocked.get(agent) !== 'limit' || blocked.size === 2)) continue;
         if (this.#closed || this.#paused) break;
         await this.#launch(task);
@@ -628,7 +628,7 @@ export class Worker {
         await this.store.pauseChat(previousPause.agent, previousPause);
       }
     }
-    if (task.kind === 'research') { await this.#research(ctx, project, task); return; }
+    if (task.kind) { await this.#research(ctx, project, task); return; }
     if (task.state === 'landing') {
       const release = await this.#landingSlot(ctx, project);
       try {
@@ -1064,6 +1064,12 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       task = await this.#save(ctx, t => ({ ...t, base, worktree: tree }));
     }
     await mkdir(join(this.store.root, 'projects', project.id, 'notes'), { recursive: true });
+    if (task.kind === 'batch') {
+      const planned = batchPlan(await this.#agent(ctx, project, 'plan', await workdir(task.worktree!, project.subdir)), task.batch!.items);
+      await this.#save(ctx, t => ({ ...t, batch: { ...t.batch!, ...planned } }));
+      await this.#move(ctx, 'report-ready');
+      return;
+    }
     const report = researchReport(await this.#agent(ctx, project, 'research', await workdir(task.worktree!, project.subdir)));
     const date = new Date().toISOString().slice(0, 10);
     const runs = await this.store.readRuns(task.id);

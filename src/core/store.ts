@@ -218,8 +218,8 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; kind?: 'research'; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[] }, prepare?: (task: Task) => Task): Promise<Task> {
-    if (input.kind !== undefined && input.kind !== 'research') throw new ForemanError('Choose a task kind.');
+  async createTask(project: string, input: { title: string; request: string; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[] }, prepare?: (task: Task) => Task): Promise<Task> {
+    if (input.kind !== undefined && input.kind !== 'research' && !(input.kind === 'batch' && prepare)) throw new ForemanError('Choose a task kind.');
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
     const links = this.#links(input.links ?? []);
@@ -238,6 +238,7 @@ export class ForemanStore {
       const after = this.#after(input.after === undefined ? [] : input.after, all, project, id);
       if (after.length) task.after = after;
       if (input.backlog) { task.backlog = true; task.rank = Math.max(0, ...all.filter(t => t.project === project).map(t => t.rank ?? 0)) + 1; }
+      if (input.kind === 'batch') task = { ...task, kind: 'batch', steps: ['plan'] };
       if (input.kind === 'research') task = { ...task, kind: 'research', steps: ['research'], ...(after.length ? { state: 'queued' as const } : {}), research: {}, budget: { ...(p.research_budget ?? settings.budget) } };
       const proposalId = input.proposal_ids?.[0] ?? input.proposal_id;
       if (input.proposal_ids?.length) task.proposal_ids = input.proposal_ids;
@@ -272,7 +273,8 @@ export class ForemanStore {
   async editTask(id: string, input: { title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; overlap_ok?: boolean }): Promise<Task> {
     const all = input.after === undefined ? [] : await this.listTasks();
     let released = false;
-    const task = await this.updateTask(id, task => {
+    const task = await this.updateTask(id, async task => {
+      if (task.backlog && (await this.listTasks(task.project)).some(b => b.kind === 'batch' && !['done', 'cancelled'].includes(b.state) && b.batch!.items.includes(id))) throw new ForemanError('This item is in an open batch. Approve or cancel the batch before changing it.', 409);
       if (input.overlap_ok !== undefined) {
         if (task.state !== 'queued' || input.overlap_ok !== true || Object.keys(input).length !== 1 || !task.overlap) throw new ForemanError('Only a task waiting for overlapping files can start anyway.', 409);
         return { ...task, overlap_ok: true, overlap: undefined };

@@ -65,7 +65,7 @@ test('opened research reports remain reachable on the project page until finishe
   const recentRows = runInNewContext(source.slice(source.indexOf('function recentRows('), source.indexOf('// Where you are')) + '; recentRows');
   const afterList = { dataset: { ids: '' }, innerHTML: '', querySelectorAll: () => [], dispatchEvent() {} };
   const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  },')) + '}).paint', {
-    document: { getElementById: (id: string) => id === 'c-after-list' ? afterList : { querySelectorAll: () => [] }, title: '' },
+    document: { getElementById: (id: string) => id === 'c-after-list' ? afterList : { querySelector: () => ({}), querySelectorAll: () => [] }, title: '' },
     Event,
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,

@@ -87,7 +87,10 @@ export interface Task {
   merge_with?: string;
   merge_review?: { files: string[]; head: string; incoming: string; index: string; hashes: string[]; with?: string; approved?: boolean };
   backlog?: boolean; rank?: number; links?: string[];
-  kind?: 'research'; from_research?: string;
+  kind?: 'research' | 'batch';
+  batch?: { items: string[]; plans?: { task: string; size: Task['size']; steps: Step[]; plan: string; files: string[]; after: string[] }[]; order?: string[]; notes?: string; approved?: string[] };
+  approved_in_batch?: string;
+  from_research?: string;
   mismatch?: { project: string; reason: string; handoff?: string };
   research?: { report?: ResearchReport; note?: string; created?: string[]; seen?: boolean; follow_up?: string };
   id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string;

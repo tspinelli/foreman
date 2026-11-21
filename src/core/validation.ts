@@ -90,7 +90,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.backlog === undefined || typeof value.backlog === 'boolean', 'task backlog');
   validFile(value.rank === undefined || typeof value.rank === 'number' && Number.isFinite(value.rank), 'task rank');
   validFile(value.links === undefined || strings(value.links) && value.links.length <= 20 && value.links.every((link: string) => /^https?:\/\//.test(link) && link.length <= 2000), 'task links');
-  validFile(value.kind === undefined || value.kind === 'research', 'task kind');
+  validFile(value.kind === undefined || value.kind === 'research' || value.kind === 'batch' && object(value.batch) && strings(value.batch.items), 'task kind');
   validFile(value.from_research === undefined || typeof value.from_research === 'string', 'task research link');
   validFile(value.mismatch === undefined || object(value.mismatch) && ['project', 'reason'].every(key => typeof value.mismatch[key] === 'string' && value.mismatch[key].trim()) && (value.mismatch.handoff === undefined || typeof value.mismatch.handoff === 'string'), 'task mismatch');
   validFile(value.research === undefined || object(value.research) && ['note', 'follow_up'].every(key => value.research[key] === undefined || typeof value.research[key] === 'string') && (value.research.seen === undefined || typeof value.research.seen === 'boolean') && (value.research.created === undefined || strings(value.research.created)), 'task research');
@@ -152,4 +152,22 @@ export function researchReport(value: any): import('./types.ts').ResearchReport 
   report.findings.forEach((f: any, i: number) => { if (!f.sources.length) report.flags.push(`Finding ${i + 1} has no sources`); });
   report.flags = [...new Set(report.flags)];
   return report as import('./types.ts').ResearchReport;
+}
+
+export function batchPlan(value: any, items: string[]) {
+  const complete = (ids: unknown): ids is string[] => Array.isArray(ids) && ids.length === items.length && new Set(ids).size === ids.length && ids.every(id => items.includes(id));
+  if (!object(value) || !Array.isArray(value.items) || !complete(value.items.map(p => p?.task)) || !complete(value.order) || value.notes !== undefined && typeof value.notes !== 'string') throw new ForemanError('List every batch item once in the plans and suggested order.');
+  const plans = value.items.map(p => {
+    if (!['small', 'medium', 'large'].includes(p.size) || !Array.isArray(p.steps) || !p.steps.every((s: string) => steps.includes(s)) || !fileList(p.files) || p.files.length > 100 || !Array.isArray(p.after) || !p.after.every((id: string) => items.includes(id) && value.order.indexOf(id) < value.order.indexOf(p.task))) throw new ForemanError('Check the size, steps, files and prerequisite order for ' + p.task + '.');
+    required(p.plan_markdown, 'a plan for ' + p.task);
+    required(p.done_when, 'completion criteria for ' + p.task);
+    const files = p.files.length ? '\n\n## Files expected to change\n\n' + p.files.map((f: string) => '- `' + f + '`').join('\n') : '';
+    return { task: p.task, size: p.size, steps: p.steps, plan: p.plan_markdown + files + '\n\n## Done when\n\n' + p.done_when, files: p.files, after: [...new Set<string>(p.after)] };
+  });
+  for (const p of plans) {
+    for (const earlier of plans) {
+      if (value.order.indexOf(earlier.task) < value.order.indexOf(p.task) && earlier.files.some((f: string) => p.files.includes(f)) && !p.after.includes(earlier.task)) p.after.push(earlier.task);
+    }
+  }
+  return { plans, order: value.order, notes: value.notes };
 }

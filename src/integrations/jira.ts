@@ -175,7 +175,7 @@ export class Jira {
     if (!type.startsWith('image/')) throw new ForemanError('That attachment is not an image.', 400);
     return { bytes: await limitedBytes(response, 15 * 1024 * 1024), type };
   }
-  async importTicket(projectId: string, key: string, autoPlan = false): Promise<Task> {
+  async importTicket(projectId: string, key: string, autoPlan = false, backlog = false): Promise<Task> {
     if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key)) throw new ForemanError('Choose a valid Jira ticket.');
     key = key.toUpperCase();
     return withLock(`${this.store.root}/jira-import/${projectId}/${key}`, async () => {
@@ -192,7 +192,7 @@ export class Jira {
       }
       const visible = comments.filter(c => c.jsdPublic === true || c.properties?.some((p: any) => p.key === 'sd.public.comment' && p.value?.internal === false));
       const request = [adfMarkdown(issue.fields.description), visible.length ? '## Comments\n\n' + visible.map(c => `${c.author?.displayName ?? 'Customer'}: ${adfMarkdown(c.body)}`).join('\n\n') : ''].filter(Boolean).join('\n\n');
-      const task = await this.store.createTask(projectId, { title: issue.fields.summary, request, source: 'jira', jira_key: key }, autoPlan ? task => ({ ...task, auto_plan: true }) : undefined);
+      const task = await this.store.createTask(projectId, { title: issue.fields.summary, request, source: 'jira', jira_key: key, backlog }, autoPlan ? task => ({ ...task, auto_plan: true }) : undefined);
       for (const image of (issue.fields.attachment ?? []).filter((a: any) => a.mimeType?.startsWith('image/')).slice(0, 10)) {
         try {
           if (image.size > 15 * 1024 * 1024) throw new Error();
