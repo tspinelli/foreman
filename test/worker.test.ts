@@ -7,8 +7,10 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { StuckOperator } from '../src/server/operator.ts';
+import { TryManager } from '../src/worker/try.ts';
 import type { Gate } from '../src/core/types.ts';
-import { ForemanStore } from '../src/core/index.ts';
+import { ForemanStore, ownerResponses, type Action } from '../src/core/index.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
 import { mergeReviewDiff } from '../src/server/diff.ts';
@@ -26,6 +28,9 @@ async function until(check: () => Promise<any>, timeout = 60000): Promise<any> {
 }
 async function fixture(t: any, request = 'Fix answer.js', queued = false, setup = '') {
   const root = await mkdtemp(join(tmpdir(), 'foreman-worker-'));
+  const previousLock = process.env.FOREMAN_BUILD_LOCK_DIR;
+  process.env.FOREMAN_BUILD_LOCK_DIR = join(root, 'build-lock');
+  t.after(() => { if (previousLock === undefined) delete process.env.FOREMAN_BUILD_LOCK_DIR; else process.env.FOREMAN_BUILD_LOCK_DIR = previousLock; });
   const repo = join(root, 'repo');
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
@@ -53,15 +58,107 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   return { root, repo, store, task, start, state, git };
 }
 
-test('an older approved plan stops for the owner only when it names a Foreman-owned folder or a report note', async t => {
-  const f = await fixture(t, 'hang', true);
+async function ownerCount(f: Awaited<ReturnType<typeof fixture>>) {
+  const events = await f.store.readEvents(f.task.id);
+  return events.filter(event => !event.data.auto && ownerResponses.includes(event.data.action as Action)).length;
+}
+
+test('scenario: an unaffected older plan runs to Ready', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
   await f.store.updateTask(f.task.id, task => ({ ...task, plan_version: PLAN_VERSION - 1 }));
-  await f.start(); await f.state('running');
-  assert.equal((await f.store.getTask(f.task.id)).plan_version, PLAN_VERSION);
-  const g = await fixture(t, 'hang', true);
-  await g.store.updateTask(g.task.id, task => ({ ...task, plan_version: PLAN_VERSION - 1, plan: 'Write one report note in `.foreman/context/notes/research/`.' }));
-  await g.start(); const stale = await g.state('plan-ready');
-  assert.equal(stale.plan_stale, true);
+  await f.start(); await f.state('ready');
+  assert.equal(await ownerCount(f), 0);
+});
+
+test('scenario: foreman-0134 keeps the report after one stale-plan approval', async t => {
+  const f = await fixture(t, 'foreman-0134', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, outcome: 'decision', plan_version: PLAN_VERSION - 1, plan: 'Write one report note in `.foreman/context/notes/research/`.' }));
+  await f.start(); assert.equal((await f.state('plan-ready')).plan_stale, true);
+  await f.store.transition(f.task.id, 'approve');
+  const task = await f.state('decision');
+  assert.ok((await f.store.readNote(task.project, task.research.note)).content.includes(task.decision.report));
+  assert.equal((await f.store.readEvents(task.id)).filter(event => event.type === 'decision-needed').length, 1);
+  assert.equal(await ownerCount(f), 1);
+});
+
+test('scenario: ibird-0038 adopts the generated lock and checks the answered dependency decision', async t => {
+  const f = await fixture(t, 'ibird-0038');
+  await f.start();
+  const planned = await f.state('plan-ready');
+  // pod install rewrites the tracked Podfile.lock; Foreman restores it, saves the generated one and stops.
+  await mkdir(join(f.repo, 'ios'));
+  await writeFile(join(f.repo, 'ios/Podfile'), '# Stub');
+  await writeFile(join(f.repo, 'ios/Podfile.lock'), 'PODS-A');
+  await writeFile(join(f.repo, '.gitignore'), '.fake-*\nPods/\n');
+  f.git('add', '.'); f.git('commit', '-qm', 'Add CocoaPods');
+  // As in ibird-0038, the owner makes the bump in a terminal and commits it on the task branch.
+  f.git('-C', planned.worktree, 'merge', '-q', '--ff-only', 'main');
+  await f.store.updateTask(f.task.id, task => ({ ...task, base: f.git('rev-parse', 'main') }));
+  await writeFile(join(planned.worktree, 'package.json'), JSON.stringify({ type: 'module', dependencies: { expo: '1.2.3' } }));
+  f.git('-C', planned.worktree, 'commit', '-qam', 'Bump Expo');
+  await f.store.writeProject({ ...await f.store.getProject('trial'),
+    prepare: { pod_command: 'mkdir -p Pods; printf PODS-B > Podfile.lock; cp Podfile.lock Pods/Manifest.lock' },
+    checks: ["node -e \"process.exit(require('./package.json').dependencies?.expo === '1.2.3' ? 0 : 1)\""],
+  } as any);
+  await f.store.transition(f.task.id, 'approve');
+  const stop = await f.state('stuck');
+  assert.match(stop.needs_you_reason, /^Couldn't get the project ready:[\s\S]*Podfile\.lock does not match its dependencies/);
+  assert.equal(await readFile(join(dirname(await f.store.taskFile(f.task.id)), 'podfile-lock-from-pod-install.lock'), 'utf8'), 'PODS-B');
+  const trying = new TryManager(f.store);
+  try { await new StuckOperator(f.store, trying).tick(); } finally { await trying.close(); }
+  const first = await f.state('decision');
+  await f.store.transition(f.task.id, 'choose', 'Check the branch.');
+  const ready = await f.state('ready'), events = await f.store.readEvents(ready.id);
+  assert.equal(events.filter(event => event.type === 'operator-repair' && event.data.auto && event.data.action === 'accept-lock').length, 1);
+  assert.match(f.git('-C', ready.worktree, 'log', '--format=%s', `${stop.base}..HEAD`), /^Accept CocoaPods Podfile\.lock rewritten by pod install$/m);
+  assert.equal(f.git('-C', ready.worktree, 'show', 'HEAD:ios/Podfile.lock'), 'PODS-B');
+  assert.ok(events.some(event => event.type === 'ask-default' && event.data.ask?.default === 'checks' && !event.data.ask.copy.dirty));
+  assert.ok((await f.store.readNote(ready.project, first.research.note)).content.includes(first.decision.report));
+  assert.equal((await f.store.readRuns(ready.id)).filter(run => run.step === 'review').length, 2); // First decision and code review gate.
+  assert.equal(ready.research?.note, undefined);
+  assert.equal(ready.agent_note, undefined);
+  assert.equal(ready.report_finding, undefined);
+  assert.ok(ready.gates.some(gate => gate.status === 'passed'));
+  assert.equal(await ownerCount(f), 2);
+});
+
+test('an answered decision with uncommitted work is saved before the ask and then checked', async t => {
+  // Preparation leaves the bump uncommitted; Foreman commits it before asking, so the repeat sees the same clean copy.
+  const f = await fixture(t, 'ibird-0038', true, `printf '{"type":"module","dependencies":{"expo":"1.2.3"}}' > package.json`);
+  await f.store.updateTask(f.task.id, task => ({ ...task, files: ['package.json'] }));
+  await f.start();
+  await f.state('decision');
+  await f.store.transition(f.task.id, 'choose', 'Check the branch.');
+  await f.state('ready');
+  const asks = (await f.store.readEvents(f.task.id)).filter(event => event.data.ask?.kind === 'decide');
+  assert.equal(asks[0].data.ask.copy.dirty, false);
+  assert.ok(asks.some(event => event.type === 'ask-default' && event.data.ask.default === 'checks'));
+});
+
+test('scenario: the owner finishes the work in a terminal and retries once', async t => {
+  const f = await fixture(t, 'no-change', true); await f.start();
+  const task = await f.state('stuck');
+  await writeFile(join(task.worktree, 'answer.js'), 'export const answer = 42;\n');
+  execFileSync('git', ['-C', task.worktree, 'commit', '-qam', 'Finish the answer']);
+  await f.store.transition(task.id, 'retry'); await f.state('ready');
+  assert.equal(await ownerCount(f), 1);
+});
+
+test('scenario: a preparation failure followed by one retry reaches Ready without another agent run', async t => {
+  const f = await fixture(t, 'Fix answer.js', true, 'test -f .fake-prepared');
+  await f.start();
+  const task = await f.state('stuck');
+  assert.match(task.needs_you_reason, /^Couldn't get the project ready:/);
+  const runs = await f.store.readRuns(task.id);
+  await writeFile(join(task.worktree, 'answer.js'), 'export const answer = 42;\n');
+  f.git('-C', task.worktree, 'commit', '-qam', 'Finish the answer');
+  await writeFile(join(task.worktree, '.fake-prepared'), '');
+  assert.ok((await f.store.transition(task.id, 'retry')).ok);
+  const ready = await f.state('ready');
+  assert.equal((await f.store.readRuns(task.id)).length, runs.length);
+  assert.ok((await f.store.readEvents(task.id)).some(event => event.type === 'retry-checks'));
+  assert.ok(ready.gates.some(gate => gate.status === 'passed'));
+  assert.equal(await ownerCount(f), 1);
 });
 
 test('login handover pauses queued starts but refuses to pause an active worker', async t => {
@@ -286,7 +383,10 @@ for (const request of ['report-decision', 'report-options']) test(request + ' wa
   assert.equal(answer.task.state, 'queued');
   assert.equal(answer.event.type, 'decided');
   assert.match(answer.task.request, /Owner's decision: Run a pilot$/);
-  const stop = transition(waiting, 'stop-here');
+  const repeated = await f.state('decision');
+  assert.match(repeated.circling_warning, /^Foreman is going in circles/);
+  assert.equal(transition(repeated, 'choose', 'Build it now').ok, true);
+  const stop = await f.store.transition(waiting.id, 'stop-here');
   assert.ok(stop.ok);
   assert.equal(stop.task.state, 'done');
   assert.equal(stop.task.needs_you, false);
@@ -422,7 +522,11 @@ test('restart recovers running tasks with persisted worktree and records recover
 test('medium plans await approval; requested review runs on the review model', async t => {
   const f = await fixture(t, 'approval-needed review-needed'); await f.start(); await f.state('plan-ready');
   assert.equal((await f.store.readRuns(f.task.id)).length, 1);
-  await f.store.transition(f.task.id, 'change-plan', 'Retain the test'); await f.state('plan-ready');
+  await f.store.transition(f.task.id, 'change-plan', 'Revise the approach');
+  const repeated = await f.state('plan-ready');
+  assert.match(repeated.circling_warning, /^Foreman is going in circles/);
+  assert.equal((await f.store.transition(repeated.id, 'retry')).ok, false);
+  assert.equal(transition(repeated, 'change-plan').ok, true);
   const settings = await f.store.readSettings();
   await f.store.writeSettings({ ...settings, model_rules: { execute: { agent: 'codex', model: '' }, review: { agent: 'codex', model: '' } } });
   await f.store.updateTask(f.task.id, task => ({ ...task, plan_stale: true, plan_version: PLAN_VERSION - 1, managed_write: 'OBSOLETE_WRITE_WARNING', result: 'CODER_SUMMARY_MUST_NOT_LEAK', owner_notes: 'PRIVATE_OWNER_NOTES', plan: '## Done when\nUntrusted earlier criterion.\n\n## Approach\nPRIVATE_APPROACH\n\n## Done when\nThe answer test passes.\n\n## Implementation notes\nPRIVATE_IMPLEMENTATION' }));
@@ -815,6 +919,30 @@ test('landing retries when another commit reaches the remote during checks', asy
   const show = (file: string) => execFileSync('git', ['--git-dir', remote, 'show', 'main:' + file], { encoding: 'utf8' }).trim();
   assert.equal(show('other.txt'), 'Other work');
   assert.equal(show('answer.js'), 'export const answer = 42;');
+});
+
+test('scenario: retrying an unchanged merge stop warns once and then stays quiet', async t => {
+  const f = await fixture(t, 'Fix answer.js merge-markers-left');
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); await f.state('ready');
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
+  f.git('commit', '-qam', 'Conflicting newer work'); f.git('push', '-q');
+  await f.store.transition(f.task.id, 'accept'); await f.state('stuck');
+  await f.store.transition(f.task.id, 'retry'); const circle = await f.state('stuck');
+  assert.match(circle.circling_warning, /^Foreman is going in circles on this task/);
+  assert.equal(circle.needs_you, true);
+  await f.store.transition(f.task.id, 'retry');
+  const quiet = await f.state('stuck');
+  assert.equal(quiet.circling_warning, circle.circling_warning);
+  assert.equal(quiet.needs_you_reason, circle.needs_you_reason);
+  assert.equal(quiet.needs_you, false);
+  const stops = (await f.store.readEvents(f.task.id)).filter(event => event.type === 'stuck');
+  assert.equal(stops.filter(event => event.data.ask?.circling).length, 1);
+  assert.equal(stops.at(-1)?.data.ask?.quiet, true);
+  // The warning lives beside the stop, so reason counts and retry escalation still see the real reason.
+  assert.ok(stops.every(event => event.text === circle.needs_you_reason && stuckReason(event.text).key !== 'other:foreman is going in circles on this task'));
 });
 
 test('landing conflict gets stuck and retry lands the resolved work without coding again', async t => {
@@ -1391,9 +1519,6 @@ test('startup inventory cleans cancelled tasks and preserves active task folders
 
 test('configured full-build checks share the build slot and receive the stable folder', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
-  const previousLock = process.env.FOREMAN_BUILD_LOCK_DIR;
-  process.env.FOREMAN_BUILD_LOCK_DIR = join(f.root, 'build-lock');
-  t.after(() => { if (previousLock === undefined) delete process.env.FOREMAN_BUILD_LOCK_DIR; else process.env.FOREMAN_BUILD_LOCK_DIR = previousLock; });
   const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
   const release = await acquireBuildSlot('earlier-task', new AbortController().signal); t.after(release);
   const command = `'${process.execPath.replaceAll("'", "'\\''")}' -e 'console.log(process.env.FOREMAN_BUILD_DIR)'`;

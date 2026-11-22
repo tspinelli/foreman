@@ -715,7 +715,9 @@ function agentNote(t, reviews) {
   const finding = reportReview ? section("Report check", null, gateReviewHtml({ key: "report", commit: reportReview.commit }, reviews)) : t.state === "decision" && t.report_finding ? `<p class="hint">Report check: ${esc(t.report_finding)}</p>` : "";
   const problem = t.state === "plan-ready" && t.plan_problem ? `<p class="hint">The plan needs a correction. ${esc(t.plan_problem.reason)} Read the proposed plan, then approve it or ask for changes.</p>` : "";
   const note = t.research?.note && t.kind !== "research" ? `<p class="hint"><a href="/p/${esc(t.project)}/notes/${encodeURIComponent(t.research.note)}">Read the saved research note</a></p>` : "";
-  return problem + finding + reportHtml(report, t.id) + note;
+  const warning = t.circling_warning?.split("\n");
+  const circle = warning ? `<details class="adv"><summary>${esc(warning[0])}</summary><div class="prose">${warning.slice(1).map(line => `<p>${esc(line)}</p>`).join("")}</div></details>` : "";
+  return circle + problem + finding + reportHtml(report, t.id) + note;
 }
 function reportHtml(report, id) {
   if (!report) return "";

@@ -45,6 +45,8 @@ export class StuckOperator {
     const events = await this.store.readEvents(id);
     const last = events.findLastIndex(e => e.type === 'stuck');
     if (last < 0) return;
+    const ask = events[last].data.ask;
+    if (ask?.circling || ask?.quiet) return;
     const stamp = transitionStamp(events);
     const { key, label } = stuckReason(diagnosis);
     const record = (type: string, text: string, data = {}) => this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data: { reason: key, ...data } });
@@ -58,8 +60,18 @@ export class StuckOperator {
         return;
       }
       if (events[last].text !== diagnosis || since.some(e => e.type.startsWith('operator-')) || this.skipped.get(id) === stamp) return;
-      if (events.some(e => e.type === 'operator-stopped' && e.data.reason === key)) return;
-      const prior = events.find(e => e.type === 'operator-repair' && e.data.action !== 'may-be-fixed' && e.data.reason === key);
+      const adopting = ask?.default === 'adopt-generated';
+      if (!adopting && events.some(e => e.type === 'operator-stopped' && e.data.reason === key)) return;
+      // The guard already allowed one adoption for this copy, so only repairs since the copy last changed count.
+      // The episode starts at the first stop recorded on this copy, as in the guard.
+      let episode = adopting ? last : 0;
+      for (let i = last - 1; adopting && i >= 0; i--) {
+        const copy = events[i].data.ask?.copy;
+        if (!copy) continue;
+        if (['head', 'base', 'dirty'].some(field => copy[field] !== ask.copy[field])) break;
+        episode = i;
+      }
+      const prior = events.slice(episode).find(e => e.type === 'operator-repair' && e.data.action !== 'may-be-fixed' && e.data.reason === key && (!adopting || e.data.auto && e.data.action === 'accept-lock'));
       if (prior) {
         await record('operator-stopped', `The same problem came back. On ${prior.t}: ${prior.text} Current diagnosis: ${diagnosis}`);
         return;
@@ -74,8 +86,8 @@ export class StuckOperator {
           if (diagnosis.startsWith("Foreman's check failed at Build:") && ['offline', 'locale', 'path', 'unknown', 'pod-pinned'].includes(details.diagnoses?.[0]?.id ?? '')) button = 'Run check again';
           else if (diagnosis.startsWith("Foreman's check failed at Build:") && action === 'accept-lock') button = repairNames[action];
           else if (action === 'accept-lock' && !/Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? '')) button = 'Try again with a note';
-          else if (['accept-lock', 'clear', 'simulator'].includes(action)) button = repairNames[action];
-          else if (!check && task.worker?.result) button = 'Try again';
+          else if (['accept-lock', 'clear', 'simulator'].includes(action) && !(action === 'accept-lock' && adopting)) button = repairNames[action];
+          else if (!check && task.worker?.result && action !== 'accept-lock') button = 'Try again';
           else if (!check && action === 'build') action = 'retry preparation';
         }
       } else if (task.worker?.result && (diagnosis.startsWith("The check itself couldn't run:") || key === 'fix-rounds' && diagnosis.includes('Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.'))) action = 'retry checks';
@@ -100,11 +112,11 @@ export class StuckOperator {
           recorded = true;
         }
       };
-      if (['dependencies', 'pods', 'leftover'].includes(action)) await repairBuild(this.store, this.trying, id, { action }, before);
+      if (['dependencies', 'pods', 'leftover', 'accept-lock'].includes(action)) await repairBuild(this.store, this.trying, id, { action }, before);
       if (check) await repairBuild(this.store, this.trying, id, { action: 'build' }, before);
       else {
         await before();
-        const result = await this.store.transition(id, 'retry', undefined, { state: 'stuck', event: stamp });
+        const result = await this.store.transition(id, 'retry', undefined, { state: 'stuck', event: stamp }, { auto: true });
         if (!result.ok) throw new Error(result.error.message);
       }
     } catch (error) {

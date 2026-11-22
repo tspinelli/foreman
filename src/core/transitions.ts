@@ -21,6 +21,7 @@ const eventTypes: Record<Action, string> = {
   'change-plan': 'plan-started', start: 'run-started', check: 'check-started', ready: 'ready',
   'use-resolution': 'landing', 'resolve-myself': 'manual-resolution', landed: 'done', 'accept-anyway': 'landing', accept: 'landing', 'request-changes': 'queued', retry: 'retried', 'more-budget': 'retried', stuck: 'stuck', cancel: 'cancelled',
 };
+export const actions = Object.keys(eventTypes) as Action[];
 const copy: Record<Action, string> = {
   'plan-stale': 'Foreman changed how tasks run after this plan was approved.', replan: 'Planning again to correct an impossible plan.', 'plan-wrong': 'The corrected plan needs your approval.',
   decide: 'Needs your decision.', choose: 'Queued the task with your decision.', 'stop-here': 'Finished with the report as the result.',
@@ -87,7 +88,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   };
   const eventType = action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? (task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
-  return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { from: task.state, to: state, ...(note?.trim() ? { note: note.trim() } : {}) } } };
+  return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { action, from: task.state, to: state, ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 
 /** Identifies the last saved state change, independent of worker checkpoint/activity writes. */

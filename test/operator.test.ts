@@ -67,3 +67,23 @@ test('a committed lockfile replaces the earlier operator repair with Try again',
   assert.match(repairs[0].text, /Accept CocoaPods lockfile/);
   assert.match(repairs[1].text, /This may be fixed now.*Podfile.lock was committed.*Try again/);
 });
+
+test('an adoption on a changed copy is not refused because an earlier copy was adopted', async t => {
+  const { store, root, git } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Adopt again', request: '' });
+  const worktree = join(root, 'copy');
+  git('worktree', 'add', '-qb', 'task-copy', worktree);
+  const error = "This task's Podfile.lock does not match its dependencies";
+  await store.updateTask(task.id, current => ({ ...current, state: 'running', worktree, branch: 'task-copy', preparation: { log: 'preparation.log', error } }));
+  const ask = (head: string) => ({ kind: 'stuck' as const, key: 'prepare', reason: error, copy: { head, base: '', dirty: false }, default: 'adopt-generated' });
+  assert.ok((await store.transition(task.id, 'stuck', "Couldn't get the project ready: " + error, undefined, { ask: ask('earlier') })).ok);
+  await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'operator-repair', text: 'Foreman repaired this itself.', data: { reason: 'prepare', action: 'accept-lock', auto: true } });
+  await store.updateTask(task.id, current => ({ ...current, state: 'running' }));
+  assert.ok((await store.transition(task.id, 'stuck', "Couldn't get the project ready: " + error, undefined, { ask: ask('changed') })).ok);
+  const trying = new TryManager(store);
+  t.after(() => trying.close());
+  await new StuckOperator(store, trying).tick();
+  const texts = (await store.readEvents(task.id)).filter(e => e.type.startsWith('operator-')).map(e => e.text);
+  assert.equal(texts.length, 2);
+  assert.doesNotMatch(texts[1], /The same problem came back/);
+});

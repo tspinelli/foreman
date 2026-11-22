@@ -12,14 +12,26 @@ const reasons: [RegExp, string, string][] = [
   [/still fails after two fix attempts/i, 'fix-rounds', 'Checks or review still failing after two fix rounds'],
   [/^The checks failed after merging newer work:/i, 'after-merge', 'Checks failing after merging newer work'],
   [/^Ran out of its (time|token) budget/i, 'budget', 'Ran out of budget'],
-  [/was cancelled, so this task will not start/i, 'waiting', 'A task it waited for was cancelled'],
+  [/(?:was|were) cancelled, so this task will not start/i, 'waiting', 'A task it waited for was cancelled'],
+  [/^Wrong project: this work belongs in /i, 'mismatch', 'Work belongs in another project'],
 ];
+
+export const reasonKeys = [...reasons.map(([, key]) => key), 'other'];
+
+export function normalise(text: string) {
+  return text.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+// Ignore transient paths and commit IDs in diagnostics, keeping the failure itself.
+export function normaliseReason(text: string) {
+  return normalise(text.replace(/(?:\/[^\s]+|\b[0-9a-f]{7,}\b)/gi, ''));
+}
 
 export function stuckReason(text: string) {
   for (const [pattern, key, label] of reasons) if (pattern.test(text)) return { key, label };
   const clause = text.replace(/"[^"]*"|`[^`]*`|(?<!\w)'[^']*'|(?:\.?\.?\/|[\w.-]+\/)[^\s]+|\b[0-9a-f]{7,}\b|\d+/gi, '')
     .split(/[:.\n]/, 1)[0].replace(/\s+/g, ' ').trim();
-  return { key: 'other:' + clause.toLowerCase(), label: clause || 'Other reason' };
+  return { key: 'other:' + normalise(clause), label: clause || 'Other reason' };
 }
 
 export function circling(events: TaskEvent[]) {

@@ -1,3 +1,5 @@
+import { askActions, circlingText, guard, makeAsk, type AskKind } from '../core/owner-asks.ts';
+import { transition } from '../core/transitions.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { plannedCategory, taskCategory, isCategory } from '../core/task-kinds.ts';
 import { laterTasks, undoBase } from './undo.ts';
@@ -372,7 +374,7 @@ export class Worker {
           const states = task.after.map(id => tasks.find(other => other.id === id)?.state);
           const cancelled = task.after.filter((_, i) => !states[i] || states[i] === 'cancelled');
           if (cancelled.length) {
-            await this.store.transition(task.id, 'stuck', `${cancelled.join(', ')} ${cancelled.length === 1 ? 'was' : 'were'} cancelled, so this task will not start on its own. ${cancelled.length === task.after.length ? 'Try again to start it now' : 'Try again to resume waiting for the remaining tasks'}, or cancel it.`, { state: 'queued', after: task.after }, { remove_after: cancelled });
+            await this.#ask(task, 'stuck', `${cancelled.join(', ')} ${cancelled.length === 1 ? 'was' : 'were'} cancelled, so this task will not start on its own. ${cancelled.length === task.after.length ? 'Try again to start it now' : 'Try again to resume waiting for the remaining tasks'}, or cancel it.`, { state: 'queued', after: task.after }, { remove_after: cancelled });
             continue;
           }
           const landed = task.after.filter((_, i) => states[i] === 'done');
@@ -678,8 +680,50 @@ export class Worker {
     if (task.worker?.epoch !== ctx.epoch || !activeStates.includes(task.state)) throw new Interrupted('The owner changed the task.');
     return task;
   }
-  async #move(ctx: Context, action: Action, note?: string): Promise<Task> {
-    const result = await this.store.transition(ctx.id, action, note, { epoch: ctx.epoch });
+  async #ask(task: Task, kind: AskKind, note: string, lock: Parameters<ForemanStore['transition']>[3], input: Parameters<ForemanStore['transition']>[4] = {}, prepareReport?: () => Promise<void>) {
+    const preview = transition(task, kind, note);
+    if (!preview.ok || !preview.task.needs_you) return this.store.transition(task.id, kind, note, lock, input);
+    let head = '', dirty = false;
+    if (task.worktree) {
+      try {
+        head = await git(task.worktree, ['rev-parse', 'HEAD'], AbortSignal.timeout(10000));
+        dirty = Boolean(await git(task.worktree, ['status', '--porcelain'], AbortSignal.timeout(10000)));
+      } catch { head = randomUUID(); }
+    }
+    const ask = makeAsk(kind, task, note, { head, base: task.base ?? '', dirty });
+    const events = await this.store.readEvents(task.id);
+    const { next, response, original, tried, circle } = guard(events, ask);
+    let action: Action = kind;
+    const adopt = kind === 'stuck' && !task.landing && /^Couldn't get the project ready:/.test(note)
+      && /Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? '')
+      && await lstat(join(dirname(await this.store.taskFile(task.id)), 'podfile-lock-from-pod-install.lock')).then(file => file.isFile(), () => false);
+    if (adopt && (next === 'adopt-generated' || next === 'ask')) ask.default = 'adopt-generated';
+    else if (next === 'replan') { action = 'start-planning'; ask.default = next; }
+    else if (next === 'queue' && response?.data.action === 'approve' && !task.plan_findings?.length && !task.after_hint?.length) ask.default = next;
+    else if (next !== 'ask') {
+      let resume = next === 're-plan-with-answers' && response?.data.action === 'answer';
+      // Only committed work counts: Foreman's check step commits everything in the copy, so uncommitted changes never take this default.
+      if (prepareReport && next === 'checks' && response?.data.action === 'choose' && head && !dirty && task.base) {
+        const files = await changedFiles(task, (await this.store.getProject(task.project)).subdir, AbortSignal.timeout(10000));
+        const planned = task.files?.filter(file => !task.lockfiles?.includes(file) && !/(^|\/)(Podfile\.lock|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(file));
+        resume = Boolean(planned?.length && planned.every(file => files.includes(file)));
+      }
+      if (resume) {
+        ask.default = next;
+        return this.store.transition(task.id, kind, typeof response?.data.note === 'string' ? response.data.note : undefined, lock, { ...input, ask });
+      }
+      ask.quiet = next === 'quiet';
+      ask.circling = !ask.quiet;
+      input.warning = (circle?.data.warning as string | undefined) ?? circlingText(original!, ask, tried, events);
+    }
+    await prepareReport?.();
+    return this.store.transition(task.id, action, note, lock, { ...input, ask });
+  }
+  async #move(ctx: Context, action: Action, note?: string, prepareReport?: () => Promise<void>): Promise<Task> {
+    const lock = { epoch: ctx.epoch };
+    const result = askActions.includes(action as AskKind)
+      ? await this.#ask(await this.store.getTask(ctx.id), action as AskKind, note ?? '', lock, {}, prepareReport)
+      : await this.store.transition(ctx.id, action, note, lock);
     if (!result.ok) throw new Interrupted(result.error.message);
     return result.task;
   }
@@ -720,7 +764,7 @@ export class Worker {
           const summary = (error.value as Partial<CodeResult>)?.summary;
           await this.#save(ctx, task => ({ ...task, agent_note: typeof summary === 'string' ? summary.trim() || undefined : undefined }));
         }
-        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges ? error.message : `Couldn't finish the task: ${preparationErrorLine(error)}.`);
+        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges ? error.message : `${error instanceof PreparationError ? "Couldn't get the project ready" : "Couldn't finish the task"}: ${preparationErrorLine(error)}.`);
       } catch (failure) { this.store.changes.emit('warning', `Could not save the task outcome: ${firstLine(failure)}.`); }
     }).finally(async () => {
       try { if (activeStates.includes((await this.store.getTask(ctx.id)).state)) await this.#save(ctx, task => task); } catch {}
@@ -804,17 +848,19 @@ export class Worker {
       task = await this.#freshStart(ctx, project, task);
       const cwd = await workdir(task.worktree!, project.subdir);
       let value = await this.#agent(ctx, project, 'plan', cwd, task.plan_problem ? JSON.stringify(task.plan_problem) : '');
+      while (value?.questions !== undefined && value?.wrong_project === undefined) {
+        if (!Array.isArray(value.questions) || !value.questions.length || value.questions.length > 4 || !value.questions.every((question: unknown) => typeof question === 'string' && question.trim())) throw new Error('The agent did not return one to four questions.');
+        await this.#save(ctx, task => ({ ...task, questions: value.questions.map((question: string) => question.trim()) }));
+        if ((await this.#move(ctx, 'ask')).state !== 'planning') return;
+        const prior = (await this.store.readEvents(ctx.id)).findLast(event => event.type === 'ask-default');
+        value = await this.#agent(ctx, project, 'plan', cwd, 'You asked these before; the owner answered: ' + prior?.data.answer);
+      }
       const mismatch = projectMismatch(value);
       if (mismatch) {
         await this.#save(ctx, task => ({ ...task, plan: '', mismatch: { ...mismatch, handoff: task.mismatch?.handoff } }));
         await this.#move(ctx, 'stuck', mismatchReason(mismatch)); return;
       }
       if (value?.wrong_project !== undefined) throw new Error('The agent did not return a project and reason for the project mismatch.');
-      if (value?.questions !== undefined) {
-        if (!Array.isArray(value.questions) || !value.questions.length || value.questions.length > 4 || !value.questions.every((question: unknown) => typeof question === 'string' && question.trim())) throw new Error('The agent did not return one to four questions.');
-        await this.#save(ctx, task => ({ ...task, questions: value.questions.map((question: string) => question.trim()) }));
-        await this.#move(ctx, 'ask'); return;
-      }
       validatePlan(value);
       let findings: NonNullable<Task['plan_findings']> = [];
       if (project.plan_critic !== false) {
@@ -897,17 +943,17 @@ export class Worker {
         await this.#move(ctx, 'stuck', reason); return;
       }
       const cwd = await workdir(task.worktree!, project.subdir);
-      if (task.decision) { await this.#finishReport(ctx, project, task, cwd); return; }
       const rechecking = Boolean(task.worker!.result);
-      if (!task.worker!.result) {
+      if (task.decision || !rechecking) {
         let result: CodeResult;
         const events = await this.store.readEvents(ctx.id);
         const queued = events.findLast(event => event.data.to === 'queued')?.type;
-        if (queued === 'retried' && await canRetryChecks(this.store, task, events, ctx.controller.signal)) {
+        if (!task.decision && queued === 'retried' && await canRetryChecks(this.store, task, events, ctx.controller.signal)) {
           await this.#event(ctx.id, 'retry-checks', "The work is already on this task's branch and it stopped for a reason outside the code, so Foreman is checking it without another coding run.");
           result = { summary: task.result || 'Implemented. Needs a device check.', how_to_test: 'Needs a device check. Use Try it.', learned: [], check_steps: task.check_steps?.length ? task.check_steps : ['Use Try it and check the requested behaviour.'], watch_for: task.watch_for ?? [] };
         } else try {
           changeSource = 'code';
+          if (task.decision) throw new NeedsDecision(task.decision);
           result = await this.#codingResult(ctx, project, 'code', cwd);
         } catch (error) {
           const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges && !(error.value as any)?.wrong_project ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
@@ -917,9 +963,12 @@ export class Worker {
             await this.#event(ctx.id, 'process-decision', "The agent asked whether to run Foreman's checks. That is Foreman's own next step, so it decided for itself.");
           }
           if (decision) {
-            if (!processQuestion && !(answered && await hasChanges(task, ctx.controller.signal))) {
-              task = await this.#save(ctx, t => ({ ...t, decision, agent_note: decision.report }));
-              await this.#finishReport(ctx, project, task, cwd); return;
+            if (!processQuestion) {
+              task = await this.#save(ctx, t => ({ ...t, decision }));
+              // The report review commits remaining changes, so commit them first and the ask records the copy the owner sees.
+              await this.#saveRemainingChanges(ctx, task);
+              if ((await this.#move(ctx, 'decide', undefined, () => this.#finishReport(ctx, project, task, cwd))).state !== 'running') return;
+              task = await this.#save(ctx, t => ({ ...t, decision: undefined, agent_note: undefined, report_finding: undefined, research: t.research && { ...t.research, note: undefined } }));
             }
             error = new NoChanges({ summary: decision.report, how_to_test: '', learned: [], check_steps: task.check_steps, watch_for: task.watch_for });
           }
@@ -1369,8 +1418,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (error instanceof Interrupted || error instanceof Paused || ctx.controller.signal.aborted) throw error;
       finding = 'Foreman could not finish the report check.';
     }
-    await this.#save(ctx, t => ({ ...t, report_finding: finding }));
-    await this.#move(ctx, 'decide');
+    await this.#save(ctx, t => ({ ...t, agent_note: decision.report, report_finding: finding }));
   }
   async #research(ctx: Context, project: Project, task: Task): Promise<void> {
     if (task.worker?.pause) task = await this.#save(ctx, t => { delete t.worker!.pause; return t; });

@@ -404,13 +404,20 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string, guard?: { review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { remove_after?: string[]; build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
     for (const listener of this.changes.listeners('before-transition')) await (listener as any)(id, action);
     return withLock(join(this.root, id), async () => {
       const task = await this.getTask(id);
       if (guard && (guard.review !== undefined && guard.review !== JSON.stringify(task.merge_review) || guard.after && guard.after.join() !== task.after?.join() || guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
+      if (input.ask?.default === 'checks' || input.ask?.default === 're-plan-with-answers') {
+        const event = { t: new Date().toISOString(), type: 'ask-default',
+          text: input.ask.default === 'checks' ? 'You already answered this and nothing changed since, so Foreman took the default: checking the work on the branch.' : 'Planning again with your earlier answers.',
+          data: { action, ask: input.ask, answer: note } };
+        await this.#appendEvent(id, event);
+        return { ok: true, task, event };
+      }
       if (action === 'answer' && task.state === 'questions') {
         const questions = task.questions ?? [];
         if (input.answers !== undefined) {
@@ -422,7 +429,7 @@ export class ForemanStore {
           note = questions.map(question => `Question: ${question}`).join('\n') + `\nAnswer: ${note.trim()}`;
         }
       }
-      const result = transition(task, action, note);
+      const result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note);
       if (!result.ok) return result;
       if (action === 'stuck' && task.worktree) {
         try { result.event.data.head = (await run('git', ['rev-parse', 'HEAD'], { cwd: task.worktree, timeout: 5000 })).stdout.trim(); } catch {}
@@ -431,6 +438,12 @@ export class ForemanStore {
           result.event.data.base_tip = await baseHead(project.repo, AbortSignal.timeout(5000), project.base);
         } catch {}
       }
+      if (input.ask?.default === 'queue') result.task.auto_plan = task.auto_plan;
+      result.task.circling_warning = input.warning;
+      if (input.ask?.quiet) result.task.needs_you = false;
+      if (input.warning) result.event.data.warning = input.warning;
+      if (input.ask) result.event.data.ask = input.ask;
+      if (input.auto) result.event.data.auto = true;
       if (action === 'approve' && task.plan_stale) {
         result.task.plan_version = PLAN_VERSION;
         delete result.task.plan_stale;

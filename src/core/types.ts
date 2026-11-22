@@ -122,7 +122,7 @@ export interface Task {
   from_research?: string;
   mismatch?: { project: string; reason: string; handoff?: string };
   research?: { report?: ResearchReport; note?: string; created?: string[]; seen?: boolean; follow_up?: string };
-  id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string;
+  id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string; circling_warning?: string;
   category?: Category; category_source?: 'plan' | 'owner';
   trial_arm?: { trial: string; step: 'plan' | 'code' | 'review'; arm: 0 | 1; rule: ModelRule };
   source: 'direct' | 'jira'; jira_key?: string; size: 'small' | 'medium' | 'large'; steps: Step[];
@@ -164,7 +164,7 @@ export interface Task {
   build?: string; landing?: { review_head?: string; checks_pending: boolean };
   worker?: WorkerCheckpoint;
 }
-export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> }
+export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> & { ask?: import('./owner-asks.ts').OwnerAsk } }
 export interface AgentUsage {
   num_turns?: number;
   total_cost_usd: number; session_id: string;

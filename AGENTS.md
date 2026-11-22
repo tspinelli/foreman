@@ -1,5 +1,8 @@
 # Project context
 
+- Changes to task states, transitions, gates, preparation or prompts must pass the `scenario:` tests in `test/worker.test.ts`. Register every new owner stop and its default in `src/core/owner-asks.ts`.
+- For changes to `src/worker/index.ts`, `src/core/transitions.ts` or `src/worker/prompts.ts`, "how to check it" must include an owner step: replay a named, recently stuck real task in Try it with temporary demo data, the worker on, a scratch checkout and a spare port (never 4317 or the real data folder), and say what outcome to expect. This is the owner's own check. Agents cannot run it and reviewers cannot see it, so it never blocks a review or landing.
+
 ## UI standards
 
 - All UI lives in `src/ui/`, with one stylesheet, `styles.css`. Use its tokens (`--accent`, `--soft`, `--line`, `--s1`–`--s7`, `--r-*`) and existing classes. Do not add one-off colours or spacing.
