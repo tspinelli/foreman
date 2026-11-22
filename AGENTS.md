@@ -20,4 +20,6 @@
 - Do not change sensitive areas (`data/`, `package.json`, `package-lock.json`, worker command/config/git/release, server self-update/login-item, login-item scripts, jira/telegram integrations, `test/secrets.test.ts`, anything involving secrets or tokens) unless the task explicitly calls for it.
 - To check UI changes by hand, start the board with `FOREMAN_WORKER=off` and a temp `FOREMAN_DATA` seeded by `scripts/demo-data.ts`; never point it at real data.
 - No release process is defined; do not publish or release.
+- When a retry lists the findings to fix, change only those. Reviewers block only on a listed item that is still not fixed, a new defect in lines changed that round, or a P1 that loses data, breaks a build or breaks Foreman's own runs. Report anything else as a follow-up note.
+- Agents cannot start Try it, open local ports or run the read-isolation canary. Put those under how to check it as owner steps. Do not make them a condition for passing review or landing.
 <!-- foreman:end -->
