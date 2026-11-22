@@ -2,9 +2,18 @@ import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { acquireBuildSlot, heavyLane, queueBuild } from '../src/worker/build-queue.ts';
-import { observeCheck, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
+import { observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
 
 const idle: Reading = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
+test('full swap alone does not count as a busy Mac; low free memory under pressure does', () => {
+  const quiet = { ...idle, cores: 10, load: [7.6, 8, 24] };
+  assert.equal(overloaded({ ...quiet, swapUsed: 10.6e9, swapTotal: 11.3e9, pressure: 'normal', freePercent: 58 }), false);
+  assert.equal(overloaded({ ...quiet, swapUsed: 10.6e9, swapTotal: 11.3e9, pressure: 'warn', freePercent: 58 }), false);
+  assert.equal(overloaded({ ...quiet, pressure: 'warn', freePercent: 12 }), true);
+  assert.equal(overloaded({ ...quiet, pressure: 'critical', freePercent: 40 }), true);
+  assert.equal(overloaded({ ...quiet, load: [40, 20, 10] }), true);
+});
+
 test('a second heavy job waits for the first to release the default slot', async t => {
   setMachineReader(() => idle); t.after(() => setMachineReader());
   const signal = AbortSignal.timeout(5000);

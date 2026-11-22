@@ -21,9 +21,10 @@ export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: 
 export interface Reading {
   cores: number; memory: number; load: number[];
   swapUsed?: number; swapTotal?: number; pressure?: 'normal' | 'warn' | 'critical';
+  freePercent?: number;
 }
 const minute = 60000, week = 7 * 24 * 60 * minute;
-const loadPerCore = 1.5, swapLimit = 0.8;
+const loadPerCore = 1.5, lowFreePercent = 25;
 export const maxMachineWait = 10 * minute;
 async function systemReading(): Promise<Reading> {
   const reading: Reading = { cores: cpus().length || 1, memory: totalmem(), load: loadavg() };
@@ -34,7 +35,7 @@ async function systemReading(): Promise<Reading> {
       if (!result.exit) return result.output.trim();
     } catch { /* A missing metric leaves the other pressure checks available. */ }
   }
-  const [swap, level] = await Promise.all([sysctl('vm.swapusage'), sysctl('kern.memorystatus_vm_pressure_level')]);
+  const [swap, level, free] = await Promise.all([sysctl('vm.swapusage'), sysctl('kern.memorystatus_vm_pressure_level'), sysctl('kern.memorystatus_level')]);
   function bytes(field: string) {
     const match = swap?.match(new RegExp(field + '\\s*=\\s*([\\d.]+)([KMGT]?)', 'i'));
     if (!match) return;
@@ -43,6 +44,7 @@ async function systemReading(): Promise<Reading> {
   }
   reading.swapTotal = bytes('total'); reading.swapUsed = bytes('used');
   reading.pressure = level === '4' ? 'critical' : level === '2' ? 'warn' : level === '1' ? 'normal' : undefined;
+  if (free !== undefined && /^\d+$/.test(free)) reading.freePercent = Number(free);
   return reading;
 }
 let reader: (() => Reading | Promise<Reading>) | undefined;
@@ -55,11 +57,13 @@ export async function readMachine(fresh = false): Promise<Reading> {
   return latest.reading;
 }
 export function overloaded(r: Reading) {
-  return r.load[0] > r.cores * loadPerCore || Boolean(r.swapTotal && (r.swapUsed ?? 0) / r.swapTotal > swapLimit) || r.pressure === 'warn' || r.pressure === 'critical';
+  // Swap in use is not a signal on macOS: swap files grow on demand and stay full long after the pressure has passed.
+  // Memory counts as busy when the system says critical, or says warn while little memory is actually free.
+  return r.load[0] > r.cores * loadPerCore || r.pressure === 'critical' || r.pressure === 'warn' && (r.freePercent === undefined || r.freePercent < lowFreePercent);
 }
 export function busyReason(r: Reading) {
   const metrics = [`load ${r.load[0].toFixed(1)} on ${r.cores} cores`];
-  if (r.swapTotal && r.swapUsed !== undefined) metrics.push(`swap ${Math.round(100 * r.swapUsed / r.swapTotal)}%`);
+  if (r.freePercent !== undefined) metrics.push(`${r.freePercent}% of memory free`);
   if (r.pressure) metrics.push(`${r.pressure} memory pressure`);
   return `Waiting for the Mac: it is busy (${metrics.join(', ')}).`;
 }
