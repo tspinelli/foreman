@@ -136,6 +136,43 @@ echo updated > package-lock.json
   assert.equal(git('status', '--porcelain'), '');
 });
 
+test('a pod pinned by Podfile.lock that upgraded packages no longer accept is updated by name, not left as a failure', async t => {
+  const f = await fixture(t);
+  await mkdir(join(f.repo, 'ios'));
+  for (const [path, bytes] of Object.entries({ 'package.json': '{}', 'package-lock.json': 'old', 'ios/Podfile': '# stub', 'ios/Podfile.lock': 'old', 'ios/project.pbxproj': 'original' })) {
+    await writeFile(join(f.repo, path), bytes);
+  }
+  const tree = await f.tree('copy');
+  const git = (...args: string[]) => f.git('-C', tree, ...args);
+  git('switch', '-qc', 'task');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@localhost');
+  git('config', 'commit.gpgsign', 'false');
+  const base = git('rev-parse', 'HEAD');
+  await writeFile(join(tree, 'package.json'), '{"dependencies":{"example":"2"}}');
+  git('commit', '-qam', 'Change manifest');
+
+  const bin = join(f.root, 'bin'), calls = join(f.root, 'args');
+  await mkdir(bin);
+  await writeFile(join(bin, 'npm'), `#!/bin/sh
+echo "$*" >> '${calls}'
+echo updated > package-lock.json
+`, { mode: 0o755 });
+  const previousPath = process.env.PATH;
+  process.env.PATH = bin + ':' + previousPath;
+  t.after(() => { process.env.PATH = previousPath; });
+  const project = { ...f.project, prepare: { install_command: 'mkdir -p node_modules', pod_command: `printf '[!] CocoaPods could not find compatible versions for pod "PostHog":\\n  In snapshot (Podfile.lock):\\n    PostHog (= 3.92.7)\\n' >&2; exit 1`, pod_update_command: `mkdir -p Pods; echo new > Podfile.lock; cp Podfile.lock Pods/Manifest.lock; echo churn > project.pbxproj; echo "$@" >> '${calls}.pods'; true` } } as any;
+  await prepareCopy(f.store, project, tree, { base });
+  await prepareCopy(f.store, project, tree, { base });
+  assert.equal(await readFile(calls, 'utf8'), 'install --package-lock-only --ignore-scripts --no-audit --no-fund\n');
+  assert.equal(git('log', '-2', '--format=%s'), 'Update ios/Podfile.lock from pod install\nUpdate package-lock.json from package.json');
+  assert.equal(git('show', 'HEAD:ios/Podfile.lock'), 'new');
+  assert.ok((await readFile(calls + '.pods', 'utf8')).length > 0); // the update command ran after pod install refused
+  assert.equal(git('show', 'HEAD:package-lock.json'), 'updated');
+  assert.equal(git('show', 'HEAD:ios/project.pbxproj'), 'original');
+  assert.equal(git('status', '--porcelain'), '');
+});
+
 for (const [manager, lock, args] of [
   ['pnpm', 'pnpm-lock.yaml', 'install --lockfile-only --no-frozen-lockfile --ignore-scripts'],
   ['yarn', 'yarn.lock', 'install --mode=update-lockfile'],

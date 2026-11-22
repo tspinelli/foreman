@@ -285,6 +285,22 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
             await log(`Installing CocoaPods in ${folder}.`);
             let installed = false;
             try { await shell(project.prepare?.pod_command ?? 'pod install', podRoot); installed = true; }
+            catch (error) {
+              // Podfile.lock pins each pod. When upgraded packages need a newer pod, pod install refuses; the fix is to update only the pods it names.
+              let failure: unknown = error; const updated = new Set<string>();
+              const update = (project.prepare as { pod_update_command?: string } | undefined)?.pod_update_command ?? 'pod update';
+              while (failure instanceof PreparationError && updated.size < 8) {
+                const pod = /could not find compatible versions for pod "([\w+.\/-]+)":\s+In snapshot \(Podfile\.lock\)/.exec(failure.message)?.[1];
+                if (!pod || updated.has(pod)) break;
+                updated.add(pod);
+                await log(`Podfile.lock pins ${pod} to a version the upgraded packages no longer accept. Updating only ${pod}.`);
+                try {
+                  try { await shell(`${update} '${pod}' --no-repo-update`, podRoot); } catch { await shell(`${update} '${pod}'`, podRoot); }
+                  installed = true; failure = undefined;
+                } catch (next) { failure = next; }
+              }
+              if (!installed) throw failure;
+            }
             finally {
               for (const [file, snapshot] of snapshots) {
                 const path = join(podRoot, file), stat = await lstat(path).catch(() => undefined);
