@@ -573,7 +573,7 @@ export class Telegram {
   #cardActions(task: Task) {
     const actions = telegramActions(task);
     if (inBacklog(task)) actions.push('start');
-    else if (task.state === 'inbox') actions.push('to-backlog');
+    else if (task.kind !== 'batch' && !task.trying?.running && ['inbox', 'questions', 'plan-ready', 'queued'].includes(task.state)) actions.push('to-backlog');
     if (!actions.includes('cancel') && transition(task, 'cancel').ok) actions.push('cancel');
     return [...actions, 'refresh'];
   }
@@ -671,7 +671,11 @@ export class Telegram {
         await this.#updateRouting(state => state.messages.push({ ...ref, id, message: result.message_id, prefill: undefined, note: undefined, confirmCancel: true, state: task.state, version, parent: ref.id }));
       } else if (ref.card && (action === 'start' || action === 'to-backlog')) {
         if (action === 'start') await this.#startTask(connection, ref.thread, task);
-        else await this.store.editTask(task.id, { backlog: true });
+        else try { await this.store.editTask(task.id, { backlog: true, stop_running: false }); }
+        catch (error) {
+          if (!(error instanceof ForemanError)) throw error;
+          await this.#send(connection, html(error.message), ref.thread);
+        }
         await this.#card(connection, ref.thread, await this.store.getTask(task.id), ref);
       } else if (ref.prefill) await this.#apply(connection, ref, action as Action, ref.prefill);
       else if (/^choose-\d+$/.test(action)) {

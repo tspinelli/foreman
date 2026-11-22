@@ -139,4 +139,16 @@ test('approved plans can wait in the backlog through a rename until released', a
   assert.equal(released.plan, 'Approved work.');
   assert.equal((await store.readEvents(task.id)).at(-1)?.type, 'released');
   await assert.rejects(store.editTask(task.id, { backlog: false }), { status: 409 });
+  const other = await store.createTask(task.project, { title: 'Already waiting', request: '', backlog: true });
+  const moved = await store.editTask(task.id, { backlog: true });
+  assert.equal(moved.state, 'queued');
+  assert.equal(moved.backlog, true);
+  assert.equal(moved.plan, saved.plan);
+  assert.ok(moved.rank! > other.rank!);
+  assert.equal((await store.readEvents(task.id)).at(-1)?.text, 'Moved back to the backlog.');
+  await store.editTask(task.id, { backlog: false });
+  for (const [state, message] of [['checking', 'checking the work'], ['landing', 'merging and pushing']] as const) {
+    await store.updateTask(task.id, t => ({ ...t, state }));
+    await assert.rejects(store.editTask(task.id, { backlog: true }), { status: 409, message: new RegExp(message) });
+  }
 });

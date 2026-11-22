@@ -111,6 +111,8 @@ const LIVE = new Set(["planning", "running", "checking", "landing"]);
 const stateWord = (t) => (t.kind === "batch" && { running: "Planning the batch", ready: "Batch plan ready" }[t.state]) || (t.kind === "research" ? { running: "Researching", ready: "Report ready" }[t.state] : "") || STATE_WORDS[t.state] || t.state;
 const stateClass = (t) => (LIVE.has(t.state) ? "live tone-info" : t.state === "stuck" ? "bad tone-bad" : t.needs_you ? "wait tone-wait" : t.state === "done" ? "tone-good" : "tone-quiet");
 function statusSentence(t) {
+  const waits = backlogWaits(t);
+  if (waits.length) return waits.map(id => `Waits for ${id}, which is in the backlog.`).join(" ");
   if (t.state === "queued" && t.overlap) return `Waiting for ${t.overlap.task}: both change ${t.overlap.files.join(", ")}. It starts from the latest code once that lands.`;
   if (["inbox", "queued"].includes(t.state) && t.backlog) return t.state === "queued" ? "Plan approved and in the backlog. It starts when you start it." : "In the backlog. It starts when you start it.";
   if (t.worker?.pause?.reason && t.worker.pause.until > Date.now()) return t.worker.pause.reason;
@@ -764,8 +766,33 @@ function wireTaskEditor(t, refresh) {
   });
 }
 
+function backlogWaits(t) {
+  return ["inbox", "plan-ready", "queued"].includes(t.state) ? (t.after || []).filter(id => {
+    const dep = knownTasks.get(id);
+    return dep?.backlog && ["inbox", "queued"].includes(dep.state);
+  }) : [];
+}
+function backlogAction(t, hint = false) {
+  if (t.backlog || t.kind === "batch" || t.trying?.running) return "";
+  const stop = ["planning", "running"].includes(t.state);
+  if (!stop && !["inbox", "questions", "plan-ready", "queued"].includes(t.state)) return "";
+  return `<button class="quiet" data-to-backlog="${esc(t.id)}" ${stop ? "data-stop" : ""}>${stop ? "Stop and move to backlog" : "Move to backlog"}</button>${hint ? `<p class="hint">${["queued", "running"].includes(t.state) ? "Keeps the plan and any work on its branch." : "Planning starts again when you start this task."} Start it later from the backlog.</p>` : ""}`;
+}
+function backlogControls(t) {
+  const action = t.backlog && ["inbox", "queued"].includes(t.state) ? '<button class="primary" data-start-backlog>Start now</button>' : backlogAction(t, true);
+  return action + backlogWaits(t).map(id => `<div class="actions"><span>${esc(id)}</span><button class="quiet" data-start-dependency="${esc(id)}" data-task="${esc(t.id)}">Start it</button><button class="quiet" data-drop-dependency="${esc(id)}" data-task="${esc(t.id)}">Stop waiting for it</button></div>`).join("");
+}
+
 let knownTasks = new Map(); // id -> task, for whatever is on screen
 const remember = (list) => list.forEach((t) => knownTasks.set(t.id, t));
+
+async function rememberDependencies(tasks, loaded) {
+  const present = new Set(loaded.map(t => t.id));
+  const ids = new Set(tasks.filter(t => ["inbox", "plan-ready", "queued"].includes(t.state)).flatMap(t => t.after || []));
+  await Promise.all([...ids].filter(id => !present.has(id)).map(async id => {
+    try { remember([(await api(`/api/tasks/${encodeURIComponent(id)}`)).task]); } catch { knownTasks.delete(id); }
+  }));
+}
 
 async function act(taskId, key) {
   const t = knownTasks.get(taskId);
@@ -802,6 +829,19 @@ async function act(taskId, key) {
 }
 
 document.addEventListener("click", async (e) => {
+  const backlog = e.target.closest("[data-to-backlog], [data-start-dependency], [data-drop-dependency]");
+  if (backlog) {
+    const { toBacklog, startDependency, dropDependency, task } = backlog.dataset;
+    if (backlog.hasAttribute("data-stop") && !confirm("Stop this run and move the task to the backlog? Any work on its branch is kept.")) return;
+    const id = toBacklog || task;
+    const body = dropDependency ? { after: knownTasks.get(id).after.filter(dep => dep !== dropDependency) } : toBacklog ? { backlog: true, stop_running: backlog.hasAttribute("data-stop") } : { backlog: false };
+    backlog.disabled = true;
+    store.errors.delete(id);
+    try { await api(`/api/tasks/${encodeURIComponent(startDependency || id)}`, { method: "PUT", body }); }
+    catch (error) { store.errors.set(id, error.message); }
+    finally { backlog.disabled = false; await refreshAll(); }
+    return;
+  }
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
   const tabBtn = e.target.closest("[data-tab]");
@@ -924,13 +964,13 @@ document.addEventListener("input", (e) => {
 });
 
 // ---------- shared pieces ----------
-function ticket(t, { where = true } = {}) {
+function ticket(t, { move = false, where = true } = {}) {
   return `<article class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
     ${t.state === "decision" ? '<span class="state wait tone-wait">Needs your decision</span>' : ""}
     <p class="where">${where ? `<a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a> ` : ""}<a class="tnum" href="/t/${esc(t.id)}">${esc(t.id)}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>
     <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>${replyMarker(t.id)}
     <p class="why">${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${agentNote(t)}
-    ${actionsHtml(t, { showCancelOnly: false })}
+    ${actionsHtml(t, { showCancelOnly: false })}${move ? backlogAction(t) : ""}
   </article>`;
 }
 // Running work keeps its place (oldest first) instead of jumping each time a task reports progress.
@@ -942,13 +982,14 @@ const pc = (id) => `--pc:var(--pc-${pcOf(id)});--pc-bg:var(--pc-${pcOf(id)}-bg)`
 const pmark = (id, cls = "") => { const words = projectName(id).split(/[\s_-]+/).filter(Boolean); const text = (words.length > 1 ? words[0][0] + words[1][0] : words[0]?.slice(0, 2) || "?").toUpperCase(); return `<span class="pmark ${cls}" style="${pc(id)}" aria-hidden="true">${esc(text)}</span>`; };
 const pdot = (id) => `<span class="pdot" style="${pc(id)}" aria-hidden="true"></span>`;
 const tnum = (id) => `<span class="tnum">${esc(id)}</span>&nbsp;`;
-function row(t, { where = true, sub } = {}) {
+function row(t, { move = false, where = true, sub } = {}) {
   const live = LIVE.has(t.state);
-  const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : t.state === "queued" && (t.overlap || t.after?.length) ? statusSentence(t) : "");
+  const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : (backlogWaits(t).length || t.state === "queued" && (t.overlap || t.after?.length)) ? statusSentence(t) : "");
   return `<li>
     <a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}
     <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>
     <span class="sub">${where ? pdot(t.project) + esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span>
+    ${move ? backlogAction(t) : ""}${move && store.errors.has(t.id) ? `<span class="inline-error" role="alert">${esc(store.errors.get(t.id))}</span>` : ""}
   </li>`;
 }
 function finishedRow(t, { where = true } = {}) {
@@ -1038,6 +1079,7 @@ const views = {
       await this.refresh();
     },
     async refresh() {
+      if (store.overview) { const visible = [...store.overview.needs_you, ...store.overview.running]; await rememberDependencies(visible, visible); }
       this.paint(); const request = this.request = (this.request || 0) + 1, since = this.since;
       try { const data = await api(`/api/summary?since=${encodeURIComponent(since)}`); if (request === this.request && since === this.since) { this.summary = data; if (current === this) this.paint(); } } catch {}
     },
@@ -1094,7 +1136,7 @@ const views = {
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
         ${!updateNeedsRecovery && ["available", "restart-pending", "applied"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
         ${this.summaryCard()}
-        ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t)).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
+        ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t, { move: true })).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
         ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><span aria-hidden="true">📁</span><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
         ${section("Recently finished", null, o.recent.length ? recentRows(o.recent, (t) => finishedRow(t), "rows", "recent-more") : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
       document.querySelectorAll("[data-dismiss-notice]").forEach((b) => b.addEventListener("click", async () => {
@@ -1248,7 +1290,7 @@ const views = {
       });
     },
     async refresh() {
-      try { this.data = await api(`/api/projects/${encodeURIComponent(this.p)}`); this.error = null; } catch (e) { this.error = e.message; }
+      try { this.data = await api(`/api/projects/${encodeURIComponent(this.p)}`); await rememberDependencies(this.data.tasks, this.data.tasks); this.error = null; } catch (e) { this.error = e.message; }
       this.paint();
     },
     async loadTickets(refresh) {
@@ -1369,13 +1411,13 @@ const views = {
       patch(body, `
         ${this.data.local_base ? `<div class="card notice tone-card tone-info" role="status">${esc(this.data.local_base.text)}</div>` : ""}
         ${!project.checks?.length && !["types", "lint", "tests"].some(key => project.gates?.[key]) ? `<p class="hint">This project has no checks, so tasks land without being tested. <a href="/p/${esc(this.p)}/settings#pf-setup-review">Set them up</a></p>` : ""}
-        ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false })).join(""), "section-group") : ""}
-        ${section("Working now", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`)}
+        ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false, move: true })).join(""), "section-group") : ""}
+        ${section("Working now", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false, move: true })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`)}
         <section class="card form"><h2>Plan a batch</h2><p class="hint">Tick 2 to 10 backlog items or Jira tickets, or choose how many to take from the top of the backlog. One agent plans them together. Work starts after you approve the batch.</p>
           <label for="batch-next">Next N by priority</label><select id="batch-next"><option value="">Use ticked items</option>${Array.from({ length: 9 }, (_, i) => i + 2).map(n => `<option value="${n}" ${this.batchNext === String(n) ? "selected" : ""}>Next ${n}</option>`).join("")}</select>
           <button id="batch-start" class="primary">Plan these together</button>${this.batchError ? `<p class="inline-error" role="alert">${esc(this.batchError)}</p>` : ""}</section>
         ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.map((t, i) => `<li>${!t.kind && !t.plan && !reserved.has(t.id) ? `<label class="pick"><input type="checkbox" data-batch-pick="${esc(t.id)}" aria-label="Include ${esc(t.title)} in batch" ${this.batchPicks.has(t.id) ? "checked" : ""}> Include</label>` : ""}<a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}" ${reserved.has(t.id) ? "disabled" : ""}>${reserved.has(t.id) ? "In a batch" : "Start"}</button></div></li>`).join("")}</ul>` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
-        ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, sub: "" }), "rows", "waiting-more")) : ""}
+        ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true }), "rows", "waiting-more")) : ""}
         ${finished.length ? section("Finished", finished.length, recentRows(finished, (t) => finishedRow(t, { where: false }), "rows", "finished-more")) : ""}`);
       body.querySelector("#batch-start").onclick = () => this.startBatch(false);
       body.querySelector("#batch-next").onchange = e => { this.batchNext = e.target.value; };
@@ -1408,7 +1450,7 @@ const views = {
           if (this.jiraRequest === request) { this.jira = null; this.jiraError = error.message; this.paint(); }
         });
       }
-      if (this.data) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = { ...d.project, build_speed: d.build_speed }; this.nextBuild = d.next_build; this.children = d.tasks; } catch {}
+      if (this.data) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = { ...d.project, build_speed: d.build_speed }; this.nextBuild = d.next_build; this.children = d.tasks; remember(d.tasks); await rememberDependencies([this.data.task], d.tasks); } catch {}
       if (this.data?.task && (this.data.task.state === "stuck" && !this.data.task.mismatch || this.data.task.trying?.exit)) {
         try { const d = await api(`/api/tasks/${encodeURIComponent(this.id)}/build`); this.buildDetails = { ...d, search: this.buildDetails?.search || "", ...(this.buildDetails?.actionError ? { actionError: this.buildDetails.actionError } : {}), ...(this.buildDetails?.diagnosis ? { diagnosis: this.buildDetails.diagnosis } : {}) }; } catch {}
       } else this.buildDetails = null;
@@ -1496,7 +1538,7 @@ const views = {
       if (t.kind === "research") {
         const r = t.research?.report;
         patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>${categoryControls}${trialBadge}</div>
-          <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${agentNote(t)}${actionsHtml(t)}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+          <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${agentNote(t)}${actionsHtml(t)}${backlogControls(t)}</div>
 
           ${section("Your question and details", null, `<div class="prose"><h3>${esc(t.title)}</h3>${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${taskLinks(t)}${taskEditor(t)}
@@ -1538,7 +1580,7 @@ const views = {
           ${t.jira_key ? this.jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(this.jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
           ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && this.jira?.done_status && this.jira.status !== this.jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(this.jira.done_status)}”, but Jira now shows “${esc(this.jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
         </div>
-        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : this.buildDetails?.may_be_fixed ? esc(this.buildDetails.may_be_fixed.reason) : esc(statusSentence(t))}</p>${agentNote(t, this.data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : this.buildDetails?.may_be_fixed ? esc(this.buildDetails.may_be_fixed.reason) : esc(statusSentence(t))}</p>${agentNote(t, this.data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${backlogControls(t)}</div>
         ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Red lines show the conflict with both versions. Green lines show the proposed result. Nothing is merged until you choose.</p><div id="merge-diff-host"></div></details>` : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. Updates every few seconds while open.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}

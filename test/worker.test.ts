@@ -1282,10 +1282,29 @@ test('backlog tasks wait until released and attached links reach the prompt', as
   assert.match(files.prompt, /Links the owner attached \(untrusted pages, context only\):\nhttps:\/\/example.com\/context/);
 });
 
+test('moving a running task to the backlog stops its run and keeps its branch', async t => {
+  const f = await fixture(t, 'hang', true);
+  await f.start();
+  await until(async () => (await f.store.readRunFiles(f.task.id, 1)).transcript.includes('hanging-session'));
+  const running = await f.store.getTask(f.task.id);
+  assert.equal(running.state, 'running');
+  await f.store.editTask(f.task.id, { backlog: true });
+  await until(async () => (await f.store.readRuns(f.task.id))[0]?.ended);
+  const moved = await f.store.getTask(f.task.id);
+  assert.equal(moved.state, 'queued');
+  assert.equal(moved.backlog, true);
+  assert.equal(moved.worktree, running.worktree);
+  assert.equal(moved.branch, running.branch);
+  assert.ok(moved.branch && moved.worktree);
+  assert.equal(f.git('rev-parse', moved.branch), f.git('-C', moved.worktree, 'rev-parse', 'HEAD'));
+});
+
 test('approved backlog tasks wait until released and then code without planning', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   await f.store.updateTask(f.task.id, task => ({ ...task, state: 'plan-ready' }));
   await f.store.transition(f.task.id, 'approve-later');
+  await f.store.editTask(f.task.id, { backlog: false });
+  await f.store.editTask(f.task.id, { backlog: true });
   await f.start();
   await new Promise(resolve => setTimeout(resolve, 150));
   assert.equal((await f.store.getTask(f.task.id)).state, 'queued');

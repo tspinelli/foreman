@@ -291,8 +291,20 @@ export class ForemanStore {
     if (links.length > 20 || links.some(link => !/^https?:\/\//.test(link) || link.length > 2000)) throw new ForemanError('Use at most 20 http(s) links, each up to 2000 characters.');
     return links;
   }
-  async editTask(id: string, input: { category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; overlap_ok?: boolean }): Promise<Task> {
-    const all = input.after === undefined ? [] : await this.listTasks();
+  #toBacklog(task: Task, all: Task[]): Task {
+    if (task.kind === 'batch') throw new ForemanError('A batch cannot be moved to the backlog.', 409);
+    if (task.backlog) throw new ForemanError('This task is already in the backlog.', 409);
+    if (task.trying?.running) throw new ForemanError('Try it is running for this task. Wait until it finishes.', 409);
+    if (task.state === 'checking') throw new ForemanError('It is checking the work. Wait until it is ready, then send it back or cancel it.', 409);
+    if (task.state === 'landing') throw new ForemanError("It is merging and pushing, so it can't be moved now.", 409);
+    if (!['inbox', 'questions', 'plan-ready', 'queued', 'planning', 'running'].includes(task.state)) throw new ForemanError('Only tasks that have not finished their work can go back to the backlog.', 409);
+    return { ...task, state: ['queued', 'running'].includes(task.state) ? 'queued' : 'inbox',
+      backlog: true, rank: Math.max(0, ...all.filter(t => t.project === task.project).map(t => t.rank ?? 0)) + 1,
+      worker: undefined, overlap: undefined, overlap_ok: undefined, questions: undefined, needs_you: false, needs_you_reason: '' };
+  }
+  async editTask(id: string, { stop_running, ...input }: { stop_running?: boolean; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; overlap_ok?: boolean }): Promise<Task> {
+    const all = input.after !== undefined || input.backlog === true ? await this.listTasks() : [];
+    let from: Task['state'] | undefined;
     let released = false;
     const task = await this.updateTask(id, async task => {
       if (input.category !== undefined) {
@@ -303,6 +315,11 @@ export class ForemanStore {
         if (Object.keys(input).length === 1) return task;
       }
       if (task.backlog && (await this.listTasks(task.project)).some(b => b.kind === 'batch' && !['done', 'cancelled'].includes(b.state) && b.batch!.items.includes(id))) throw new ForemanError('This item is in an open batch. Approve or cancel the batch before changing it.', 409);
+      if (input.backlog === true && Object.keys(input).length === 1) {
+        if (stop_running === false && ['planning', 'running'].includes(task.state)) throw new ForemanError('This task has started. Open its task page to stop it and move it to the backlog.', 409);
+        from = task.state;
+        return this.#toBacklog(task, all);
+      }
       if (input.overlap_ok !== undefined) {
         if (task.state !== 'queued' || input.overlap_ok !== true || Object.keys(input).length !== 1 || !task.overlap) throw new ForemanError('Only a task waiting for overlapping files can start anyway.', 409);
         return { ...task, overlap_ok: true, overlap: undefined };
@@ -319,11 +336,15 @@ export class ForemanStore {
       if (input.links !== undefined) task.links = this.#links(input.links);
       if (input.backlog !== undefined) {
         if (typeof input.backlog !== 'boolean') throw new ForemanError('Choose whether to keep the task in the backlog.');
+        if (input.backlog && !task.backlog) {
+          from = task.state;
+          return this.#toBacklog(task, all);
+        }
         released = Boolean(task.backlog && !input.backlog); task.backlog = input.backlog;
       }
       return task;
     });
-    await this.appendEvent(id, { t: new Date().toISOString(), type: released ? 'released' : 'edited', text: input.overlap_ok ? 'The owner chose Start anyway.' : released ? 'Started the backlog task.' : 'Edited the task.', data: {} });
+    await this.appendEvent(id, { t: new Date().toISOString(), type: from ? 'backlogged' : released ? 'released' : 'edited', text: from ? 'Moved back to the backlog.' : input.overlap_ok ? 'The owner chose Start anyway.' : released ? 'Started the backlog task.' : 'Edited the task.', data: from ? { from, to: task.state } : {} });
     return task;
   }
   async orderBacklog(project: string, ids: string[]): Promise<void> {
