@@ -44,6 +44,7 @@ export interface Gate {
   independence?: Independence;
   key: string; name: string; why: string;
   status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'overridden';
+  ms?: number; built_at?: string;
   commit?: string; content_hash?: string; context_hash?: string;
   detail: string; rounds: number; log?: string; command?: string;
 }
@@ -71,6 +72,7 @@ export interface Project {
   gates?: GatePolicy;
   share?: string[]; share_agents?: Record<string, boolean>; try?: TryTarget[];
   prepare?: { generated_from?: Record<string, string[]>; packages?: string[]; pods?: string[]; generated?: string[]; pod_command?: string; install_command?: string; build_dir?: string };
+  build_gate?: { command: string; enabled: boolean };
   last_full_build_ms?: number;
   last_build?: string;
   disabled_skills?: string[];
@@ -152,6 +154,7 @@ export interface Task {
   lockfiles?: string[];
   npm?: { packages: string[]; files?: string[] };
   test_weakening?: import('../worker/test-weakening.ts').Finding[];
+  build_runs?: { at: string; ms: number; ok: boolean }[];
   gates?: Gate[]; requested_gates?: string[];
   revert_applied?: boolean;
   reverts?: { task: string; commit: string };

@@ -1,3 +1,4 @@
+import { usagePeriod } from '../core/store.ts';
 import { TASK_CATEGORIES, taskCategory, plannedCategory } from '../core/task-kinds.ts';
 import { fileAccess } from '../core/shared.ts';
 import { undoPreview } from '../worker/undo.ts';
@@ -84,6 +85,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira, { intake });
   const releases = options.releases ?? new ReleaseManager(store, jira);
+  if (options.worker) options.worker.releasing = () => releases.alive;
   const cleanup = new CleanupSweep(store);
   const tuning = new AutoTuning(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
@@ -356,7 +358,9 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1], (await body(req)).file));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/preparation$/)) && method === 'GET') {
       const project = await store.getProject(match[1]);
-      return send(res, { ...await inspectPreparation(project, project.repo), speed_hints: await speedHints(project), ...await preparationStorage(store, project), try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms });
+      const build_gate_suggestion = (await repoCheck(join(project.repo, project.subdir))).suggestion?.build_gate;
+      const latest = (await store.listTasks(project.id)).flatMap(task => task.build_runs ?? []).sort((a, b) => b.at.localeCompare(a.at))[0];
+      return send(res, { build_gate_suggestion, build_gate_ms: latest?.ms, ...await inspectPreparation(project, project.repo), speed_hints: await speedHints(project), ...await preparationStorage(store, project), try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/open-folder$/)) && method === 'POST') {
       const project = await store.getProject(match[1]);
@@ -689,14 +693,27 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       }
     }
     if (path === '/api/usage' && method === 'GET') {
-      const usage = await store.readUsage({ project: url.searchParams.get('project') || undefined, from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined });
+      const filters = { project: url.searchParams.get('project') || undefined, from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined };
+      const { from, to } = usagePeriod(filters);
+      const [usage, tasks] = await Promise.all([store.readUsage(filters), store.listTasks(filters.project).catch(error => {
+        if (filters.project && error instanceof ForemanError && error.status === 404) return [];
+        throw error;
+      })]);
       const taskIds = new Set(usage.map(line => line.task));
-      const titles = Object.fromEntries((taskIds.size ? await store.listTasks(url.searchParams.get('project') || undefined) : []).filter(task => taskIds.has(task.id)).map(task => [task.id, task.title]));
+      const titles = Object.fromEntries(tasks.filter(task => taskIds.has(task.id)).map(task => [task.id, task.title]));
+      const builds = { runs: 0, failed: 0, ms: 0 };
+      for (const task of tasks) for (const run of task.build_runs ?? []) {
+        const at = Date.parse(run.at);
+        if (at < from || at > to) continue;
+        builds.runs++;
+        builds.failed += Number(!run.ok);
+        builds.ms += run.ms;
+      }
       for (const id of taskIds) if (id.startsWith('map:')) titles[id] = 'Project map (mapping)';
       for (const id of taskIds) if (id.startsWith('source:')) titles[id] = 'Source summary';
       const readings = await store.readAllowance(), limits = ceilings(await store.readSettings());
       const allowance = Object.fromEntries((['codex', 'claude'] as const).map(agent => [agent, { ...readings[agent], percent: currentReading(readings[agent])?.percent, ceiling: limits[agent] }]));
-      return send(res, { allowance, usage, titles, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
+      return send(res, { allowance, usage, titles, builds, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
     }
     const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/merge-diff|\/console|\/watch|\/watched|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);

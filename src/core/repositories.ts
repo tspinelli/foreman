@@ -112,6 +112,30 @@ export async function setupSource(folder: string, path: string) {
     return await readFile(current, 'utf8');
   } catch { return ''; }
 }
+export async function detectBuildGate(folder: string, inventory: string[], pkg: any) {
+  const tracked = (await git(folder, 'ls-files', '-z', '--', '.')).split('\0');
+  const workspaces = [...new Set(tracked.flatMap(path => {
+    const workspace = path.match(/^((?:ios\/[^/]+\/|[^/]+\/)?[^/]+\.xcworkspace)\//)?.[1];
+    return workspace && !/(?:^|\/)(?:Pods|[^/]+\.xcodeproj)\//.test(workspace) ? [workspace] : [];
+  }))];
+  if (!workspaces.length) return undefined;
+  const choose = (what: string) => ({ enabled: false, command: '', note: `Choose the Xcode ${what} and enter a simulator compile command in Project settings.` });
+  if (workspaces.length !== 1) return choose('workspace');
+  const [workspace] = workspaces;
+  const schemes = (source: string) => [...source.matchAll(/(?:^|\s)--?scheme(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([\w.-]+)(?=\s|$))/g)]
+    .map(match => match[1] ?? match[2] ?? match[3]).filter(scheme => !/[{}`$]/.test(scheme));
+  const scripts = Object.values(pkg?.scripts ?? {}).filter((script): script is string => typeof script === 'string');
+  // Prefer the usual development command over explicit local or release variants.
+  const just = (await Promise.all(['justfile', 'Justfile', '.justfile'].filter(file => inventory.includes(file)).map(file => setupSource(folder, file)))).find(Boolean) ?? '';
+  const defaultScheme = just.match(/^\s*scheme\s*:=\s*(?:env_var_or_default\(\s*['"][^'"]+['"]\s*,\s*)?['"]([^'"]+)['"]/m)?.[1];
+  const shared = tracked.filter(path => /\.xcodeproj\/xcshareddata\/xcschemes\/[^/]+\.xcscheme$/.test(path) && !path.split('/').includes('Pods') && path.startsWith(dirname(workspace) === '.' ? '' : dirname(workspace) + '/')).map(path => basename(path, '.xcscheme'));
+  const candidates = [...new Set([schemes(String(pkg?.scripts?.ios ?? '')), scripts.flatMap(schemes), defaultScheme ? [defaultScheme] : schemes(just), shared].find(group => group.length) ?? [])];
+  if (candidates.length !== 1) return choose('scheme');
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
+  const derived = deps.expo || deps['react-native'] ? ' -derivedDataPath ios/build' : '';
+  return { enabled: true, command: `xcodebuild -workspace ${quote(workspace)} -scheme ${quote(candidates[0])} -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'${derived} CODE_SIGNING_ALLOWED=NO build` };
+}
 /** Select an unused local port just before launching a task's server. */
 export async function tryPort() {
   const server = createServer();
@@ -280,7 +304,10 @@ export async function repoCheck(path: unknown): Promise<any> {
   if (!checks.length && !Object.keys(gates).length) notes.push('No checks could be worked out.');
   if (!targets.size) notes.push('No Try-it command could be worked out.');
   if (!share.length) notes.push('No local files to share were found.');
-  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, share, prepare, try: [...targets.values()], base, sensitive, ...(release ? { release } : {}), reasons, notes } };
+  const buildGate = await detectBuildGate(folder, inventory, pkg);
+  if (buildGate?.note) notes.push(buildGate.note);
+  const build_gate = buildGate && { enabled: buildGate.enabled, command: buildGate.command };
+  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, share, prepare, build_gate, try: [...targets.values()], base, sensitive, ...(release ? { release } : {}), reasons, notes } };
 }
 export async function validateRepo(repo: unknown, subdir: unknown, base: unknown) {
   const inspected = await repoCheck(repo);

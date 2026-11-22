@@ -197,6 +197,7 @@ export function requiredGates(project: Project, task: Task, files: string[]): Ga
     if (key === 'tests' || project.gates?.[key] || task.requested_gates?.includes(key)) add(key, name, `This project requires ${key === 'tests' ? 'related tests' : key === 'types' ? 'type checks' : 'lint checks'} for every code task.`);
   }
   project.checks.forEach((command, i) => add(`check-${i}`, `Project check ${i + 1}`, 'This is a project check.'));
+  if (project.build_gate?.enabled && project.build_gate.command.trim()) add('build', 'Build', 'This project compiles the app when a task changes native files.');
   if (task.test_weakening?.length || task.size !== 'small' || sensitive || task.steps.includes('review') || task.requested_gates?.includes('review')) add('review', 'Adversarial review', task.test_weakening?.length ? 'This change weakens tests.' : sensitive ? 'Sensitive code changed.' : task.size !== 'small' ? `This is a ${task.size} task.` : 'The planner requested adversarial review.');
   if (sensitive || task.requested_gates?.includes('security')) add('security', 'Security review', sensitive ? 'Sensitive code changed.' : 'The planner requested security review.');
   return gates;
@@ -211,6 +212,7 @@ export function gateScope(template: string) {
 }
 
 export function gateCommand(project: Project, gate: Gate, files: string[]): { command?: string; reason?: string } {
+  if (gate.key === 'build') return project.build_gate?.enabled ? { command: project.build_gate.command.trim() } : { reason: 'The Build gate is off in Project settings.' };
   if (gate.key.startsWith('check-')) return { command: project.checks[Number(gate.key.slice(6))] };
   const template = project.gates?.[gate.key];
   if (!template) return { reason: `No ${gate.key} command is configured for this project.` };

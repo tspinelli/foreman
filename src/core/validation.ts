@@ -83,6 +83,7 @@ export function validFileAccess(value: unknown) {
     typeof allow === 'boolean' && path.split(/[\\/]/).every(part => part && part !== '.' && part !== '..' && part !== '.git'));
 }
 
+export const buildGatePolicy = (build: any) => object(build) && typeof build.enabled === 'boolean' && typeof build.command === 'string' && (!build.enabled || Boolean(build.command.trim()));
 export function projectFile(value: any, catalog?: ModelCatalog): asserts value is Project {
   validFile(value.keep_release_cache === undefined || typeof value.keep_release_cache === 'boolean', 'release cache retention');
   validFile(value.keep_finished_days === undefined || Number.isInteger(value.keep_finished_days) && value.keep_finished_days >= 0 && value.keep_finished_days <= 30, 'finished copy retention');
@@ -94,6 +95,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile((value.share_agents === undefined || validFileAccess(value.share_agents)) && (value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
   validFile(value.prepare === undefined || preparationPolicy(value.prepare), 'project preparation');
+  validFile(value.build_gate === undefined || buildGatePolicy(value.build_gate), 'project build gate');
   validFile(value.last_full_build_ms === undefined || count(value.last_full_build_ms), 'project build duration');
   validFile(categoryRules(value.model_rules_by_category, catalog), 'category model rules');
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules, catalog), 'project');
@@ -153,7 +155,8 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.npm === undefined || npmSpec(value.npm), 'task npm metadata');
   validFile(value.plan_findings === undefined || planFindings(value.plan_findings), 'plan findings');
   validFile(value.requested_gates === undefined || strings(value.requested_gates) && value.requested_gates.every(key => ['types', 'lint', 'tests', 'review', 'security'].includes(key)), 'task');
-  validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every(gate => object(gate) && independence(gate.independence) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= 2 && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');
+  validFile(value.build_runs === undefined || Array.isArray(value.build_runs) && value.build_runs.every(run => object(run) && date(run.at) && count(run.ms) && typeof run.ok === 'boolean'), 'task build runs');
+  validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every(gate => object(gate) && (gate.ms === undefined || count(gate.ms)) && (gate.built_at === undefined || date(gate.built_at)) && (gate.commit === undefined || typeof gate.commit === 'string') && independence(gate.independence) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= 2 && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');
   validFile(['check_steps', 'watch_for'].every(key => value[key] === undefined || strings(value[key])), 'task');
   validFile(value.trying === undefined || object(value.trying) && date(value.trying.since) && typeof value.trying.running === 'boolean' && ['output', 'target', 'reason'].every(key => typeof value.trying[key] === 'string') && ['fast', 'full'].includes(value.trying.mode), 'task');
   const worker = value.worker;

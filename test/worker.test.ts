@@ -43,7 +43,7 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   let task = await store.createTask('trial', { title: 'Fix the answer', request });
   if (queued) task = await store.updateTask(task.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.\n\n## Done when\nThe test passes.' }));
   const workers: Worker[] = [];
-  const start = async (paused = false) => { const worker = new Worker(store); workers.push(worker); if (paused) await worker.pauseWhenIdle(); await worker.start(); return worker; };
+  const start = async (paused = false, options?: ConstructorParameters<typeof Worker>[1]) => { const worker = new Worker(store, options); workers.push(worker); if (paused) await worker.pauseWhenIdle(); await worker.start(); return worker; };
   t.after(async () => { for (const worker of workers) await worker.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
   const state = (wanted: string) => until(async () => {
     const current = await store.getTask(task.id);
@@ -1440,4 +1440,53 @@ test('file write claims distinguish outputs from references, versions and timing
   const summary = 'Read `.foreman/context/notes/learnings.md` and left `node_modules` alone. Updated to 1.2.3 and saved 0.5s. Never edited `build`.';
   const changes = 'Wrote the report to `.foreman/context/report.md`. Edited src/ui/app.js. Created README.md. Updated dist.';
   assert.deepEqual([...claimedWritePaths(summary + '\n' + changes)], ['.foreman/context/report.md', 'src/ui/app.js', 'README.md', 'dist']);
+});
+
+test('Build gate skips JavaScript, fixes compiler errors, and stops on machine errors', async t => {
+  for (const mode of ['javascript', 'compiler', 'disk', 'release']) await t.test(mode, async t => {
+    const f = await fixture(t, mode === 'javascript' ? 'Fix answer.js' : 'build-gate-native', true);
+    await mkdir(join(f.repo, 'ios'));
+    await writeFile(join(f.repo, 'ios', 'Foo.m'), 'original\n');
+    const started = join(f.root, 'build-started'), resume = join(f.root, 'build-resume');
+    const body = {
+      javascript: 'throw new Error("JavaScript-only work must skip the build")',
+      compiler: 'if (fs.readFileSync("ios/Foo.m", "utf8").trim() === "broken") { console.error("ios/Foo.m:1: error: broken"); process.exit(1); }',
+      disk: 'console.error("No space left on device"); process.exit(1);',
+      release: `if (!fs.existsSync(${JSON.stringify(resume)})) { fs.writeFileSync(${JSON.stringify(started)}, ""); setInterval(() => {}, 1000); }`,
+    }[mode];
+    await writeFile(join(f.repo, 'compile.cjs'), `const fs = require("node:fs"); if (!process.cwd().endsWith("/_build")) throw new Error("Expected the fixed build copy"); ${body}
+`);
+    f.git('add', '.'); f.git('commit', '-qm', 'Add the build stub');
+    await f.store.writeProject({ ...await f.store.getProject('trial'), build_gate: { enabled: true, command: `"${process.execPath}" compile.cjs` } });
+    let releasing = false;
+    await f.start(false, { releasing: () => releasing });
+    if (mode === 'release') {
+      await until(async () => existsSync(started));
+      releasing = true;
+      await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.text === 'Waiting for the Mac: a release is running.'));
+      assert.equal((await f.store.getTask(f.task.id)).build_runs, undefined);
+      await writeFile(resume, '');
+      releasing = false;
+    }
+    const task = await f.state(mode === 'disk' ? 'stuck' : 'ready');
+    const gate = task.gates!.find(gate => gate.key === 'build')!;
+    if (mode === 'javascript') {
+      assert.equal(gate.status, 'skipped');
+      assert.match(gate.detail, /only JavaScript/);
+      assert.equal(task.build_runs, undefined);
+    } else if (mode === 'disk') {
+      assert.match(task.needs_you_reason, /^Foreman's check failed at Build: .*disk space/);
+      assert.equal(gate.rounds, 0);
+      assert.deepEqual(task.build_runs?.map(run => run.ok), [false]);
+    } else {
+      assert.equal(gate.status, 'passed');
+      assert.match(gate.detail, /^Built in/);
+      assert.ok(gate.ms! >= 0);
+      assert.match(gate.commit!, /^[a-f0-9]{40}$/);
+      assert.equal(gate.rounds, mode === 'compiler' ? 1 : 0);
+      assert.deepEqual(task.build_runs?.map(run => run.ok), mode === 'compiler' ? [false, true] : [true]);
+      const baseline = JSON.parse(await readFile(await f.store.path('projects', 'trial', 'native-builds.json'), 'utf8'));
+      assert.ok(baseline['build gate'].hash);
+    }
+  });
 });

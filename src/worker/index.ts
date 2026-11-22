@@ -1,11 +1,12 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { plannedCategory, taskCategory, isCategory } from '../core/task-kinds.ts';
 import { laterTasks, undoBase } from './undo.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
 import { processOnlyDecision, choicesFromNote, parseDecision } from '../core/decision.ts';
-import { pushProblem } from './build-errors.ts';
+import { buildProblems, pushProblem } from './build-errors.ts';
 import { keepLocalBase } from './local-base.ts';
-import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild } from './build-copy.ts';
+import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeChange, nativeFingerprint, nativeBuilds } from './build-copy.ts';
 import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } from './cleanup.ts';
 import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { ImprovementRunner } from './improvement.ts';
@@ -136,7 +137,7 @@ interface Context {
 }
 type CheckOrigin = 'landing-check' | 'task-check';
 interface Check { command: string; exit: number; output: string }
-const buildCommand = (command: string, project?: Project) => project?.try?.some(target => target.full === command) || /\b(?:xcodebuild|gradlew?|pod)\b|\b(?:expo|react-native)\s+(?:run:|run-)|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build[\w:-]*|ios|android|sim[-\w]*)\b|\bjust\s+(?:sim[-\w]*|ios|android|build[-\w]*)/.test(command);
+const buildCommand = (command: string, project?: Project) => (Boolean(command) && project?.build_gate?.command.trim() === command) || project?.try?.some(target => target.full === command) || /\b(?:xcodebuild|gradlew?|pod)\b|\b(?:expo|react-native)\s+(?:run:|run-)|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build[\w:-]*|ios|android|sim[-\w]*)\b|\bjust\s+(?:sim[-\w]*|ios|android|build[-\w]*)/.test(command);
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
 const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
 function preparationErrorLine(error: unknown) {
@@ -216,7 +217,8 @@ export class Worker {
   #orphanStops = new Map<number, number>();
   #waiting = new Set<string>();
   #authGraceMs: number;
-  constructor(store: ForemanStore, options: { authGraceMs?: number } = {}) { this.#authGraceMs = options.authGraceMs ?? 5 * 60000; this.store = store; this.#improvements = new ImprovementRunner(store); }
+  releasing?: () => unknown;
+  constructor(store: ForemanStore, options: { authGraceMs?: number; releasing?: () => unknown } = {}) { this.releasing = options.releasing; this.#authGraceMs = options.authGraceMs ?? 5 * 60000; this.store = store; this.#improvements = new ImprovementRunner(store); }
   async pauseWhenIdle(): Promise<boolean> {
     this.#paused = true;
     while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
@@ -1244,17 +1246,23 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   #resumeBudget(ctx: Context) {
     if (ctx.building) { ctx.started += Date.now() - ctx.building; ctx.building = undefined; }
   }
-  async #shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number) {
+  async #shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false) {
     await this.#task(ctx);
-    let result;
+    let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string } | undefined;
     const task = await this.#task(ctx), project = await this.store.getProject(task.project);
-    const native = buildCommand(command, project);
+    const native = gateBuild || buildCommand(command, project);
     const taskRoot = native && task.worktree ? await realpath(task.worktree) : undefined;
     const taskRelative = taskRoot ? relative(taskRoot, await realpath(cwd)) : undefined;
     const useBuildCopy = taskRelative !== undefined && taskRelative !== '..' && !taskRelative.startsWith('..' + sep) && !isAbsolute(taskRelative);
     let copyRoot: string | undefined;
     let release: BuildRelease | undefined;
-    let clean = false, buildStarted = 0;
+    let clean = false, buildStarted = 0, attemptStarted = 0;
+    let commit: string | undefined;
+    let fingerprint: Awaited<ReturnType<typeof nativeFingerprint>> | undefined;
+    let releaseTimer: ReturnType<typeof setInterval> | undefined;
+    const releaseAbort = new AbortController();
+    const signal = gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : ctx.controller.signal;
+    const checkRelease = () => { if (this.releasing?.()) releaseAbort.abort(); };
     const buildDir = await buildDirectory(this.store, project);
     ctx.building ??= Date.now();
     if (log) await mkdir(dirname(log), { recursive: true });
@@ -1264,9 +1272,16 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     try {
       release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
         kind: origin, clearBy, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
-        capacity: (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
+        capacity: gateBuild ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
         onWait: reason => this.store.activity(ctx.id, reason, true),
       });
+      if (gateBuild) {
+        checkRelease();
+        signal.throwIfAborted();
+        releaseTimer = setInterval(checkRelease, 2000);
+        attemptStarted = Date.now();
+        if (!useBuildCopy) throw new Error("Foreman needs a task copy before it can run the Build gate.");
+      }
       await this.store.activity(ctx.id, 'Running ' + (native ? 'the build.' : 'the check.'), true);
       if (!native) this.#resumeBudget(ctx);
       if (native) {
@@ -1276,9 +1291,15 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         if (leftovers.some(build => !build.owned)) throw new Error(`A leftover build is holding this project's build folder: ${leftovers.filter(build => !build.owned).map(build => `${build.pid}: ${build.command}`).join('\n')}`);
         if (useBuildCopy) {
           clean = (await buildSpeed(this.store, project)).next.clean;
-          const snapshot = await syncBuildCopy(this.store, project, task, ctx.controller.signal), { copy } = snapshot;
-          await prepareCopy(this.store, project, copy, { slotHeld: true, slot: release, signal: ctx.controller.signal, taskId: ctx.id, log: async text => { output(text + '\n'); } });
-          await verifyBuildTree(copy, snapshot, ctx.controller.signal);
+          const snapshot = await syncBuildCopy(this.store, project, task, signal), { copy } = snapshot;
+          await prepareCopy(this.store, project, copy, { slotHeld: true, slot: release, signal, taskId: gateBuild ? undefined : ctx.id, log: async text => { output(text + '\n'); } });
+          await verifyBuildTree(copy, snapshot, signal);
+          if (gateBuild) {
+            const tree = await git(copy, ['rev-parse', 'HEAD^{tree}'], signal);
+            commit = snapshot.commit + (tree === snapshot.tree ? '' : '-dirty');
+            fingerprint = await nativeFingerprint(project, { name: 'build gate', full: command, native: buildGatePatterns }, copy, signal);
+            checkRelease();
+          }
           copyRoot = await realpath(copy);
           cwd = join(copyRoot, taskRelative!);
           buildStarted = Date.now();
@@ -1286,21 +1307,41 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         if (!command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
       }
       result = await observeCheck(() => runProcess('/bin/sh', ['-c', command], {
-        cwd, signal: ctx.controller.signal, slot: release, stdout: output, stderr: output,
+        cwd, signal, slot: release, stdout: output, stderr: output,
         env: { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
         onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); },
       }));
-      if (buildStarted && result.exit === 0) await saveBuild(this.store, project, 'configured check', Date.now() - buildStarted, clean);
+      if (gateBuild) checkRelease();
+      signal.throwIfAborted();
+      if (!gateBuild && buildStarted && result.exit === 0) await saveBuild(this.store, project, 'configured check', Date.now() - buildStarted, clean);
     } catch (error) {
       if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
+      if (releaseAbort.signal.aborted) return { exit: 1, output: '', busy: false, releaseInterrupted: true as const };
       if (error instanceof MachineStillBusy) throw error;
       const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
       result = { exit: 1, output: outputText, busy: false };
-    } finally { release?.(); this.#resumeBudget(ctx); await writes.finally(() => file?.close()); await this.#save(ctx, task => { delete task.worker!.process; return task; }).catch(() => {}); }
+    } finally {
+      clearInterval(releaseTimer);
+      try {
+        if (gateBuild && attemptStarted && result && !signal.aborted) {
+          const at = new Date().toISOString(), ms = Date.now() - (buildStarted || attemptStarted), ok = result.exit === 0;
+          await this.#save(ctx, current => ({ ...current, build_runs: [...(current.build_runs ?? []), { at, ms, ok }] }));
+          if (ok) await saveBuild(this.store, project, 'build gate', ms, clean, fingerprint);
+          Object.assign(result, { at, ms, commit });
+        }
+      } finally {
+        try { await release?.(); }
+        finally {
+          this.#resumeBudget(ctx);
+          await writes.finally(() => file?.close());
+          await this.#save(ctx, task => { delete task.worker!.process; return task; }).catch(() => {});
+        }
+      }
+    }
     await this.#task(ctx);
-    const text = log ? await readFile(log, 'utf8') : result.output;
+    const text = log ? await readFile(log, 'utf8') : result!.output;
     // Callers normalize diagnostics against the task roots; keep subdirectory paths intact.
-    return { ...result, output: copyRoot ? text.replaceAll(copyRoot + '/', taskRoot + '/') : text };
+    return { ...result!, releaseInterrupted: false as const, output: copyRoot ? text.replaceAll(copyRoot + '/', taskRoot + '/') : text };
   }
   async #saveReport(project: Project, task: Task, title: string, date: string, rendered: string) {
     return withLock(join(this.store.root, project.id, 'research-notes'), async () => {
@@ -1661,7 +1702,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const task = await this.#task(ctx);
     const files = await changedFiles(task, project.subdir, ctx.controller.signal);
     const runs = await this.store.readRuns(ctx.id);
-    for (const gate of requiredGates(project, task, newFiles ?? files).filter(g => g.key !== 'review' && g.key !== 'security')) {
+    for (const gate of requiredGates(project, task, newFiles ?? files).filter(g => g.key !== 'review' && g.key !== 'security' && g.key !== 'build')) {
       if (newFiles && (!newFiles.length || !gateCommand(project, gate, newFiles).command)) continue;
       const { command } = gateCommand(project, gate, files);
       if (!command) continue;
@@ -1927,7 +1968,17 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const gate = task.gates!.find(g => !['passed', 'skipped'].includes(g.status));
       if (!gate) return;
       const model = gate.key === 'review' || gate.key === 'security';
-      const { command, reason } = model ? {} : gateCommand(project, gate, files);
+      let { command, reason } = model ? {} : gateCommand(project, gate, files);
+      if (gate.key === 'build' && command) {
+        const signal = ctx.controller.signal;
+        const fingerprint = await nativeFingerprint(project, { name: 'build gate', full: command, native: buildGatePatterns }, task.worktree!, signal);
+        if (fingerprint.hash === (await nativeBuilds(this.store, project))['build gate']?.hash) {
+          reason = 'Native inputs match the last good build, so no build is needed.';
+        } else if (!await nativeChange(project, task, cwd, buildGatePatterns, signal)) {
+          reason = 'This task changes only JavaScript or other non-native files, so no build is needed.';
+        }
+        if (reason) command = undefined;
+      }
       await this.#gateSave(ctx, gate.key, { status: 'running', ...(command ? { command } : {}) });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, { gate: gate.key });
       let detail = ''; let failure = ''; let log: string | undefined; let projectProblem = false; let unrelated = false; let loadRelated: Gate['load_related'];
@@ -1949,7 +2000,36 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         if (record.independence) detail += ' ' + independenceText(record.independence, record.agent as Agent);
         failure = blocking.join('\n');
       } else if (!command) detail = reason!;
-      else {
+      else if (gate.key === 'build') {
+        const runs = await this.store.readRuns(ctx.id);
+        log = `${Math.max(0, ...runs.map(run => run.run))}/gate-build-${task.build_runs?.length ?? 0}.log`;
+        const waitForRelease = async () => {
+          if (!this.releasing?.()) return;
+          ctx.building ??= Date.now();
+          try {
+            await this.store.activity(ctx.id, 'Waiting for the Mac: a release is running.', true);
+            while (this.releasing?.()) await sleep(2000, undefined, { signal: ctx.controller.signal });
+          } finally { this.#resumeBudget(ctx); }
+        };
+        const path = join(dirname(await this.store.taskFile(ctx.id)), 'runs', log);
+        let result;
+        do {
+          await waitForRelease();
+          result = await this.#shell(ctx, command, cwd, path, 'task-check', undefined, true);
+        } while (result.releaseInterrupted);
+        await this.#gateSave(ctx, gate.key, { ms: result.ms, built_at: result.exit ? undefined : result.at, commit: result.exit ? undefined : result.commit });
+        if (result.exit) {
+          const { errors, diagnoses } = buildProblems(result.output, command);
+          const cause = diagnoses.find(d => ['pods', 'podfile-lock', 'pod-pinned', 'pods-not-installed', 'dependencies', 'leftover', 'disk', 'simulator', 'offline', 'locale', 'path'].includes(d.id));
+          failure = errors.join('\n') || `Build exited with status ${result.exit}.`;
+          projectProblem = Boolean(cause) || cannotRun(result.output);
+          const next = cause?.id === 'simulator' ? ' Press Restart the simulator service, then Run check again.' : ' Use the repair shown on this task or press Run check again.';
+          detail = projectProblem ? `Foreman's check failed at Build: ${cause?.meaning ?? firstLine(failure)}${next}` : firstLine(failure);
+        } else {
+          const seconds = Math.round(result.ms! / 1000);
+          detail = `Built in ${Math.floor(seconds / 60)}m ${seconds % 60}s.`;
+        }
+      } else {
         const runs = await this.store.readRuns(ctx.id);
         log = `${Math.max(0, ...runs.map(run => run.run))}/gate-${gate.key}-${gate.rounds}.log`;
         await this.#prepareTaskCopy(ctx, project, task, 'task-check');
@@ -1985,7 +2065,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       // Command gates finish before steering; discard their stale outcome, including failures.
       if ((await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) continue;
       const status = failure ? 'failed' : !model && !command ? 'skipped' : 'passed';
-      await this.#gateSave(ctx, gate.key, { status, detail, load_related: loadRelated, ...(log ? { log } : {}) });
+      await this.#gateSave(ctx, gate.key, { status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
       await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
       if (!failure) continue;
       if (projectProblem || gate.rounds >= 2) {

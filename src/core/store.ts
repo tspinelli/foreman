@@ -24,7 +24,7 @@ import { atomicWrite, withLock, safePath, component, textFile, missing, json, js
 import { transition, transitionStamp } from './transitions.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
-import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, preparationPolicy, required, string } from './validation.ts';
+import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, required, string } from './validation.ts';
 
 const run = promisify(execFile);
 const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, concurrency: 3, heavy_at_once: 1, budget: { minutes: 45, tokens: 2000000 } };
@@ -32,6 +32,17 @@ const seedProject: Project = { id: 'ibird-react', name: 'iBird React', repo: '/U
 const slug = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'task';
 const projectId = (value: string) => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new ForemanError('Choose a project name using lowercase letters, numbers and hyphens.'); return value; };
 async function entries(path: string) { try { return await readdir(path, { withFileTypes: true }); } catch (error) { if (missing(error)) return []; throw error; } }
+
+export function usagePeriod(filters: { from?: string; to?: string }) {
+  const parseDate = (value: string | undefined, end: boolean) => {
+    if (!value) return end ? Infinity : -Infinity;
+    const normalized = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value + (end ? 'T23:59:59.999Z' : 'T00:00:00.000Z') : value;
+    const timestamp = Date.parse(normalized); if (!Number.isFinite(timestamp)) throw new ForemanError('Use an ISO date for the usage filter.'); return timestamp;
+  };
+  const from = parseDate(filters.from, false), to = parseDate(filters.to, true);
+  if (from > to) throw new ForemanError('The usage start date must come before the end date.');
+  return { from, to };
+}
 
 export class ForemanStore {
   root: string;
@@ -160,7 +171,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'share_agents', 'try', 'prepare', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'share_agents', 'try', 'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
       if (input.auto_tune !== undefined) {
@@ -179,6 +190,7 @@ export class ForemanStore {
       if (candidate.share_agents !== undefined && !validFileAccess(candidate.share_agents)) throw new ForemanError('Choose an access setting for each project file.');
       if (candidate.share !== undefined && (!Array.isArray(candidate.share) || candidate.share.some((path: any) => typeof path !== 'string'))) throw new ForemanError('Shared paths must be a list of paths.');
       if (candidate.try !== undefined && !tryTargets(candidate.try)) throw new ForemanError('Each Try-it target needs a unique name and a full command.');
+      if (candidate.build_gate !== undefined && !buildGatePolicy(candidate.build_gate)) throw new ForemanError('Enter a simulator compile command or turn the Build gate off.');
       if (candidate.prepare !== undefined && !preparationPolicy(candidate.prepare)) throw new ForemanError('Preparation needs package, CocoaPods and generated folders inside the project, and commands as text.');
       if (!['codex', 'claude'].includes(candidate.agent)) throw new ForemanError('Choose Claude or Codex.');
       const jiraFlows = object(candidate.jira) ? [candidate.jira, ...(Array.isArray(candidate.jira.also) ? candidate.jira.also : candidate.jira.also === undefined ? [] : [null])] : [null];
@@ -647,13 +659,7 @@ export class ForemanStore {
     });
   }
   async readUsage(filters: { project?: string; from?: string; to?: string } = {}): Promise<Usage[]> {
-    const parseDate = (value: string | undefined, end: boolean) => {
-      if (!value) return end ? Infinity : -Infinity;
-      const normalized = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value + (end ? 'T23:59:59.999Z' : 'T00:00:00.000Z') : value;
-      const timestamp = Date.parse(normalized); if (!Number.isFinite(timestamp)) throw new ForemanError('Use an ISO date for the usage filter.'); return timestamp;
-    };
-    const from = parseDate(filters.from, false), to = parseDate(filters.to, true);
-    if (from > to) throw new ForemanError('The usage start date must come before the end date.');
+    const { from, to } = usagePeriod(filters);
     const usage = jsonLines<Usage>(await textFile(await this.path('usage.jsonl'), '')); usage.forEach(receiptFile);
     return usage.filter(line => (!filters.project || line.project === filters.project) && Date.parse(line.started) >= from && Date.parse(line.started) <= to);
   }

@@ -88,3 +88,25 @@ test('one read-only setup draft filters unsafe advice and saves no settings', as
   assert.equal((await json(`/api/projects/${p.id}/setup-draft`, 'POST', {})).status, 200);
   assert.deepEqual(await store.getProject(p.id), p);
 });
+
+test('setup detects a compile-only simulator command from scripts, justfile or shared schemes', async t => {
+  for (const [workspace, scheme, config] of [
+    ['ios/Bird.xcworkspace', 'Bird Dev', { 'package.json': JSON.stringify({ scripts: { ios: 'expo run:ios --scheme "Bird Dev"', 'ios:local': 'expo run:ios --scheme "Bird Local"' }, dependencies: { expo: '*' } }) }],
+    ['Bird.xcworkspace', 'Pro', { justfile: 'scheme := env_var_or_default("BIRD_SCHEME", "Pro")' }],
+    ['Example/Bird.xcworkspace', 'Bird App', { 'Example/Bird.xcodeproj/xcshareddata/xcschemes/Bird App.xcscheme': '<Scheme/>' }],
+  ] as const) await t.test(scheme, async t => {
+    const { repo, git } = await repoFixture(t);
+    for (const [file, value] of Object.entries({ ...config, [workspace + '/contents.xcworkspacedata']: '<Workspace/>' })) {
+      await mkdir(join(repo, file, '..'), { recursive: true });
+      await writeFile(join(repo, file), value);
+    }
+    git('add', '.');
+    const check = await repoCheck(repo);
+    const { setupProject } = await import('../src/ui/setup.js');
+    const gate = setupProject(check).build_gate;
+    assert.equal(gate.enabled, true);
+    assert.ok(gate.command.startsWith(`xcodebuild -workspace '${workspace}' -scheme '${scheme}' -configuration Debug -sdk iphonesimulator`));
+    assert.match(gate.command, /CODE_SIGNING_ALLOWED=NO build$/);
+    if (scheme === 'Bird Dev') assert.match(gate.command, /-derivedDataPath ios\/build/);
+  });
+});

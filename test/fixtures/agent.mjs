@@ -129,6 +129,11 @@ if (step === 'research') {
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
     writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && request.includes('blocking-review') ? '// Reviewed edge case\n' : ''}`);
     if (request.includes('steer-checking') && prompt.includes('The owner says:')) writeFileSync('answer.js', 'export const answer = 42;\nexport const TOKEN_SEPARATOR = ":";\n');
+    if (request.includes('build-gate-native')) {
+      if (step === 'fix' && !prompt.includes('ios/Foo.m:1: error: broken')) process.exit(1);
+      writeFileSync('ios/Foo.m', step === 'fix' ? 'fixed\n' : 'broken\n');
+      execFileSync('git', ['add', 'ios/Foo.m']);
+    }
     execFileSync('git', ['add', 'answer.js']);
     if (!request.includes('steer-checking')) try { execFileSync('git', ['commit', '-qm', 'Fix the answer']); } catch {}
     emit(claude ? { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: 'answer.js' } }] } } : { type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'answer.js' }] } });

@@ -71,7 +71,9 @@ export class StuckOperator {
         check = details.source === 'check';
         if (details.source === 'preparation' || check) {
           action = details.diagnoses?.[0]?.fixes[0] ?? 'build';
-          if (action === 'accept-lock' && !/Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? '')) button = 'Try again with a note';
+          if (diagnosis.startsWith("Foreman's check failed at Build:") && ['offline', 'locale', 'path', 'unknown', 'pod-pinned'].includes(details.diagnoses?.[0]?.id ?? '')) button = 'Run check again';
+          else if (diagnosis.startsWith("Foreman's check failed at Build:") && action === 'accept-lock') button = repairNames[action];
+          else if (action === 'accept-lock' && !/Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? '')) button = 'Try again with a note';
           else if (['accept-lock', 'clear', 'simulator'].includes(action)) button = repairNames[action];
           else if (!check && task.worker?.result) button = 'Try again';
           else if (!check && action === 'build') action = 'retry preparation';

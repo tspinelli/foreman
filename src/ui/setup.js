@@ -12,9 +12,13 @@ export function buildStorageHtml(project, builds) {
 export function retentionField(project) {
   return `<div><label for="pf-keep-finished">Keep finished copies for N days</label><input id="pf-keep-finished" type="number" min="0" max="30" step="1" value="${esc(project.keep_finished_days ?? 1)}"><p class="hint">Remaining finished copies, their build logs and an idle chat copy without changes expire after this many days. Finished task build output is cleared immediately. Active, Ready, Stuck, release and fixed build copies stay available.</p><label><input id="pf-keep-release-cache" type="checkbox" ${project.keep_release_cache !== false ? 'checked' : ''}> Keep the release build cache</label><p class="hint">Keeps Xcode’s release build files so the next release builds faster. Turn off to free the space after each release.</p></div>`;
 }
+export function buildTime(ms) {
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
 export function setupProject(check) {
   const s = check.suggestion;
-  return { name: check.name, base: s.base || check.current, setup: s.setup || '', checks: (s.checks || []).map(c => typeof c === 'string' ? c : c.command), gates: { ...s.gates, sensitive: s.sensitive || [] }, prepare: s.prepare || {}, share: (s.share || []).map(p => typeof p === 'string' ? p : p.path), try: (s.try || []).map(({ name, full, fast, native }) => ({ name, full, ...(fast ? { fast } : {}), ...(native ? { native } : {}) })), agent: 'codex', rules: '' };
+  return { name: check.name, base: s.base || check.current, setup: s.setup || '', checks: (s.checks || []).map(c => typeof c === 'string' ? c : c.command), gates: { ...s.gates, sensitive: s.sensitive || [] }, prepare: s.prepare || {}, build_gate: s.build_gate, share: (s.share || []).map(p => typeof p === 'string' ? p : p.path), try: (s.try || []).map(({ name, full, fast, native }) => ({ name, full, ...(fast ? { fast } : {}), ...(native ? { native } : {}) })), agent: 'codex', rules: '' };
 }
 function fields(s) {
   const r = s.reasons || {}, fallback = 'The agent suggested this after reading the project files. See its notes below.';
@@ -43,6 +47,15 @@ export function mountSetup(host, { api, folder, project, initial, adding = false
   host.innerHTML = `<h2>${adding ? 'What Foreman found' : "Check this project's setup"}</h2><p class="hint">Foreman checks how this project is built and tested, and suggests changes. Look again re-reads the files for free; Ask an agent uses one read-only agent run. Suggestions are not saved until you save the project.</p><div class="actions"><button type="button" data-setup="look">Look again</button><button type="button" data-setup="agent">${adding ? 'Ask an agent to work out the setup' : 'Ask an agent'}</button></div><div data-setup-result aria-live="polite"></div><div class="form" data-preparation-info></div>`;
   if (project) api(`/api/projects/${encodeURIComponent(project)}/preparation`).then(info => {
     const out = host.querySelector('[data-preparation-info]'); if (!out || !host.isConnected) return;
+    const gate = host.closest('form')?.querySelector('[data-build-gate]');
+    if (gate) {
+      const detected = info.build_gate_suggestion?.command;
+      const button = gate.querySelector('button');
+      button.disabled = !detected;
+      button.onclick = () => { gate.querySelector('#pf-build-command').value = detected; };
+      gate.querySelector('[data-build-detection]').textContent = detected ? 'Use the detected command to fill in the field, then save.' : 'Foreman could not detect a compile command. Enter one to turn the gate on.';
+      if (info.build_gate_ms != null) gate.querySelector('[data-build-time]').textContent = `The last gate build took ${buildTime(info.build_gate_ms)}. Turn this off if it costs more than it saves.`;
+    }
     const size = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.round(n / 1048576) + ' MB';
     out.innerHTML = `<h3>What Foreman prepares before each task</h3><ul class="rows"><li><span class="t">Package folders</span><span class="sub"><code>${esc(info.packages.join(', ') || 'None detected')}</code></span></li>${info.pods.length ? `<li><span class="t">CocoaPods folders</span><span class="sub"><code>${esc(info.pods.join(', '))}</code></span></li>` : ''}${info.generated.length ? `<li><span class="t">Generated output</span><span class="sub"><code>${esc(info.generated.join(', '))}</code></span></li>` : ''}${info.pods.length || info.generated.length ? `<li><span class="t">Native inputs</span><span class="sub"><code>${esc(info.native.join(', '))}</code></span></li>` : ''}</ul><p class="hint">Foreman installs these once and reuses them across task copies. Unused ones are removed after 14 days. Change folders and commands under <a href="#pf-adv">Advanced</a>.</p><div class="form" data-disk-use><h3>Disk use</h3><ul class="rows"><li><span class="t">Build folder</span><span class="actions flush"><button type="button" class="quiet" data-open-folder="${esc(project)}" data-folder="build">Open in Finder</button></span><span class="sub"><code>${esc(info.build_dir)}</code></span></li><li><span class="hint">Prepared files: ${size(info.bytes)}. Build folder: ${size(info.build_bytes)}. Build copy: ${size(info.copy_bytes || 0)}.${info.last_full_build_ms != null ? ` Last full build took ${Math.max(1, Math.round(info.last_full_build_ms / 60000))} min.` : ''}</span><span class="actions flush"><button type="button" class="quiet" data-clear-prepared="${esc(project)}">Clear prepared files</button><button type="button" class="quiet" data-clear-build="${esc(project)}">Clear this project’s build folder</button></span></li></ul></div>`;
     out.querySelector('a[href="#pf-adv"]').onclick = event => {
@@ -64,7 +77,10 @@ export function mountSetup(host, { api, folder, project, initial, adding = false
       disk.append(card);
     }
     api(`/api/projects/${encodeURIComponent(project)}/release/storage`).then(storage => { if (disk.isConnected) disk.insertAdjacentHTML('beforeend', buildStorageHtml(project, storage.builds)); }).catch(() => { if (disk.isConnected) disk.insertAdjacentHTML('beforeend', '<p class="hint">Storage could not be measured. Reopen project settings to try again.</p>'); });
-  }).catch(() => {});
+  }).catch(() => {
+    const hint = host.closest('form')?.querySelector('[data-build-detection]');
+    if (hint) hint.textContent = 'Foreman could not check for a compile command. Reopen Project settings to try again, or enter a command below.';
+  });
   const out = host.querySelector('[data-setup-result]');
   let busy = false;
   const show = (s, agent = false) => {

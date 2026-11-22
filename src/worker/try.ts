@@ -1,20 +1,21 @@
+import { detectBuildGate, setupSource } from '../core/repositories.ts';
 import { registerCleanupStop } from './cleanup.ts';
 import { stripVTControlCharacters } from 'node:util';
-import { basename, dirname, join } from 'node:path';
-import { readFile, mkdir, writeFile, appendFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { mkdir, writeFile, appendFile } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Task, Action, Project } from '../core/index.ts';
 import { tryPort } from '../core/repositories.ts';
 import { shareFiles } from '../core/shared.ts';
-import { changedFiles, workdir, git } from './git.ts';
+import { workdir, git } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
 import { queueBuild, markBuildPid, type BuildRelease } from './build-queue.ts';
 import { admitLight, trackLight } from './machine.ts';
-import { nativeDefaults, nativeMatch, dependencySections, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed } from './build-copy.ts';
+import { nativeChange, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed } from './build-copy.ts';
 export { nativeDefaults } from './build-copy.ts';
 interface Trying {
   id: string; pid?: number; value: NonNullable<Task['trying']>; buffer: string; stopping: boolean;
@@ -23,6 +24,32 @@ interface Trying {
   timer?: ReturnType<typeof setTimeout>; launching?: Promise<void>; done: Promise<void>; pending: Promise<void>;
 }
 /** Interactive sessions replace the previous fast command. Full builds share the machine queue. */
+// Only report reuse for commands whose simulator build can be identified without executing them.
+async function sameSimulatorBuild(gate: string, full: string, cwd: string) {
+  const words = (command: string) => /[\n;&|<>`$\\]/.test(command) ? [] : (command.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).map(word => word.replace(/^(['"])(.*)\1$/, '$2'));
+  const flag = (args: string[], name: string) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+  const build = words(gate);
+  const scheme = flag(build, '-scheme'), config = flag(build, '-configuration'), workspace = flag(build, '-workspace');
+  if (build[0] !== 'xcodebuild' || !scheme || !config || !workspace || flag(build, '-sdk') !== 'iphonesimulator') return false;
+  let args = words(full);
+  if (args.length === 3 && args[0] === 'npm' && args[1] === 'run') {
+    try {
+      const pkg = JSON.parse(await setupSource(cwd, 'package.json'));
+      const script = pkg.scripts?.[args[2]];
+      args = typeof script === 'string' ? words(script) : [];
+      if (args[0] === 'expo' && args[1] === 'run:ios') {
+        const detected = await detectBuildGate(cwd, [], pkg);
+        return flag(words(detected?.command ?? ''), '-workspace') === workspace && workspace.startsWith('ios/')
+          && flag(args, '--scheme') === scheme && (flag(args, '--configuration') ?? 'Debug') === config
+          && flag(build, '-derivedDataPath') === 'ios/build';
+      }
+    } catch { return false; }
+  }
+  return args[0] === 'xcodebuild' && flag(args, '-workspace') === workspace && flag(args, '-scheme') === scheme
+    && flag(args, '-configuration') === config && flag(args, '-sdk') === 'iphonesimulator'
+    && flag(args, '-derivedDataPath') === flag(build, '-derivedDataPath');
+}
+
 export class TryManager {
   #commands = new Map<string, Trying>();
   #queue: Promise<unknown> = Promise.resolve();
@@ -106,20 +133,7 @@ export class TryManager {
       let native: string | undefined;
       if (input.mode !== 'full' && target.fast) {
         if (!task.base) throw new ForemanError('This task needs its base revision before choosing a Try-it mode.', 409);
-        const files = await changedFiles(task, project.subdir, AbortSignal.timeout(20000));
-        files.push(...(await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], AbortSignal.timeout(20000))).split('\0').filter(Boolean));
-        for (const file of files) if ((target.native ?? nativeDefaults).some(pattern => nativeMatch(file, pattern))) {
-          if (basename(file) === 'package.json' && !target.native) {
-            try {
-              const rootFile = join(project.subdir || '.', file);
-              const before = JSON.parse(await git(task.worktree, ['show', `${task.base}:${rootFile}`], AbortSignal.timeout(20000)));
-              const after = JSON.parse(await readFile(join(cwd, file), 'utf8'));
-              const sections = dependencySections;
-              if (sections.every(key => JSON.stringify(before[key]) === JSON.stringify(after[key]))) continue;
-            } catch { /* Added, deleted or invalid package files require a full build. */ }
-          }
-          native = file; break;
-        }
+        native = await nativeChange(project, task, cwd, target.native, AbortSignal.timeout(20000));
       }
       let mode: 'fast' | 'full' = input.force === true || input.mode === 'full' ? 'full' : target.fast && !native ? 'fast' : 'full';
       let reason = own ? `Running "${own.length > 80 ? own.slice(0, 77) + '…' : own}" in this task's copy of the code.` : mode === 'fast' ? "Loading this task's code into the app already on the simulator." : input.mode === 'full' ? 'Building the app because you asked for a full build.' : native ? `Building the app because this task changed native files (${native}).` : 'Building the app because this target has no fast command.';
@@ -213,6 +227,15 @@ export class TryManager {
         await appendFile(ctx.value.log!, ctx.buffer);
       }
       const target = project.try?.find(target => target.name === ctx.value.target);
+      const gate = task.gates?.find(gate => gate.key === 'build' && gate.status === 'passed');
+      if (snapshot && target && gate?.commit === snapshot.commit && gate.command && gate.built_at
+          && (await nativeBuilds(this.store, project))['build gate']
+          && snapshot.tree === await git(copy, ['rev-parse', 'HEAD^{tree}'], signal)
+          && await sameSimulatorBuild(gate.command, target.full, cwd)) {
+        const reuse = `The Build gate already compiled this code at ${new Date(gate.built_at).toLocaleString()}. Xcode can reuse unchanged build output.`;
+        ctx.value.reason = reason + ' ' + reuse;
+        await this.#save(ctx, reuse);
+      }
       const fingerprint = ctx.value.mode === 'full' && !ctx.own && target ? await nativeFingerprint(project, target, copy, signal) : undefined;
       await mkdir(folder, { recursive: true });
       if (ctx.value.mode === 'full' && !command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');

@@ -1,5 +1,5 @@
 import { withheldPaths } from '../core/secrets.ts';
-import { buildCopyPath, verifyBuildCopy } from '../worker/build-copy.ts';
+import { buildCopyPath, syncBuildCopy, verifyBuildCopy } from '../worker/build-copy.ts';
 import { acquireBuildSlot, buildSlotBusy } from '../worker/build-queue.ts';
 import { readFile, writeFile, mkdir, rm, realpath, lstat } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
@@ -49,20 +49,21 @@ export async function stuckRecheck(store: ForemanStore, task: Task, project: Pro
 export async function buildDetails(store: ForemanStore, id: string) {
   const task = await store.getTask(id), project = await store.getProject(task.project);
   const folder = dirname(await store.taskFile(id));
-  const failed = task.gates?.find(gate => gate.status === 'failed' && gate.log);
+  const failedBuild = task.needs_you_reason.startsWith("Foreman's check failed at Build:") && task.gates?.find(gate => gate.key === 'build' && gate.status === 'failed' && gate.log);
+  const failed = failedBuild || task.gates?.find(gate => gate.status === 'failed' && gate.log);
   let log = '';
   const preparationFailed = Boolean(task.preparation?.error) || task.state === 'stuck' && /^Couldn't get the project ready:/.test(task.needs_you_reason);
-  const tryFailed = !preparationFailed && Boolean(task.trying?.exit) && (!failed || Date.parse(task.trying!.since) > Date.parse((await store.readEvents(id)).findLast(event => event.type === 'gate-started')?.t ?? task.updated));
+  const tryFailed = !failedBuild && !preparationFailed && Boolean(task.trying?.exit) && (!failed || Date.parse(task.trying!.since) > Date.parse((await store.readEvents(id)).findLast(event => event.type === 'gate-started')?.t ?? task.updated));
   const agentBlocked = oldAgentBuild(task) || !failed && task.state === 'stuck' && /^Foreman's check failed at /.test(task.needs_you_reason);
-  const source = preparationFailed ? 'preparation' : tryFailed ? 'try' : agentBlocked ? 'agent' : failed ? 'check' : 'none';
+  const source = failedBuild ? 'check' : preparationFailed ? 'preparation' : tryFailed ? 'try' : agentBlocked ? 'agent' : failed ? 'check' : 'none';
   const may_be_fixed = task.state === 'stuck' && task.worktree ? await stuckRecheck(store, task, project, await store.readEvents(id)) : undefined;
   if (source === 'none') return { source: 'none', legacy: false, may_be_fixed };
   if (tryFailed && task.trying?.log) log = await read(join(folder, 'try.log'));
-  if (!preparationFailed && !log && failed?.log) log = await store.readRunLog(id, failed.log);
+  if ((!preparationFailed || failedBuild) && !log && failed?.log) log = await store.readRunLog(id, failed.log);
   const preparation = await read(join(folder, 'preparation.log'));
   if (!log && task.state === 'stuck' && /^The push was rejected:/.test(task.needs_you_reason)) log = await read(join(folder, 'landing.log'));
   if (!log) log = source === 'preparation' ? preparation || task.preparation?.error || task.needs_you_reason : source === 'agent' ? [task.needs_you_reason, task.result].filter(Boolean).join('\n\n') : source === 'try' ? task.trying?.output || '' : task.needs_you_reason || task.result;
-  const command = preparationFailed ? project.setup : tryFailed ? task.trying?.command : failed ? failed.command || gateCommand(project, failed, task.worktree ? await changedFiles(task, project.subdir, AbortSignal.timeout(20000)) : []).command : undefined;
+  const command = source === 'preparation' ? project.setup : tryFailed ? task.trying?.command : failed ? failed.command || gateCommand(project, failed, task.worktree ? await changedFiles(task, project.subdir, AbortSignal.timeout(20000)) : []).command : undefined;
   const reproduce = command || project.try?.find(target => target.name === task.trying?.target)?.full || project.try?.[0]?.full || project.checks[0] || '';
   const cwd = task.worktree ? await workdir(task.worktree, project.subdir) : '';
   const buildDir = await buildDirectory(store, project);
@@ -111,7 +112,7 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
       const result = task.worker?.result ?? { summary: task.result || 'Implemented. Needs a device check.', how_to_test: 'Needs a device check. Use Try it.', learned: [], check_steps: task.check_steps?.length ? task.check_steps : ['Use Try it and check the requested behaviour.'], watch_for: task.watch_for ?? [] };
       const next = await store.updateTask(id, current => {
         if (current.state !== 'stuck' || beforeAutomaticRepair && (current.landing || current.trying?.running)) throw new ForemanError('This task has moved on. Refresh it first.', 409);
-        return { ...current, state: 'checking', needs_you: false, needs_you_reason: '', worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result }, gates: current.gates?.map(gate => gate.status === 'failed' || gate.status === 'running' ? { ...gate, status: 'pending', rounds: 2 } : gate) };
+        return { ...current, state: 'checking', needs_you: false, needs_you_reason: '', worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result }, gates: current.gates?.map(gate => gate.status === 'failed' || gate.status === 'running' ? { ...gate, status: 'pending', rounds: gate.key === 'build' && current.needs_you_reason.startsWith("Foreman's check failed at Build:") ? gate.rounds : 2 } : gate) };
       });
       await store.appendEvent(id, { t: new Date().toISOString(), type: 'check-started', text: 'Running the failed Foreman check again without another coding agent.', data: { from: 'stuck', to: 'checking' } });
       return next;
@@ -122,10 +123,20 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
   if ((await store.listTasks()).some(other => other.project === project.id && (other.trying?.running || ['planning', 'running', 'checking', 'landing'].includes(other.state)))) throw new ProjectRepairBusy('Stop this project’s running work before repairing its files.', 409);
   await beforeAutomaticRepair?.();
   if (input.action === 'accept-lock') {
-    if (!/Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? '')) throw new ForemanError('This action is only for a task whose Podfile.lock does not match its dependencies.', 409);
+    if (!/Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? '') && !(task.needs_you_reason.startsWith("Foreman's check failed at Build:") && (await buildDetails(store, id)).diagnoses?.some(diagnosis => diagnosis.id === 'podfile-lock'))) throw new ForemanError('This action is only for a task whose Podfile.lock does not match its dependencies.', 409);
     await prepareCopy(store, project, task.worktree, { base: task.base, taskId: id, acceptPodfileLock: true, log });
-  } else if (['dependencies', 'pods'].includes(input.action)) await prepareCopy(store, project, task.worktree, { base: task.base, taskId: id, force: input.action, log });
-  else if (input.action === 'leftover') {
+  } else if (['dependencies', 'pods'].includes(input.action)) {
+    const gate = task.gates?.find(gate => gate.key === 'build' && gate.status === 'failed');
+    if (gate && task.needs_you_reason.startsWith("Foreman's check failed at Build:")) {
+      const signal = AbortSignal.timeout(20 * 60000);
+      const release = await acquireBuildSlot(id, signal, undefined, { kind: 'task-check', label: 'Build gate repair for ' + id, capacity: 1 });
+      try {
+        await beforeAutomaticRepair?.();
+        const snapshot = await syncBuildCopy(store, project, task, signal);
+        await prepareCopy(store, project, snapshot.copy, { slotHeld: true, slot: release, signal, force: input.action, log });
+      } finally { await release(); }
+    } else await prepareCopy(store, project, task.worktree, { base: task.base, taskId: id, force: input.action, log });
+  } else if (input.action === 'leftover') {
     const folder = await buildDirectory(store, project), builds = await findBuilds(folder);
     if (input.pid !== undefined) { if (!builds.some(build => build.pid === input.pid)) throw new ForemanError('That build is no longer using this folder.', 409); await stopBuild(folder, input.pid); }
     else for (const build of builds) await stopBuild(folder, build.pid);

@@ -4,13 +4,32 @@ import { join, resolve, dirname, relative, sep, basename, matchesGlob } from 'no
 import { homedir, tmpdir } from 'node:os';
 import { atomicWrite } from '../core/index.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
+import { looksSecret } from '../core/secrets.ts';
 import { shareFiles } from '../core/shared.ts';
-import { git, workdir } from './git.ts';
+import { changedFiles, git, workdir } from './git.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
 export const nativeDefaults = ['ios/', 'android/', 'Podfile*', 'modules/', 'native/', 'app.json', 'app.config.*', 'eas.json', 'package.json', 'package-lock.json', 'patches/', 'plugins/', '*.entitlements', 'Info.plist'];
 export const dependencySections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'overrides', 'resolutions'];
 export const nativeMatch = (file: string, pattern: string) => pattern.endsWith('/') ? file.startsWith(pattern) || file.includes('/' + pattern) : matchesGlob(file, pattern) || matchesGlob(basename(file), pattern) || file.includes(pattern);
+const nativeLocks = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', 'Podfile.lock', 'Package.resolved'];
+export const buildGatePatterns = [...nativeDefaults, ...nativeLocks, '*.xcworkspace/', '*.xcodeproj/', '*.swift', '*.m', '*.mm', '*.h', '*.c', '*.cpp', '*.xib', '*.storyboard', '*.xcconfig', '*.plist', '*.xcassets/'];
+const isNative = (file: string, patterns?: string[]) => (patterns ?? nativeDefaults).some(pattern => pattern.includes('*.') && pattern.endsWith('/') ? file.split('/').slice(0, -1).some(part => matchesGlob(part, pattern.slice(0, -1))) : nativeMatch(file, pattern));
+export async function nativeChange(project: Project, task: Task, cwd: string, patterns: string[] | undefined, signal: AbortSignal) {
+  const files = await changedFiles(task, project.subdir, signal);
+  files.push(...(await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], signal)).split('\0').filter(Boolean));
+  for (const file of files) {
+    if (file.startsWith('../') || !isNative(file, patterns)) continue;
+    if (basename(file) === 'package.json' && !patterns) {
+      try {
+        const before = JSON.parse(await git(task.worktree!, ['show', `${task.base}:${join(project.subdir || '.', file)}`], signal));
+        const after = JSON.parse(await readFile(join(cwd, file), 'utf8'));
+        if (dependencySections.every(key => JSON.stringify(before[key]) === JSON.stringify(after[key]))) continue;
+      } catch { signal.throwIfAborted(); /* Added, deleted or invalid manifests require a build. */ }
+    }
+    return file;
+  }
+}
 export async function buildCopyPath(store: ForemanStore, project: Project) {
   return join(resolve((await store.readSettings()).worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, '_build');
 }
@@ -64,7 +83,7 @@ export async function nativeFingerprint(project: Project, target: NonNullable<Pr
   const root = await workdir(tree, project.subdir), files: Record<string, string> = {};
   const names = [...new Set((await git(root, ['ls-files', '-co', '--exclude-standard', '-z'], signal)).split('\0').filter(Boolean))].sort();
   for (const name of names) {
-    if (!(target.native ?? nativeDefaults).some(pattern => nativeMatch(name, pattern)) && !['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'Podfile.lock'].includes(basename(name))) continue;
+    if (looksSecret(name) || !isNative(name, target.native) && !nativeLocks.includes(basename(name))) continue;
     const path = join(root, name), stat = await lstat(path).catch(() => undefined);
     if (!stat || stat.isDirectory()) continue;
     let content: string | Buffer = stat.isSymbolicLink() ? await readlink(path) : await readFile(path);
