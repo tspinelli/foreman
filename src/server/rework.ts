@@ -1,8 +1,8 @@
 import type { ForemanStore } from '../core/store.ts';
 import { stuckReason } from '../core/stuck-reasons.ts';
-import type { Task, TaskEvent } from '../core/types.ts';
+import type { RunReceipt, Task, TaskEvent } from '../core/types.ts';
 
-type History = { task: Task; events: TaskEvent[] };
+type History = { task: Task; events: TaskEvent[]; runs?: RunReceipt[] };
 type Reason = { key: string; label: string; count: number; previous: number | null; example: string };
 type Evidence = { id: string; count: number; total: number };
 export function reworkReport(history: History[], since: number, until: number, days: number, gates: Map<string, number>, evidence?: Map<string, Evidence[]>) {
@@ -12,7 +12,13 @@ export function reworkReport(history: History[], since: number, until: number, d
   const worst: { id: string; title: string; project: string; stuck: number; top_reason: string }[] = [];
   const weakening = { hits: 0, tasks: 0, in_fix_rounds: 0, manual: 0 };
   let tasks = 0, retries = 0, empty_retries = 0, process_decisions = 0, stuck_events = 0, operator_repairs = 0, operator_recovered = 0;
-  for (const { task, events } of history) {
+  const reviews_by_independence = { 'other-provider': 0, 'other-model': 0, 'fresh-session': 0 };
+  for (const { task, events, runs } of history) {
+    for (const run of runs ?? []) {
+      const time = Date.parse(run.started);
+      const step = run.step === 'chat' ? run.chat_step : run.step;
+      if (run.exit === 0 && run.independence && (step === 'review' || step === 'security') && time >= since && time <= until) reviews_by_independence[run.independence]++;
+    }
     let flagged = false;
     const counts = new Map<string, number>();
     let awaitingRecovery = false, recovered = false, active = false, stuck = 0, first = Infinity, done = -Infinity;
@@ -65,7 +71,7 @@ export function reworkReport(history: History[], since: number, until: number, d
   }
   hours.sort((a, b) => a - b);
   const mid = Math.floor(hours.length / 2);
-  return { test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
+  return { reviews_by_independence, test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
     median_hours_to_done: hours.length ? (hours[mid] + hours[Math.floor((hours.length - 1) / 2)]) / 2 : null,
     fix_rounds_by_gate: Object.fromEntries(gates), worst: worst.sort((a,b) => b.stuck - a.stuck || a.id.localeCompare(b.id)).slice(0, 5) };
 }

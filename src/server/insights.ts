@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import type { ForemanStore } from '../core/store.ts';
 import { textFile } from '../core/files.ts';
 import { modelCatalog } from '../core/models.ts';
+import { providerState, usableRule } from '../worker/providers.ts';
 import { modelRule, reviewRule } from '../worker/config.ts';
 import type { ModelRule, Project, RunReceipt, Task, TaskEvent, Usage } from '../core/types.ts';
 import { ForemanError } from '../core/types.ts';
@@ -75,7 +76,12 @@ export async function trialEvaluation(store: ForemanStore, project: Project) {
   }))).flat();
   const settings = await store.readSettings();
   const configured = modelRule(settings, project, active.step, 'small');
-  const rule = active.step === 'review' ? reviewRule(configured, modelRule(settings, project, 'code', 'small').agent) : configured;
+  const state = await providerState(store, settings);
+  const coder = modelRule(settings, project, 'code', 'small');
+  const coding = usableRule(settings, project, 'code', 'small', coder, state, Infinity);
+  const candidate = active.step === 'review' ? reviewRule(configured, 'use' in coding ? coding.use : coder, state, await modelCatalog(store, false, true)) : configured;
+  const routed = usableRule(settings, project, active.step, 'small', candidate, state, Infinity);
+  const rule = 'use' in routed ? routed.use : configured;
   const comparable = samples.filter(s => s.agent === rule.agent && s.model === rule.model);
   const trial = metrics(comparable.filter(s => s.source === 'trial')), normal = metrics(comparable.filter(s => s.source !== 'trial'));
   return { trial, normal, verdict: !trial.enough || !normal.enough ? 'not-enough' : worse(trial, normal) ? 'worse' : 'ok' };
@@ -122,7 +128,7 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     const events = history.get(task.id)?.events ?? await store.readEvents(task.id);
     const records = await store.readReviews(task.id);
     const runs = records.length ? history.get(task.id)?.runs ?? await store.readRuns(task.id) : [];
-    return { task, events, reviews: reviewSamples(task, records, events, runs, since, until) };
+    return { task, events, runs: usageByTask.get(task.id), reviews: reviewSamples(task, records, events, runs, since, until) };
   }));
   let changesTask: { title: string; changes: number; project: string } | undefined;
   for (const id of ids) {

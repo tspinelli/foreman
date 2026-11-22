@@ -12,7 +12,7 @@ import { skillUsage } from '../core/skill-usage.ts';
 import { propose, protectMarkers } from '../core/proposals.ts';
 import type { Proposal } from '../core/proposals.ts';
 import { runAgent } from '../worker/runner.ts';
-import { modelRule } from '../worker/config.ts';
+import { oneShotRule } from '../worker/providers.ts';
 
 const reviewing = new Set<string>();
 export async function reviewRules(store: ForemanStore, projectId: string) {
@@ -50,7 +50,7 @@ Shared file (${shared.path}):
 ${shared.content}
 Projects and evidence:
 ${JSON.stringify(evidence)}`;
-    const settings = await store.readSettings(), rule = modelRule(settings, project, 'plan');
+    const settings = await store.readSettings(), rule = await oneShotRule(store, settings, project, 'plan');
     const dir = await mkdtemp(join(tmpdir(), 'foreman-rules-review-'));
     const receipt: RunReceipt = { run: 1, ...rule, step: 'chat', started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
     let answer = '';

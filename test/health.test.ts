@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { fixture } from './context-fixture.ts';
+import { fixture as serverFixture } from './server-fixture.ts';
 import { classifyGitError, cliCheck, HealthCheck, remoteCheck } from '../src/server/health.ts';
 import { message, summary } from '../src/server/summary.ts';
 
@@ -29,6 +30,8 @@ test('remote check uses the base branch and preserves a useful git error', async
   assert.match(failure.detail!, /does not appear to be a git repository/);
   assert.match(failure.fix!, /remote set-url upstream/);
   await writeFile(await store.path('health.json'), JSON.stringify({ checked_at: new Date().toISOString(), items: [failure] }));
+  const cli = { command: process.execPath, args: [join(import.meta.dirname, 'fixtures/agent.mjs')] };
+  await store.writeSettings({ ...await store.readSettings(), worker: { executables: { claude: cli, codex: cli } } });
   assert.match(message(await summary(store), 'today'), /Health: 1 failure — Trial remote/);
 });
 
@@ -93,4 +96,25 @@ test('disk checks preserve other results and only full checks refresh every time
   const full = await health.view();
   assert.notEqual(full.checked_at, old);
   assert.deepEqual(full.checked, { remote: full.checked_at, cli: full.checked_at, disk: full.checked_at });
+});
+
+test('provider settings report the chosen route, test the configured CLI and skip disabled health checks', async t => {
+  const { json, store } = await serverFixture(t);
+  assert.equal((await json('/api/settings', 'PUT', { providers: { codex: { off: true } } })).status, 200);
+  const { data } = await json('/api/providers?project=ibird-react');
+  assert.equal(data.providers.codex.problem, 'off');
+  assert.equal(data.providers.claude.signed_in, true);
+  assert.ok(data.routes.some((row: any) => row.configured.agent === 'codex' && row.using?.agent === 'claude'));
+  await writeFile(await store.path('models.json'), JSON.stringify({ agents: { claude: [{ id: 'opus' }] } }));
+  const tested = await json('/api/providers/test', 'POST', { agent: 'claude' });
+  assert.equal(tested.data.status, 'warn');
+  const after = (await json('/api/providers')).data.providers.claude;
+  assert.equal(after.version, '1.0.0');
+  assert.equal(after.last_test.at, tested.data.at);
+  const checked = await new HealthCheck(store, { enabled: false, idle: async () => false, run: async (agent, args) => {
+    assert.equal(agent, 'claude');
+    return args.includes('--version') ? '2.0.0' : '{"authMethod":"claude.ai"}';
+  } }).check('cli');
+  assert.deepEqual(checked.items.map(item => [item.agent, item.status]), [['claude', 'warn'], ['codex', 'info']]);
+  assert.match((await json('/api/summary')).data.providers[0].text, /uses Claude/i);
 });

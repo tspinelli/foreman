@@ -1,5 +1,7 @@
 import { undoPreview } from '../worker/undo.ts';
 import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
+import { checkProvider, providerLines, providerNotices, providerView } from './providers.ts';
+import { providerState } from '../worker/providers.ts';
 import { HealthCheck } from './health.ts';
 import { CliUpdates } from './cli-updates.ts';
 import { agentRunsActive, cliAdmission } from '../worker/runner.ts';
@@ -124,6 +126,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       !(await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state)),
   });
   const morning = new MorningSummary(store, telegram, health.options.enabled ? () => health.check() : undefined);
+  morning.board = { connected: () => stream.connected, update: lines => stream.providerNotices(providerNotices(lines)) };
   const admit = async (agent: 'claude' | 'codex') => {
     if (cliMaintenance) throw new ForemanError('Foreman is checking the CLIs. Try again shortly.', 409);
     const pause = (await store.chatPauses())[agent];
@@ -151,6 +154,15 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       return staticFile(res, uiDir, notePage ? '/index.html' : path, method === 'HEAD');
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
+    if (method === 'GET' && path === '/api/providers') {
+      await models.get();
+      return send(res, await providerView(store, url.searchParams.get('project')));
+    }
+    if (method === 'POST' && path === '/api/providers/test') {
+      const { agent } = await body(req);
+      if (agent !== 'claude' && agent !== 'codex') throw new ForemanError('Choose Claude or Codex.');
+      return send(res, await checkProvider(store, agent, health.options.idle, models));
+    }
     if (method === 'GET' && path === '/api/health') return send(res, await health.view());
     if (method === 'POST' && path === '/api/health/check') {
       const group = url.searchParams.get('group');
@@ -159,7 +171,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if (method === 'GET' && path === '/api/overview') {
       const { checked_at, items } = await health.view();
-      return send(res, { ...await store.overview(), health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: await models.notices(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view() });
+      return send(res, { ...await store.overview(), health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: [...await models.notices(), ...providerNotices(providerLines(await providerState(store, await store.readSettings())))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() });
     }
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());

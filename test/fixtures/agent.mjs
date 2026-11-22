@@ -1,6 +1,12 @@
+import './provider-status.mjs';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const args = process.argv.slice(2);
+if (args.includes('--help')) { console.log('  --model <model>  Model alias (e.g. "sonnet", "opus")'); process.exit(0); }
+if (args.includes('models') && args.includes('debug')) {
+  console.log(JSON.stringify({ models: [{ slug: 'gpt-6.1-sol', display_name: 'Sol', description: 'Fixture model', visibility: 'list' }] }));
+  process.exit(0);
+}
 const claude = args.includes('-p');
 const prompt = readFileSync(0, 'utf8');
 const step = prompt.match(/FOREMAN_STEP: (\w+)/)?.[1];

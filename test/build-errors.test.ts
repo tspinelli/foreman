@@ -73,7 +73,7 @@ test('diagnose endpoint supplies log, errors, preparation and diff as text to on
   const stub = join(dir, 'diagnose.mjs');
   await writeFile(stub, `let p='';for await(const c of process.stdin)p+=c;if(!p.includes('READ ONLY')||!p.includes('unable to open base configuration')||!p.includes('Prepared fixture packages')||!p.includes('Task diff as text:')||!process.argv.some(x=>x.includes('read-only')))process.exit(3);console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({cause:'Missing pods',evidence:['unable to open base configuration'],fixes:['pod install']})}}));console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:5,output_tokens:3}}));`);
   const settings = await store.readSettings();
-  await store.writeSettings({ ...settings, model_rules: { plan: { agent: 'codex', model: '' } }, worker: { executables: { codex: { command: process.execPath, args: [stub] } } } });
+  await store.writeSettings({ ...settings, model_rules: { plan: { agent: 'codex', model: '' } }, worker: { executables: { codex: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, stub] } } } });
   const response = await json(`/api/tasks/${task.id}/build/diagnose`, 'POST', {});
   assert.equal(response.status, 200, JSON.stringify(response.data));
   assert.equal(response.data.cause, 'Missing pods');

@@ -1,3 +1,4 @@
+import { subscriptionEnvironment } from '../worker/runner.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ForemanStore } from './store.ts';
@@ -12,6 +13,7 @@ interface Cache {
   unseen: string[];
   known?: Partial<Record<Agent, Model[]>>;
   stale?: boolean;
+  enabled?: Agent[];
 }
 export interface ModelOptions { codex?: string; claude?: string }
 const agents: Agent[] = ['codex', 'claude'];
@@ -54,13 +56,18 @@ export class Models {
     const path = await this.store.path('models.json');
     return withLock(path, async () => {
       const cache = await this.read();
-      if (refresh || !cache.checked || Date.now() - Date.parse(cache.checked) >= 86_400_000) {
-        const results = await Promise.allSettled(agents.map(async agent => {
-          const { stdout } = await run(this.options[agent] ?? agent, agent === 'codex' ? ['debug', 'models'] : ['--help'], { cwd: this.store.root, timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
+      const settings = await this.store.readSettings();
+      const enabled = agents.filter(agent => !settings.providers?.[agent]?.off);
+      if (refresh || enabled.join() !== (cache.enabled ?? agents).join() || !cache.checked || Date.now() - Date.parse(cache.checked) >= 86_400_000) {
+        const results = await Promise.allSettled(enabled.map(async agent => {
+          const executable = settings.worker?.executables?.[agent];
+          const args = agent === 'codex' ? ['debug', 'models'] : ['--help'];
+          const { stdout } = await run(this.options[agent] ?? executable?.command ?? agent,
+            [...(this.options[agent] ? [] : executable?.args ?? []), ...args], { env: subscriptionEnvironment(), cwd: this.store.root, timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
           return agent === 'codex' ? codexModels(stdout) : claudeModels(stdout);
         }));
         cache.stale = results.some(result => result.status === 'rejected');
-        for (const [index, agent] of agents.entries()) {
+        for (const [index, agent] of enabled.entries()) {
           const result = results[index];
           if (result.status !== 'fulfilled') continue;
           const previous = cache.agents[agent];
@@ -71,6 +78,7 @@ export class Models {
           cache.agents[agent] = models;
           for (const model of models) if (model.isNew && !cache.unseen.includes(model.name)) cache.unseen.push(model.name);
         }
+        cache.enabled = enabled;
         cache.checked = new Date().toISOString();
         await atomicWrite(path, JSON.stringify(cache, null, 2) + '\n');
       }

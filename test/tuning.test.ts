@@ -69,6 +69,22 @@ test('small models resolve each precedence level; other sizes ignore small rules
   assert.deepEqual(reviewRule(codex('gpt-6.1-sol'), 'claude'), codex('gpt-6.1-sol'));
 });
 
+test('independent review follows the actual author and uses only offered same-provider models', async t => {
+  const offered = (id: string) => ({ id, name: id, about: '' });
+  const state = { claude: { on: true }, codex: { on: true } };
+  const catalog = { claude: ['haiku', 'opus', 'sonnet'].map(offered), codex: [] };
+  assert.deepEqual(reviewRule(claude('haiku'), claude('sonnet'), state, catalog), { ...codex('gpt-6.1-sol'), independence: 'other-provider' });
+  state.codex.on = false;
+  assert.deepEqual(reviewRule(codex('gpt-6.1-sol'), claude('sonnet'), state, catalog), { ...claude('opus'), independence: 'other-model' });
+  catalog.claude = ['', 'sonnet'].map(offered);
+  assert.deepEqual(reviewRule(claude('opus'), claude('sonnet'), state, catalog), { ...claude('sonnet'), independence: 'fresh-session' });
+  const { store } = await fixture(t), project = await store.getProject('ibird-react');
+  const task = await store.createTask(project.id, { title: 'Independent review', request: 'The original request' });
+  const prompt = await promptFor(store, { ...project, repo: store.root, rules: 'PROJECT_RULE' }, { ...task, plan: 'The approved plan', result: 'AUTHOR_REASONING', owner_notes: 'OLD_DISCUSSION' }, 'review', 'The patch', [], {}, 'fresh-session');
+  for (const text of ['The original request', 'The approved plan', 'The patch', 'PROJECT_RULE', 'Foreman owns preparation and builds.', 'Assume this change is wrong until the diff proves otherwise.']) assert.ok(prompt.includes(text));
+  assert.doesNotMatch(prompt, /AUTHOR_REASONING|OLD_DISCUSSION/);
+});
+
 async function evidence(store: Awaited<ReturnType<typeof fixture>>['store']) {
   const task = await store.createTask('ibird-react', { title: 'Small change', request: 'A task.' });
   await store.updateTask(task.id, t => ({ ...t, size: 'small' }));

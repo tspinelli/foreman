@@ -11,7 +11,7 @@ import { atomicWrite, textFile, jsonLines, withLock } from '../core/files.ts';
 import { lastJson } from './index.ts';
 import { contextSizes, contextIndex, listSkills, listAgents, passState, projectContext, prepareSkills } from '../core/context.ts';
 import { propose, listProposals } from '../core/proposals.ts';
-import { modelRule } from './config.ts';
+import { oneShotRule } from './providers.ts';
 import { runAgent } from './runner.ts';
 import { detectSkillsUsed } from '../core/skill-usage.ts';
 import { baseHead, git, workdir } from './git.ts';
@@ -60,7 +60,7 @@ export class ImprovementRunner {
     }
   }
   async #run(project: Project, parentSignal: AbortSignal) {
-    const store = this.store, settings = await store.readSettings(), rule = modelRule(settings, project, 'plan');
+    const store = this.store, settings = await store.readSettings(), rule = await oneShotRule(store, settings, project, 'plan');
     const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(Math.min(settings.budget.minutes, 10) * 60000)]);
     const path = await store.path('projects', project.id, 'improvement.json'), state = await passState(store, project.id), started = new Date().toISOString();
     await withLock(path, async () => { await atomicWrite(path, JSON.stringify({ ...state, pending: true, running: true, last_started: started, error: undefined, retry_after: undefined }, null, 2)); });

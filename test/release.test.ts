@@ -271,7 +271,7 @@ test('tester notes use result, check steps and project style, account for tasks 
     if (!process.argv.includes('model_reasoning_effort="low"')) process.exit(2);
     if (!${JSON.stringify([style, result, check])}.every(s => prompt.includes(s))) process.exit(2);
     console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:${JSON.stringify(JSON.stringify(answer))}}}));`);
-  await store.writeSettings({ ...await store.readSettings(), worker: { executables: { codex: { command: process.execPath, args: [fake] } } } });
+  await store.writeSettings({ ...await store.readSettings(), worker: { executables: { codex: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, fake] } } } });
   const path = `/api/projects/${id}/release/notes`, draft = await json(path, 'POST', {});
   assert.equal(draft.status, 200);
   assert.equal(draft.data.notes, 'Fixed\n- Search keeps your filter. [TEST-1]');

@@ -522,8 +522,8 @@ const gateLogs = new Map();
 function healthCard(health, openGroup) {
   const buttons = { remote: "Check remotes", cli: "Check agent CLIs", disk: "Check disk space" };
   const hints = { remote: "Checks whether each project can fetch and make a trial push to its remote.", cli: "Asks each signed-in agent for a short reply using its lightest model (Claude Haiku, Codex Luna), only when no tasks are running.", disk: "Measures free space and the space used by project copies and builds." };
-  const items = health?.items || [], labels = { pass: "Pass", warn: "Warning", fail: "Fail" };
-  const row = i => `<li><span class="t">${esc(i.title)} · <span class="state ${{ pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
+  const items = health?.items || [], labels = { info: "Info", pass: "Pass", warn: "Warning", fail: "Fail" };
+  const row = i => `<li><span class="t">${esc(i.title)} · <span class="state ${{ info: "info", pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
     <p>${esc(i.message)}</p>${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
     ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
     ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}
@@ -532,7 +532,7 @@ function healthCard(health, openGroup) {
   return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh all three.</p>
     ${health?.checked_at ? `<p>Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
     ${Object.entries({ remote: "Remotes", cli: "Agent CLIs", disk: "Disk space" }).map(([key, name]) => {
-      const group = items.filter(i => i.group === key), worst = ["fail", "warn", "pass"].find(status => group.some(i => i.status === status));
+      const group = items.filter(i => i.group === key), worst = ["fail", "warn", "pass", "info"].find(status => group.some(i => i.status === status));
       const checked = health?.checked?.[key] ?? health?.checked_at;
       return `<details class="adv"${key === openGroup ? " open" : ""}><summary>${name} · ${labels[worst] || "No results"}${checked ? " · " + esc(when(checked)) : ""}</summary>${group.length ? `<ul class="rows">${group.map(row).join("")}</ul>` : '<p class="empty">No results for this group yet. Use the button below to check.</p>'}
         <button type="button" class="quiet" data-health-check="${key}">${buttons[key]}</button><p class="hint">${hints[key]}</p></details>`;
@@ -1052,7 +1052,7 @@ const views = {
         [s.releases.length, s.releases.length === 1 ? "build cut" : "builds cut", "info"],
         [tokens, `tokens in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}`, "quiet", s.tokens.new || s.tokens.runs],
       ].filter(([n, , , show]) => (show === undefined ? n : show));
-      if (!stats.length && !s.tuning_changes?.length && !s.cli_updates?.length && !s.updates?.length && !s.cleanup && !s.health) return "";
+      if (!stats.length && !s.tuning_changes?.length && !s.cli_updates?.length && !s.updates?.length && !s.cleanup && !s.health && !s.providers?.length) return "";
       const what = { decision: "Needs your decision", ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
       const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${tnum(t.id)}${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? (t.kind === "research" ? "✓ Done" : "✓ Landed") : esc(t.kind === "research" && t.state === "ready" ? "Report ready" : what[t.state] || t.reason || "")}</span></span></a></li>`;
       const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -1064,6 +1064,7 @@ const views = {
         ${s.releases.length ? `<div class="sum-group"><h3>Builds cut <span class="count">${s.releases.length}</span></h3>${recentRows(s.releases, (r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`, "rows flat sum-list", "builds-more")}</div>` : ""}
         ${s.cleanup ? `<p>Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.</p>` : ""}
         ${s.tuning_changes?.length ? `<div class="sum-group"><h3>Settings Foreman changed <span class="count">${s.tuning_changes.length}</span></h3>${recentRows(s.tuning_changes, (change) => `<li class="sum-setting"><span class="pchip" style="${pc(change.project)}">${pdot(change.project)}${esc(projectName(change.project))}</span><span>${esc(change.text)}</span><a href="/p/${esc(change.project)}/settings">Undo in Project settings</a></li>`, "rows flat sum-list", "tuning-more")}</div>` : ""}
+        ${(s.providers || []).map(row => `<p>${esc(row.text)}</p>`).join("")}
         ${s.health ? `<p>${esc(s.health.line)}</p>` : ""}
         ${(s.cli_updates || []).map(line => `<p>${esc(line)}</p>`).join("")}
         ${(s.updates || []).map(u => `<p>Foreman updated. ${esc(updateSentence(u.tasks))}</p>${updateList(u.tasks, "summary-update-" + esc(u.commit))}`).join("")}
@@ -1086,7 +1087,7 @@ const views = {
       patch(document.getElementById("home"), `
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
-        ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">In each project's settings, choose “Ask an agent to review these settings” then Apply, or turn on “Apply recommendations automatically”.</p>` : ""}<button type="button" class="quiet" data-dismiss-notice>Dismiss</button></div>`).join("")}
+        ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">In each project's settings, choose “Ask an agent to review these settings” then Apply, or turn on “Apply recommendations automatically”.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
         ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
         ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
@@ -1096,7 +1097,7 @@ const views = {
         ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><span aria-hidden="true">📁</span><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
         ${section("Recently finished", null, o.recent.length ? recentRows(o.recent, (t) => finishedRow(t), "rows", "recent-more") : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
       document.querySelectorAll("[data-dismiss-notice]").forEach((b) => b.addEventListener("click", async () => {
-        try { await api("/api/models/seen", { method: "POST" }); store.overview.notices = []; this.paint(); }
+        try { await api("/api/models/seen", { method: "POST" }); store.overview.notices = store.overview.notices.filter(x => x.kind !== "models"); this.paint(); }
         catch (e) { alert(e.message); }
       }));
       const nameFolder = (oldName) => {
@@ -2095,12 +2096,12 @@ const views = {
         ${replySettings()}
         <div id="set" class="stack"><p class="empty">Loading…</p></div>`;
       await this.fetch();
-      if (location.hash === "#health") document.getElementById("health")?.scrollIntoView();
+      if (["#health", "#providers"].includes(location.hash)) document.getElementById(location.hash.slice(1))?.scrollIntoView();
     },
     async fetch() {
       // Model lists come from the providers when Foreman can read them; the built-in list is the fallback.
       try { const m = await api("/api/models"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; } catch {}
-      try { this.data = await api("/api/settings"); this.error = null; } catch (e) { this.error = e.message; }
+      try { [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.error = null; } catch (e) { this.error = e.message; }
       this.paint();
     },
     async refresh() {},
@@ -2112,13 +2113,14 @@ const views = {
         <section><form class="card form" id="morning-summary"><h2>Morning summary</h2>
           <div><label for="morning-time">Local time</label><select id="morning-time" class="short-field">${timeOptions(d.morning_summary ?? "08:00")}</select><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Choose Off to stop it. Jira and Telegram are set up per project, in Project settings.</p></div>
           <div class="actions"><button class="primary" id="morning-save">Save time</button><button type="button" id="morning-send">Send it now</button><span id="morning-ok" role="status"></span></div><p class="inline-error" id="morning-err" role="alert" hidden></p></form></section>
+        <section class="card form" id="providers">${providerRows(this.providerInfo)}</section>
         <section><form class="card form" id="work"><h2>How work runs</h2>
           ${["codex", "claude"].map(agent => `<label>Stop using ${agent === "codex" ? "Codex" : "Claude"} above (%)<input id="ceiling-${agent}" type="number" min="1" max="100" step="1" value="${esc(d.ceilings?.[agent] ?? "")}" aria-describedby="ceiling-hint"></label>`).join("")}
           <p class="hint" id="ceiling-hint">At this percentage Foreman switches task steps to the other agent. Leave a field blank to turn that limit off.</p>
           <div class="short-field"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
           <p class="hint">These are the defaults for every project. A project's own settings override them.</p>
           ${MODEL_STEPS.map((step) => modelRuleFields(step, step, mr[step])).join("")}
-          <p class="hint">Review always uses a different agent from the coder; Foreman switches to the other agent when needed.</p>
+          <div id="global-routing">${routingRows(this.providerInfo)}</div>
           <details class="adv" id="global-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`small-${step}`, step, d.model_rules_small?.[step], mr[step])).join("")}</div></details>
           <details class="adv"><summary>When a task keeps failing</summary><div class="form">
             <label><input id="retry-on" type="checkbox" ${d.escalation?.off ? "" : "checked"}> Raise coding effort or switch models on retry</label>
@@ -2140,6 +2142,42 @@ const views = {
              <div class="actions flush"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
              <p class="hint">${d.login_item.active ? "Turning it off stops Foreman; start it again from Terminal with npm start." : "Foreman restarts once to hand itself over. It takes a few seconds and this page reconnects by itself."}</p>`
           : `<p class="soft">Not available in this version of Foreman.</p>`}<p class="inline-error" id="login-err" role="alert" hidden></p></div></section>`;
+      const providerSection = document.getElementById("providers");
+      let changingProvider = false;
+      const changeProvider = async (event) => {
+        const control = event.target.closest("[data-provider-toggle], [data-provider-test]");
+        if (!control || changingProvider) return;
+        const toggle = control.hasAttribute("data-provider-toggle");
+        if ((event.type === "change") !== toggle) return;
+        const agent = control.dataset.providerToggle || control.dataset.providerTest;
+        const status = providerSection.querySelector(`[data-provider-status="${agent}"]`);
+        const previous = !control.checked;
+        changingProvider = true;
+        const enabledControls = [...providerSection.querySelectorAll("button:enabled,input:enabled")];
+        enabledControls.forEach(input => { input.disabled = true; });
+        status.textContent = toggle ? "Saving…" : "Testing…";
+        try {
+          if (toggle) await api("/api/settings", { method: "PUT", body: { providers: { [agent]: { off: !control.checked } } } });
+          else await api("/api/providers/test", { method: "POST", body: { agent } });
+          const [providerInfo, health] = await Promise.all([api("/api/providers"), api("/api/health")]);
+          if (!providerSection.isConnected) return;
+          this.providerInfo = providerInfo;
+          this.data.health = health;
+          document.getElementById("health").outerHTML = healthCard(health);
+          providerSection.innerHTML = providerRows(this.providerInfo);
+          document.getElementById("global-routing").innerHTML = routingRows(this.providerInfo);
+          providerSection.querySelector(`[data-provider-${toggle ? "toggle" : "test"}="${agent}"]`)?.focus();
+          if (toggle) providerSection.querySelector(`[data-provider-status="${agent}"]`).textContent = "Saved";
+        } catch (error) {
+          if (toggle) control.checked = previous;
+          status.textContent = error.message;
+        } finally {
+          changingProvider = false;
+          enabledControls.forEach(input => { input.disabled = false; });
+        }
+      };
+      providerSection.addEventListener("change", changeProvider);
+      providerSection.addEventListener("click", changeProvider);
       document.getElementById("self-update-auto").addEventListener("change", async e => {
         try { await api("/api/settings", { method: "PUT", body: { self_update_auto: e.target.checked } }); }
         catch (error) { e.target.checked = !e.target.checked; alert(error.message); }
@@ -2172,7 +2210,7 @@ const views = {
       document.getElementById("work").addEventListener("submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
-        try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, ceilings: Object.fromEntries(["codex", "claude"].map(agent => { const field = document.getElementById("ceiling-" + agent); return [agent, field.value === "" ? null : field.valueAsNumber]; })), concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
+        try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, ceilings: Object.fromEntries(["codex", "claude"].map(agent => { const field = document.getElementById("ceiling-" + agent); return [agent, field.value === "" ? null : field.valueAsNumber]; })), concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save work settings"; }
       });
       paintTheme();
@@ -2360,8 +2398,30 @@ function modelPicker(step, agent, model, prefix = step, inherit = "") {
   return `<select id="mr-${prefix}-m" ${step === "research" && model === "__inherit" ? "disabled" : ""}>${inherit ? `<option value="__inherit" ${model === "__inherit" ? "selected" : ""}>${esc(inherit)}</option>` : ""}${!cur && model !== "__inherit" ? `<option value="${esc(model)}" selected>${esc(model)} (not in the current list)</option>` : ""}${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${(RECOMMENDED[step] || RECOMMENDED.plan)[agent] === m.id ? " (recommended)" : ""}${m.isNew ? " (new)" : ""}</option>`).join("")}</select>
     ${cur?.about ? `<p class="hint">${esc(cur.about)}</p>` : ""}`;
 }
+function providerRows(info) {
+  const rows = Object.entries(info.providers);
+  return `<h2>AI providers</h2><p class="hint">Switch on the providers Foreman can use. Changes apply to new steps. Choose Test now to check sign-in and, when the board is idle, try a short reply.</p><ul class="rows">${rows.map(([agent, row]) => {
+    const name = agent === "codex" ? "Codex" : "Claude";
+    const last = row.on && rows.filter(([, r]) => r.on).length === 1;
+    const info = [row.installed === false ? "CLI missing" : row.version && "CLI " + row.version,
+      row.signed_in === true ? "Signed in" : row.signed_in === false ? "Signed out" : "",
+      row.model_count + " listed models", row.allowance?.percent != null && row.allowance.percent + "% of allowance used"].filter(Boolean);
+    return `<li><div class="form"><h3>${name}</h3><label><input type="checkbox" aria-label="I have this provider, ${name}" data-provider-toggle="${agent}" ${row.on ? "checked" : ""} ${last ? "disabled" : ""}> I have this</label>
+      ${last ? '<p class="hint">Keep one provider on. Turn on the other provider first to switch.</p>' : ""}
+      <p class="hint">${esc(row.why)} ${esc(info.join(" · "))}</p><div><button type="button" class="quiet" data-provider-test="${agent}" aria-label="Test ${name} now">Test now</button></div>
+      <p class="hint" role="status" data-provider-status="${agent}">${row.last_test ? esc(when(row.last_test.at) + " · " + row.last_test.message) : "No test yet."}</p></div></li>`;
+  }).join("")}</ul>`;
+}
+
+function routingRows(info) {
+  if (!info?.routes?.length) return "";
+  const label = { plan: "Planning", code: "Coding", review: "Review", security: "Security review", critic: "Plan check", research: "Research" };
+  return `<details class="adv"><summary>Models used for new runs</summary>${["small", "medium", "large"].map(size => `<h3>${size[0].toUpperCase() + size.slice(1)} tasks</h3><ul class="rows">${info.routes.filter(r => r.size === size).map(r =>
+    `<li><div><strong>${label[r.step]}</strong><p class="hint">Configured ${esc(modelLabel(r.configured))}. ${r.using ? "Using " + esc(modelLabel(r.using)) : "Waiting for a provider"}${r.why ? " because " + esc(r.why.replace(/[.!]$/, "")) : ""}.</p></div></li>`).join("")}</ul>`).join("")}</details>`;
+}
+
 function fallbackText(fallback) {
-  return fallback.reason === "ceiling" ? `Ceiling fallback from ${fallback.from} (${fallback.percent}% of allowance, limit ${fallback.ceiling}%)` : `Limit fallback from ${fallback.from}`;
+  return fallback.reason === "ceiling" ? `Ceiling fallback from ${fallback.from} (${fallback.percent}% of allowance, limit ${fallback.ceiling}%)` : `${({ limit: "Subscription limit", missing: "CLI missing", off: "Provider turned off", auth: "Sign-in needed", upgrade: "Upgrade check failed" })[fallback.reason] || "Provider unavailable"} · switched from ${fallback.from}`;
 }
 
 function allowanceSection(data) {
@@ -2430,9 +2490,10 @@ function wireTuningCards(host, suggestions, states, paint, changed, agent = fals
 
 async function mountProjectTuning(project) {
   const p = project.id, host = document.getElementById("project-tuning"), states = new Map();
-  let data, proposals = [], notes = "", reviewing = false, error = "", saving = false, saved = "", draft;
+  const routingUrl = "/api/providers?project=" + encodeURIComponent(p);
+  let data, providerInfo, proposals = [], notes = "", reviewing = false, error = "", saving = false, saved = "", draft;
   try {
-    [data] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api("/api/models").then((m) => { for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; }).catch(() => {})]);
+    [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl), api("/api/models").then((m) => { for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; }).catch(() => {})]);
   } catch (e) { host.innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
   const globalRule = (step) => data.global?.general?.[step] || data.current.general[step];
   const overrides = () => data.overrides || { general: project.model_rules || {}, small: project.model_rules_small || {} };
@@ -2445,7 +2506,7 @@ async function mountProjectTuning(project) {
     proposals = proposals.filter((s) => states.get(suggestionKey(s))?.appliedId || s.apply.changes.every((c) => { const rule = data.current[c.scope === "small" ? "small" : "general"][c.step]; return rule.agent === c.from.agent && rule.model === c.from.model; }));
     patch(host, `<form class="card form" id="project-models"><h2>Models for this project</h2><p class="hint">These choices override the global ones in Settings for this project only. They are saved on their own with Save models and apply to runs that start afterwards.</p>
       ${MODEL_STEPS.map((step) => modelRuleFields(`pg-${step}`, step, own.general[step], globalRule(step), "Same as global")).join("")}
-      <p class="hint">Review always uses a different agent from the coder; Foreman switches to the other agent when needed.</p>
+      ${routingRows(providerInfo)}
       <details class="adv" id="project-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`ps-${step}`, step, own.small[step], own.general[step] || data.global?.small?.[step] || globalRule(step))).join("")}</div></details>
       <div class="actions"><button class="primary" id="project-models-save" ${saving ? "disabled" : ""}>${saving ? "Saving…" : "Save models"}</button><span role="status" class="ok-line">${esc(saved)}</span></div></form>
       <section class="card form"><h3>Effort trial for small tasks</h3><p class="hint">Choose one step and effort for new small tasks. Planning trials apply when a task is already sized small before its first plan, such as a small follow-up created from research or a small option chosen from a plan. Foreman checks hourly and stops the trial if acceptance falls or fix rounds rise beyond the allowed margin.</p>
@@ -2475,7 +2536,7 @@ async function mountProjectTuning(project) {
     document.getElementById("project-models").addEventListener("submit", async (e) => {
       e.preventDefault(); const general = Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`pg-${step}`)])), small = Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`ps-${step}`)]));
       draft = { general, small }; saving = true; saved = ""; error = ""; paint();
-      try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { model_rules: general, model_rules_small: small } }); data = await api(`/api/projects/${encodeURIComponent(p)}/tuning`); draft = null; proposals = []; notes = ""; states.clear(); saved = "Saved"; }
+      try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { model_rules: general, model_rules_small: small } }); [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl)]); draft = null; proposals = []; notes = ""; states.clear(); saved = "Saved"; }
       catch (e) { error = e.message; }
       finally { saving = false; paint(); }
     });
@@ -2533,7 +2594,7 @@ function projectFields(pr, branches) {
     ${store.overview.self_update?.self_project === pr.id ? "<p>This is the Foreman you are using</p>" : ""}
     <div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required></div><div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
     <div><label><input type="checkbox" id="pf-keep-local" ${pr.keep_local_base !== false ? "checked" : ""}> Keep my local ${esc(pr.base || "base branch")} up to date</label><p class="hint">After Foreman pushes, it fast-forwards this branch in your own folder. It never merges, resets or switches branches, and leaves the branch alone if you have changes.</p></div>
-    <div><label><input type="checkbox" id="pf-plan-critic" aria-describedby="pf-plan-critic-hint" ${pr.plan_critic !== false ? "checked" : ""}> Check plans before approval</label><p class="hint" id="pf-plan-critic-hint">Before a plan is shown, a second agent from the other provider checks it for contradictions and missing pieces. Turn off to save usage.</p></div>
+    <div><label><input type="checkbox" id="pf-plan-critic" aria-describedby="pf-plan-critic-hint" ${pr.plan_critic !== false ? "checked" : ""}> Check plans before approval</label><p class="hint" id="pf-plan-critic-hint">Foreman checks the plan for contradictions and missing pieces before approval. It uses another provider when available, then another model, then the same model in a fresh session. Turn off to save usage.</p></div>
     </section><section class="card form"><h2>Research</h2>
     <label><input type="checkbox" id="pf-research-web" ${pr.research_web !== false ? "checked" : ""}> Research may use the web</label>
     ${modelRuleFields("research", "research", pr.model_rules?.research, pr.model_rules?.plan || store.overview.settings?.model_rules?.plan || { agent: pr.agent || "claude", model: "" }, "Same as planning")}
@@ -2915,6 +2976,11 @@ function connect() {
   const es = new EventSource("/api/stream");
   es.addEventListener("open", () => { linkState.textContent = "Live"; linkState.classList.remove("off"); refreshSoon(); });
   es.addEventListener("task", refreshSoon);
+  es.addEventListener("provider-notices", e => {
+    const notices = JSON.parse(e.data);
+    store.overview.notices = [...(store.overview.notices || []).filter(row => row.kind !== "provider"), ...notices];
+    if (current === views.home) current.paint();
+  });
   es.addEventListener("overview", (e) => { try { store.overview = { ...store.overview, ...JSON.parse(e.data) }; paintNav(); } catch {} refreshSoon(); });
   es.addEventListener("activity", (e) => {
     try {

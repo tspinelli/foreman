@@ -1,6 +1,6 @@
 import { circling, stuckReason } from '../core/stuck-reasons.ts';
 import type { ModelCatalog } from '../core/models.ts';
-import type { Effort, Gate, ModelRule, Project, RunReceipt, Settings, Step, Task, TaskEvent } from '../core/index.ts';
+import type { Agent, Independence, Effort, Gate, ModelRule, Project, RunReceipt, Settings, Step, Task, TaskEvent } from '../core/index.ts';
 
 export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size']): ModelRule {
   if (step === 'research') return project.model_rules?.research ?? (Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === 'research') : settings.model_rules.research) ?? modelRule(settings, project, 'plan', size);
@@ -11,14 +11,30 @@ export function modelRule(settings: Settings, project: Project, step: Step, size
   return project.model_rules?.[name] ?? configured ?? defaults;
 }
 
-export function reviewRule(rule: ModelRule, coder: ModelRule['agent']): ModelRule {
-  return rule.agent !== coder ? rule : coder === 'codex' ? { ...rule, agent: 'claude', model: 'opus' } : { ...rule, agent: 'codex', model: 'gpt-6.1-sol' };
+type ReviewProviders = Record<Agent, { on: boolean; problem?: string }>;
+type IndependentRule = ModelRule & { independence: Independence };
+
+function alternateRule(rule: ModelRule, author: Agent): ModelRule {
+  if (rule.agent !== author) return rule;
+  return author === 'codex' ? { ...rule, agent: 'claude', model: 'opus' } : { ...rule, agent: 'codex', model: 'gpt-6.1-sol' };
 }
 
-export function criticRule(settings: Settings, project: Project, size: Task['size'], planner?: ModelRule['agent']): ModelRule {
-  const rule = modelRule(settings, project, 'plan', size);
-  const agent = planner ?? rule.agent;
-  return { ...reviewRule({ ...rule, agent }, agent), effort: 'low' };
+export function reviewRule(rule: ModelRule, author: Agent): ModelRule;
+export function reviewRule(rule: ModelRule, author: ModelRule, state: ReviewProviders, catalog: ModelCatalog): IndependentRule;
+export function reviewRule(rule: ModelRule, ...inputs: [Agent] | [ModelRule, ReviewProviders, ModelCatalog]): ModelRule | IndependentRule {
+  if (inputs.length === 1) return alternateRule(rule, inputs[0]);
+  const [author, state, catalog] = inputs;
+  const alternate = alternateRule(rule, author.agent);
+  if (state[alternate.agent].on && !state[alternate.agent].problem) {
+    return { ...alternate, independence: 'other-provider' };
+  }
+  const model = author.model ? retryModels(catalog, author.agent).findLast(id => id !== author.model) : undefined;
+  return { ...rule, agent: author.agent, model: model ?? author.model, independence: model ? 'other-model' : 'fresh-session' };
+}
+
+export function criticRule(settings: Settings, project: Project, size: Task['size'], planner: ModelRule, state: ReviewProviders, catalog: ModelCatalog): IndependentRule {
+  const configured = modelRule(settings, project, 'plan', size);
+  return { ...reviewRule(configured, planner, state, catalog), effort: 'low' };
 }
 
 /** Capacity retries and escalation should use the same alternate model selection. */

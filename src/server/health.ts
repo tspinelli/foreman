@@ -4,7 +4,7 @@ import { mkdtemp, rm, statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { atomicWrite, textFile } from '../core/files.ts';
-import type { Agent, ForemanStore, Project } from '../core/index.ts';
+import type { Agent, ForemanStore, Project, Settings } from '../core/index.ts';
 import { buildStorage, derivedDataRoot, worktreeRoot } from '../worker/cleanup.ts';
 import { modelCatalog } from '../core/models.ts';
 import { retryModels } from '../worker/config.ts';
@@ -12,13 +12,21 @@ import { runProcess, subscriptionEnvironment } from '../worker/runner.ts';
 
 // Headroom for a full Xcode build and archive.
 const GB = 1e9, warnGB = 20, failGB = 8;
-type Status = 'pass' | 'warn' | 'fail';
-type Item = { id: string; group: 'remote' | 'cli' | 'disk'; project?: string; agent?: Agent; title: string; status: Status; message: string; storage?: Awaited<ReturnType<typeof buildStorage>>; detail?: string; fix?: string };
+type Status = 'pass' | 'warn' | 'fail' | 'info';
+type Item = { installed?: boolean; version?: string; signed_in?: boolean; id: string; group: 'remote' | 'cli' | 'disk'; project?: string; agent?: Agent; title: string; status: Status; message: string; storage?: Awaited<ReturnType<typeof buildStorage>>; detail?: string; fix?: string };
 type Group = Item['group'];
 const groups: Group[] = ['remote', 'cli', 'disk'];
 type Result = { checked_at: string | null; checked?: Partial<Record<Group, string>>; items: Item[] };
+function offItem(agent: Agent): Item {
+  return { group: 'cli', agent, id: agent, title: agent === 'claude' ? 'Claude CLI' : 'Codex CLI',
+    status: 'info', message: 'Turned off in Settings. Foreman doesn’t use it.' };
+}
 export async function readHealth(store: ForemanStore): Promise<Result> {
-  return JSON.parse(await textFile(await store.path('health.json'), '{"checked_at":null,"items":[]}'));
+  const result: Result = JSON.parse(await textFile(await store.path('health.json'), '{"checked_at":null,"items":[]}'));
+  const settings = await store.readSettings();
+  result.items = result.items.filter(item => item.group !== 'cli' || !item.agent || !settings.providers?.[item.agent]?.off && item.status !== 'info');
+  for (const agent of ['claude', 'codex'] as const) if (settings.providers?.[agent]?.off) result.items.push(offItem(agent));
+  return result;
 }
 
 export function classifyGitError(text: string, remote = 'origin'): Pick<Item, 'status' | 'message' | 'fix'> {
@@ -75,14 +83,25 @@ export async function remoteCheck(p: Project): Promise<Item> {
   }
 }
 
-async function command(agent: Agent, args: string[], cwd: string) {
+async function command(agent: string, args: string[], cwd: string) {
   let stdout = '';
   const r = await runProcess(agent, args, { cwd, signal: AbortSignal.timeout(120000), env: subscriptionEnvironment(), stdout: chunk => { stdout = (stdout + chunk).slice(-65536); } });
   if (r.exit) throw new Error(r.output.trim() || 'Command exited with status ' + r.exit);
   return stdout.trim() || r.output.trim();
 }
+export async function lightModel(store: ForemanStore, agent: Agent) {
+  const ids = retryModels(await modelCatalog(store, false, true), agent);
+  return (agent === 'claude' ? ['haiku', 'sonnet'] : ['-luna', '-sol'])
+    .map(tier => ids.find(id => agent === 'claude' ? id === tier : id.endsWith(tier))).find(Boolean);
+}
+
+export async function testProvider(store: ForemanStore, settings: Settings, agent: Agent, idle: () => Promise<boolean>) {
+  const cli = settings.worker?.executables?.[agent];
+  return cliCheck(agent, idle, (_, args, cwd) => command(cli?.command ?? agent, [...cli?.args ?? [], ...args], cwd), await lightModel(store, agent));
+}
+
 export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run = command, model?: string): Promise<Item> {
-  const item = { group: 'cli' as const, agent, id: agent, title: agent === 'claude' ? 'Claude CLI' : 'Codex CLI' };
+  const item: Pick<Item, 'group' | 'agent' | 'id' | 'title' | 'installed' | 'version' | 'signed_in'> = { group: 'cli' as const, agent, id: agent, title: agent === 'claude' ? 'Claude CLI' : 'Codex CLI' };
   const dir = await mkdtemp(join(tmpdir(), 'foreman-health-'));
   try {
     let version: string;
@@ -91,8 +110,9 @@ export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run =
       const match = output.match(/\b\d+\.\d+\.\d+\b/);
       if (!match) throw new Error(output || 'No version output');
       version = match[0];
+      item.installed = true; item.version = version;
     }
-    catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'Foreman could not run the installed CLI. Check its location.', fix: 'type -a ' + agent }; }
+    catch (error) { return { ...item, installed: false, detail: errorDetail(error), status: 'fail', message: 'Foreman could not run the installed CLI. Check its location.', fix: 'type -a ' + agent }; }
     try {
       const login = await run(agent, agent === 'claude' ? ['auth', 'status', '--json'] : ['login', 'status'], dir);
       let authMethod: unknown;
@@ -100,7 +120,8 @@ export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run =
         try { authMethod = JSON.parse(login)?.authMethod; } catch { /* Report the original CLI response below. */ }
       }
       if (!(agent === 'claude' ? authMethod === 'claude.ai' : /logged in using chatgpt/i.test(login))) throw new Error(login || 'No sign-in status output');
-    } catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'Sign in using your subscription and check again.', fix: agent === 'claude' ? 'claude /login' : 'codex login' }; }
+    } catch (error) { return { ...item, signed_in: false, detail: errorDetail(error), status: 'fail', message: 'Sign in using your subscription and check again.', fix: agent === 'claude' ? 'claude /login' : 'codex login' }; }
+    item.signed_in = true;
     if (!model) return { ...item, status: 'warn', message: 'Signed in. The CLI reported no light or standard model, so Foreman skipped the reply test to avoid using its most costly one.', detail: version };
     if (!await idle()) return { ...item, status: 'pass', message: 'Signed in with your subscription. The reply test runs when the board is idle.', detail: version };
     const reply = await run(agent, agent === 'claude' ? ['-p', 'Reply with OK', '--max-turns', '1', '--model', model] : ['exec', '--model', model, '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK'], dir);
@@ -148,12 +169,10 @@ export class HealthCheck {
       for (const project of projects) items.push(await remoteCheck(project));
     }
     if (!group || group === 'cli') {
-      const catalog = await modelCatalog(this.store);
+      const settings = await this.store.readSettings();
       for (const agent of ['claude', 'codex'] as const) {
-        // The reply test uses the lightest model the CLI actually reports: the light tier when there is one, otherwise the standard tier. Never a frontier model.
-        const ids = retryModels(catalog, agent);
-        const model = (agent === 'claude' ? ['haiku', 'sonnet'] : ['-luna', '-sol']).map(tier => ids.find(id => agent === 'claude' ? id === tier : id.endsWith(tier))).find(Boolean);
-        items.push(await cliCheck(agent, this.options.idle, this.options.run, model));
+        if (settings.providers?.[agent]?.off) { items.push(offItem(agent)); continue; }
+        items.push(await cliCheck(agent, this.options.idle, this.options.run, await lightModel(this.store, agent)));
       }
     }
     if (!group || group === 'disk') {

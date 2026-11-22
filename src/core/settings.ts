@@ -1,6 +1,6 @@
 import { readFile, mkdir, writeFile, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { randomUUID, randomInt } from 'node:crypto';
+import { createHash, randomUUID, randomInt } from 'node:crypto';
 import type { ForemanStore } from './store.ts';
 import { withLock, missing, textFile, atomicWrite } from './files.ts';
 import { ForemanError } from './types.ts';
@@ -69,6 +69,17 @@ export async function migrateSecrets(store: ForemanStore) {
     }
   });
 }
+export async function providerNoticeDestinations(store: ForemanStore) {
+  const secrets = await readSecrets(store), destinations = new Map<string, string>();
+  for (const project of (await store.readSettings()).projects) {
+    const connection = secrets.projects?.[project]?.telegram;
+    if (!connection?.owner_id || !connection.chat_id || !secrets.bots?.[connection.bot]) continue;
+    const destination = createHash('sha256').update(JSON.stringify([connection.bot, connection.chat_id])).digest('hex');
+    if (!destinations.has(destination)) destinations.set(destination, project);
+  }
+  return destinations;
+}
+
 export async function projectConnections(store: ForemanStore, projectId: string) {
   await store.getProject(projectId);
   const secrets = await readSecrets(store), connections = secrets.projects?.[projectId];
@@ -85,7 +96,7 @@ export async function projectConnections(store: ForemanStore, projectId: string)
 export async function publicSettings(store: ForemanStore) {
   const settings = await store.readSettings();
   const catalog = await modelCatalog(store, false, true);
-  return { retry_models: { codex: retryModels(catalog, 'codex'), claude: retryModels(catalog, 'claude') }, escalation: settings.escalation ?? {}, default_escalation_ceiling: defaultCeiling(catalog),
+  return { providers: settings.providers ?? {}, retry_models: { codex: retryModels(catalog, 'codex'), claude: retryModels(catalog, 'claude') }, escalation: settings.escalation ?? {}, default_escalation_ceiling: defaultCeiling(catalog),
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
     ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_small: settings.model_rules_small ?? {},
@@ -95,6 +106,10 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
   if (!object(input)) throw new ForemanError('Send settings as an object.');
   return withLock(store.root + '/public-settings', async () => {
     const settings = await store.readSettings();
+    if (input.providers !== undefined) {
+      if (!object(input.providers)) throw new ForemanError('Choose which AI providers you have.');
+      settings.providers = { ...settings.providers, ...input.providers };
+    }
     if (input.self_update_auto !== undefined) {
       if (typeof input.self_update_auto !== 'boolean') throw new ForemanError('Choose whether Foreman updates automatically.');
       settings.self_update_auto = input.self_update_auto;

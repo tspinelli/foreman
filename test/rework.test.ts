@@ -32,6 +32,9 @@ test('rework compares local periods and drafts one open backlog fix per recurrin
   assert.deepEqual([report.operator_repairs, report.operator_recovered], [2, 1]);
   assert.deepEqual(report.test_weakening, { hits: 3, tasks: 1, in_fix_rounds: 1, manual: 2 });
   assert.deepEqual(report.fix_rounds_by_gate, { Tests: 1 });
+  const receipt = { run: 1, agent: 'claude' as const, model: 'opus', step: 'review' as const, started: first[0].t, ended: first[0].t, exit: 0, tokens: { input: 0, output: 0, cached: 0 }, commits: [], session_id: '', independence: 'other-model' as const };
+  const reviews = reworkReport([{ ...history[0], runs: [receipt, { ...receipt, started: first[1].t }, { ...receipt, started: first[1].t, exit: 1 }, { ...receipt, started: first[1].t, independence: undefined }] }], +new Date(2026, 10, 15), +now, 7, new Map());
+  assert.deepEqual(reviews.reviews_by_independence, { 'other-provider': 0, 'other-model': 1, 'fresh-session': 0 });
   assert.deepEqual(report.reasons.map(r => [r.key, r.count, r.previous]), [['push', 3, 0], ['merge', 2, 0], ['proposals', 0, 1]]);
   assert.deepEqual(report.worst.map(r => r.id), [a.id, b.id]);
   await proposeStuckFixes(store, 'trial', now);

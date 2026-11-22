@@ -125,3 +125,33 @@ test('morning summaries send once per local day and paired project across restar
   await store.writeSettings({ ...await store.readSettings(), morning_summary: '' });
   now.setDate(now.getDate() + 1); await morning.tick(now); assert.equal(messages.length, 6);
 });
+
+test('provider notices retry failed delivery and deduplicate outages and recovery across shared chats and restarts', async t => {
+  const { MorningSummary } = await import('../src/server/summary.ts');
+  const { store } = await fixture(t);
+  const project = await store.getProject('ibird-react');
+  await store.writeProject({ ...project, id: 'other', name: 'Other' });
+  await updateSecrets(store, secrets => {
+    secrets.bots = { fixture: { token: 'fake-transport-only' } };
+    secrets.projects = Object.fromEntries(['ibird-react', 'other'].map(id => [id, { telegram: { bot: 'fixture', owner_id: 1, chat_id: 22 } }]));
+  });
+  const messages: string[] = [];
+  let reject = true;
+  const telegram = new Telegram(store, new Jira(store), { fetch: async (_url, init) => {
+    if (reject) return new Response('{}', { status: 500 });
+    messages.push(JSON.parse(String(init?.body)).text);
+    return new Response(JSON.stringify({ ok: true, result: { message_id: messages.length } }));
+  } });
+  const settings = await store.readSettings();
+  await store.writeSettings({ ...settings, morning_summary: '', providers: { codex: { off: true } } });
+  const tick = () => new MorningSummary(store, telegram).tick();
+  await tick();
+  reject = false;
+  await Promise.all([tick(), tick()]);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /Codex is turned off.*uses Claude/);
+  await store.writeSettings({ ...settings, morning_summary: '' });
+  await tick(); await tick();
+  assert.equal(messages.length, 2);
+  assert.match(messages[1], /Codex is available again/);
+});

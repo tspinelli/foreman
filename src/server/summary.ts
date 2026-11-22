@@ -1,3 +1,6 @@
+import { agents, providerLines } from './providers.ts';
+import { providerName, providerState } from '../worker/providers.ts';
+import type { Agent } from '../core/index.ts';
 import { readHealth } from './health.ts';
 import { stuckReason } from '../core/stuck-reasons.ts';
 import { lastSweep } from '../worker/cleanup.ts';
@@ -5,13 +8,14 @@ import { tuningJournal, tuningLines } from './tuning.ts';
 import { readFile, stat } from 'node:fs/promises';
 import { atomicWrite, withLock, ForemanError } from '../core/index.ts';
 import { textFile } from '../core/files.ts';
-import { projectConnections } from '../core/settings.ts';
+import { projectConnections, providerNoticeDestinations } from '../core/settings.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { html, type Telegram } from '../integrations/telegram.ts';
 
 type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
 export interface Summary {
+  providers?: ReturnType<typeof providerLines>;
   health?: { failing: number; warning: number; first: string; line: string };
   cli_updates: string[];
   rework?: { tasks: number; events: number; top: { label: string; count: number } };
@@ -32,7 +36,8 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
     const update = JSON.parse(await readFile(await store.path('self-update.json'), 'utf8'));
     if (update.state === 'applied' && recent(update.at) && (!project || update.project === project)) result.updates.push({ commit: update.current, tasks: update.tasks.map((t: Item) => ({ ...t, project: update.project })), at: update.at });
   } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
-  const issues = (await readHealth(store)).items.filter(i => i.status !== 'pass' && (!project || !i.project || i.project === project));
+  result.providers = providerLines(await providerState(store, await store.readSettings()));
+  const issues = (await readHealth(store)).items.filter(i => (i.status === 'warn' || i.status === 'fail') && (!project || !i.project || i.project === project));
   if (issues.length) {
     const failed = issues.filter(i => i.status === 'fail'), warning = issues.length - failed.length;
     const item = failed[0] ?? issues[0], first = item.title + ': ' + item.message;
@@ -95,6 +100,7 @@ export function message(s: Summary, period: string): string {
   const group = <T extends Item>(label: string, items: T[], line: (t: T) => string) => items.length ? [[`<b>${label}</b> · ${items.length} ${items.length === 1 ? 'task' : 'tasks'}`, ...items.slice(0, 3).map(t => '• ' + line(t)), ...(items.length > 3 ? [`<i>And ${items.length - 3} more. Open the board to see them.</i>`] : [])].join('\n')] : [];
   const short = (text: string, limit: number) => text.length > limit ? text.slice(0, limit - 1) + '…' : text;
   const lines = [
+    ...(s.providers ?? []).map(row => html(row.text)),
     ...(s.health ? [html(s.health.line)] : []),
     ...(s.rework ? [`${s.rework.tasks} ${s.rework.tasks === 1 ? 'task' : 'tasks'} got stuck ${period}. Most frequent reason: ${html(short(s.rework.top.label, 100))} (${s.rework.top.count} ${s.rework.top.count === 1 ? 'event' : 'events'}).`] : []),
     ...group('Finished', s.finished, t => html(short(t.title, 140)) + (t.jira_key ? ' (' + html(short(t.jira_key, 30)) + ')' : '')),
@@ -121,10 +127,39 @@ export class MorningSummary {
   store: ForemanStore; telegram: Telegram;
   #timer?: ReturnType<typeof setInterval>;
   beforeSend?: () => Promise<unknown>;
+  board?: { connected(): boolean; update(lines: ReturnType<typeof providerLines>): void };
   constructor(store: ForemanStore, telegram: Telegram, beforeSend?: () => Promise<unknown>) { this.beforeSend = beforeSend; this.store = store; this.telegram = telegram; }
   start() { if (this.#timer) return; this.#timer = setInterval(() => { void this.tick().catch(() => {}); }, 60000); this.#timer.unref(); void this.tick().catch(() => {}); }
   stop() { clearInterval(this.#timer); this.#timer = undefined; }
-  async tick(now = new Date()) { return this.#send(false, now); }
+  async tick(now = new Date()) {
+    await this.notifyProviders();
+    return this.#send(false, now);
+  }
+  async notifyProviders() {
+    const destinations = await providerNoticeDestinations(this.store);
+    if (!destinations.size && !this.board?.connected()) return;
+    const path = await this.store.path('provider-notices.json');
+    await withLock(path, async () => {
+      const state = await providerState(this.store, await this.store.readSettings());
+      const lines = providerLines(state);
+      this.board?.update(lines);
+      if (!destinations.size) return;
+      const sent: Record<string, Partial<Record<Agent, boolean>>> = JSON.parse(await textFile(path, '{}'));
+      for (const [destination, project] of destinations) {
+        for (const agent of agents) {
+          const outage = lines.find(row => row.agent === agent);
+          if (Boolean(sent[destination]?.[agent]) === Boolean(outage)) continue;
+          const text = outage?.text ?? providerName(agent) + ' is available again.';
+          try {
+            if (!await this.telegram.sendProjectMessage(project, text)) continue;
+          } catch { continue; }
+          sent[destination] ??= {};
+          sent[destination][agent] = Boolean(outage);
+          await atomicWrite(path, JSON.stringify(sent));
+        }
+      }
+    });
+  }
   async sendNow() { return this.#send(true, new Date()); }
   async #send(manual: boolean, now: Date) {
     const path = await this.store.path('digest.json');
@@ -139,7 +174,8 @@ export class MorningSummary {
         if (!manual && previous?.day === localDay(now) || !(await projectConnections(this.store, p.id)).telegram.paired) continue;
         if (!manual && !checked) { await this.beforeSend?.(); checked = true; }
         const yesterday = new Date(now); yesterday.setDate(yesterday.getDate() - 1); yesterday.setHours(Number((time || '08:00').slice(0, 2)), Number((time || '08:00').slice(3)), 0, 0);
-        const text = message(await summary(this.store, manual ? undefined : previous?.at ?? yesterday.toISOString(), now, p.id, true), manual ? 'in the last 16 hours' : previous ? 'since the last summary' : 'since yesterday');
+        const report = await summary(this.store, manual ? undefined : previous?.at ?? yesterday.toISOString(), now, p.id, true);
+        const text = message(report, manual ? 'in the last 16 hours' : previous ? 'since the last summary' : 'since yesterday');
         if (!manual) {
           // Reserve before the network call: a restart after Telegram accepts must not send twice.
           // An interrupted/failed delivery is not retried automatically; Send it now remains available.

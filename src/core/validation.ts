@@ -13,6 +13,7 @@ function validFile(valid: boolean, name: string): void {
   if (!valid) throw new ForemanError(`The ${name} file has missing or invalid fields.`, 500, 'INVALID_FILE');
 }
 const agent = (value: unknown) => value === 'codex' || value === 'claude';
+const independence = (value: unknown) => value === undefined || value === 'other-provider' || value === 'other-model' || value === 'fresh-session';
 const steps = ['research', 'plan', 'code', 'check', 'review', 'security'];
 const strings = (value: unknown) => Array.isArray(value) && value.every(x => typeof x === 'string');
 const numberPart = '(?:0|[1-9][0-9]*)';
@@ -45,6 +46,10 @@ export function settingsFile(value: any, catalog?: ModelCatalog): asserts value 
   validFile(value?.project_order === undefined || strings(value.project_order), 'settings');
   validFile(value?.morning_summary === undefined || typeof value.morning_summary === 'string' && (value.morning_summary === '' || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.morning_summary)), 'settings');
   validFile(object(value) && strings(value.projects) && (Array.isArray(value.model_rules) ? value.model_rules.every((rule: any) => modelRule(rule, catalog) && steps.includes(rule.step)) : modelRules(value.model_rules, catalog)) && object(value.limits) && Number.isInteger(value.limits.max_parallel) && value.limits.max_parallel > 0 && budget(value.budget) && (value.concurrency === undefined || Number.isInteger(value.concurrency) && value.concurrency > 0), 'settings');
+  if (value.providers !== undefined) {
+    if (!object(value.providers) || !Object.entries(value.providers).every(([key, provider]) => agent(key) && object(provider) && Object.keys(provider).every(k => k === 'off') && (provider.off === undefined || typeof provider.off === 'boolean'))) throw new ForemanError('Choose an on or off setting for each AI provider.');
+    if (value.providers.codex?.off && value.providers.claude?.off) throw new ForemanError('Keep at least one AI provider switched on.');
+  }
   validFile(value.model_rules_small === undefined || modelRules(value.model_rules_small, catalog), 'settings');
   if (value.worker !== undefined) validFile(object(value.worker) && (value.worker.derived_data_root === undefined || typeof value.worker.derived_data_root === 'string') && (value.worker.worktree_root === undefined || typeof value.worker.worktree_root === 'string') && ['stagger_ms', 'poll_ms'].every(key => value.worker[key] === undefined || count(value.worker[key])) && (value.worker.executables === undefined || object(value.worker.executables) && Object.entries(value.worker.executables).every(([key, command]: [string, any]) => agent(key) && object(command) && typeof command.command === 'string' && Boolean(command.command.trim()) && (command.args === undefined || strings(command.args)))), 'settings');
 }
@@ -115,11 +120,11 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.npm === undefined || npmSpec(value.npm), 'task npm metadata');
   validFile(value.plan_findings === undefined || planFindings(value.plan_findings), 'plan findings');
   validFile(value.requested_gates === undefined || strings(value.requested_gates) && value.requested_gates.every(key => ['types', 'lint', 'tests', 'review', 'security'].includes(key)), 'task');
-  validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every(gate => object(gate) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= 2 && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');
+  validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every(gate => object(gate) && independence(gate.independence) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= 2 && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');
   validFile(['check_steps', 'watch_for'].every(key => value[key] === undefined || strings(value[key])), 'task');
   validFile(value.trying === undefined || object(value.trying) && date(value.trying.since) && typeof value.trying.running === 'boolean' && ['output', 'target', 'reason'].every(key => typeof value.trying[key] === 'string') && ['fast', 'full'].includes(value.trying.mode), 'task');
   const worker = value.worker;
-  if (worker !== undefined) validFile(object(worker) && typeof worker.epoch === 'string' && count(worker.spent_ms) && count(worker.tokens) && (!worker.pause || object(worker.pause) && agent(worker.pause.agent) && ['auth', 'limit', 'upgrade'].includes(worker.pause.kind) && count(worker.pause.until)) && (!worker.process || object(worker.process) && Number.isInteger(worker.process.pid) && worker.process.pid > 0 && (worker.process.identity === undefined || typeof worker.process.identity === 'string')) && (!worker.pending_fix || object(worker.pending_fix) && ['check', 'review'].includes(worker.pending_fix.kind) && typeof worker.pending_fix.extra === 'string'), 'task worker');
+  if (worker !== undefined) validFile(object(worker) && typeof worker.epoch === 'string' && count(worker.spent_ms) && count(worker.tokens) && (!worker.pause || object(worker.pause) && agent(worker.pause.agent) && ['auth', 'limit', 'upgrade'].includes(worker.pause.kind) && count(worker.pause.until) && (worker.pause.since === undefined || count(worker.pause.since))) && (!worker.process || object(worker.process) && Number.isInteger(worker.process.pid) && worker.process.pid > 0 && (worker.process.identity === undefined || typeof worker.process.identity === 'string')) && (!worker.pending_fix || object(worker.pending_fix) && ['check', 'review'].includes(worker.pending_fix.kind) && typeof worker.pending_fix.extra === 'string'), 'task worker');
 }
 export function planFindings(value: unknown): value is NonNullable<Task['plan_findings']> {
   return Array.isArray(value) && value.every(item => object(item) && ['problem', 'suggestion'].every(key => typeof item[key] === 'string' && item[key].trim()));
@@ -133,6 +138,7 @@ export function receiptFile(value: any): asserts value is RunReceipt {
   validFile(value?.context_bytes === undefined || object(value.context_bytes) && Object.values(value.context_bytes).every(n => Number.isSafeInteger(n) && count(n)), 'run context sizes');
   validFile(value?.exploration === undefined || object(value.exploration) && count(value.exploration.reads) && count(value.exploration.searches), 'run exploration');
   validFile((value?.map_notes_opened === undefined || strings(value.map_notes_opened)) && (value?.map_index === undefined || typeof value.map_index === 'boolean'), 'run map usage');
+  validFile(independence(value?.independence), 'run independence');
   validFile(value?.skills_used === undefined || strings(value.skills_used), 'run receipt');
   validFile(object(value) && Number.isInteger(value.run) && value.run > 0 && agent(value.agent) && typeof value.model === 'string' && (steps.includes(value.step) || value.step === 'critic' || value.step === 'chat' || value.step === 'mapping') && date(value.started) && (value.ended === null || date(value.ended)) && (value.exit === null || Number.isInteger(value.exit)) && object(value.tokens) && ['input', 'cached', 'output'].every(key => count(value.tokens[key])) && strings(value.commits) && typeof value.session_id === 'string', 'run receipt');
   validFile((value.process_pid === undefined || Number.isInteger(value.process_pid) && value.process_pid > 0) && ['process_identity', 'budget_epoch'].every(key => value[key] === undefined || typeof value[key] === 'string'), 'run receipt');

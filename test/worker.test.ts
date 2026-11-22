@@ -238,7 +238,7 @@ test('an unstructured agent result saying it could not build finishes with a dev
   const cli = join(f.root, 'device-check.mjs');
   await writeFile(cli, `process.stdin.resume(); process.stdin.on('end', () => { console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'I could not build the app in the simulator. Open the app and check the answer screen.'}})); });`);
   const settings = await f.store.readSettings();
-  await f.store.writeSettings({ ...settings, worker: { ...settings.worker, executables: { codex: { command: process.execPath, args: [cli] } } } });
+  await f.store.writeSettings({ ...settings, worker: { ...settings.worker, executables: { codex: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, cli] } } } });
   await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [] });
   await f.start();
   const task = await f.state('ready');
@@ -736,17 +736,16 @@ test('configured concurrency holds the second task until a running slot is relea
   await until(async () => (await f.store.getTask(second.id)).state === 'ready');
 });
 
-test('a task parks when its reviewer has failed an upgrade check', async t => {
+test('a task uses an available reviewer when the configured provider fails an upgrade check', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));
   await f.store.pauseChat('claude', { kind: 'upgrade', until: 8640000000000000 });
-  const worker = await f.start();
-  await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.type === 'upgrade-paused'));
-  const parked = await f.store.getTask(f.task.id);
-  assert.equal(parked.worker?.pause?.agent, 'claude');
-  assert.equal(parked.worker?.pause?.kind, 'upgrade');
-  await until(() => worker.pauseWhenIdle());
-  assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), ['code']);
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.gates?.find(g => g.key === 'review')?.status, 'passed');
+  const review = (await f.store.readRuns(f.task.id)).find(r => r.step === 'review');
+  assert.equal(review?.agent, 'codex');
+  assert.equal((await f.store.chatPauses()).claude?.kind, 'upgrade');
 });
 
 test('Claude sign-in pause keeps planning state while queued Codex work finishes', async t => {
@@ -1149,7 +1148,7 @@ test('project chat edits its copy and hands it to a task through every gate', as
   f.store.changes.on('change', change => { if (change.chat?.message.state === 'waiting') waiting.push(change.chat.message.waiting_reason); });
   await f.store.sendChat('project', 'trial', 'Why 42? pause-chat');
   await until(async () => (await f.store.readChat('project', 'trial')).some(m => m.role === 'agent'));
-  assert.ok(waiting.some(reason => /subscription/.test(reason)));
+  assert.ok(waiting.some(reason => /Continuing the conversation with Claude/.test(reason)));
   const chatTree = (await f.store.readChatSession('trial'))!.worktree;
   await endProjectChat(f.store, 'trial');
   await assert.rejects(readdir(chatTree), /ENOENT/);

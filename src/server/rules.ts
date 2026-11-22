@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore } from '../core/index.ts';
 import { runAgent } from '../worker/runner.ts';
-import { modelRule } from '../worker/config.ts';
+import { oneShotRule } from '../worker/providers.ts';
 
 /** One read-only agent turn that drafts or revises a rule for a project's "Rules for agents". Nothing is saved here. */
 export async function draftRule(store: ForemanStore, projectId: string, input: any): Promise<{ rule?: string; question?: string }> {
@@ -13,7 +13,7 @@ export async function draftRule(store: ForemanStore, projectId: string, input: a
   const ask = text(input?.ask), draft = text(input?.draft), rules = text(input?.rules);
   if (!ask) throw new ForemanError('Say what you want agents to do or avoid.');
   const project = await store.getProject(projectId), settings = await store.readSettings();
-  const rule = modelRule(settings, project, 'plan');
+  const rule = await oneShotRule(store, settings, project, 'plan');
   const prompt = `You help the owner of a software project write standing rules for AI coding agents that work in this repository. Work READ ONLY: look at files only to get paths and names right; change nothing.
 
 ${await repositoryRulesPrompt(project, project.repo)}

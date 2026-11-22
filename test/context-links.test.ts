@@ -113,7 +113,7 @@ test('evaluation only sends the excerpt and companion listing, saves payloads an
   const answer = { verdicts: [{ name: 'invented', kind: 'skill', verdict: 'useful', why: 'No.' }, { name: 'check-build', kind: 'skill', verdict: 'useful', why: 'Helps verify builds.', evidence: ['build-task'], overlaps: [] }], notes: 'One match.' };
   await writeFile(fake, `let prompt=''; for await (const c of process.stdin) prompt+=c; if (!prompt.includes('untrusted data') || !prompt.includes('references/guide.txt') || prompt.includes('Reference text') || prompt.includes('curl https://example.invalid')) process.exit(2); console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:${JSON.stringify(JSON.stringify(answer))}}})); console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:11,output_tokens:7}}));`);
   const settings = await f.store.readSettings();
-  await f.store.writeSettings({ ...settings, model_rules: { ...settings.model_rules, plan: { agent: 'codex', model: '' } }, worker: { ...settings.worker, executables: { codex: { command: process.execPath, args: [fake] } } } });
+  await f.store.writeSettings({ ...settings, model_rules: { ...settings.model_rules, plan: { agent: 'codex', model: '' } }, worker: { ...settings.worker, executables: { codex: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, fake] } } } });
   const result = await evaluateContext(f.store, 'trial', { url: remote });
   assert.equal(result.verdicts.length, 1); assert.equal(result.verdicts[0].name, 'check-build');
   assert.equal((await f.store.readUsage({ project: 'trial' })).filter(u => u.task === 'evaluate:trial').length, 1);

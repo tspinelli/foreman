@@ -9,6 +9,7 @@ export class LiveStream {
   #clients = new Set<ServerResponse>();
   #snapshots = new Map<string, Snapshot>();
   #counts = '';
+  #providerNotices = '';
   #timer?: ReturnType<typeof setTimeout>;
   #heartbeat: ReturnType<typeof setInterval>;
   #refreshing = false;
@@ -62,6 +63,13 @@ export class LiveStream {
       // Hand edits and multi-file writes can be observed midway through a save. Retry after the writer settles.
       if (this.#clients.size) { clearTimeout(this.#timer); this.#timer = setTimeout(() => { void this.#refresh(); }, 250); }
     } finally { this.#refreshing = false; if (this.#pending) this.#change(); }
+  }
+  get connected() { return this.#clients.size > 0; }
+  providerNotices(notices: { kind: string; text: string; href: string }[]) {
+    const fingerprint = JSON.stringify(notices);
+    if (fingerprint === this.#providerNotices) return;
+    this.#providerNotices = fingerprint;
+    this.#broadcast('provider-notices', notices);
   }
   uiUpdated(ui_version: string): void {
     this.#broadcast('overview', { ui_version });

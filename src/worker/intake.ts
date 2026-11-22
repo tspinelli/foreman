@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ForemanStore } from '../core/store.ts';
 import type { RunReceipt, Task } from '../core/types.ts';
-import { modelRule } from './config.ts';
+import { oneShotRule } from './providers.ts';
 import { runAgent } from './runner.ts';
 
 export function fallbackTitle(text: string) {
@@ -23,7 +23,7 @@ export function parseBacklog(text: string) {
 
 export async function inferIntake(store: ForemanStore, projectId: string, text: string, projects: { id: string; name: string }[] = []) {
   const settings = await store.readSettings(), project = await store.getProject(projectId);
-  const rule = modelRule(settings, project, 'plan', 'small');
+  const rule = await oneShotRule(store, settings, project, 'plan', 'small');
   const dir = await mkdtemp(join(tmpdir(), 'foreman-intake-'));
   const receipt: RunReceipt = { ...rule, step: 'chat', run: 1, started: new Date().toISOString(), ended: null, exit: null, commits: [], tokens: { input: 0, output: 0, cached: 0 }, session_id: '' };
   try {

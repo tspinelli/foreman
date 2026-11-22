@@ -157,7 +157,7 @@ await import(${JSON.stringify(new URL('./fixtures/agent.mjs', import.meta.url).h
 `);
     executable = wrapper;
   }
-  await f.store.writeSettings({ ...settings, model_rules: { plan: { agent: 'claude', model: '' } }, worker: { poll_ms: 25, stagger_ms: 0, executables: { claude: { command: process.execPath, args: [executable] } } } });
+  await f.store.writeSettings({ ...settings, model_rules: { plan: { agent: 'claude', model: '' } }, worker: { poll_ms: 25, stagger_ms: 0, executables: { claude: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, executable] } } } });
   await f.store.updateTask(task.id, current => ({ ...current, worktree: tree, branch: 'trial-context', base: 'main' }));
   const worker = new Worker(f.store);
   try {

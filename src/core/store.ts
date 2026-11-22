@@ -467,12 +467,27 @@ export class ForemanStore {
     const path = await this.path('allowance.json');
     await withLock(path, async () => { await this.#write(path, JSON.stringify({ ...await this.readAllowance(), [agent]: reading }) + '\n'); });
   }
-  async chatPauses(): Promise<Partial<Record<'claude' | 'codex', { agent: 'claude' | 'codex'; kind: 'auth' | 'limit' | 'upgrade'; until: number }>>> {
+  async chatPauses(): Promise<Partial<Record<'claude' | 'codex', { agent: 'claude' | 'codex'; kind: 'auth' | 'limit' | 'upgrade'; until: number; since?: number }>>> {
     return json(await textFile(await this.path('chat-pauses.json'), '{}'), 'chat pauses');
   }
-  async pauseChat(agent: 'claude' | 'codex', pause: { kind: 'auth' | 'limit' | 'upgrade'; until: number }): Promise<void> {
+  async pauseChat(agent: 'claude' | 'codex', pause: { kind: 'auth' | 'limit' | 'upgrade'; until: number; since?: number }): Promise<void> {
     const path = await this.path('chat-pauses.json');
-    await withLock(path, async () => { await this.#write(path, JSON.stringify({ ...await this.chatPauses(), [agent]: { ...pause, agent } }) + '\n'); });
+    await withLock(path, async () => {
+      const pauses = await this.chatPauses(), previous = pauses[agent];
+      if (previous?.kind === 'upgrade' && previous.until > Date.now() && pause.kind !== 'upgrade') return;
+      const since = pause.kind === 'auth' && previous?.kind === 'auth' && previous.until > Date.now()
+        ? previous.since ?? pause.since : pause.since;
+      await this.#write(path, JSON.stringify({ ...pauses, [agent]: { ...pause, agent, since } }) + '\n');
+    });
+  }
+  async clearChatAuth(agent: Agent, checkedAt: number): Promise<void> {
+    const path = await this.path('chat-pauses.json');
+    await withLock(path, async () => {
+      const pauses = await this.chatPauses(), pause = pauses[agent];
+      if (pause?.kind !== 'auth' || (pause.since ?? 0) > checkedAt) return;
+      delete pauses[agent];
+      await this.#write(path, JSON.stringify(pauses) + '\n');
+    });
   }
   async readChatSession(id: string): Promise<ChatSession | undefined> {
     const text = await textFile(await this.chatPath('project', id, 'chat-session.json'), '');

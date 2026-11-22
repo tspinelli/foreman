@@ -9,6 +9,7 @@ import { modelRule as validRule, object } from '../core/validation.ts';
 import { modelCatalog } from '../core/models.ts';
 import type { ModelCatalog } from '../core/models.ts';
 import { modelRule } from '../worker/config.ts';
+import { oneShotRule } from '../worker/providers.ts';
 import { lastJson } from '../worker/index.ts';
 import { runAgent } from '../worker/runner.ts';
 import { trialEvaluation, usageInsights } from './insights.ts';
@@ -212,7 +213,8 @@ export async function reviewTuning(store: ForemanStore, id: string, agentTurn = 
   const insights = await usageInsights(store, { project: id }), state = await tuningState(store, id);
   const compact = { totals: insights.totals, by_step: insights.by_step, by_model: insights.by_model, by_size: insights.by_size, rework: insights.rework, fix_rounds: insights.rework.fix_rounds };
   const prompt = `Review this project's model settings READ ONLY. Never edit files, run writing commands, or read credentials. Suggest only concrete model changes justified by the last 14 days of usage. Review must use a different agent from coding. Your proposals are advice for the owner and are never applied automatically.\nReturn STRICT JSON only: {"proposals":[{"scope":"small|all","step":"plan|execute|review","agent":"claude|codex","model":"available model id","why":"plain explanation"}],"notes":"plain explanation"}.\nAvailable models and descriptions:\n${JSON.stringify(available)}\nResolved settings:\n${JSON.stringify(state.current)}\nUsage for the last 14 days:\n${JSON.stringify(compact)}`;
-  const dir = await mkdtemp(join(tmpdir(), 'foreman-tuning-')), started = new Date().toISOString(), rule = modelRule(settings, project, 'plan');
+  const rule = await oneShotRule(store, settings, project, 'plan');
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-tuning-')), started = new Date().toISOString();
   try {
     const { parser, exit } = await agentTurn({ ...rule, readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: resolve(project.repo, project.subdir), prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.timeout(240000), onEvent: () => {} });
     await store.appendUsage({ run: 1, agent: rule.agent, model: rule.model, step: 'chat', started, ended: new Date().toISOString(), exit, tokens: { ...parser.tokens }, commits: [], session_id: parser.sessionId, project: id, task: `tuning:${id}` });

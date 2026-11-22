@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { atomicWrite, component, frontMatter, markdown, withLock } from './files.ts';
 import type { ForemanStore } from './store.ts';
 import { ForemanError, type Project } from './types.ts';
-import { modelRule } from '../worker/config.ts';
+import { oneShotRule } from '../worker/providers.ts';
 import { git } from '../worker/git.ts';
 import { lastJson } from '../worker/index.ts';
 import { runAgent } from '../worker/runner.ts';
@@ -90,7 +90,7 @@ async function fetchPage(raw: string) {
 }
 async function summary(store: ForemanStore, project: Project, slug: string, text: string) {
   if (process.env.FOREMAN_WORKER === 'off') throw new Error('The worker is off. Retry when it is running.');
-  const settings = await store.readSettings(), rule = modelRule(settings, project, 'plan');
+  const settings = await store.readSettings(), rule = await oneShotRule(store, settings, project, 'plan');
   const cwd = await mkdtemp(join(tmpdir(), 'foreman-source-'));
   try {
     const budget = new AbortController(), signal = AbortSignal.any([budget.signal, AbortSignal.timeout(settings.budget.minutes * 60000)]);

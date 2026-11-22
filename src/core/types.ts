@@ -1,6 +1,7 @@
 export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'landing', 'stuck', 'decision', 'done', 'cancelled'] as const;
 export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
+export type Independence = 'other-provider' | 'other-model' | 'fresh-session';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
 export type Action = 'plan-stale' | 'plan-wrong' | 'replan' | 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
   'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'use-resolution' | 'resolve-myself' | 'retry' | 'more-budget' | 'decide' | 'choose' | 'stop-here' | 'stuck' | 'cancel';
@@ -18,6 +19,7 @@ export interface Allowance {
   source: 'probe' | 'run'; executable?: string; error?: string;
 }
 export interface Settings {
+  providers?: Partial<Record<Agent, { off?: boolean }>>;
   escalation?: { off?: boolean; ceiling?: Partial<Record<Agent, string>> };
   ceilings?: Partial<Record<Agent, number | null>>;
   projects: string[];
@@ -34,6 +36,7 @@ export interface Settings {
 }
 export interface GatePolicy { types?: string; lint?: string; tests?: string; sensitive?: string[] }
 export interface Gate {
+  independence?: Independence;
   key: string; name: string; why: string;
   status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'overridden';
   commit?: string; content_hash?: string; context_hash?: string;
@@ -44,6 +47,7 @@ export interface Finding {
   correction?: { kind: 'wrong' | 'accepted'; at: string; by: 'owner' };
 }
 export interface ReviewRecord {
+  independence?: Independence;
   id: string; step: 'review' | 'security'; gate: string; round: number; at: string;
   agent: string; model: string; effort: string; commit: string; content_hash: string; context_hash: string;
   result: 'passed' | 'failed' | 'plan-problem'; findings: Finding[]; notes: string[];
@@ -82,7 +86,7 @@ export interface Project {
 export interface CodeResult { summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
-  pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; reason?: string };
+  pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; since?: number; reason?: string };
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
   pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string; weak_before?: string[] };
   process?: { pid: number; identity?: string };
@@ -158,10 +162,11 @@ export interface AgentUsage {
   modelUsage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; costUSD: number }>;
 }
 export interface RunReceipt {
+  independence?: Independence;
   fix_gate?: string; fix_round?: number;
   escalation?: { rung: number; reason: string };
   context_bytes?: Record<string, number>;
-  fallback?: { reason: 'ceiling' | 'limit'; from: string; percent?: number; ceiling?: number };
+  fallback?: { reason: 'off' | 'missing' | 'auth' | 'upgrade' | 'ceiling' | 'limit'; from: string; percent?: number; ceiling?: number };
   run: number; agent: Agent; model: string; step: Step | 'critic' | 'chat' | 'mapping'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
   commits: string[]; session_id: string;
@@ -191,7 +196,7 @@ export interface ChatMessage {
 }
 export interface ChatSession {
   worktree: string; branch: string; base: string; session_id?: string; agent?: Agent; model?: string;
-  title?: string; request?: string; prepared?: boolean; pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number };
+  title?: string; request?: string; prepared?: boolean; pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number; since?: number };
 }
 export interface Change { chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
 export interface Overview {

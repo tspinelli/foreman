@@ -74,7 +74,7 @@ test('one read-only setup draft filters unsafe advice and saves no settings', as
   const fake = join(dir, 'setup-agent.mjs');
   await writeFile(fake, `let p=''; for await (const c of process.stdin) p+=c; if (!p.includes('READ ONLY') || !p.includes('STRICT JSON') || !process.argv.some(a => a.includes('read-only'))) process.exit(2); console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:${JSON.stringify(JSON.stringify(answer))}}})); console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:12,output_tokens:8}}));`);
   const settings = await store.readSettings();
-  await store.writeSettings({ ...settings, model_rules: { plan: { agent: 'codex', model: '' } }, worker: { executables: { codex: { command: process.execPath, args: [fake] } } } });
+  await store.writeSettings({ ...settings, model_rules: { plan: { agent: 'codex', model: '' } }, worker: { executables: { codex: { command: process.execPath, args: ['--import', new URL('./fixtures/provider-status.mjs', import.meta.url).href, fake] } } } });
   const before = await store.listProjects(), status = git('status', '--porcelain');
   const r = await json('/api/projects/setup-draft', 'POST', { folder: repo });
   assert.equal(r.status, 200);

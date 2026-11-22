@@ -10,7 +10,7 @@ import { listSkills, listAgents, passState } from '../core/context.ts';
 import { propose } from '../core/proposals.ts';
 import type { Proposal } from '../core/proposals.ts';
 import { runAgent } from '../worker/runner.ts';
-import { modelRule } from '../worker/config.ts';
+import { oneShotRule } from '../worker/providers.ts';
 import { fetchCandidates } from './skill-link.ts';
 import type { Candidate } from './skill-link.ts';
 
@@ -86,7 +86,7 @@ Project evidence:
 ${JSON.stringify({ tasks: tasks.map(t => ({ id: t.id, title: t.title, description: t.request })), lessons: lessons.slice(state.lesson_count ?? 0), corrections, rules, installed })}
 Candidate data:
 ${JSON.stringify(candidates.map(({ name, kind, content, files }) => ({ name, kind, first_60_lines: content.split('\n').slice(0, 60).join('\n'), other_files: files?.filter(f => f.path !== 'SKILL.md').map(({ path, bytes }) => ({ path, bytes })) ?? [] })))}`;
-    const rule = modelRule(settings, project, 'plan'), dir = await mkdtemp(join(tmpdir(), 'foreman-evaluate-'));
+    const rule = await oneShotRule(store, settings, project, 'plan'), dir = await mkdtemp(join(tmpdir(), 'foreman-evaluate-'));
     const receipt: RunReceipt = { run: 1, ...rule, step: 'chat', started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
     let answer = '';
     try {

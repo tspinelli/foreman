@@ -25,15 +25,35 @@ import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
 import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
-import { ceilings, currentReading, probeCodex } from './allowance.ts';
+import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
 import { modelCatalog } from '../core/models.ts';
 import { weakenedTests } from './test-weakening.ts';
-import { allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
+import { allowedRetry, escalationTrigger, escalationLadder, criticRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
 import { planFindings, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
+class MissingProvider extends Error {}
+async function runAvailableAgent(store: ForemanStore, settings: Settings, options: Parameters<typeof runAgent>[0]) {
+  try { return await runAgent(options); }
+  catch (error) {
+    const failure = error as NodeJS.ErrnoException;
+    if (failure.code !== 'ENOENT' || !failure.syscall?.startsWith('spawn ') || !await stat(options.cwd).then(s => s.isDirectory(), () => false)) throw error;
+    await recordProviderProbe(store, settings, options.agent, { installed: false });
+    throw new MissingProvider(providerName(options.agent) + ' is not installed.');
+  }
+}
+function authorRun(runs: RunReceipt[], step: 'plan' | 'code') {
+  const candidates = runs.filter(run => run.exit === 0 && (run.step === step || run.step === 'chat' && run.budget_epoch && run.chat_step === step));
+  // A later read-only request for manual check steps does not change who wrote the patch.
+  return (step === 'code' ? candidates.findLast(run => run.commits.length > 0) : undefined) ?? candidates.at(-1);
+}
+function independenceText(mode: NonNullable<RunReceipt['independence']>, agent: Agent) {
+  if (mode === 'fresh-session') return 'Reviewed by the same model in a fresh session; independent review was not available.';
+  if (mode === 'other-model') return 'Reviewed by a different ' + providerName(agent) + ' model; no second provider was available.';
+  return 'Reviewed by a different provider.';
+}
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary } from './prompts.ts';
 
@@ -183,12 +203,14 @@ export class Worker {
   #pumping = false;
   #paused = false;
   #nextStart = 0;
+  #nextProviderCheck = 0;
   #cleaned = new Set<string>();
   #cleanup?: Promise<unknown>;
   #recovering = new Set<string>();
   #orphanStops = new Map<number, number>();
   #waiting = new Set<string>();
-  constructor(store: ForemanStore) { this.store = store; this.#improvements = new ImprovementRunner(store); }
+  #authGraceMs: number;
+  constructor(store: ForemanStore, options: { authGraceMs?: number } = {}) { this.#authGraceMs = options.authGraceMs ?? 5 * 60000; this.store = store; this.#improvements = new ImprovementRunner(store); }
   async pauseWhenIdle(): Promise<boolean> {
     this.#paused = true;
     while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
@@ -205,6 +227,8 @@ export class Worker {
     for (const task of await this.store.listTasks()) this.#recovering.add(task.id);
     this.store.changes.on('change', this.#changed); this.store.changes.on('chat-stop', this.#stopChat); this.store.changes.on('chat-ended', this.#chatEnded);
     const settings = await this.store.readSettings();
+    await providerState(this.store, settings, true);
+    this.#nextProviderCheck = Date.now() + 15 * 60000;
     this.#timer = setInterval(() => { void this.#pump(); }, Math.max(20, settings.worker?.poll_ms ?? 250));
     this.#timer.unref();
     await this.#pump();
@@ -317,9 +341,10 @@ export class Worker {
         }
       }
       if (finishedTasks) this.#cleanup = sweep(this.store, undefined, undefined, freed).catch(error => this.store.changes.emit('warning', firstLine(error)));
-      const blocked = new Map<Agent, 'limit' | 'auth' | 'upgrade'>();
-      for (const pause of [...Object.values(await this.store.chatPauses()), ...tasks.map(t => t.worker?.pause?.reason ? undefined : t.worker?.pause)]) {
-        if (pause && pause.until > Date.now() && (!blocked.has(pause.agent) || pause.kind !== 'limit')) blocked.set(pause.agent, pause.kind);
+      let availability: Awaited<ReturnType<typeof providerState>> | undefined;
+      if (Date.now() >= this.#nextProviderCheck) {
+        availability = await providerState(this.store, settings, false, tasks);
+        this.#nextProviderCheck = Date.now() + 15 * 60000;
       }
       await this.#pumpChats(tasks, settings);
       const capacity = settings.concurrency ?? settings.limits.max_parallel ?? 3;
@@ -356,10 +381,17 @@ export class Worker {
         }
         if (task.overlap) await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
         if (this.#active.size + this.#improvements.active.size >= capacity || Date.now() < this.#nextStart) continue;
-        if (task.worker?.pause && task.worker.pause.until > Date.now() && (task.worker.pause.reason || task.worker.pause.kind !== 'limit')) continue;
-        const project = await this.store.getProject(task.project);
-        const agent = modelRule(settings, project, task.kind === 'research' ? 'research' : task.kind === 'batch' ? 'plan' : task.state === 'inbox' || task.state === 'planning' ? 'plan' : 'code', task.size).agent;
-        if (!['checking', 'landing'].includes(task.state) && blocked.has(agent) && (blocked.get(agent) !== 'limit' || blocked.size === 2)) continue;
+        const pause = task.worker?.pause;
+        if (pause && pause.until > Date.now()) {
+          const project = await this.store.getProject(task.project);
+          const step = task.kind === 'research' ? 'research' : task.kind === 'batch' || ['inbox', 'planning'].includes(task.state) ? 'plan' : 'code';
+          availability ??= await providerState(this.store, settings, false, tasks);
+          const preferred = { ...modelRule(settings, project, step, task.size), agent: pause.agent };
+          if (availability.codex.problem === 'ceiling' && !availability.codex.until)
+            availability = await routingState(this.store, settings, preferred, true, availability);
+          const choice = usableRule(settings, project, step, task.size, preferred, availability, Date.now(), this.#authGraceMs);
+          if (!('use' in choice) || pause.reason?.includes('retry model limit') && availability[pause.agent].problem) continue;
+        }
         if (this.#closed || this.#paused) break;
         await this.#launch(task);
         if (task.state === 'queued') scheduled.unshift({ ...task, state: 'running' });
@@ -391,6 +423,10 @@ export class Worker {
       const controller = new AbortController();
       const promise = this.#chatTurn(scope, id, message, settings, controller.signal).catch(async error => {
         if (!controller.signal.aborted) {
+          if (error instanceof MissingProvider) {
+            await this.store.saveChat(scope, id, { ...message, state: 'waiting', waiting_reason: error.message });
+            return;
+          }
           await this.store.saveChat(scope, id, { ...message, state: 'failed' });
           await this.store.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: `Could not answer: ${firstLine(error)}.`, state: 'failed', reply_to: message.id });
         }
@@ -429,17 +465,17 @@ export class Worker {
     const project = await this.store.getProject(task?.project ?? id);
     const runs = task ? await this.store.readRuns(id) : [];
     const relevant = task ? [...runs].reverse().find(r => ['plan-ready', 'questions'].includes(task.state) ? r.step === 'plan' || r.step === 'chat' && r.chat_step === 'plan' : r.step === 'code' || r.step === 'chat' && r.chat_step === 'code') : undefined;
-    const rule = relevant ? { agent: relevant.agent, model: relevant.model } : modelRule(settings, project, task && ['plan-ready', 'questions'].includes(task.state) ? 'plan' : 'code', task?.size);
+    const step = task && ['plan-ready', 'questions'].includes(task.state) ? 'plan' : 'code';
+    const preferred = relevant ? { agent: relevant.agent, model: relevant.model } : modelRule(settings, project, step, task?.size);
     let session = task ? undefined : await this.store.readChatSession(id);
-    const chatPause = (await this.store.chatPauses())[rule.agent];
-    const pause = (chatPause && chatPause.until > Date.now() ? chatPause : undefined) ?? (await this.store.listTasks()).map(t => t.worker?.pause).find(p => p?.agent === rule.agent && !p.reason && p.until > Date.now()) ?? (session?.pause && session.pause.until > Date.now() ? session.pause : undefined);
-    // Chat is a conversation, not a job: it never waits for task slots. Only other chats already answering can hold it.
-    const chatsAtOnce = 3;
-    const waiting = pause ? `${rule.agent === 'claude' ? 'Claude' : 'Codex'} ${pause.kind === 'upgrade' ? 'failed its upgrade check. Open Settings → Claude and Codex updates' : pause.kind === 'auth' ? 'is not signed in; sign in on this Mac' : 'subscription limit reached; waiting for its reset'}.` : this.#chats.size - 1 >= chatsAtOnce ? 'Waiting for other chat replies to finish.' : undefined;
-    if (waiting) {
+    const availability = await routingState(this.store, settings, preferred);
+    const choice = usableRule(settings, project, step, task?.size, preferred, availability, Date.now(), this.#authGraceMs);
+    const waiting = !('use' in choice) ? choice.why : this.#chats.size - 1 >= 3 ? 'Waiting for other chat replies to finish.' : undefined;
+    if (!('use' in choice) || waiting) {
       if (message.state !== 'waiting' || message.waiting_reason !== waiting) await this.store.saveChat(scope, id, { ...message, state: 'waiting', waiting_reason: waiting });
       return;
     }
+    const rule = choice.use;
     await this.store.saveChat(scope, id, { ...message, state: 'sent', waiting_reason: undefined });
     if (!task && !session) {
       const signalForSetup = AbortSignal.any([signal, AbortSignal.timeout(settings.budget.minutes * 60000)]);
@@ -478,7 +514,7 @@ export class Worker {
     let prompt = `FOREMAN_STEP: chat\n${instruction}\n${suggestionInstruction}\nSmallest change that works: surgical edits to existing code, no rewrites or refactors, minimum work and fewest related tests. Boundaries: no push, no merge, no deploy. Stay inside this worktree; never touch the owner checkout. No dependency changes without saying so. Never read or print credentials.\n${guidance}${troubleshootingPrompt(extraRead)}\n${controls}\n${sources}\n${context.rulePrefix}\n\n${context.index}\n${task ? `Request:\n${task.request}\n\nApproved plan:\n${task.plan}\n\nResult:\n${task.result}` : ''}\n\nConversation:\n${history}\nThe owner says: ${message.text}`;
     prompt += `\n\n${agentBuildBoundary}`;
     const numbers = task ? runs.map(r => r.run) : (await readdir(await this.store.chatPath(scope, id, 'chat-runs')).catch(() => [])).map(Number).filter(Number.isFinite);
-    const receipt: RunReceipt = { ...rule, context_bytes: context.bytes, run: Math.max(0, ...numbers) + 1, step: 'chat', ...(task ? { chat_step: ['plan-ready', 'questions'].includes(task.state) ? 'plan' as const : 'code' as const } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
+    const receipt: RunReceipt = { ...rule, ...(choice.why ? { fallback: { from: (preferred.agent + ' ' + preferred.model).trim(), reason: availability[preferred.agent].problem! } } : {}), context_bytes: context.bytes, run: Math.max(0, ...numbers) + 1, step: 'chat', ...(task ? { chat_step: ['plan-ready', 'questions'].includes(task.state) ? 'plan' as const : 'code' as const } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
     const transcript = await this.store.writeChatRun(scope, id, receipt, prompt);
     this.store.changes.emit('change', { path: transcript, activity: { id, text: 'Thinking about your message.' } });
     const turn = new AbortController();
@@ -506,7 +542,7 @@ export class Worker {
       if (images.length) prompt += `\nImages the owner attached (view them; do not edit or commit them): ${images.join(', ')}\n`;
       if (createdChatDir) await this.store.writeChatRun(scope, id, receipt, prompt);
       const gitDir = resolve(root, await git(root, ['rev-parse', '--git-common-dir'], signal));
-      outcome = await runAgent({ ...rule, cwd, readDirectories: [projectDir, ...extraRead], worktree: await realpath(root), readonly: Boolean(task), gitDir, sessionId: relevant?.session_id || (session?.agent === rule.agent ? session.session_id : undefined), historyPrompt: prompt, prompt, transcript, executable: settings.worker?.executables?.[rule.agent], signal: AbortSignal.any([signal, turn.signal]),
+      outcome = await runAvailableAgent(this.store, settings, { ...rule, cwd, readDirectories: [projectDir, ...extraRead], worktree: await realpath(root), readonly: Boolean(task), gitDir, sessionId: (relevant?.agent === rule.agent && relevant.session_id) || (session?.agent === rule.agent ? session.session_id : undefined), historyPrompt: prompt, prompt, transcript, executable: settings.worker?.executables?.[rule.agent], signal: AbortSignal.any([signal, turn.signal]),
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeChatRun(scope, id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
@@ -526,10 +562,14 @@ export class Worker {
     if (signal.aborted) return;
     if (outcome.parser.pause) {
       const pause = { agent: rule.agent, kind: outcome.parser.pause.kind, until: outcome.parser.pause.until ?? Date.now() + 15 * 60000 };
-      await this.store.pauseChat(rule.agent, pause);
+      if (pause.kind === 'auth') await recordProviderProbe(this.store, settings, rule.agent, { installed: true, version: availability[rule.agent].version, signed_in: false });
+      await this.store.pauseChat(rule.agent, { ...pause, since: Date.now() });
       if (session) { session.session_id = receipt.session_id || session.session_id; session.agent = rule.agent; session.model = rule.model; session.pause = pause; await this.store.writeChatSession(id, session); }
       // Decision discussion never changes task.md, even on a subscription pause.
-      await this.store.saveChat(scope, id, { ...message, state: 'waiting', waiting_reason: pause.kind === 'auth' ? 'Sign in on this Mac to continue the conversation.' : `Waiting for the subscription limit to reset at ${new Date(pause.until).toISOString()}.`, run: receipt.run });
+      const current = await this.store.readSettings();
+      const next = usableRule(current, project, step, task?.size, rule, await providerState(this.store, current), Date.now(), this.#authGraceMs);
+      const waiting = 'use' in next ? 'Continuing the conversation with ' + providerName(next.use.agent) + '.' : next.why;
+      await this.store.saveChat(scope, id, { ...message, state: 'waiting', waiting_reason: waiting, run: receipt.run });
       return;
     }
     if (turn.signal.aborted) throw turn.signal.reason;
@@ -1283,13 +1323,30 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security') throw new Recheck(); previous = error.receipt; }
     }
   }
-  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false): Promise<any> {
+  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false): Promise<any> {
     const task = await this.#task(ctx);
     const settings = await this.store.readSettings();
     const configuredStep = step === 'critic' ? 'plan' : step === 'fix' ? 'code' : step;
-    const planner = step === 'critic' ? (await this.store.readRuns(ctx.id)).findLast(r => r.step === 'plan' || r.step === 'chat' && r.chat_step === 'plan') : undefined;
-    let rule = step === 'critic' ? criticRule(settings, project, task.size, planner?.agent) : modelRule(settings, project, configuredStep, task.size);
-    if (step === 'review' || step === 'security') rule = reviewRule(rule, task.agent);
+    const receipts = await this.store.readRuns(ctx.id);
+    let rule = modelRule(settings, project, configuredStep, task.size);
+    const originalExtra = extra;
+    let preferred = rule;
+    const reviewing = step === 'critic' || step === 'review' || step === 'security';
+    const availability = await routingState(this.store, settings, rule, reviewing);
+    let author: Pick<RunReceipt, 'agent' | 'model'> | undefined;
+    if (reviewing) {
+      const authorStep = step === 'critic' ? 'plan' : 'code';
+      author = authorRun(receipts, authorStep)
+        ?? (step === 'critic' ? modelRule(settings, project, 'plan', task.size) : { agent: task.agent, model: task.model });
+      const catalog = await modelCatalog(this.store, false, true);
+      preferred = availability[rule.agent].problem ? rule : reviewRule(rule, author.agent);
+      const review = step === 'critic' ? criticRule(settings, project, task.size, author, availability, catalog) : reviewRule(rule, author, availability, catalog);
+      rule = review;
+      if (!optional && availability[preferred.agent].problem === 'auth') {
+        const signIn = usableRule(settings, project, configuredStep, task.size, preferred, availability, Date.now(), this.#authGraceMs);
+        if ('wait' in signIn) return this.#waitForProvider(ctx, preferred.agent, availability, signIn, false);
+      }
+    }
     let escalation: RunReceipt['escalation'];
     let catalog: Awaited<ReturnType<typeof modelCatalog>> | undefined;
     let retryEffort: 'low' | 'medium' | 'high' | undefined;
@@ -1316,59 +1373,48 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         if (selected && state?.history.length) {
           escalation = { rung, reason: state.history.at(-1)!.reason };
           rule = selected;
+          preferred = selected;
           retryEffort = selected.effort;
         }
       }
     }
-    const limits = ceilings(settings);
-    const pauses = [...Object.values(await this.store.chatPauses()), ...(await this.store.listTasks()).map(t => t.worker?.pause?.reason ? undefined : t.worker?.pause)];
-    const blocker = async (candidate: typeof rule) => {
-      const active = pauses.filter(p => p?.agent === candidate.agent && p.until > Date.now());
-      const pause = active.find(p => p?.kind !== 'limit') ?? active[0];
-      if (pause) return { kind: pause.kind, until: pause.until };
-      const ceiling = limits[candidate.agent];
-      if (ceiling === null) return;
-      const reading = candidate.agent === 'codex' ? await probeCodex(this.store, settings, candidate.model) : currentReading((await this.store.readAllowance()).claude);
-      if (reading?.percent !== undefined && reading.percent >= ceiling) return { kind: 'ceiling' as const, until: reading.resets_at, percent: reading.percent, ceiling };
-    };
+    const choice = usableRule(settings, project, configuredStep, task.size, rule, availability, Date.now(), optional && retried ? 0 : this.#authGraceMs);
+    const block = availability[rule.agent];
+    if (!('use' in choice)) return this.#waitForProvider(ctx, rule.agent, availability, choice, optional);
     let fallback: RunReceipt['fallback'];
-    const block = await blocker(rule);
-    if (block) {
-      if (optional && (block.kind === 'auth' || block.kind === 'upgrade')) throw new Error('The subscription agent is unavailable.');
-      if (block.kind === 'auth' || block.kind === 'upgrade') await this.#pause(ctx, rule.agent, { kind: block.kind, until: block.until! });
-      const alternate = fallbackRule(settings, project, configuredStep, task.size, rule);
-      if (escalation && catalog && !allowedRetry(settings, catalog, alternate))
+    const unavailable = choice.why ? rule : reviewing && preferred.agent !== choice.use.agent && availability[preferred.agent].problem ? preferred : undefined;
+    if (unavailable) {
+      const source = availability[unavailable.agent];
+      if (escalation && catalog && !allowedRetry(settings, catalog, choice.use))
         await this.#pause(ctx, rule.agent, { kind: 'limit', until: block.until }, 'Waiting for allowance. The alternate model is unavailable or above your retry model limit.');
-      const other = await blocker(alternate);
-      if (other) {
-        if (optional) throw new Error('Neither subscription agent is available.');
-        const reset = Math.min(block.until ?? Infinity, other.until ?? Infinity);
-        const reason = block.kind === 'ceiling' && other.kind === 'ceiling' ? 'Both Codex and Claude are above the usage limits you set.' : 'Neither Codex nor Claude is available for this step.';
-        await this.#pause(ctx, rule.agent, { kind: 'limit', until: Number.isFinite(reset) ? reset : undefined }, reason + (Number.isFinite(reset) ? ' Waiting until ' + new Date(reset).toLocaleString() + '.' : ' Checking again in 15 minutes.'));
-      }
-      fallback = { from: (rule.agent + ' ' + rule.model).trim(), reason: block.kind === 'ceiling' ? 'ceiling' : 'limit', percent: block.percent, ceiling: block.ceiling };
-      const why = block.kind === 'ceiling' ? `has used ${block.percent}% of its allowance (your limit is ${block.ceiling}%)` : 'has reached its subscription limit';
-      await this.#event(ctx.id, 'allowance-fallback', `${rule.agent} ${why}, so ${alternate.agent} ${alternate.model} is running this step.` + (['review', 'security'].includes(step) && alternate.agent === task.agent ? ' The limit means the same agent will review its work.' : ''));
-      rule = alternate;
+      fallback = { from: (unavailable.agent + ' ' + unavailable.model).trim(), reason: source.problem!, percent: source.percent, ceiling: source.ceiling };
+      await this.#event(ctx.id, 'allowance-fallback', source.why + ' Running this step with ' + choice.use.agent + ' ' + choice.use.model + '.');
     }
-    if (step === 'research' || step === 'code' || step === 'fix') await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
+    rule = choice.use;
+    const independence = !author ? undefined : rule.agent !== author.agent ? 'other-provider'
+      : rule.model !== author.model ? 'other-model' : 'fresh-session';
+
+    if (!instructionsOnly && (step === 'research' || step === 'code' || step === 'fix')) await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await shareFiles(project, task.worktree, text => this.#event(ctx.id, 'share', text));
     if (task.worktree) await this.#prepareTaskCopy(ctx, project, task);
     if (step === 'fix') await this.#prepareNpm(ctx, task);
-    if (task.worktree && step !== 'research') await prepareSkills(this.store, project, task.worktree);
+    if (task.worktree && step !== 'research' && independence !== 'fresh-session') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
     const context_bytes: Record<string, number> = {};
-    let prompt = await promptFor(this.store, project, task, step, extra, extraRead, context_bytes);
-    if (continuation) {
+    if (independence === 'fresh-session') {
+      if (step === 'critic') extra = extra.split('\nConfigured checks:')[0];
+      else extra = task.decision && task.state === 'running' ? '' : await diffBetween(task, task.base!, ctx.controller.signal);
+    }
+    let prompt = await promptFor(this.store, project, task, step, extra, extraRead, context_bytes, independence);
+    if (continuation && independence !== 'fresh-session') {
       prompt += `\nConversation history:\n${(await this.store.readChat('task', ctx.id)).map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
-    const receipts = await this.store.readRuns(ctx.id);
     const effort = escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : step === 'review' && task.state === 'running' && task.decision
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
     const fixGate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
-    const receipt: RunReceipt = { ...(fixGate ? { fix_gate: fixGate.key, fix_round: fixGate.rounds + 1 } : {}), context_bytes, escalation, fallback, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
+    const receipt: RunReceipt = { ...(fixGate ? { fix_gate: fixGate.key, fix_round: fixGate.rounds + 1 } : {}), context_bytes, escalation, fallback, independence, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: configuredStep } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
     if (escalation) await this.#event(ctx.id, 'escalated', `Retrying on ${rule.model}, ${effort.requested} effort because ${escalation.reason}.`);
@@ -1383,10 +1429,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     let initialSnapshot = '';
     let chatImages: string | undefined;
     try {
-      if (task.worktree && step !== 'research') await prepareTaskContext(this.store, project, task, task.worktree);
+      if (task.worktree && step !== 'research' && independence !== 'fresh-session') await prepareTaskContext(this.store, project, task, task.worktree);
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
       if (step === 'code' && !instructionsOnly) initialSnapshot = await snapshot(task, ctx.controller.signal);
-      if (continuation?.message.attachments?.length) {
+      if (independence !== 'fresh-session' && continuation?.message.attachments?.length) {
         chatImages = await mkdtemp(join(task.worktree ?? cwd, '.foreman-chat-'));
         const images = [];
         for (const attachment of continuation.message.attachments) {
@@ -1398,7 +1444,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.writeRun(ctx.id, receipt, { prompt });
       }
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      outcome = await runAgent({ ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'critic' || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+      outcome = await runAvailableAgent(this.store, settings, { ...rule, requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'critic' || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;
@@ -1463,7 +1509,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
     } catch (error) {
       if (turnInterrupt.signal.aborted && !ctx.controller.signal.aborted) throw new Steered(receipt);
-      throw error;
+      if (!(error instanceof MissingProvider)) throw error;
     } finally {
       if (chatImages) await rm(chatImages, { recursive: true, force: true });
       if (task.worktree && step !== 'research') {
@@ -1479,17 +1525,39 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#save(ctx, task => task).catch(() => {});
     }
     await this.#task(ctx);
-    if (optional && outcome.parser.pause) throw new Error('The subscription agent paused.');
-    if (outcome.parser.pause) await this.#pause(ctx, rule.agent, outcome.parser.pause);
+    const failure = outcome?.parser.pause;
+    if (failure) {
+      const since = Date.now();
+      if (failure.kind === 'auth') await recordProviderProbe(this.store, settings, rule.agent, { installed: true, version: availability[rule.agent].version, signed_in: false });
+      await this.store.pauseChat(rule.agent, { kind: failure.kind, until: failure.until ?? since + 15 * 60000, since });
+    }
+    if (!outcome || failure) {
+      const current = await this.store.readSettings();
+      const state = await routingState(this.store, current, rule, reviewing);
+      const retry = usableRule(current, project, configuredStep, task.size, rule, state, Date.now(), optional ? 0 : this.#authGraceMs);
+      if (!('use' in retry)) return this.#waitForProvider(ctx, rule.agent, state, retry, optional);
+      if (!optional && failure?.kind === 'limit') return this.#pause(ctx, rule.agent, failure);
+      if (!retried) return this.#agentTurn(ctx, project, step, cwd, originalExtra, continuation, instructionsOnly, optional, true);
+      if (optional) throw new Error(state[rule.agent].why);
+      return this.#pause(ctx, rule.agent, { kind: failure?.kind ?? 'limit', until: Date.now() + 1000 }, state[rule.agent].why);
+    }
     if (outcome.exit !== 0 || outcome.parser.error) throw new Error(outcome.parser.error || 'The agent exited before finishing.');
     const value = step === 'code' || step === 'fix' ? agentResult(lastJson(outcome.parser.final), outcome.parser.final) : lastJson(outcome.parser.final);
     if (value === undefined) throw new Error('The agent finished without the structured answer Foreman asked for.');
+    if (independence) await this.#event(ctx.id, 'review-independence', independenceText(independence, rule.agent), { independence, step });
     if ((step === 'code' || step === 'fix') && Array.isArray(value.learned)) for (const text of new Set(value.learned as string[])) await appendLesson(this.store, project.id, { task: task.id, kind: 'learned', text, key: `learned:${task.id}:${receipt.run}:${text}` });
     return value;
   }
+  async #waitForProvider(ctx: Context, agent: Agent, state: Awaited<ReturnType<typeof providerState>>, choice: { wait: number; why: string } | { none: true; why: string }, optional: boolean): Promise<never> {
+    if (optional) throw new Error(choice.why);
+    const resets = Object.values(state).flatMap(provider => provider.until ? [provider.until] : []);
+    const until = 'wait' in choice ? choice.wait : resets.length ? Math.min(...resets) : Date.now() + 15 * 60000;
+    const problem = state[agent].problem;
+    return this.#pause(ctx, agent, { kind: problem === 'auth' || problem === 'upgrade' ? problem : 'limit', until }, choice.why);
+  }
   async #pause(ctx: Context, agent: Agent, pause: Pause | { kind: 'upgrade'; until: number }, reason?: string): Promise<never> {
     const until = Math.max(Date.now() + 50, pause.until ?? Date.now() + 15 * 60000);
-    await this.#save(ctx, task => { task.worker!.pause = { agent, kind: pause.kind, until, reason }; return task; });
+    await this.#save(ctx, task => { task.worker!.pause = { agent, kind: pause.kind, until, since: Date.now(), reason }; return task; });
     const name = agent === 'claude' ? 'Claude' : 'Codex';
     const upgradeReason = pause.kind === 'upgrade' ? `${name} failed its upgrade check. Open Settings → Claude and Codex updates and choose Test again to resume.` : undefined;
     for (const message of await this.store.readChat('task', ctx.id)) if (message.role === 'you' && ['sent', 'waiting'].includes(message.state)) await this.store.saveChat('task', ctx.id, { ...message, state: 'waiting', waiting_reason: reason ?? upgradeReason ?? (pause.kind === 'auth' ? `Sign in to ${name} on this Mac to continue.` : `Waiting for the ${name} subscription limit to reset.`) });
@@ -1651,7 +1719,12 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   }
   async #reviewContextHash(task: Task, prompt: string) {
     const attachments = await Promise.all(task.attachments.map(async file => digest(await this.store.readAttachment(task.id, file.name))));
-    return digest(JSON.stringify([prompt, attachments]));
+    const settings = await this.store.readSettings(), project = await this.store.getProject(task.project);
+    const configured = modelRule(settings, project, 'review', task.size);
+    const runs = await this.store.readRuns(task.id);
+    const author = authorRun(runs, 'code') ?? task;
+    const reviewer = reviewRule(configured, author, await providerState(this.store, settings), await modelCatalog(this.store, false, true));
+    return digest(JSON.stringify([prompt, attachments, task.plan, author.agent, author.model, reviewer]));
   }
   async #reviewMaterial(ctx: Context, project: Project, task: Task, step: 'review' | 'security', files: string[]) {
     // Reviewers must not fight each other: a change made to resolve the other reviewer's finding is in scope.
@@ -1704,7 +1777,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const receipt = reused ?? (await this.store.readRuns(task.id)).findLast(run => run.step === step);
     if (!receipt) throw new Error('Missing reviewer run receipt.');
     const record: ReviewRecord = { ...identity, id: randomUUID(), step, gate, round, at: new Date().toISOString(),
-      agent: receipt.agent, model: receipt.model, effort: 'effort' in receipt ? receipt.effort : receipt.effort_reported ?? receipt.effort_requested ?? '',
+      agent: receipt.agent, model: receipt.model, independence: receipt.independence, effort: 'effort' in receipt ? receipt.effort : receipt.effort_reported ?? receipt.effort_requested ?? '',
       result: 'passed', findings: [], notes: [] };
     if (review?.plan_wrong) {
       const problem = review.plan_wrong;
@@ -1795,7 +1868,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.activity(ctx.id, gate.key === 'review' ? 'Looking for bugs and missed requirements.' : 'Checking permissions, data handling and dependencies.', true);
         const record = await this.#runReview(ctx, project, task, cwd, gate.key as 'review' | 'security', gate.rounds);
         if (!record) continue;
-        await this.#gateSave(ctx, gate.key, { commit: record.commit, content_hash: record.content_hash, context_hash: record.context_hash });
+        await this.#gateSave(ctx, gate.key, { commit: record.commit, content_hash: record.content_hash, context_hash: record.context_hash, independence: record.independence });
         if (record.result === 'plan-problem') {
           const problem = { reason: record.findings[0].text, corrected_plan: record.notes[0] };
           const repeated = Boolean(task.plan_problem);
@@ -1806,6 +1879,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         }
         const blocking = record.findings.map(f => f.text);
         detail = blocking.length ? `${blocking.length} blocking finding${blocking.length === 1 ? '' : 's'}: ${blocking.join('; ')}` : ['No blocking findings.', ...record.notes].join(' ');
+        if (record.independence) detail += ' ' + independenceText(record.independence, record.agent as Agent);
         failure = blocking.join('\n');
       } else if (!command) detail = reason!;
       else {
