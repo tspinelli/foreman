@@ -471,7 +471,8 @@ async function inventory(store: ForemanStore, id: string, project?: Project): Pr
   for (const task of tasks.filter(finished)) {
     if (!task.worktree || !items.some(item => item.item === 'copy/' + basename(task.worktree!))) {
       const event = (await store.readEvents(task.id)).findLast(e => ['worktree-removed', 'cleanup-failed'].includes(e.type));
-      if (event?.type === 'cleanup-failed') items.push({ item: 'failed/' + task.id, name: task.id + ' · ' + task.state, paths: [], why: 'Cleanup needs attention', error: event.text });
+      // A failure only needs attention while the copy it could not remove is still on disk.
+      if (event?.type === 'cleanup-failed' && task.worktree && await lstat(task.worktree).then(() => true, () => false)) items.push({ item: 'failed/' + task.id, name: task.id + ' · ' + task.state, paths: [], why: 'Cleanup needs attention', error: event.text });
     }
     const folder = dirname(await store.taskFile(task.id)), runs = join(folder, 'runs');
     if (!await insideRoot(store.root, runs)) {

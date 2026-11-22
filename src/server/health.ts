@@ -102,7 +102,7 @@ export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run =
       if (!(agent === 'claude' ? authMethod === 'claude.ai' : /logged in using chatgpt/i.test(login))) throw new Error(login || 'No sign-in status output');
     } catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'Sign in using your subscription and check again.', fix: agent === 'claude' ? 'claude /login' : 'codex login' }; }
     if (!model) return { ...item, status: 'warn', message: 'Signed in. The CLI reported no light or standard model, so Foreman skipped the reply test to avoid using its most costly one.', detail: version };
-    if (!await idle()) return { ...item, status: 'warn', message: 'Subscription signed in. Choose Check agent CLIs when the board is idle to test a reply.', detail: version };
+    if (!await idle()) return { ...item, status: 'pass', message: 'Signed in with your subscription. The reply test runs when the board is idle.', detail: version };
     const reply = await run(agent, agent === 'claude' ? ['-p', 'Reply with OK', '--max-turns', '1', '--model', model] : ['exec', '--model', model, '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK'], dir);
     if (!/^OK[.!]?$/i.test(reply.trim())) throw new Error(reply || 'No prompt output');
     return { ...item, status: 'pass', message: 'Signed in with a subscription and answered the test prompt.', detail: version + '\n' + reply.trim() };

@@ -51,7 +51,8 @@ test('CLI checks distinguish subscription replies, deferred prompts, login and m
     const flag = calls[2].indexOf('--model');
     assert.ok(flag >= 0);
     assert.equal(calls[2][flag + 1], model);
-    assert.equal((await cliCheck(agent, async () => false, run, model)).status, 'warn');
+    const deferred = await cliCheck(agent, async () => false, run, model);
+    assert.equal(deferred.status, 'pass'); assert.match(deferred.message, /runs when the board is idle/); // signed in is verified; a busy board is not a warning
     const signedOut = await cliCheck(agent, idle, run, model);
     assert.match(signedOut.fix!, /login/);
     assert.equal(signedOut.detail, 'signed out');
