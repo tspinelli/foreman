@@ -118,3 +118,20 @@ test('provider settings report the chosen route, test the configured CLI and ski
   assert.deepEqual(checked.items.map(item => [item.agent, item.status]), [['claude', 'warn'], ['codex', 'info']]);
   assert.match((await json('/api/summary')).data.providers[0].text, /uses Claude/i);
 });
+
+test('saving one provider limit preserves the other and work settings preserve both', async t => {
+  const { json } = await serverFixture(t);
+  assert.equal((await json('/api/settings', 'PUT', { ceilings: { claude: 80, codex: 60 } })).status, 200);
+  assert.equal((await json('/api/settings', 'PUT', { ceilings: { codex: null } })).status, 200);
+  assert.deepEqual((await json('/api/settings')).data.ceilings, { claude: 80, codex: null });
+
+  const saved = await json('/api/settings', 'PUT', { ceilings: { claude: 70 } });
+  assert.equal(saved.status, 200);
+  const expected = { claude: 70, codex: null };
+  assert.deepEqual(saved.data.ceilings, expected);
+  assert.equal((await json('/api/settings', 'PUT', { concurrency: saved.data.concurrency })).status, 200);
+  assert.deepEqual((await json('/api/settings')).data.ceilings, expected);
+
+  assert.equal((await json('/api/settings', 'PUT', { ceilings: { claude: 150 } })).status, 400);
+  assert.deepEqual((await json('/api/settings')).data.ceilings, expected);
+});

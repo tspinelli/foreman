@@ -577,10 +577,10 @@ document.addEventListener("click", async e => {
   } catch (error) { status.textContent = "Check could not finish. Try again. " + error.message; }
   finally { buttons.forEach(b => { b.disabled = false; }); }
 });
-function cliUpdatesCard(updates) {
+function cliUpdatesCard(updates, open) {
   if (!updates) return "";
   const box = (label, value) => value ? `<p>${label}</p><div class="prose"><pre class="log"><code>${esc(value)}</code></pre></div><button class="quiet" data-copy="${esc(value)}">Copy ${label.toLowerCase()}</button>` : "";
-  return `<section class="card form"><h2>Claude and Codex updates</h2><p class="hint">${updates.enabled ? "Foreman checks daily when work is idle. Check now to look for updates and test any upgraded CLI with your subscription." : "Automatic and manual CLI updates are off in this test copy. Open Settings on your main board to check for updates."}</p>
+  return `<details class="adv" id="cli-updates" ${open ? "open" : ""}><summary>Claude and Codex updates</summary><section class="form"><p class="hint">${updates.enabled ? "Foreman checks daily when work is idle. Check now to look for updates and test any upgraded CLI with your subscription." : "Automatic and manual CLI updates are off in this test copy. Open Settings on your main board to check for updates."}</p>
     ${["claude", "codex"].map(agent => {
       const row = updates.agents[agent] || {}, name = agent === "claude" ? "Claude" : "Codex";
       return `<details class="adv" id="cli-${agent}"><summary>${name} · ${esc(row.version || "Version unknown")}${row.state === "waiting" || row.state === "needs-owner" || row.state === "failed" ? " · " + esc(row.message) : ""}</summary>
@@ -588,7 +588,7 @@ function cliUpdatesCard(updates) {
         ${box("Error", row.error)}${box("Rollback command", row.rollback)}${box("Owner command", row.owner_command)}
         ${row.state === "failed" ? `<p class="hint">After correcting the problem, test your subscription again to resume ${name} runs.</p><button data-cli-action="test" data-agent="${agent}">Test again</button>` : ""}</details>`;
     }).join("")}
-    <div class="actions"><button data-cli-action="check" ${updates.enabled ? "" : "disabled"}>Check for updates now</button></div><p role="status" class="hint"></p></section>`;
+    <div class="actions"><button data-cli-action="check" ${updates.enabled ? "" : "disabled"}>Check for updates now</button></div><p role="status" class="hint"></p></section></details>`;
 }
 document.addEventListener("click", async e => {
   const button = e.target.closest("[data-cli-action]");
@@ -2183,7 +2183,7 @@ const views = {
     async load() {
       document.title = "Settings — Foreman";
       view.innerHTML = `<div class="page-head"><h1>Settings</h1></div>
-        <section class="card form"><h2>Appearance</h2><div>${themeControl()}<p class="hint">System follows your Mac's light or dark mode. Saved as soon as you change it.</p></div></section>
+        <section class="card form"><h2>Appearance</h2><div>${themeControl()}<p class="hint">System follows your Mac’s theme. Changes save immediately.</p></div></section>
         ${replySettings()}
         <div id="set" class="stack"><p class="empty">Loading…</p></div><section id="kind-models" class="card form"></section>`;
       await this.fetch();
@@ -2206,10 +2206,14 @@ const views = {
           <div><label for="morning-time">Local time</label><select id="morning-time" class="short-field">${timeOptions(d.morning_summary ?? "08:00")}</select><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Choose Off to stop it. Jira and Telegram are set up per project, in Project settings.</p></div>
           <div class="actions"><button class="primary" id="morning-save">Save time</button><button type="button" id="morning-send">Send it now</button><span id="morning-ok" role="status"></span></div><p class="inline-error" id="morning-err" role="alert" hidden></p></form></section>
         <div id="machine-card">${machineSettings(this.machine, d)}</div>
-        <section class="card form" id="providers">${providerRows(this.providerInfo)}</section>
+        <section class="card form" id="providers"><h2>AI providers</h2>
+          <p class="hint">Choose which providers Foreman can use for new steps.</p>
+          <p class="hint" id="provider-limit-hint">At the limit, Foreman switches providers for eligible steps. Leave a field blank to turn its limit off.</p>
+          <div id="provider-rows">${providerRows(this.providerInfo, d.ceilings)}</div>
+          ${this.models ? `<p class="hint">Model lists checked ${esc(when(this.models.checked))}${this.models.stale ? " (couldn't reach a CLI; showing the last list)" : ""}. <button type="button" class="quiet" id="models-refresh">Check for new models</button></p>` : ""}
+          ${cliUpdatesCard(d.cli_updates, el.querySelector("#cli-updates")?.open)}
+        </section>
         <section><form class="card form" id="work"><h2>How work runs</h2>
-          ${["codex", "claude"].map(agent => `<label>Stop using ${agent === "codex" ? "Codex" : "Claude"} above (%)<input id="ceiling-${agent}" type="number" min="1" max="100" step="1" value="${esc(d.ceilings?.[agent] ?? "")}" aria-describedby="ceiling-hint"></label>`).join("")}
-          <p class="hint" id="ceiling-hint">At this percentage Foreman uses the other agent for eligible steps, even when the recommended model belongs to the agent at its ceiling. Leave a field blank to turn that limit off.</p>
           <p class="hint">These are the defaults for every project. A project's own settings override them.</p>
           ${MODEL_STEPS.map((step) => modelRuleFields(step, step, mr[step])).join("")}
           <div id="global-routing">${routingRows(this.providerInfo)}</div>
@@ -2223,12 +2227,10 @@ const views = {
             ${d.coding_ladder?.length ? `<ol>${d.coding_ladder.map(r => `<li>${esc(modelLabel(r))}, ${esc(r.effort)} effort</li>`).join("")}</ol>` : '<p class="empty">No retry settings are available. Check for new models and choose a reported coding model.</p>'}
           </div></details>
           ${(d.model_warnings || []).map((w) => `<p class="inline-error">${esc(w)}</p>`).join("")}
-          ${this.models ? `<p class="hint">Model lists checked ${esc(when(this.models.checked))}${this.models.stale ? " (couldn't reach a CLI; showing the last list)" : ""}. <button type="button" class="quiet" id="models-refresh">Check for new models</button></p>` : ""}
           <div class="actions"><button class="primary" id="work-save">Save work settings</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
-        <section class="card form"><h2>Foreman updates</h2><label><input type="checkbox" id="self-update-auto" ${d.self_update_auto !== false ? "checked" : ""}> Update Foreman automatically after its tasks land</label><p class="hint">Saved as soon as you change it.</p><div class="actions"><button type="button" data-self-update="check">Check for updates now</button></div></section>
+        <section class="card form"><h2>Foreman updates</h2><div class="actions flush"><label><input type="checkbox" id="self-update-auto" ${d.self_update_auto !== false ? "checked" : ""}> Update Foreman automatically after its tasks land (saves immediately)</label><button type="button" data-self-update="check">Check for updates now</button></div></section>
         ${selfUpdateCard(d.self_update)}
         ${healthCard(d.health)}
-        ${cliUpdatesCard(d.cli_updates)}
         <section class="card form"><h2>Start when you log in</h2><div class="form">${d.login_item
           ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>
              <div class="actions flush"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
@@ -2256,32 +2258,42 @@ const views = {
           status.textContent = "Limits saved.";
         } catch (error) { status.textContent = error.message + " Try saving again."; }
       });
-      const providerSection = document.getElementById("providers");
+      const providerSection = document.getElementById("provider-rows");
       let changingProvider = false;
       const changeProvider = async (event) => {
-        const control = event.target.closest("[data-provider-toggle], [data-provider-test]");
+        const control = event.target.closest("[data-provider-toggle], [data-provider-ceiling], [data-provider-test]");
         if (!control || changingProvider) return;
         const toggle = control.hasAttribute("data-provider-toggle");
-        if ((event.type === "change") !== toggle) return;
-        const agent = control.dataset.providerToggle || control.dataset.providerTest;
+        const ceiling = control.hasAttribute("data-provider-ceiling");
+        const saving = toggle || ceiling;
+        if ((event.type === "change") !== saving) return;
+        const action = toggle ? "toggle" : ceiling ? "ceiling" : "test";
+        const agent = control.getAttribute("data-provider-" + action);
         const status = providerSection.querySelector(`[data-provider-status="${agent}"]`);
+        if (ceiling && !control.validity.valid) {
+          status.textContent = "Enter a whole percentage from 1 to 100, or leave it blank.";
+          return;
+        }
         const previous = !control.checked;
         changingProvider = true;
         const enabledControls = [...providerSection.querySelectorAll("button:enabled,input:enabled")];
         enabledControls.forEach(input => { input.disabled = true; });
-        status.textContent = toggle ? "Saving…" : "Testing…";
+        status.textContent = saving ? "Saving…" : "Testing…";
         try {
           if (toggle) await api("/api/settings", { method: "PUT", body: { providers: { [agent]: { off: !control.checked } } } });
-          else await api("/api/providers/test", { method: "POST", body: { agent } });
+          else if (ceiling) {
+            const saved = await api("/api/settings", { method: "PUT", body: { ceilings: { [agent]: control.value === "" ? null : control.valueAsNumber } } });
+            this.data.ceilings = saved.ceilings;
+          } else await api("/api/providers/test", { method: "POST", body: { agent } });
           const [providerInfo, health] = await Promise.all([api("/api/providers"), api("/api/health")]);
           if (!providerSection.isConnected) return;
           this.providerInfo = providerInfo;
           this.data.health = health;
           document.getElementById("health").outerHTML = healthCard(health);
-          providerSection.innerHTML = providerRows(this.providerInfo);
+          providerSection.innerHTML = providerRows(this.providerInfo, this.data.ceilings);
           document.getElementById("global-routing").innerHTML = routingRows(this.providerInfo);
-          providerSection.querySelector(`[data-provider-${toggle ? "toggle" : "test"}="${agent}"]`)?.focus();
-          if (toggle) providerSection.querySelector(`[data-provider-status="${agent}"]`).textContent = "Saved";
+          if (!ceiling || document.activeElement === document.body) providerSection.querySelector(`[data-provider-${action}="${agent}"]`)?.focus();
+          if (saving) providerSection.querySelector(`[data-provider-status="${agent}"]`).textContent = "Saved";
         } catch (error) {
           if (toggle) control.checked = previous;
           status.textContent = error.message;
@@ -2324,7 +2336,7 @@ const views = {
       document.getElementById("work").addEventListener("submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
-        try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, ceilings: Object.fromEntries(["codex", "claude"].map(agent => { const field = document.getElementById("ceiling-" + agent); return [agent, field.value === "" ? null : field.valueAsNumber]; })), model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
+        try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save work settings"; }
       });
       paintTheme();
@@ -2512,17 +2524,18 @@ function modelPicker(step, agent, model, prefix = step, inherit = "") {
   return `<select id="mr-${prefix}-m" ${step === "research" && model === "__inherit" ? "disabled" : ""}>${inherit ? `<option value="__inherit" ${model === "__inherit" ? "selected" : ""}>${esc(inherit)}</option>` : ""}${!cur && model !== "__inherit" ? `<option value="${esc(model)}" selected>${esc(model)} (not in the current list)</option>` : ""}${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${(RECOMMENDED[step] || RECOMMENDED.plan)[agent] === m.id ? " (recommended)" : ""}${m.isNew ? " (new)" : ""}</option>`).join("")}</select>
     ${cur?.about ? `<p class="hint">${esc(cur.about)}</p>` : ""}`;
 }
-function providerRows(info) {
+function providerRows(info, ceilings) {
   const rows = Object.entries(info.providers);
-  return `<h2>AI providers</h2><p class="hint">Switch on the providers Foreman can use. Changes apply to new steps. Choose Test now to check sign-in and, when the board is idle, try a short reply.</p><ul class="rows">${rows.map(([agent, row]) => {
+  return `<ul class="rows">${rows.map(([agent, row]) => {
     const name = agent === "codex" ? "Codex" : "Claude";
     const last = row.on && rows.filter(([, r]) => r.on).length === 1;
     const info = [row.installed === false ? "CLI missing" : row.version && "CLI " + row.version,
       row.signed_in === true ? "Signed in" : row.signed_in === false ? "Signed out" : "",
       row.model_count + " listed models", row.allowance?.percent != null && row.allowance.percent + "% of allowance used"].filter(Boolean);
-    return `<li><div class="form"><h3>${name}</h3><label><input type="checkbox" aria-label="I have this provider, ${name}" data-provider-toggle="${agent}" ${row.on ? "checked" : ""} ${last ? "disabled" : ""}> I have this</label>
+    return `<li><div class="form"><div class="sec-head"><h3>${name}</h3><label><input type="checkbox" aria-label="I have this provider, ${name}" data-provider-toggle="${agent}" ${row.on ? "checked" : ""} ${last ? "disabled" : ""}> Use ${name}</label></div>
       ${last ? '<p class="hint">Keep one provider on. Turn on the other provider first to switch.</p>' : ""}
-      <p class="hint">${esc(row.why)} ${esc(info.join(" · "))}</p><div><button type="button" class="quiet" data-provider-test="${agent}" aria-label="Test ${name} now">Test now</button></div>
+      <p class="hint">${esc(row.why)} ${esc(info.join(" · "))}</p>
+      <div class="actions flush"><label>Stop using ${name} above (%) <input id="ceiling-${agent}" data-provider-ceiling="${agent}" type="number" class="short-field" min="1" max="100" step="1" value="${esc(ceilings?.[agent] ?? "")}" aria-describedby="provider-limit-hint"></label><button type="button" class="quiet" data-provider-test="${agent}" aria-label="Test ${name} now">Test now</button></div>
       <p class="hint" role="status" data-provider-status="${agent}">${row.last_test ? esc(when(row.last_test.at) + " · " + row.last_test.message) : "No test yet."}</p></div></li>`;
   }).join("")}</ul>`;
 }
@@ -3041,10 +3054,17 @@ function seenOpenChats() {
 }
 addEventListener("focus", seenOpenChats); document.addEventListener("visibilitychange", seenOpenChats); addEventListener("blur", () => setTimeout(replyTitle));
 function notificationStatus() {
-  return !("Notification" in window) ? "This browser can't show notifications." : Notification.permission === "granted" ? "Notifications are on." : Notification.permission === "denied" ? "Your browser blocked notifications. Allow them for this site in the browser's settings." : "Turn on notifications to see replies while Foreman is in the background.";
+  if (!("Notification" in window)) return { label: "Not supported", tone: "", hint: "This browser can only show reply pop-ups inside Foreman." };
+  if (Notification.permission === "granted") return { label: "Notifications on", tone: " good", hint: "" };
+  if (Notification.permission === "denied") return { label: "Blocked", tone: " bad", hint: "Allow notifications for this site in your browser settings." };
+  return { label: "Notifications off", tone: " wait", hint: "Turn on notifications to see replies while Foreman is in the background.", canRequest: true };
 }
 function replySettings() {
-  return `<section class="card form"><h2>Reply alerts</h2><label><input type="checkbox" id="chat-alerts" ${alertsOn() ? "checked" : ""}> Show a pop-up when an agent replies (and a system notification if your browser allows it)</label><p class="hint">Saved as soon as you change it.</p><div class="actions"><button type="button" id="chat-notifications" ${!("Notification" in window) || Notification.permission !== "default" ? "hidden" : ""}>Turn on notifications</button></div><p class="hint" id="chat-notification-status">${notificationStatus()}</p></section>`;
+  const { label, tone, hint, canRequest } = notificationStatus();
+  return `<section class="card form"><div class="sec-head"><h2>Reply alerts</h2><span class="state${tone}" id="chat-notification-status" role="status">${label}</span></div>
+    <label><input type="checkbox" id="chat-alerts" ${alertsOn() ? "checked" : ""}> Show reply pop-ups and allowed system notifications (saves immediately)</label>
+    <button type="button" id="chat-notifications" ${canRequest ? "" : "hidden"}>Turn on notifications</button>
+    <p class="hint" id="chat-notification-hint" ${hint ? "" : "hidden"}>${hint}</p></section>`;
 }
 document.addEventListener("change", (e) => {
   if (e.target.id !== "chat-alerts") return;
@@ -3054,8 +3074,16 @@ document.addEventListener("change", (e) => {
 document.addEventListener("click", async (e) => {
   if (!e.target.closest("#chat-notifications") || !("Notification" in window)) return;
   try { await Notification.requestPermission(); } catch {}
-  const button = document.getElementById("chat-notifications"); if (button) button.hidden = Notification.permission !== "default";
-  const status = document.getElementById("chat-notification-status"); if (status) status.textContent = notificationStatus();
+  const button = document.getElementById("chat-notifications");
+  if (!button) return;
+  const { label, tone, hint, canRequest } = notificationStatus();
+  button.hidden = !canRequest;
+  const status = document.getElementById("chat-notification-status");
+  status.className = "state" + tone;
+  status.textContent = label;
+  const message = document.getElementById("chat-notification-hint");
+  message.textContent = hint;
+  message.hidden = !hint;
 });
 
 // ---------- live updates ----------
