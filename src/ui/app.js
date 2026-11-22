@@ -519,31 +519,37 @@ document.addEventListener("toggle", ({ target }) => {
   poll();
 }, true);
 const gateLogs = new Map();
-function healthCard(health) {
+function healthCard(health, openGroup) {
+  const buttons = { remote: "Check remotes", cli: "Check agent CLIs", disk: "Check disk space" };
+  const hints = { remote: "Checks whether each project can fetch and make a trial push to its remote.", cli: "Asks each signed-in agent for a short reply using its lightest model (Claude Haiku, Codex Luna), only when no tasks are running.", disk: "Measures free space and the space used by project copies and builds." };
   const items = health?.items || [], labels = { pass: "Pass", warn: "Warning", fail: "Fail" };
   const row = i => `<li><span class="t">${esc(i.title)} · <span class="state ${{ pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
     <p>${esc(i.message)}</p>${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
     ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
     ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}
     ${i.group === "disk" && i.project ? `<a href="/p/${encodeURIComponent(i.project)}/settings#pf-setup-review">Open project settings for cleanup</a>` : ""}</li>`;
-  return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Check now repeats the checks and asks each signed-in agent for a short reply when the board is idle.</p>
-    ${health?.checked_at ? `<p>Last checked ${esc(when(health.checked_at))}</p>` : '<p class="empty">No check has run yet. Choose Check now.</p>'}
+  return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh all three.</p>
+    ${health?.checked_at ? `<p>Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
     ${Object.entries({ remote: "Remotes", cli: "Agent CLIs", disk: "Disk space" }).map(([key, name]) => {
       const group = items.filter(i => i.group === key), worst = ["fail", "warn", "pass"].find(status => group.some(i => i.status === status));
-      return `<details class="adv"><summary>${name} · ${labels[worst] || "No results"}</summary>${group.length ? `<ul class="rows">${group.map(row).join("")}</ul>` : '<p class="empty">No results for this group yet.</p>'}</details>`;
-    }).join("")}<button type="button" data-health-check>Check now</button><p class="hint" role="status"></p></section>`;
+      const checked = health?.checked?.[key] ?? health?.checked_at;
+      return `<details class="adv"${key === openGroup ? " open" : ""}><summary>${name} · ${labels[worst] || "No results"}${checked ? " · " + esc(when(checked)) : ""}</summary>${group.length ? `<ul class="rows">${group.map(row).join("")}</ul>` : '<p class="empty">No results for this group yet. Use the button below to check.</p>'}
+        <button type="button" class="quiet" data-health-check="${key}">${buttons[key]}</button><p class="hint">${hints[key]}</p></details>`;
+    }).join("")}<button type="button" data-health-check="">Check everything</button><p class="hint" role="status"></p></section>`;
 }
 document.addEventListener("click", async e => {
   const button = e.target.closest("[data-health-check]");
   if (!button) return;
   const section = button.closest("section"), status = section.querySelector('[role="status"]');
-  button.disabled = true; status.textContent = "Checking… this can take a minute.";
+  const group = button.dataset.healthCheck;
+  const buttons = section.querySelectorAll("[data-health-check]");
+  buttons.forEach(b => { b.disabled = true; }); status.textContent = "Checking… this can take a minute.";
   try {
-    const health = await api("/api/health/check", { method: "POST" });
-    if (section.isConnected) { current.data.health = health; section.outerHTML = healthCard(health); document.querySelector("[data-health-check]")?.focus(); }
+    const health = await api("/api/health/check" + (group ? "?group=" + encodeURIComponent(group) : ""), { method: "POST" });
+    if (section.isConnected) { current.data.health = health; section.outerHTML = healthCard(health, group); document.querySelector(`[data-health-check="${group}"]`)?.focus(); }
     await loadOverview();
   } catch (error) { status.textContent = "Check could not finish. Try again. " + error.message; }
-  finally { button.disabled = false; }
+  finally { buttons.forEach(b => { b.disabled = false; }); }
 });
 function cliUpdatesCard(updates) {
   if (!updates) return "";

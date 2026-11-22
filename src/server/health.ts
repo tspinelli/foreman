@@ -6,13 +6,17 @@ import { dirname, join, resolve } from 'node:path';
 import { atomicWrite, textFile } from '../core/files.ts';
 import type { Agent, ForemanStore, Project } from '../core/index.ts';
 import { buildStorage, derivedDataRoot, worktreeRoot } from '../worker/cleanup.ts';
+import { modelCatalog } from '../core/models.ts';
+import { retryModels } from '../worker/config.ts';
 import { runProcess, subscriptionEnvironment } from '../worker/runner.ts';
 
 // Headroom for a full Xcode build and archive.
 const GB = 1e9, warnGB = 20, failGB = 8;
 type Status = 'pass' | 'warn' | 'fail';
 type Item = { id: string; group: 'remote' | 'cli' | 'disk'; project?: string; agent?: Agent; title: string; status: Status; message: string; detail?: string; fix?: string };
-type Result = { checked_at: string | null; items: Item[] };
+type Group = Item['group'];
+const groups: Group[] = ['remote', 'cli', 'disk'];
+type Result = { checked_at: string | null; checked?: Partial<Record<Group, string>>; items: Item[] };
 export async function readHealth(store: ForemanStore): Promise<Result> {
   return JSON.parse(await textFile(await store.path('health.json'), '{"checked_at":null,"items":[]}'));
 }
@@ -77,7 +81,7 @@ async function command(agent: Agent, args: string[], cwd: string) {
   if (r.exit) throw new Error(r.output.trim() || 'Command exited with status ' + r.exit);
   return stdout.trim() || r.output.trim();
 }
-export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run = command): Promise<Item> {
+export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run = command, model?: string): Promise<Item> {
   const item = { group: 'cli' as const, agent, id: agent, title: agent === 'claude' ? 'Claude CLI' : 'Codex CLI' };
   const dir = await mkdtemp(join(tmpdir(), 'foreman-health-'));
   try {
@@ -97,8 +101,9 @@ export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run =
       }
       if (!(agent === 'claude' ? authMethod === 'claude.ai' : /logged in using chatgpt/i.test(login))) throw new Error(login || 'No sign-in status output');
     } catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'Sign in using your subscription and check again.', fix: agent === 'claude' ? 'claude /login' : 'codex login' }; }
-    if (!await idle()) return { ...item, status: 'warn', message: 'Subscription signed in. Choose Check now when the board is idle to test a reply.', detail: version };
-    const reply = await run(agent, agent === 'claude' ? ['-p', 'Reply with OK', '--max-turns', '1'] : ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK'], dir);
+    if (!model) return { ...item, status: 'warn', message: 'Signed in, but Foreman found no light model for this CLI, so it skipped the reply test to avoid using a costly model. Update the CLI and check again.', detail: version };
+    if (!await idle()) return { ...item, status: 'warn', message: 'Subscription signed in. Choose Check agent CLIs when the board is idle to test a reply.', detail: version };
+    const reply = await run(agent, agent === 'claude' ? ['-p', 'Reply with OK', '--max-turns', '1', '--model', model] : ['exec', '--model', model, '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK'], dir);
     if (!/^OK[.!]?$/i.test(reply.trim())) throw new Error(reply || 'No prompt output');
     return { ...item, status: 'pass', message: 'Signed in with a subscription and answered the test prompt.', detail: version + '\n' + reply.trim() };
   } catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'The subscription prompt did not return OK. Try the CLI and check again.' }; }
@@ -115,7 +120,8 @@ export class HealthCheck {
   readonly options: { enabled: boolean; idle(): Promise<boolean>; run?: typeof command };
   constructor(store: ForemanStore, options: HealthCheck['options']) { this.store = store; this.options = options; }
   timer?: ReturnType<typeof setInterval>;
-  pending?: Promise<Result>;
+  private pending = Promise.resolve();
+  private requests = new Map<Group | undefined, Promise<Result>>();
   view() { return readHealth(this.store); }
   start() {
     if (!this.options.enabled || this.timer) return;
@@ -126,27 +132,50 @@ export class HealthCheck {
     void tick(true); this.timer = setInterval(() => void tick(), 3600000); this.timer.unref();
   }
   stop() { clearInterval(this.timer); this.timer = undefined; }
-  check() { return this.pending ??= this.collect().finally(() => { this.pending = undefined; }); }
-  private async collect(): Promise<Result> {
-    const projects = await this.store.listProjects(), settings = await this.store.readSettings();
+  check(group?: Group): Promise<Result> {
+    const existing = this.requests.get(group);
+    if (existing) return existing;
+    const request = this.pending.then(() => this.collect(group)).finally(() => { this.requests.delete(group); });
+    this.requests.set(group, request);
+    this.pending = request.then(() => {}, () => {});
+    return request;
+  }
+  private async collect(group?: Group): Promise<Result> {
+    const saved = group ? await this.view() : undefined;
+    const projects = group === 'cli' ? [] : await this.store.listProjects();
     const items: Item[] = [];
-    for (const project of projects) items.push(await remoteCheck(project));
-    for (const agent of ['claude', 'codex'] as const) items.push(await cliCheck(agent, this.options.idle, this.options.run));
-    const disk = { group: 'disk' as const, id: 'space', title: 'Space for a build and release' };
-    try {
-      const copies = await freeGB(worktreeRoot(settings)), builds = await freeGB(derivedDataRoot(settings)), free = Math.min(copies, builds);
-      items.push({ ...disk, status: free < failGB ? 'fail' : free < warnGB ? 'warn' : 'pass', message: 'Free for copies: ' + copies.toFixed(1) + ' GB. Free for builds: ' + builds.toFixed(1) + ' GB. Allow 20 GB for a build and release.' });
-    } catch { items.push({ ...disk, status: 'warn', message: 'Free space could not be measured. Check the configured storage folders.' }); }
-    for (const project of projects) {
-      const row = { group: 'disk' as const, id: 'storage-' + project.id, project: project.id, title: project.name + ' storage' };
-      try {
-        const storage = await buildStorage(this.store, project);
-        let copies = 0, builds = 0;
-        for (const copy of storage.copies) { copies += copy.bytes; builds += copy.build_bytes; }
-        items.push({ ...row, status: 'pass', message: 'Task copies: ' + (copies / GB).toFixed(2) + ' GB. Build folders: ' + (builds / GB).toFixed(2) + ' GB. Prepared cache: ' + (storage.prepared / GB).toFixed(2) + ' GB.' });
-      } catch { items.push({ ...row, status: 'warn', message: 'Storage could not be measured. Review the project storage settings.' }); }
+    if (!group || group === 'remote') {
+      for (const project of projects) items.push(await remoteCheck(project));
     }
-    const result = { checked_at: new Date().toISOString(), items }, path = await this.store.path('health.json');
+    if (!group || group === 'cli') {
+      const catalog = await modelCatalog(this.store);
+      for (const agent of ['claude', 'codex'] as const) {
+        const model = retryModels(catalog, agent).find(id => agent === 'claude' ? id === 'haiku' : id.endsWith('-luna'));
+        items.push(await cliCheck(agent, this.options.idle, this.options.run, model));
+      }
+    }
+    if (!group || group === 'disk') {
+      const settings = await this.store.readSettings();
+      const disk = { group: 'disk' as const, id: 'space', title: 'Space for a build and release' };
+      try {
+        const copies = await freeGB(worktreeRoot(settings)), builds = await freeGB(derivedDataRoot(settings)), free = Math.min(copies, builds);
+        items.push({ ...disk, status: free < failGB ? 'fail' : free < warnGB ? 'warn' : 'pass', message: 'Free for copies: ' + copies.toFixed(1) + ' GB. Free for builds: ' + builds.toFixed(1) + ' GB. Allow 20 GB for a build and release.' });
+      } catch { items.push({ ...disk, status: 'warn', message: 'Free space could not be measured. Check the configured storage folders.' }); }
+      for (const project of projects) {
+        const row = { group: 'disk' as const, id: 'storage-' + project.id, project: project.id, title: project.name + ' storage' };
+        try {
+          const storage = await buildStorage(this.store, project);
+          let copies = 0, builds = 0;
+          for (const copy of storage.copies) { copies += copy.bytes; builds += copy.build_bytes; }
+          items.push({ ...row, status: 'pass', message: 'Task copies: ' + (copies / GB).toFixed(2) + ' GB. Build folders: ' + (builds / GB).toFixed(2) + ' GB. Prepared cache: ' + (storage.prepared / GB).toFixed(2) + ' GB.' });
+        } catch { items.push({ ...row, status: 'warn', message: 'Storage could not be measured. Review the project storage settings.' }); }
+      }
+    }
+    const now = new Date().toISOString(), path = await this.store.path('health.json');
+    const result = group && saved ? {
+      checked_at: saved.checked_at, checked: { ...saved.checked, [group]: now },
+      items: groups.flatMap(key => key === group ? items : saved.items.filter(item => item.group === key)),
+    } : { checked_at: now, checked: { remote: now, cli: now, disk: now }, items };
     await atomicWrite(path, JSON.stringify(result));
     this.store.changes.emit('change', { path });
     return result;

@@ -152,7 +152,11 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
     if (method === 'GET' && path === '/api/health') return send(res, await health.view());
-    if (method === 'POST' && path === '/api/health/check') return send(res, await health.check());
+    if (method === 'POST' && path === '/api/health/check') {
+      const group = url.searchParams.get('group');
+      if (group !== null && group !== 'remote' && group !== 'cli' && group !== 'disk') throw new ForemanError('Choose remotes, agent CLIs or disk space to check.', 400);
+      return send(res, await health.check(group ?? undefined));
+    }
     if (method === 'GET' && path === '/api/overview') {
       const { checked_at, items } = await health.view();
       return send(res, { ...await store.overview(), health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: await models.notices(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view() });

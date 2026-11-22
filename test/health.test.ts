@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { fixture } from './context-fixture.ts';
-import { classifyGitError, cliCheck, remoteCheck } from '../src/server/health.ts';
+import { classifyGitError, cliCheck, HealthCheck, remoteCheck } from '../src/server/health.ts';
 import { message, summary } from '../src/server/summary.ts';
 
 test('remote check uses the base branch and preserves a useful git error', async t => {
@@ -44,17 +44,52 @@ test('CLI checks distinguish subscription replies, deferred prompts, login and m
   for (const agent of ['claude', 'codex'] as const) {
     const login = agent === 'claude' ? '{"authMethod":"claude.ai"}' : 'Logged in using ChatGPT';
     const replies = ['1.2.3', login, 'OK', '1.2.3', login, '1.2.3', 'signed out', '1.2.3', login, 'Rate limit reached'];
-    const run = async () => { const next = replies.shift(); if (!next) throw new Error('missing'); return next; };
-    assert.equal((await cliCheck(agent, idle, run)).status, 'pass');
-    assert.equal((await cliCheck(agent, async () => false, run)).status, 'warn');
-    const signedOut = await cliCheck(agent, idle, run);
+    const model = agent === 'claude' ? 'haiku' : 'gpt-6-luna';
+    const calls: string[][] = [];
+    const run = async (_agent: string, args: string[]) => { calls.push(args); const next = replies.shift(); if (!next) throw new Error('missing'); return next; };
+    assert.equal((await cliCheck(agent, idle, run, model)).status, 'pass');
+    const flag = calls[2].indexOf('--model');
+    assert.ok(flag >= 0);
+    assert.equal(calls[2][flag + 1], model);
+    assert.equal((await cliCheck(agent, async () => false, run, model)).status, 'warn');
+    const signedOut = await cliCheck(agent, idle, run, model);
     assert.match(signedOut.fix!, /login/);
     assert.equal(signedOut.detail, 'signed out');
-    const wrongReply = await cliCheck(agent, idle, run);
+    const wrongReply = await cliCheck(agent, idle, run, model);
     assert.equal(wrongReply.status, 'fail');
     assert.equal(wrongReply.detail, 'Rate limit reached');
-    const missing = await cliCheck(agent, idle, run);
+    const missing = await cliCheck(agent, idle, run, model);
     assert.equal(missing.fix, 'type -a ' + agent);
     assert.equal(missing.detail, 'missing');
   }
+});
+
+test('a signed-in CLI skips the reply when no light model is available', async () => {
+  const calls: string[][] = [];
+  const result = await cliCheck('codex', async () => true, async (_agent, args) => {
+    calls.push(args);
+    return args[0] === '--version' ? '1.2.3' : 'Logged in using ChatGPT';
+  });
+  assert.equal(result.status, 'warn');
+  assert.deepEqual(calls, [['--version'], ['login', 'status']]);
+});
+
+test('disk checks preserve other results and only full checks refresh every timestamp', async t => {
+  const { store } = await fixture(t);
+  const old = '2020-01-01T00:00:00.000Z';
+  const remote = { id: 'remote-trial', group: 'remote', status: 'pass', title: 'Trial remote', message: 'Saved result' };
+  const path = await store.path('health.json');
+  await writeFile(path, JSON.stringify({ checked_at: old, items: [remote, { id: 'old-space', group: 'disk' }] }));
+  const health = new HealthCheck(store, { enabled: false, idle: async () => true, run: async () => 'CLI unavailable' });
+  await health.check('disk');
+  const partial = await health.view();
+  assert.deepEqual(partial.items[0], remote);
+  assert.ok(partial.items.some(item => item.id === 'space'));
+  assert.ok(!partial.items.some(item => item.id === 'old-space'));
+  assert.ok(partial.checked?.disk);
+  assert.equal(partial.checked_at, old);
+  await health.check();
+  const full = await health.view();
+  assert.notEqual(full.checked_at, old);
+  assert.deepEqual(full.checked, { remote: full.checked_at, cli: full.checked_at, disk: full.checked_at });
 });
