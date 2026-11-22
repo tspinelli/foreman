@@ -12,20 +12,19 @@ import { changedFiles, workdir, git } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
-import { queueBuild, markBuildPid } from './build-queue.ts';
+import { queueBuild, markBuildPid, type BuildRelease } from './build-queue.ts';
+import { admitLight, trackLight } from './machine.ts';
 import { nativeDefaults, nativeMatch, dependencySections, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed } from './build-copy.ts';
 export { nativeDefaults } from './build-copy.ts';
 interface Trying {
   id: string; pid?: number; value: NonNullable<Task['trying']>; buffer: string; stopping: boolean;
-  controller?: AbortController; own?: boolean;
-  release?: () => void;
-  timer?: ReturnType<typeof setTimeout>; done: Promise<void>; pending: Promise<void>;
+  controller: AbortController; own?: boolean;
+  release?: BuildRelease; untrack?: () => void;
+  timer?: ReturnType<typeof setTimeout>; launching?: Promise<void>; done: Promise<void>; pending: Promise<void>;
 }
-/** A single command group per Foreman server; independent of worker slots and budgets. */
+/** Interactive sessions replace the previous fast command. Full builds share the machine queue. */
 export class TryManager {
-  #active?: Trying;
-  #build?: Trying;
-  #waiting: { ctx: Trying; project: Project; task: Task; cwd: string; command: string }[] = [];
+  #commands = new Map<string, Trying>();
   #queue: Promise<unknown> = Promise.resolve();
   #closed = false;
   #starting = 0;
@@ -35,28 +34,42 @@ export class TryManager {
   async recover(): Promise<void> {
     for (const task of await this.store.listTasks()) if (task.trying?.running) {
       const value = task.trying;
-      if (value.queued) { await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, running: false, queued: false, reason: 'The waiting build was cancelled when Foreman restarted. Press Build again.' } })); continue; }
+      if (value.queued) {
+        await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, running: false, queued: false, waiting_for: undefined, reason: 'The waiting command was cancelled when Foreman restarted. Press Try again.' } }));
+        continue;
+      }
       const owned = await ownsCommand(value.pid, value.identity);
       if (owned) {
-        const ctx: Trying = { id: task.id, pid: value.pid, value, buffer: value.output, stopping: false, done: Promise.resolve(), pending: Promise.resolve() };
-        if (value.mode === 'full') { this.#build = ctx; ctx.release = await queueBuild(task.id, new AbortController().signal, value.pid).ready; await markBuildPid(value.pid!, value.identity); } else this.#active = ctx;
+        const ctx: Trying = { id: task.id, pid: value.pid, value, buffer: value.output, controller: new AbortController(), stopping: false, done: Promise.resolve(), pending: Promise.resolve() };
+        if (value.mode === 'full') {
+          const project = await this.store.getProject(task.project);
+          ctx.release = await queueBuild(task.id, ctx.controller.signal, value.pid, {
+            kind: 'try-owner', label: 'a build for ' + task.id, resource: await buildDirectory(this.store, project), capacity: (await this.store.readSettings()).heavy_at_once,
+          }).ready;
+          await markBuildPid(value.pid!, value.identity, ctx.release);
+        } else ctx.untrack = trackLight('try', 'Try it for ' + task.id).untrack;
+        this.#commands.set(task.id, ctx);
         ctx.value.reason = 'Still running from before Foreman restarted';
         await this.#save(ctx);
         ctx.done = (async () => {
-          while (ctx.pid && processGroupAlive(ctx.pid)) await new Promise(r => setTimeout(r, 100));
-          ctx.value.running = false;
-          ctx.buffer += '\nThe command stopped after Foreman restarted. Press Try again if needed.';
-          await this.#save(ctx);
-          ctx.release?.();
-          if (this.#active === ctx && !ctx.stopping) this.#active = undefined;
-          if (this.#build === ctx && !ctx.stopping) { this.#build = undefined; void this.#serial(() => this.#drain()); }
+          try {
+            while (ctx.pid && processGroupAlive(ctx.pid)) await new Promise(r => setTimeout(r, 100));
+            ctx.value.running = false;
+            ctx.buffer += '\nThe command stopped after Foreman restarted. Press Try again if needed.';
+            await this.#save(ctx);
+          } finally { this.#finish(ctx); }
         })();
       } else if (owned === undefined) {
         throw new ForemanError('Foreman could not verify the Try-it command. It may still be running.', 409);
       } else await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, running: false, output: t.trying!.output + '\nThe previous Try-it command is no longer running. Press Try again.' } }));
     }
   }
-  get alive() { return Boolean(this.#starting || this.#waiting.length || [this.#active, this.#build].some(ctx => ctx && (!ctx.pid || processGroupAlive(ctx.pid)))); }
+  get alive() { return Boolean(this.#starting || this.#commands.size); }
+  #finish(ctx: Trying) {
+    ctx.release?.();
+    ctx.untrack?.();
+    if (this.#commands.get(ctx.id) === ctx && !ctx.stopping) this.#commands.delete(ctx.id);
+  }
   #action = async (id: string, action: Action) => {
     if (['accept', 'accept-anyway', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action)) await this.stop(id);
   };
@@ -64,13 +77,17 @@ export class TryManager {
     const result = this.#queue.then(fn); this.#queue = result.catch(() => {}); return result;
   }
   async #event(id: string, text: string) { await this.store.appendEvent(id, { t: new Date().toISOString(), type: 'try', text, data: {} }); }
-  #save(ctx: Trying) {
+  #save(ctx: Trying, event?: string) {
     const output = stripVTControlCharacters(ctx.buffer).replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n$/, '').split('\n').slice(-300).join('\n');
-    const value = { ...ctx.value, output }; ctx.value = value;
-    ctx.pending = ctx.pending.then(async () => { await this.store.updateTask(ctx.id, task => ({ ...task, trying: value })); });
+    ctx.value.output = output;
+    const value = { ...ctx.value };
+    ctx.pending = ctx.pending.then(async () => {
+      await this.store.updateTask(ctx.id, task => ({ ...task, trying: value }));
+      if (event) await this.#event(ctx.id, event);
+    });
     return ctx.pending;
   }
-  async start(id: string, input: any): Promise<Task> {
+  async start(id: string, input: any, owner = true): Promise<Task> {
     this.#starting++;
     return this.#serial(async () => {
       if (this.#closed) throw new ForemanError('Foreman is shutting down.', 409);
@@ -117,48 +134,49 @@ export class TryManager {
         }
       }
       await shareFiles(project, task.worktree, text => this.#event(id, text));
-      if (this.#active) await this.#stop(this.#active.id === id ? 'Stopped the previous Try-it command.' : 'Stopped trying this because you started trying another task.');
-      if (this.#build?.id === id) await this.#stop('Stopped the previous Try-it command.', this.#build);
-      this.#waiting = this.#waiting.filter(entry => entry.ctx.id !== id);
+      for (const ctx of this.#commands.values()) {
+        if (ctx.id === id || ctx.value.mode === 'fast') {
+          await this.#stop(ctx, ctx.id === id ? 'Stopped the previous Try-it command.' : 'Stopped trying this because you started trying another task.');
+        }
+      }
       let command = mode === 'fast' ? target.fast! : target.full;
       if (command.includes('{port}')) command = command.replaceAll('{port}', String(await tryPort()));
       const log = join(dirname(await this.store.taskFile(id)), 'try.log');
       const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
-      if (mode === 'full' && this.#build) {
-        ctx.value.queued = true; ctx.value.waiting_for = this.#build.id;
-        ctx.value.reason = `Waiting for ${this.#build.id}'s build to finish`;
-        this.#waiting.push({ ctx, project, task, cwd, command });
-        await this.#save(ctx); await this.#event(id, ctx.value.reason);
-      } else await this.#launch(ctx, project, task, cwd, command);
-      return this.store.getTask(id);
-    }).finally(() => { this.#starting--; });
+      this.#commands.set(id, ctx);
+      const waiting = Promise.withResolvers<void>();
+      ctx.launching = this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve);
+      // Return the first persisted wait or the started command, outside the manager lock.
+      return { response: Promise.race([waiting.promise, ctx.launching]) };
+    }).then(async ({ response }) => { await response; return this.store.getTask(id); }).finally(() => { this.#starting--; });
   }
-  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string) {
-    if (ctx.value.mode === 'full') this.#build = ctx; else this.#active = ctx;
-    if (ctx.value.mode === 'full' && !ctx.release) {
-      const slot = queueBuild(ctx.id, ctx.controller!.signal);
-      const state = await Promise.race([slot.ready.then(release => ({ release })), slot.waiting.then(waitingFor => ({ waitingFor }))]);
-      if ('waitingFor' in state) {
-        ctx.value.queued = true; ctx.value.waiting_for = state.waitingFor;
-        ctx.value.reason = `Waiting for ${state.waitingFor}'s build to finish`;
-        await this.#save(ctx); await this.#event(ctx.id, ctx.value.reason);
-        void slot.ready.then(release => {
-          ctx.release = release;
-          if (ctx.stopping || this.#closed) { release(); return; }
-          void this.#serial(() => this.#launch(ctx, project, task, cwd, command));
-        }).catch(() => {});
-        return;
-      }
-      ctx.release = state.release;
-    }
-    if (ctx.value.queued) ctx.value.reason = 'Building the app after waiting for the earlier build.';
-    ctx.value.queued = false; delete ctx.value.waiting_for;
-    ctx.value.since = new Date().toISOString();
-    await this.#save(ctx); await this.#event(ctx.id, ctx.value.reason);
+  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void) {
+    const reason = ctx.value.reason, signal = ctx.controller.signal;
+    let acceptingWait = true;
+    const onWait = async (text: string, holder = 'the Mac') => {
+      if (!acceptingWait || signal.aborted || this.#commands.get(ctx.id) !== ctx) return;
+      ctx.value.queued = true; ctx.value.waiting_for = holder; ctx.value.reason = text;
+      await this.#save(ctx, text);
+      waiting();
+    };
+    const resume = () => {
+      ctx.value.queued = false; delete ctx.value.waiting_for;
+      ctx.value.reason = reason;
+    };
     try {
-      await writeFile(ctx.value.log!, '');
-      const reason = ctx.value.reason;
       const folder = await buildDirectory(this.store, project);
+      if (ctx.value.mode === 'full') {
+        ctx.release = await queueBuild(ctx.id, signal, undefined, {
+          kind: owner ? 'try-owner' : 'task-check', label: 'a build for ' + ctx.id, resource: folder,
+          capacity: (await this.store.readSettings()).heavy_at_once, onWait,
+        }).ready;
+        acceptingWait = false;
+      }
+      signal.throwIfAborted();
+      resume();
+      ctx.value.since = new Date().toISOString();
+      await this.#save(ctx, reason);
+      await writeFile(ctx.value.log!, '');
       if (ctx.value.mode === 'full') {
         const tasks = await this.store.listTasks();
         const markers = tasks.filter(t => t.id !== ctx.id && t.project === project.id && t.trying?.mode === 'full').map(t => t.trying!);
@@ -177,23 +195,34 @@ export class TryManager {
       let snapshot: Awaited<ReturnType<typeof syncBuildCopy>> | undefined;
       if (ctx.value.mode === 'full' && !ctx.own) {
         clean = (await buildSpeed(this.store, project)).next.clean;
-        snapshot = await syncBuildCopy(this.store, project, task, ctx.controller!.signal); copy = snapshot.copy;
+        snapshot = await syncBuildCopy(this.store, project, task, signal); copy = snapshot.copy;
         cwd = await workdir(copy, project.subdir); ctx.value.cwd = cwd;
       }
-      const prepared = await prepareCopy(this.store, project, copy, { base: copy === task.worktree ? task.base : undefined, signal: ctx.controller?.signal, taskId: ctx.id, log: async text => { ctx.value.reason = text; await this.#save(ctx); await this.#event(ctx.id, text); } });
-      if (snapshot) await verifyBuildTree(copy, snapshot, ctx.controller!.signal);
-      ctx.value.reason = reason;
+      const prepared = await prepareCopy(this.store, project, copy, {
+        slotHeld: Boolean(ctx.release), slot: ctx.release, kind: owner ? 'try-owner' : 'prepare', base: copy === task.worktree ? task.base : undefined,
+        signal, taskId: ctx.id, onWait, log: async text => {
+          if (signal.aborted) return;
+          resume(); ctx.value.reason = text; await this.#save(ctx, text);
+        },
+      });
+      resume();
+      if (snapshot) await verifyBuildTree(copy, snapshot, signal);
       if (ctx.value.mode === 'full' && !ctx.own) {
         ctx.buffer += prepared.redone?.length ? `Redid: ${prepared.redone.join(', ')}.\n` : 'Reused packages and pods. Compiling only what changed.\n';
         if (clean) ctx.buffer += 'Clean build: no retained build copy or build products.\n';
         await appendFile(ctx.value.log!, ctx.buffer);
       }
       const target = project.try?.find(target => target.name === ctx.value.target);
-      const fingerprint = ctx.value.mode === 'full' && !ctx.own && target ? await nativeFingerprint(project, target, copy, ctx.controller!.signal) : undefined;
+      const fingerprint = ctx.value.mode === 'full' && !ctx.own && target ? await nativeFingerprint(project, target, copy, signal) : undefined;
       await mkdir(folder, { recursive: true });
       if (ctx.value.mode === 'full' && !command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
       ctx.value.command = command;
-      if (ctx.controller?.signal.aborted) throw new Error('Stopped preparing this task.');
+      if (ctx.value.mode === 'fast') {
+        ctx.untrack = await admitLight('try', 'Try it for ' + ctx.id, signal, onWait);
+        acceptingWait = false;
+        resume();
+      }
+      signal.throwIfAborted();
       const writer = createWriteStream(ctx.value.log!, { flags: 'a' });
       const written = finished(writer); written.catch(() => {});
       const started = Date.now();
@@ -217,70 +246,56 @@ export class TryManager {
           if (ctx.value.mode === 'full') await this.store.writeProject({ ...await this.store.getProject(project.id), last_full_build_ms: ctx.value.duration_ms });
           if (!ctx.stopping) await this.#event(ctx.id, `Try it stopped: ${ctx.value.output.split('\n').filter(Boolean).at(-1) ?? 'The command exited.'}`);
         }).finally(() => {
-          ctx.release?.();
-          if (this.#active === ctx && !ctx.stopping) this.#active = undefined;
-          if (this.#build === ctx && !ctx.stopping) { this.#build = undefined; void this.#serial(() => this.#drain()); }
+          this.#finish(ctx);
           resolve();
         }).catch(() => {});
       }));
       ctx.value.pid = child.pid; ctx.value.identity = child.identity;
-      try { if (ctx.value.mode === 'full' && child.pid) await markBuildPid(child.pid, child.identity); await this.#save(ctx); child.stdin.end('start\n'); }
-      catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await ctx.done; throw error; }
-    } catch (error) {
-      ctx.buffer += (ctx.buffer ? '\n' : '') + (error instanceof Error ? error.message : String(error));
-      ctx.value.running = false; ctx.value.exit = 1;
-      ctx.release?.();
-      await appendFile(ctx.value.log!, ctx.buffer);
-      await this.#save(ctx);
-      if (this.#active === ctx) this.#active = undefined;
-      if (this.#build === ctx) { this.#build = undefined; void this.#serial(() => this.#drain()); }
-    }
-  }
-  async #drain() {
-    if (this.#closed || this.#build) return;
-    const next = this.#waiting.shift();
-    if (next) {
-      next.ctx.value.reason = 'Building the app after waiting for the earlier build.';
-      await this.#launch(next.ctx, next.project, next.task, next.cwd, next.command);
-      for (const { ctx } of this.#waiting) {
-        ctx.value.waiting_for = next.ctx.id; ctx.value.reason = `Waiting for ${next.ctx.id}'s build to finish`;
+      try {
+        if (ctx.release && child.pid) await markBuildPid(child.pid, child.identity, ctx.release);
         await this.#save(ctx);
-      }
+        signal.throwIfAborted();
+        child.stdin.end('start\n');
+      } catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await ctx.done; throw error; }
+    } catch (error) {
+      acceptingWait = false;
+      try {
+        if (!signal.aborted) {
+          resume();
+          ctx.buffer += (ctx.buffer ? '\n' : '') + (error instanceof Error ? error.message : String(error));
+          ctx.value.running = false; ctx.value.exit = 1;
+          await appendFile(ctx.value.log!, ctx.buffer);
+          await this.#save(ctx);
+        }
+      } finally { this.#finish(ctx); }
     }
   }
-  async #stop(text = 'Stopped trying this task.', ctx = this.#active) {
-    if (!ctx) return;
+  async #stop(ctx: Trying, text: string) {
     ctx.stopping = true; clearTimeout(ctx.timer);
-    ctx.controller?.abort();
-    if (ctx.pid) await stopCommand(ctx.pid);
+    ctx.controller.abort();
+    await ctx.launching;
+    if (ctx.pid && processGroupAlive(ctx.pid)) await stopCommand(ctx.pid);
     await ctx.done;
-    ctx.release?.();
-    if (ctx.value.running) { ctx.value.running = false; ctx.value.queued = false; await this.#save(ctx); }
-    await this.#event(ctx.id, text);
-    if (this.#active === ctx) this.#active = undefined;
-    if (this.#build === ctx) this.#build = undefined;
+    ctx.value.running = false; ctx.value.queued = false; delete ctx.value.waiting_for;
+    ctx.value.reason = text;
+    await this.#save(ctx, text);
+    this.#commands.delete(ctx.id);
   }
   async stop(id: string): Promise<Task> {
-    for (const ctx of [this.#active, this.#build]) if (ctx?.id === id) ctx.controller?.abort();
     return this.#serial(async () => {
-    const waiting = this.#waiting.findIndex(entry => entry.ctx.id === id);
-    if (waiting !== -1) {
-      const [{ ctx }] = this.#waiting.splice(waiting, 1);
-      ctx.value.running = false; ctx.value.queued = false; ctx.value.reason = 'Stopped the waiting build.';
-      await this.#save(ctx);
-    }
-    if (this.#active?.id === id) await this.#stop();
-    if (this.#build?.id === id) await this.#stop('Stopped trying this task.', this.#build);
-    await this.#drain();
-    return this.store.getTask(id);
-  }); }
+      const ctx = this.#commands.get(id);
+      if (ctx) await this.#stop(ctx, 'Stopped trying this task.');
+      return this.store.getTask(id);
+    });
+  }
   async close() {
     this.#closed = true; this.store.changes.off('before-transition', this.#action);
-    this.#active?.controller?.abort(); this.#build?.controller?.abort();
+    for (const ctx of this.#commands.values()) {
+      ctx.stopping = true;
+      ctx.controller.abort();
+    }
     await this.#serial(async () => {
-      for (const { ctx } of this.#waiting.splice(0)) { ctx.value.running = false; ctx.value.queued = false; ctx.value.reason = 'Stopped the waiting build because Foreman shut down.'; await this.#save(ctx); }
-      await this.#stop('Stopped trying this because Foreman shut down.');
-      await this.#stop('Stopped trying this because Foreman shut down.', this.#build);
+      for (const ctx of this.#commands.values()) await this.#stop(ctx, 'Stopped trying this because Foreman shut down.');
     });
   }
 }

@@ -1,3 +1,4 @@
+import { withHeavy } from '../worker/machine.ts';
 import { homedir } from 'node:os';
 import { checkRemote, classifyGitError, errorDetail, freeGB } from './health.ts';
 import { worktreeRoot } from '../worker/cleanup.ts';
@@ -101,7 +102,7 @@ async function releaseCommand(command: string, root: string): Promise<Check> {
   return { ...item, status: 'pass', detail: 'The programs and literal paths checked are available.' };
 }
 
-export async function releaseChecks(store: ForemanStore, releases: ReleaseManager, id: string, { trying }: { trying: { alive: boolean } }) {
+export async function releaseChecks(store: ForemanStore, releases: ReleaseManager, id: string, { trying, cutting = false }: { trying: { alive: boolean }; cutting?: boolean }) {
   const project = await store.getProject(id), cwd = resolve(project.repo, project.subdir);
   const signal = AbortSignal.timeout(20000);
   const remote = async (): Promise<Check> => {
@@ -125,15 +126,19 @@ export async function releaseChecks(store: ForemanStore, releases: ReleaseManage
   const extra = async (cmd: string, i: number): Promise<Check> => {
     const item = { id: 'extra-' + i, title: 'Project check ' + (i + 1) };
     try {
-      const result = await runProcess('/bin/sh', ['-c', cmd], { cwd, signal, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0' } });
-      if (!signal.aborted && !result.exit) return { ...item, status: 'pass', detail: 'The command passed.' };
-      return { ...item, status: 'fail', detail: signal.aborted ? 'The check exceeded 20 seconds.' : 'The command failed.', output: errorDetail(result.output.trim().split('\n').at(-1) || ''), fix: 'Review this extra check in Project settings and try again.' };
+      let commandSignal: AbortSignal;
+      const result = await withHeavy(store, cutting ? 'release' : 'task-check', 'release check for ' + project.name, new AbortController().signal, slot => {
+        commandSignal = AbortSignal.timeout(20000);
+        return runProcess('/bin/sh', ['-c', cmd], { cwd, slot, signal: commandSignal, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0' } });
+      });
+      if (!commandSignal!.aborted && !result.exit) return { ...item, status: 'pass', detail: 'The command passed.' };
+      return { ...item, status: 'fail', detail: commandSignal!.aborted ? 'The check exceeded 20 seconds.' : 'The command failed.', output: errorDetail(result.output.trim().split('\n').at(-1) || ''), fix: 'Review this extra check in Project settings and try again.' };
     } catch { return { ...item, status: 'fail', detail: 'The extra check could not run.', fix: 'Check the project folder and the command in Project settings.' }; }
   };
   const [remoteLine, diskLine, command, extras, { state }] = await Promise.all([remote(), disk(), releaseCommand(project.release || '', cwd), Promise.all((project.release_checks ?? []).map(extra)), view]);
   const pending = state?.ok && state.unpushed;
   const busy = releases.alive, competing = trying.alive || buildSlotBusy();
   const checks: Check[] = [remoteLine, { id: 'previous', title: 'Previous version commit', status: pending ? 'fail' : 'pass', detail: pending ? 'The previous version commit still needs pushing.' : 'No previous version commit is waiting to be pushed.', fix: pending ? 'Press Push it now, then check again.' : undefined }, diskLine, command,
-    { id: 'building', title: 'Other builds', status: busy ? 'fail' : competing ? 'warn' : 'pass', detail: busy ? 'A release or shared file is being made.' : competing ? 'Another build or Try it is running.' : 'No other build is running.', fix: busy || competing ? 'Wait for it to finish, then check again.' : undefined }, ...extras];
+    { id: 'building', title: 'Other builds', status: busy ? 'fail' : 'pass', detail: busy ? 'A release or shared file is being made.' : competing ? 'Cut queues your release ahead of waiting checks. A running heavy job finishes first.' : 'No other build is running.', fix: busy ? 'Wait for it to finish, then check again.' : undefined }, ...extras];
   return { checked_at: new Date().toISOString(), checks };
 }

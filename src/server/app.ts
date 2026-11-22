@@ -21,6 +21,7 @@ import { projectGraph } from './graph.ts';
 import { changeTrial, tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dismissTuning, AutoTuning } from './tuning.ts';
 import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
+import { machineReport } from '../worker/machine.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
 import { summary, MorningSummary } from './summary.ts';
 import { projectContext, listSkills, readSkill, improvementStatus, appendLesson } from '../core/context.ts';
@@ -192,6 +193,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
     if (path === '/api/projects/setup-draft' && method === 'POST') return send(res, await draftSetup(store, await body(req)));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
+    if (path === '/api/machine' && method === 'GET') return send(res, await machineReport(store));
     if (path === '/api/settings' && method === 'GET') {
       const settings = await publicSettings(store);
       return send(res, { ...settings, health: await health.view(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
@@ -341,7 +343,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         if (tasks.some(task => task.reverts && (task.state === 'landing' || task.state === 'done' && !tasks.find(t => t.id === task.reverts!.task)?.undone))) {
           throw new ForemanError('An undo is landing. Start the release after its original task shows Undone.', 409);
         }
-        const result = await releaseChecks(store, releases, project, { trying });
+        const result = await releaseChecks(store, releases, project, { trying, cutting: true });
         const failures = result.checks.filter(c => c.status === 'fail');
         if (failures.length || anyway !== true && result.checks.some(c => c.status === 'warn')) {
           return send(res, { ...result, error: failures.length ? failures.map(c => c.title + ': ' + c.detail).join(' ') : 'Review the warnings before choosing Cut anyway.' }, 409);

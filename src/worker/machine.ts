@@ -1,0 +1,170 @@
+import { cpus, loadavg, totalmem } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { appendFile } from 'node:fs/promises';
+import type { ForemanStore } from '../core/store.ts';
+import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
+import { runProcess } from './runner.ts';
+import { acquireBuildSlot, heavyLane, type BuildRelease } from './build-queue.ts';
+
+export type HeavyKind = 'try-owner' | 'release' | 'landing-check' | 'task-check' | 'prepare' | 'map' | 'improvement' | 'health' | 'maintenance';
+export type LightKind = 'agent' | 'review' | 'plan' | 'chat' | 'git' | 'try';
+const priorities: Record<HeavyKind, number> = { 'try-owner': 0, release: 0, 'landing-check': 1, 'task-check': 2, prepare: 3, map: 4, improvement: 4, health: 4, maintenance: 4 };
+export function weight(kind: HeavyKind | LightKind) {
+  const priority = priorities[kind as HeavyKind];
+  return { lane: priority === undefined ? 'light' : 'heavy', priority: priority ?? 0, background: priority === 4 };
+}
+export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: string, signal: AbortSignal, work: (slot: BuildRelease) => Promise<T>, onWait?: (reason: string) => Promise<void>) {
+  const release = await acquireBuildSlot(label, signal, undefined, { kind, label, capacity: (await store.readSettings()).heavy_at_once, onWait });
+  try { signal.throwIfAborted(); return await work(release); }
+  finally { await release(); }
+}
+export interface Reading {
+  cores: number; memory: number; load: number[];
+  swapUsed?: number; swapTotal?: number; pressure?: 'normal' | 'warn' | 'critical';
+}
+const minute = 60000, week = 7 * 24 * 60 * minute;
+const loadPerCore = 1.5, swapLimit = 0.8;
+export const maxMachineWait = 10 * minute;
+async function systemReading(): Promise<Reading> {
+  const reading: Reading = { cores: cpus().length || 1, memory: totalmem(), load: loadavg() };
+  if (process.platform !== 'darwin') return reading;
+  async function sysctl(key: string) {
+    try {
+      const result = await runProcess('/usr/sbin/sysctl', ['-n', key], { cwd: '/', signal: AbortSignal.timeout(1500) });
+      if (!result.exit) return result.output.trim();
+    } catch { /* A missing metric leaves the other pressure checks available. */ }
+  }
+  const [swap, level] = await Promise.all([sysctl('vm.swapusage'), sysctl('kern.memorystatus_vm_pressure_level')]);
+  function bytes(field: string) {
+    const match = swap?.match(new RegExp(field + '\\s*=\\s*([\\d.]+)([KMGT]?)', 'i'));
+    if (!match) return;
+    const power = ['', 'K', 'M', 'G', 'T'].indexOf(match[2].toUpperCase());
+    return Number(match[1]) * 1024 ** power;
+  }
+  reading.swapTotal = bytes('total'); reading.swapUsed = bytes('used');
+  reading.pressure = level === '4' ? 'critical' : level === '2' ? 'warn' : level === '1' ? 'normal' : undefined;
+  return reading;
+}
+let reader: (() => Reading | Promise<Reading>) | undefined;
+let latest: { at: number; reading: Promise<Reading> } | undefined;
+export function setMachineReader(fn?: typeof reader) { reader = fn; latest = undefined; }
+export async function readMachine(fresh = false): Promise<Reading> {
+  if (reader) return reader();
+  // Share the sysctl probes across simultaneous admissions and fast worker ticks.
+  if (fresh || !latest || Date.now() - latest.at >= 5000) latest = { at: Date.now(), reading: systemReading() };
+  return latest.reading;
+}
+export function overloaded(r: Reading) {
+  return r.load[0] > r.cores * loadPerCore || Boolean(r.swapTotal && (r.swapUsed ?? 0) / r.swapTotal > swapLimit) || r.pressure === 'warn' || r.pressure === 'critical';
+}
+export function busyReason(r: Reading) {
+  const metrics = [`load ${r.load[0].toFixed(1)} on ${r.cores} cores`];
+  if (r.swapTotal && r.swapUsed !== undefined) metrics.push(`swap ${Math.round(100 * r.swapUsed / r.swapTotal)}%`);
+  if (r.pressure) metrics.push(`${r.pressure} memory pressure`);
+  return `Waiting for the Mac: it is busy (${metrics.join(', ')}).`;
+}
+export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachineWait, pollMs = 15000, onWait }: {
+  maxWaitMs?: number; pollMs?: number; onWait?: (reason: string) => unknown;
+} = {}) {
+  const end = Date.now() + maxWaitMs;
+  let notified = false;
+  for (;;) {
+    signal.throwIfAborted();
+    const reading = await readMachine();
+    if (!overloaded(reading)) return { cleared: true, reading };
+    if (!notified) { notified = true; await onWait?.(busyReason(reading)); }
+    const remaining = end - Date.now();
+    if (remaining <= 0) return { cleared: false, reading };
+    await sleep(Math.min(pollMs, remaining), undefined, { signal });
+  }
+}
+/** Measure at execution, after the command actually wins its slot. */
+export async function observeCheck(run: () => Promise<{ exit: number; output: string }>) {
+  const before = overloaded(await readMachine(true));
+  const result = await run();
+  const after = overloaded(await readMachine(true));
+  return { ...result, busy: before || after };
+}
+export class MachineStillBusy extends Error {}
+export type LoadRelated = { retried: true; passed: boolean } | { retried: false; reason: string };
+export async function retryBusyCheck(run: (retry: boolean, clearBy?: number) => ReturnType<typeof observeCheck>, signal: AbortSignal, onWait?: (reason: string) => unknown) {
+  const result = await run(false);
+  let load_related: LoadRelated | undefined;
+  if (result.exit && result.busy) {
+    const clearBy = Date.now() + maxMachineWait;
+    const { cleared } = await waitForMachine(signal, { onWait });
+    if (cleared) try {
+      const next = await run(true, clearBy);
+      load_related = { retried: true, passed: next.exit === 0 };
+      return { ...next, load_related };
+    } catch (error) { if (!(error instanceof MachineStillBusy)) throw error; }
+    load_related = { retried: false, reason: 'still busy after 10 minutes' };
+  }
+  return { ...result, load_related };
+}
+const light = new Set<{ kind: LightKind; label: string; waiting: boolean }>();
+export function trackLight(kind: LightKind, label: string, waiting = false) {
+  const entry = { kind, label, waiting };
+  light.add(entry);
+  return { start() { entry.waiting = false; }, untrack() { light.delete(entry); } };
+}
+export async function admitLight(kind: LightKind, label: string, signal: AbortSignal, onWait?: (reason: string) => unknown, maxWaitMs?: number) {
+  const entry = trackLight(kind, label, true);
+  try {
+    if (kind !== 'chat') await waitForMachine(signal, { onWait, maxWaitMs });
+    signal.throwIfAborted();
+    entry.start();
+    return entry.untrack;
+  } catch (error) { entry.untrack(); throw error; }
+}
+function lightLane() {
+  const entries = [...light];
+  return { running: entries.filter(e => !e.waiting).map(e => e.label), waiting: entries.filter(e => e.waiting).map(e => e.label) };
+}
+type Sample = { at: number; load1: number; swapPct?: number; pressure?: Reading['pressure']; busy: boolean; heavy: number; running: string[] };
+async function history(store: ForemanStore) {
+  const path = await store.path('cache', 'machine-samples.jsonl');
+  const contents = await textFile(path, '');
+  const end = contents.lastIndexOf('\n') + 1;
+  return { path, rows: jsonLines<Sample>(contents.slice(0, end)), partial: end !== contents.length };
+}
+export async function sample(store: ForemanStore) {
+  const { path, rows, partial } = await history(store), at = Date.now();
+  if (rows.length && at - rows.at(-1)!.at < minute - 1000) return;
+  const [r, heavy] = await Promise.all([readMachine(), heavyLane()]);
+  const row: Sample = { at, load1: r.load[0], swapPct: r.swapTotal ? 100 * (r.swapUsed ?? 0) / r.swapTotal : undefined, pressure: r.pressure, busy: overloaded(r), heavy: heavy.running.length, running: [...heavy.running, ...lightLane().running] };
+  if (partial || !rows.length || rows[0].at < at - week) await atomicWrite(path, [...rows.filter(s => s.at >= at - week), row].map(s => JSON.stringify(s)).join('\n') + '\n');
+  else await appendFile(path, JSON.stringify(row) + '\n');
+}
+function sustained(rows: Sample[], predicate: (s: Sample) => boolean) {
+  let start: number | undefined, previous = 0;
+  const labels = new Set<string>();
+  for (const row of rows) {
+    if (!predicate(row) || row.at - previous > 2 * minute) { start = undefined; labels.clear(); }
+    previous = row.at;
+    if (predicate(row)) {
+      start ??= row.at;
+      row.running.forEach(label => labels.add(label));
+      if (row.at - start >= 5 * minute) return [...labels];
+    }
+  }
+}
+const warningCache = new WeakMap<ForemanStore, { at: number; text?: string }>();
+export async function pressureWarning(store: ForemanStore) {
+  const cached = warningCache.get(store);
+  if (cached && Date.now() - cached.at < minute) return cached.text;
+  const { rows } = await history(store);
+  const labels = sustained(rows.filter(s => s.at >= Date.now() - 60 * minute), s => s.busy);
+  const text = labels && 'The Mac was under pressure for at least five minutes in the last hour. ' + (labels.length ? 'Foreman was running ' + labels.join(', ') + '.' : 'Foreman recorded no jobs running during those samples.');
+  warningCache.set(store, { at: Date.now(), text });
+  return text;
+}
+export async function machineReport(store: ForemanStore) {
+  const [reading, heavy, { rows }] = await Promise.all([readMachine(), heavyLane(), history(store)]);
+  const recent = rows.filter(s => s.at >= Date.now() - week);
+  const occupied = recent.filter(s => s.heavy > 0);
+  return { reading, heavy, light: lightLane(), samples: recent.length, suggestion: {
+    heavy_at_once: occupied.length && occupied.filter(s => s.busy).length / occupied.length < 0.02 ? 2 : 1,
+    concurrency: sustained(recent, s => s.busy && !s.heavy && s.running.length > 0) ? 2 : 3,
+  } };
+}

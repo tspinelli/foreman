@@ -37,7 +37,7 @@ export async function collect(store: ForemanStore, projects: Project[], live?: L
   const tasks = all.filter(t => projects.some(p => p.id === t.project));
   const active = new Set(live?.active);
   const scheduled = all.map(t => active.has(t.id) && t.state === 'queued' ? { ...t, state: 'running' as const } : t);
-  const capacity = settings.concurrency ?? settings.limits.max_parallel ?? 3;
+  const capacity = settings.concurrency ?? 3;
   const free = Math.max(0, capacity - active.size - (live?.improvements ?? 0));
   const blocked = new Map<Agent, 'limit' | 'auth' | 'upgrade'>();
   function dependencyFor(t: Task) {

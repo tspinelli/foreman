@@ -1,3 +1,5 @@
+import { withHeavy } from './machine.ts';
+import { markBuildPid, type BuildRelease } from './build-queue.ts';
 import { keepLocalBase } from './local-base.ts';
 import { folderBytes, registerReleaseCleanup, releaseLeftovers, removeCopy, sweep } from './cleanup.ts';
 import { spawn } from 'node:child_process';
@@ -211,11 +213,11 @@ export class ReleaseManager {
     this.#checkStopped();
     await atomicWrite(await this.#file(id), JSON.stringify(state, null, 2)); // reserve durably before running the command
     this.#state.set(id, state);
-    this.#track(this.#run(id, state, notes, previous).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(async () => { state.finished = new Date().toISOString(); this.#pid = undefined; try { await atomicWrite(await this.#file(id), JSON.stringify(state, null, 2)); } catch {} }));
+    this.#track(withHeavy(this.store, 'release', 'a release for ' + id, this.#controller.signal, slot => this.#run(id, state, notes, slot, previous), async reason => { state.output = reason; await this.#record(id, state); }).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(async () => { state.finished = new Date().toISOString(); this.#pid = undefined; try { await atomicWrite(await this.#file(id), JSON.stringify(state, null, 2)); } catch {} }));
     return state;
     } finally { this.#starting = false; started(); this.#startup = undefined; }
   }
-  async #run(id: string, state: ReleaseState, notes: string, previous?: ReleaseState) {
+  async #run(id: string, state: ReleaseState, notes: string, slot: BuildRelease, previous?: ReleaseState) {
     const project = await this.store.getProject(id), base = project.base!;
     const settings = await this.store.readSettings();
     const copy = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), id, '_release');
@@ -243,7 +245,7 @@ export class ReleaseManager {
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); child.stdout.on('data', output); child.stderr.on('data', output); child.on('error', error => output(error.message));
     const closed = new Promise<number | null>(done => child.once('close', done));
     state.pid = child.pid; state.identity = child.identity;
-    try { await this.#record(id, state); this.#checkStopped(); child.stdin.end('start\n'); }
+    try { if (child.pid) await markBuildPid(child.pid, child.identity, slot); await this.#record(id, state); this.#checkStopped(); child.stdin.end('start\n'); }
     catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await closed; throw error; }
     const code = await closed;
     this.#pid = undefined;
@@ -298,7 +300,7 @@ export class ReleaseManager {
     this.#checkStopped();
     await record();
     this.#made.set(id, state);
-    this.#track((async () => {
+    this.#track(withHeavy(this.store, 'release', 'an export for ' + id, this.#controller.signal, async slot => {
       const settings = await this.store.readSettings();
       const copy = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), id, '_release');
       await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}`, base: `refs/remotes/origin/${project.base}` } as Task, this.#signal());
@@ -317,7 +319,7 @@ export class ReleaseManager {
       child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); child.stdout.on('data', output); child.stderr.on('data', output); child.on('error', error => output(error.message));
       const closed = new Promise<number | null>(done => child.once('close', done));
       state.pid = child.pid; state.identity = child.identity;
-      try { await record(); this.#checkStopped(); child.stdin.end('start\n'); }
+      try { if (child.pid) await markBuildPid(child.pid, child.identity, slot); await record(); this.#checkStopped(); child.stdin.end('start\n'); }
       catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await closed; throw error; }
       const code = await closed;
       this.#pid = undefined; state.running = false;
@@ -329,7 +331,7 @@ export class ReleaseManager {
         try { await safePath(root, relative(root, candidate)); const info = await stat(candidate); if (info.isFile()) { state.file = candidate; state.ok = true; await atomicWrite(await this.#filesPath(id), JSON.stringify([...(await this.#files(id)).filter(entry => entry.file !== candidate), { name, file: candidate, build: state.build, at: new Date().toISOString() }], null, 2)).catch(() => {}); this.#sizes.delete(id); state.result = `Made ${candidate.split('/').at(-1)} (${Math.max(1, Math.round(info.size / 1048576))} MB) from build ${state.build || 'unknown'}.`; return; } } catch {}
       }
       state.ok = false; state.result = `The command finished but ${item.file} was not there.`;
-    })().catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(() => { this.#pid = undefined; return record().catch(() => {}); }));
+    }, async reason => { state.output = reason; await record(); }).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(() => { this.#pid = undefined; return record().catch(() => {}); }));
     return state;
     } finally { this.#starting = false; started(); this.#startup = undefined; }
   }

@@ -1,3 +1,4 @@
+import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { defaultGeneratedPairs, packageLocks } from '../core/repositories.ts';
 import { prunePrepared } from './cleanup.ts';
 import { createHash } from 'node:crypto';
@@ -123,12 +124,12 @@ export async function buildDirectory(store: ForemanStore, project: Project): Pro
   return dir;
 }
 
-async function copy(source: string, destination: string, signal: AbortSignal) {
+async function copy(source: string, destination: string, signal: AbortSignal, slot?: BuildRelease) {
   await mkdir(dirname(destination), { recursive: true });
-  const result = process.platform === 'darwin' ? await runProcess('/bin/cp', ['-c', '-R', source, destination], { cwd: dirname(destination), signal }) : undefined;
+  const result = process.platform === 'darwin' ? await runProcess('/bin/cp', ['-c', '-R', source, destination], { cwd: dirname(destination), signal, slot }) : undefined;
   if (result?.exit === 0) return;
   await rm(destination, { recursive: true, force: true });
-  const fallback = await runProcess('/bin/cp', ['-R', source, destination], { cwd: dirname(destination), signal });
+  const fallback = await runProcess('/bin/cp', ['-R', source, destination], { cwd: dirname(destination), signal, slot });
   if (fallback.exit) throw new Error(fallback.output || 'Could not copy prepared files.');
 }
 
@@ -147,7 +148,8 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 
 /** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
 export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
-  base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
+  kind?: 'try-owner' | 'landing-check' | 'task-check' | 'prepare';
+  onSlotWait?: (waiting: boolean) => void; onWait?: (reason: string, holder?: string) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
 } = {}): Promise<PreparationInfo> {
   const redone: string[] = [];
   const signal = options.signal ?? new AbortController().signal;
@@ -175,13 +177,16 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
     await log(`$ cd ${quote(cwd)} && ${command}`);
     let outputWrites = Promise.resolve();
     const output = (text: string) => { outputWrites = outputWrites.then(() => appendFile(logFile, text)); };
-    const result = await runProcess('/bin/sh', ['-c', command], { cwd, signal, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
+    const result = await runProcess('/bin/sh', ['-c', command], { cwd, signal, slot: options.slot ?? release, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
     await outputWrites;
     if (signal.aborted) throw signal.reason;
     if (result.exit) throw new PreparationError(result.output.trim() || `Preparation exited with status ${result.exit}.`);
   };
-  try {
-    return await withLock(cacheRoot, async () => {
+  let release: BuildRelease | undefined;
+  const needsSlot = () => !options.slotHeld && !release && Boolean(project.setup || artifacts.length || info.locks?.length);
+  const prepare = () => {
+    return withLock(cacheRoot, async () => {
+      signal.throwIfAborted();
       await mkdir(cacheRoot, { recursive: true });
       const pairs = generatedPairs(project, info);
       const changed = options.base ? (await git(root, ['diff', '--name-only', '--relative', '--no-renames', '-z', options.base, '--', '.'], signal)).split('\0').filter(Boolean) : [];
@@ -200,6 +205,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           return hash.digest('hex');
         };
         if (hashes[lock] === await signature()) continue;
+        if (needsSlot()) return;
         const legacy = /(?:^|\s)--legacy-peer-deps(?:\s|$)/.test([project.setup, project.prepare?.install_command].join(' '));
         const command = name === 'pnpm-lock.yaml' ? 'pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts' :
           name === 'yarn.lock' ? (await exists(join(folder, '.yarnrc.yml')) ? 'YARN_ENABLE_IMMUTABLE_INSTALLS=false YARN_ENABLE_SCRIPTS=false yarn install --mode=update-lockfile' : 'yarn install --ignore-scripts') :
@@ -225,13 +231,15 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       }
       key = await keyFor(project, root, info);
       let cache = join(cacheRoot, key);
-      const packageKey = await packageKeyFor(project, root, info);
-      await prunePrepared(store, project.id, key);
       let previous: any; try { previous = JSON.parse(await readFile(state, 'utf8')); } catch {}
-      if (!force && previous?.key === key && !(await missingFiles(root, info)).length) {
+      const readyHere = !force && previous?.key === key && !(await missingFiles(root, info)).length;
+      if (!readyHere && needsSlot()) return;
+      await prunePrepared(store, project.id, key);
+      if (readyHere) {
         if (await exists(cache)) await utimes(cache, new Date(), new Date());
         return { ...info, key, log: logFile, redone };
       }
+      const packageKey = await packageKeyFor(project, root, info);
       const retainPackages = previous?.packageKey === packageKey;
       await save(); await log('Preparing this task’s copy.');
       if (previous?.key && previous.key !== key) for (const path of artifacts) if (!retainPackages || !path.endsWith('node_modules')) await rm(await inside(root, path), { recursive: true, force: true });
@@ -246,7 +254,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           // CocoaPods output holds absolute paths to the copy it was installed in, so it is installed in each copy (about half a minute), never cloned.
           if (path.endsWith('Pods') || path.includes('build/generated')) continue;
           await rm(await inside(root, path), { recursive: true, force: true });
-          await copy(join(cache, 'files', path), await inside(root, path), signal);
+          await copy(join(cache, 'files', path), await inside(root, path), signal, options.slot ?? release);
         }
         await utimes(cache, new Date(), new Date());
         redone.push('cached packages');
@@ -368,7 +376,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       if (!ready) {
         const staging = join(cacheRoot, `${key}.tmp`);
         await rm(staging, { recursive: true, force: true }); await mkdir(staging, { recursive: true });
-        for (const path of artifacts) await copy(await inside(root, path), join(staging, 'files', path), signal);
+        for (const path of artifacts) await copy(await inside(root, path), join(staging, 'files', path), signal, options.slot ?? release);
         await writeFile(join(staging, 'ready.json'), JSON.stringify(info));
         await rm(cache, { recursive: true, force: true }); await rename(staging, cache);
         await log('Saved prepared files in Foreman’s cache.');
@@ -377,13 +385,28 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       await log('This task’s copy is ready.'); await save();
       return { ...info, key, log: logFile, redone };
     });
+  };
+  try {
+    for (;;) {
+      const prepared = await prepare();
+      if (prepared) return prepared;
+      // An install, regeneration, or restoration is needed. Drop the cache lock
+      // before waiting for a slot, then validate again under the lock on admission.
+      options.onSlotWait?.(true);
+      try {
+        release = await acquireBuildSlot(options.taskId ?? project.id, signal, undefined, {
+          kind: options.kind ?? 'prepare', label: 'preparation for ' + (options.taskId ?? project.name),
+          capacity: (await store.readSettings()).heavy_at_once, onWait: options.onWait ?? log,
+        });
+      } finally { options.onSlotWait?.(false); }
+    }
   } catch (error: any) {
     if (error instanceof PreparationError && !/^(?:npm|pnpm|yarn) could not update /.test(error.message) && !error.message.startsWith("This task's ")) {
       const missing = await missingFiles(root, info).catch(() => []);
       if (missing.length) error.message = missing.join('\n') + '\n' + error.message;
     }
     await log(error.message ?? String(error)); await save(error.message ?? String(error)); throw error;
-  }
+  } finally { release?.(); }
 }
 
 async function size(path: string): Promise<number> {

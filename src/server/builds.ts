@@ -170,9 +170,11 @@ export async function finishAgentBuild(store: ForemanStore, id: string) {
 
 export async function clearBuildArtifacts(store: ForemanStore, trying: TryManager, project: Project) {
   if (buildSlotBusy() || trying.alive || (await store.listTasks()).some(other => other.trying?.running || other.state === 'checking')) throw new ForemanError('Wait for running builds to finish before clearing this folder.', 409);
-  const signal = AbortSignal.timeout(20000), release = await acquireBuildSlot(`clear:${project.id}`, signal);
+  const folder = await buildDirectory(store, project);
+  const release = await acquireBuildSlot(`clear:${project.id}`, new AbortController().signal, undefined, { kind: 'prepare', label: 'build folder cleanup for ' + project.name, resource: folder, capacity: (await store.readSettings()).heavy_at_once });
+  const signal = AbortSignal.timeout(20000);
   try {
-    const folder = await buildDirectory(store, project), copy = await buildCopyPath(store, project);
+    const copy = await buildCopyPath(store, project);
     if ((await findBuilds(folder)).length || (await findBuilds(copy)).length) throw new ForemanError('Stop the leftover build before clearing this folder.', 409);
     if (await lstat(copy).catch(() => undefined)) {
       await verifyBuildCopy(project, copy, signal);

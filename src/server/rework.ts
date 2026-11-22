@@ -45,15 +45,26 @@ export function reworkReport(history: History[], since: number, until: number, d
         if (e.type === 'retried') retries++;
         if (e.type === 'done' || e.data.to === 'done') done = Math.max(done, time);
       }
-      if (e.type !== 'stuck') continue;
-      first = Math.min(first, time);
+      const loadRelated = e.type === 'load-related-check' && Boolean(e.data.load_related);
+      if (e.type !== 'stuck' && !loadRelated) continue;
+      if (!loadRelated) first = Math.min(first, time);
       if (!current && time < +prior) continue;
-      const { key, label } = stuckReason(e.text);
+      const { key, label } = loadRelated ? { key: 'load-related', label: 'Check failed under machine pressure' } : stuckReason(e.text);
       const row = reasons.get(key) ?? { key, label, count: 0, previous: days ? 0 : null, example: e.text };
       reasons.set(key, row);
       if (current) {
         if (!row.count) row.example = e.text;
-        row.count++; stuck++; stuck_events++;
+        row.count++;
+        if (loadRelated) {
+          if (evidence) {
+            const rows = evidence.get(key) ?? [];
+            const found = rows.find(row => row.id === task.id);
+            if (found) { found.count++; found.total++; } else rows.push({ id: task.id, count: 1, total: 1 });
+            evidence.set(key, rows);
+          }
+          continue;
+        }
+        stuck++; stuck_events++;
         counts.set(key, (counts.get(key) ?? 0) + 1);
       } else row.previous = (row.previous ?? 0) + 1;
     }

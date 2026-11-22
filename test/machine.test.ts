@@ -1,0 +1,99 @@
+import './process-fixture.ts';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { acquireBuildSlot, heavyLane, queueBuild } from '../src/worker/build-queue.ts';
+import { observeCheck, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
+
+const idle: Reading = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
+test('a second heavy job waits for the first to release the default slot', async t => {
+  setMachineReader(() => idle); t.after(() => setMachineReader());
+  const signal = AbortSignal.timeout(5000);
+  const first = await acquireBuildSlot('first', signal, undefined, { label: 'first build' }); t.after(first);
+  const blocked = Promise.withResolvers<string>();
+  const second = queueBuild('second', signal, undefined, { label: 'second build', onWait: blocked.resolve });
+  assert.match(await blocked.promise, /first build is running/);
+  assert.deepEqual(heavyLane(), { running: ['first build'], waiting: ['second build'] });
+  first();
+  const release = await second.ready;
+  assert.deepEqual(heavyLane(), { running: ['second build'], waiting: [] });
+  await release();
+  assert.deepEqual(heavyLane(), { running: [], waiting: [] });
+});
+
+test('capacity two allows two holders and an exclusive release waits for both', async t => {
+  setMachineReader(() => idle); t.after(() => setMachineReader());
+  const signal = AbortSignal.timeout(5000);
+  const first = await acquireBuildSlot('first', signal, undefined, { label: 'first', capacity: 2 });
+  const second = await acquireBuildSlot('second', signal, undefined, { label: 'second', capacity: 2 });
+  t.after(first); t.after(second);
+  assert.notEqual(first.token, second.token);
+  assert.deepEqual(heavyLane().running, ['first', 'second']);
+
+  const checkWait = Promise.withResolvers<string>();
+  const check = queueBuild('check', signal, undefined, { label: 'check', capacity: 2, onWait: checkWait.resolve });
+  await checkWait.promise;
+  const shipWait = Promise.withResolvers<string>();
+  const shipping = queueBuild('release', signal, undefined, { label: 'release', kind: 'release', capacity: 2, onWait: shipWait.resolve });
+  await shipWait.promise;
+  await first();
+  assert.deepEqual(heavyLane(), { running: ['second'], waiting: ['release', 'check'] });
+  second();
+  const finishRelease = await shipping.ready; t.after(finishRelease);
+  assert.deepEqual(heavyLane(), { running: ['release'], waiting: ['check'] });
+  finishRelease();
+  const finishCheck = await check.ready;
+  assert.deepEqual(heavyLane(), { running: ['check'], waiting: [] });
+  await finishCheck();
+  assert.deepEqual(heavyLane(), { running: [], waiting: [] });
+});
+
+test('an owner Try it jumps queued checks, which keep their arrival order', async t => {
+  setMachineReader(() => idle); t.after(() => setMachineReader());
+  const signal = AbortSignal.timeout(5000);
+  const release = await acquireBuildSlot('building', signal); t.after(release);
+  async function enqueue(id: string, kind: 'task-check' | 'try-owner') {
+    const blocked = Promise.withResolvers<string>();
+    const slot = queueBuild(id, signal, undefined, { label: id, kind, onWait: blocked.resolve });
+    await blocked.promise;
+    return slot;
+  }
+  const a = await enqueue('check A', 'task-check'), b = await enqueue('check B', 'task-check');
+  const owner = await enqueue('owner build', 'try-owner');
+  assert.deepEqual(heavyLane().waiting, ['owner build', 'check A', 'check B']);
+  release();
+  for (const [slot, label] of [[owner, 'owner build'], [a, 'check A'], [b, 'check B']] as const) {
+    const done = await slot.ready;
+    assert.deepEqual(heavyLane().running, [label]);
+    await done();
+  }
+  assert.deepEqual(heavyLane(), { running: [], waiting: [] });
+});
+
+test('a heavy job reports machine pressure and waits until the load drops', async t => {
+  let load = 20;
+  setMachineReader(() => ({ ...idle, load: [load, 0, 0] })); t.after(() => setMachineReader());
+  const busy = Promise.withResolvers<string>();
+  const slot = queueBuild('compile', AbortSignal.timeout(5000), undefined, { label: 'compile', pollMs: 10, onWait: busy.resolve });
+  assert.match(await busy.promise, /Waiting for the Mac: it is busy \(load 20/);
+  assert.deepEqual(heavyLane(), { running: [], waiting: ['compile'] });
+  load = 0;
+  const release = await slot.ready;
+  assert.deepEqual(heavyLane().running, ['compile']);
+  await release();
+  assert.deepEqual(heavyLane(), { running: [], waiting: [] });
+});
+
+test('a failed check under load gets one retry after pressure clears', async t => {
+  const loads = [0, 20, 0, 0, 0];
+  setMachineReader(() => ({ ...idle, load: [loads.shift() ?? 0, 0, 0] }));
+  t.after(() => setMachineReader());
+  const attempts: boolean[] = [];
+  const result = await retryBusyCheck(retry => observeCheck(async () => {
+    attempts.push(retry);
+    return { exit: retry ? 0 : 1, output: retry ? 'passed' : 'timed out' };
+  }), AbortSignal.timeout(1000));
+  assert.deepEqual(attempts, [false, true]);
+  assert.equal(result.exit, 0);
+  assert.deepEqual(result.load_related, { retried: true, passed: true });
+  assert.equal(loads.length, 0);
+});

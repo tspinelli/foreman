@@ -1,3 +1,5 @@
+import type { BuildRelease } from './build-queue.ts';
+import { withHeavy, weight } from './machine.ts';
 import { withheldPaths, agentsMayRead } from '../core/secrets.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, rename, rm, stat } from 'node:fs/promises';
@@ -179,7 +181,7 @@ export async function mapState(store: ForemanStore, p: Project) {
   return { ...state, drafts };
 }
 
-async function refresh(store: ForemanStore, project: Project, path: string, state: any) {
+async function refresh(store: ForemanStore, project: Project, path: string, state: any, slot: BuildRelease) {
   const settings = await store.readSettings();
   const tree = await temporaryCopy(store, project, 'map'), signal = AbortSignal.timeout(settings.budget.minutes * 60000);
   let workspace: string | undefined;
@@ -204,7 +206,7 @@ async function refresh(store: ForemanStore, project: Project, path: string, stat
         const budget = new AbortController(), started = new Date().toISOString();
         const current = await store.readSettings();
         const rule = await oneShotRule(store, current, project, 'plan');
-        const result = await runAgent({ ...rule, withheld: withheldPaths(project), readonly: true, executable: current.worker?.executables?.[rule.agent], cwd: workspace, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budget.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budget.abort(); } });
+        const result = await runAgent({ ...rule, background: weight('map').background, slot, withheld: withheldPaths(project), readonly: true, executable: current.worker?.executables?.[rule.agent], cwd: workspace, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budget.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budget.abort(); } });
         const receipt = { run: 1, ...rule, step: 'mapping' as const, started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId };
         await atomicWrite(join(dir, 'receipt.json'), JSON.stringify(receipt));
         await store.appendUsage({ ...receipt, project: project.id, task: 'map:' + project.id + ':' + name });
@@ -235,7 +237,7 @@ export async function startMap(store: ForemanStore, p: Project) {
     const state = { ...await readState(path), status: 'running', started: new Date().toISOString(), error: undefined };
     active.add(path);
     try { await saveState(store, path, state); } catch (e) { active.delete(path); throw e; }
-    void refresh(store, p, path, state).catch(e => { state.status = state.approved ? 'approved' : 'none'; state.error = e.message; }).finally(async () => {
+    void withHeavy(store, 'map', 'project map for ' + p.name, new AbortController().signal, slot => refresh(store, p, path, state, slot)).catch(e => { state.status = state.approved ? 'approved' : 'none'; state.error = e.message; }).finally(async () => {
       state.finished = new Date().toISOString();
       try { await saveState(store, path, state); } finally { active.delete(path); }
     }).catch(e => store.changes.emit('warning', e.message));

@@ -1,3 +1,5 @@
+import type { BuildRelease } from '../worker/build-queue.ts';
+import { pressureWarning, withHeavy, weight } from '../worker/machine.ts';
 import { readableSecretFiles } from '../core/shared.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -22,10 +24,15 @@ function offItem(agent: Agent): Item {
   return { group: 'cli', agent, id: agent, title: agent === 'claude' ? 'Claude CLI' : 'Codex CLI',
     status: 'info', message: 'Turned off in Settings. Foreman doesn’t use it.' };
 }
+async function addPressureWarning(store: ForemanStore, items: Item[]) {
+  const warning = await pressureWarning(store);
+  if (warning) items.push({ group: 'disk', id: 'machine-pressure', title: 'Sustained pressure on this Mac', status: 'warn', message: warning });
+}
 export async function readHealth(store: ForemanStore): Promise<Result> {
   const result: Result = JSON.parse(await textFile(await store.path('health.json'), '{"checked_at":null,"items":[]}'));
   const settings = await store.readSettings();
-  result.items = result.items.filter(item => item.group !== 'cli' || !item.agent || !settings.providers?.[item.agent]?.off && item.status !== 'info');
+  result.items = result.items.filter(item => item.id !== 'machine-pressure' && (item.group !== 'cli' || !item.agent || !settings.providers?.[item.agent]?.off && item.status !== 'info'));
+  await addPressureWarning(store, result.items);
   for (const agent of ['claude', 'codex'] as const) if (settings.providers?.[agent]?.off) result.items.push(offItem(agent));
   return result;
 }
@@ -84,9 +91,9 @@ export async function remoteCheck(p: Project): Promise<Item> {
   }
 }
 
-async function command(agent: string, args: string[], cwd: string) {
+async function command(agent: string, args: string[], cwd: string, slot?: BuildRelease) {
   let stdout = '';
-  const r = await runProcess(agent, args, { cwd, signal: AbortSignal.timeout(120000), env: subscriptionEnvironment(), stdout: chunk => { stdout = (stdout + chunk).slice(-65536); } });
+  const r = await runProcess(agent, args, { cwd, slot, background: weight('health').background, signal: AbortSignal.timeout(120000), env: subscriptionEnvironment(), stdout: chunk => { stdout = (stdout + chunk).slice(-65536); } });
   if (r.exit) throw new Error(r.output.trim() || 'Command exited with status ' + r.exit);
   return stdout.trim() || r.output.trim();
 }
@@ -98,7 +105,8 @@ export async function lightModel(store: ForemanStore, agent: Agent) {
 
 export async function testProvider(store: ForemanStore, settings: Settings, agent: Agent, idle: () => Promise<boolean>) {
   const cli = settings.worker?.executables?.[agent];
-  return cliCheck(agent, idle, (_, args, cwd) => command(cli?.command ?? agent, [...cli?.args ?? [], ...args], cwd), await lightModel(store, agent));
+  return withHeavy(store, 'health', 'provider check for ' + agent, new AbortController().signal, async slot =>
+    cliCheck(agent, idle, (_, args, cwd) => command(cli?.command ?? agent, [...cli?.args ?? [], ...args], cwd, slot), await lightModel(store, agent)));
 }
 
 export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run = command, model?: string): Promise<Item> {
@@ -142,27 +150,29 @@ export class HealthCheck {
   readonly options: { enabled: boolean; idle(): Promise<boolean>; run?: typeof command };
   constructor(store: ForemanStore, options: HealthCheck['options']) { this.store = store; this.options = options; }
   timer?: ReturnType<typeof setInterval>;
+  private controller = new AbortController();
   private pending = Promise.resolve();
   private requests = new Map<Group | undefined, Promise<Result>>();
   view() { return readHealth(this.store); }
   start() {
     if (!this.options.enabled || this.timer) return;
+    this.controller = new AbortController();
     const tick = async (startup = false) => {
       try { if (startup || Date.now() - Date.parse((await this.view()).checked_at ?? '1970-01-01') >= 20 * 3600000) await this.check(); }
       catch (error: any) { this.store.changes.emit('warning', error.message); }
     };
     void tick(true); this.timer = setInterval(() => void tick(), 3600000); this.timer.unref();
   }
-  stop() { clearInterval(this.timer); this.timer = undefined; }
+  stop() { this.controller.abort(); clearInterval(this.timer); this.timer = undefined; }
   check(group?: Group): Promise<Result> {
     const existing = this.requests.get(group);
     if (existing) return existing;
-    const request = this.pending.then(() => this.collect(group)).finally(() => { this.requests.delete(group); });
+    const request = this.pending.then(() => withHeavy(this.store, 'health', 'health check', this.controller.signal, slot => this.collect(group, slot))).finally(() => { this.requests.delete(group); });
     this.requests.set(group, request);
     this.pending = request.then(() => {}, () => {});
     return request;
   }
-  private async collect(group?: Group): Promise<Result> {
+  private async collect(group: Group | undefined, slot: BuildRelease): Promise<Result> {
     const saved = group ? await this.view() : undefined;
     const projects = group === 'cli' ? [] : await this.store.listProjects();
     const items: Item[] = [];
@@ -184,11 +194,12 @@ export class HealthCheck {
       const settings = await this.store.readSettings();
       for (const agent of ['claude', 'codex'] as const) {
         if (settings.providers?.[agent]?.off) { items.push(offItem(agent)); continue; }
-        items.push(await cliCheck(agent, this.options.idle, this.options.run, await lightModel(this.store, agent)));
+        items.push(await cliCheck(agent, this.options.idle, this.options.run ?? ((agent, args, cwd) => command(agent, args, cwd, slot)), await lightModel(this.store, agent)));
       }
     }
     if (!group || group === 'disk') {
       const settings = await this.store.readSettings();
+      await addPressureWarning(this.store, items);
       const disk = { group: 'disk' as const, id: 'space', title: 'Space for a build and release' };
       try {
         const copies = await freeGB(worktreeRoot(settings)), builds = await freeGB(derivedDataRoot(settings)), free = Math.min(copies, builds);
@@ -197,7 +208,7 @@ export class HealthCheck {
       for (const project of projects) {
         const row = { group: 'disk' as const, id: 'storage-' + project.id, project: project.id, title: project.name + ' storage' };
         try {
-          const storage = await buildStorage(this.store, project);
+          const storage = await buildStorage(this.store, project, weight('health').background);
           const amount = (storage.total_removable / GB).toFixed(2) + ' GB can be freed.';
           items.push({ ...row, status: storage.total_removable > 10 * GB || storage.warnings.length ? 'warn' : 'pass', message: [amount, ...storage.warnings].join(' '), storage });
         } catch { items.push({ ...row, status: 'warn', message: 'Storage could not be measured. Review the project storage settings.' }); }

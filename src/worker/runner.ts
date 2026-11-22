@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { markBuildPid, type BuildRelease } from './build-queue.ts';
+import { admitLight, trackLight, type LightKind } from './machine.ts';
 import { hasProtectedGitFiles, readableSecretFiles } from '../core/shared.ts';
 import type { Project } from '../core/types.ts';
 import { secretPatterns as privatePaths } from '../core/secrets.ts';
@@ -167,15 +170,27 @@ export class EventParser {
   }
 }
 
+export function commandPriority(command: string, args: string[], background?: boolean) {
+  if (!background) return { command, args };
+  // Lower CPU priority without throttling disk reads during agent startup on macOS.
+  return { command: process.platform === 'darwin' ? '/usr/bin/nice' : 'nice', args: ['-n', '10', command, ...args] };
+}
+
 /** One process group per command, so cancellation and budgets terminate spawned tools as well. */
 export async function runProcess(command: string, args: string[], options: {
-  cwd: string; signal: AbortSignal; input?: string; env?: NodeJS.ProcessEnv;
+  cwd: string; signal: AbortSignal; background?: boolean; slot?: BuildRelease; input?: string; env?: NodeJS.ProcessEnv;
   stdout?: (chunk: string) => void; stderr?: (chunk: string) => void;
   onSpawn?: (pid: number) => Promise<void>;
 }): Promise<{ exit: number; output: string }> {
   if (options.signal.aborted) throw options.signal.reason;
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env ?? subscriptionEnvironment(), detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const git = command === 'git' ? trackLight('git', 'Git in ' + basename(options.cwd)) : undefined;
+  const marker = options.slot ? randomUUID() : undefined;
+  const invocation = marker
+    ? commandPriority('/bin/sh', ['-c', 'read -r foreman_start || exit 1; "$@"; code=$?; exit "$code"', 'foreman-cmd-' + marker, command, ...args], options.background)
+    : commandPriority(command, args, options.background);
+  const input = marker ? 'start\n' + (options.input ?? '') : options.input;
+  return new Promise<{ exit: number; output: string }>((resolve, reject) => {
+    const child = spawn(invocation.command, invocation.args, { cwd: options.cwd, env: marker ? { ...(options.env ?? subscriptionEnvironment()), FOREMAN_COMMAND_ID: marker } : options.env ?? subscriptionEnvironment(), detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = ''; let spawnError: Error | undefined;
     let metadata = Promise.resolve();
     let killTimer: ReturnType<typeof setTimeout> | undefined;
@@ -187,14 +202,21 @@ export async function runProcess(command: string, args: string[], options: {
     };
     options.signal.addEventListener('abort', stop, { once: true });
     if (options.signal.aborted) stop();
-    child.once('spawn', () => { metadata = options.onSpawn?.(child.pid!) ?? Promise.resolve(); metadata.then(() => { if (options.onSpawn) child.stdin.end(options.input); }).catch(error => { spawnError = error; child.stdin.destroy(); stop(); }); });
+    child.once('spawn', () => {
+      metadata = (async () => {
+        if (options.slot) await markBuildPid(child.pid!, marker, options.slot);
+        await options.onSpawn?.(child.pid!);
+        if (options.slot || options.onSpawn) child.stdin.end(input);
+      })();
+      metadata.catch(error => { spawnError = error; child.stdin.destroy(); stop(); });
+    });
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', chunk => { output = (output + chunk).slice(-65536); options.stdout?.(chunk); });
     child.stderr.on('data', chunk => { output = (output + chunk).slice(-65536); options.stderr?.(chunk); });
     child.on('error', error => { spawnError = error; });
-    child.stdin.on('error', () => {}); if (!options.onSpawn) child.stdin.end(options.input);
+    child.stdin.on('error', () => {}); if (!options.onSpawn && !options.slot) child.stdin.end(input);
     child.on('close', code => { void metadata.catch(() => {}).then(() => { options.signal.removeEventListener('abort', stop); if (child.pid && !processGroupAlive(child.pid)) clearTimeout(killTimer); if (spawnError) reject(spawnError); else resolve({ exit: code ?? 1, output }); }); });
-  });
+  }).finally(() => git?.untrack());
 }
 
 // Count direct Settings and project-map runs as well as worker-owned runs.
@@ -202,14 +224,19 @@ let activeRuns = 0;
 export const agentRunsActive = () => activeRuns > 0;
 export const cliAdmission: { check?: (agent: Agent) => Promise<void> } = {};
 export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
+  const kind = options.lightKind ?? 'agent';
+  const admissionSignal = options.interrupt ? AbortSignal.any([options.signal, options.interrupt]) : options.signal;
+  const untrack = options.background ? undefined : await admitLight(kind, options.label ?? (options.agent + ' in ' + basename(options.cwd)), admissionSignal, options.onWait, options.admitWaitMs);
   activeRuns++;
   try {
+    options.onAdmitted?.();
     await cliAdmission.check?.(options.agent);
     return await executeAgent(options);
-  } finally { activeRuns--; }
+  } finally { activeRuns--; untrack?.(); }
 }
 async function executeAgent(options: {
   agent: Agent; model: string; requestedEffort?: Effort; readonly: boolean; web?: boolean; research?: boolean; project?: Project; withheld?: string[]; readDirectories?: string[]; executable?: Executable; cwd: string;
+  lightKind?: LightKind; label?: string; admitWaitMs?: number; onAdmitted?: () => void; slot?: BuildRelease; onWait?: (reason: string) => Promise<void>; background?: boolean;
   prompt: string; transcript: string; signal: AbortSignal;
   onEvent: (parser: EventParser, activity?: Activity) => void;
   onSpawn?: (pid: number) => Promise<void>;
@@ -294,7 +321,7 @@ async function executeAgent(options: {
   let result;
   try {
     result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
-      cwd: options.cwd, signal: AbortSignal.any([options.signal, interrupted.signal]), input: options.prompt, onSpawn: options.onSpawn,
+      cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: options.prompt, onSpawn: options.onSpawn,
       stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });
@@ -302,7 +329,7 @@ async function executeAgent(options: {
   } finally { clearTimeout(interruptTimer); options.interrupt?.removeEventListener('abort', requestInterrupt); writer.end(); await writerDone; }
   if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }
   if (options.sessionId && !options.signal.aborted && !options.interrupt?.aborted && !parser.pause && result.exit && /no (?:session|thread|conversation) found|(?:session|thread|conversation).*(?:not found|does not exist|unknown|cannot (?:find|resume))|unknown (?:subcommand|argument).*resume|unexpected argument.*resume/i.test(parser.error + stderr)) {
-    return runAgent({ ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt });
+    return executeAgent({ ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt });
   }
   return { parser, exit: result.exit };
 }

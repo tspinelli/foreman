@@ -98,7 +98,7 @@ export async function publicSettings(store: ForemanStore) {
   const catalog = await modelCatalog(store, false, true);
   return { providers: settings.providers ?? {}, retry_models: { codex: retryModels(catalog, 'codex'), claude: retryModels(catalog, 'claude') }, escalation: settings.escalation ?? {}, default_escalation_ceiling: defaultCeiling(catalog),
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
-    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
+    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency, heavy_at_once: settings.heavy_at_once, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_by_category: settings.model_rules_by_category ?? {},
     model_rules_small: settings.model_rules_small ?? {},
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
@@ -146,7 +146,11 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     }
     if (input.concurrency !== undefined) {
       if (!Number.isInteger(input.concurrency) || input.concurrency < 1) throw new ForemanError('Concurrency must be a positive whole number.');
-      settings.concurrency = settings.limits.max_parallel = input.concurrency;
+      settings.concurrency = input.concurrency;
+    }
+    if (input.heavy_at_once !== undefined) {
+      if (!Number.isInteger(input.heavy_at_once) || input.heavy_at_once < 1 || input.heavy_at_once > 3) throw new ForemanError('Choose between 1 and 3 heavy jobs at once.');
+      settings.heavy_at_once = input.heavy_at_once;
     }
     if (input.escalation !== undefined) {
       const value = input.escalation;

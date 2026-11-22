@@ -28,7 +28,8 @@ export interface Settings {
   model_rules: (ModelRule & { step: Step })[] | ModelRules;
   model_rules_small?: ModelRules;
   model_rules_by_category?: Partial<Record<Category, ModelRules>>;
-  limits: { max_parallel: number };
+  limits?: { max_parallel: number }; // Older settings files.
+  heavy_at_once?: number;
   budget: Budget;
   concurrency?: number;
   morning_summary?: string;
@@ -39,6 +40,7 @@ export interface Settings {
 }
 export interface GatePolicy { types?: string; lint?: string; tests?: string; sensitive?: string[] }
 export interface Gate {
+  load_related?: { retried: true; passed: boolean } | { retried: false; reason: string };
   independence?: Independence;
   key: string; name: string; why: string;
   status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'overridden';

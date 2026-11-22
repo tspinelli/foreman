@@ -1,129 +1,255 @@
-import { mkdir, readFile, writeFile, rename, rm, mkdtemp, readdir, rmdir } from 'node:fs/promises';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { processGroupAlive, processIdentity } from './runner.ts';
 import { ownsCommand, stopCommand } from './command.ts';
+import { MachineStillBusy, maxMachineWait, waitForMachine, weight, type HeavyKind } from './machine.ts';
 
-interface Owner { id: string; owner: number; owner_identity?: string; token: string; build_pid?: number; build_identity?: string }
-interface Waiting { id: string; signal: AbortSignal; recoveringPid?: number; grant: (release: () => void) => void; reject: (reason: unknown) => void; notify: (id: string) => void; abort: () => void }
-let active: string | undefined, activePid: number | undefined, activeOwner: Owner | undefined;
-let acquiring = false;
-const waiting: Waiting[] = [];
+export interface BuildOptions {
+  kind?: HeavyKind; label?: string; capacity?: number; resource?: string;
+  onWait?: (reason: string, holder?: string) => unknown;
+  maxWaitMs?: number; pollMs?: number; clearBy?: number;
+}
+export type BuildRelease = (() => Promise<void>) & { token: string };
+interface Marker { token: string; owner: number; owner_identity?: string }
+interface Job extends Marker {
+  id: string; kind?: HeavyKind; label?: string; capacity?: number; resource?: string;
+  order?: number; build_pid?: number; build_identity?: string;
+}
+interface State { holders: Job[]; pending: Job[] }
+interface Admission {
+  granted?: Job; orphan?: Job; ahead?: { job: Job; queued: boolean };
+}
 const root = () => process.env.FOREMAN_BUILD_LOCK_DIR || join(tmpdir(), `foreman-native-build-${process.getuid?.() ?? 'user'}`);
-const lock = () => join(root(), 'running');
-const live = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as any).code === 'EPERM'; } };
-const record = (token: string, temporary = false) => join(lock(), `owner-${token}.${temporary ? 'tmp' : 'json'}`);
-async function owner(): Promise<Owner | undefined> {
-  try { const file = (await readdir(lock())).find(name => /^owner-[\w-]+\.json$/.test(name)); return file ? JSON.parse(await readFile(join(lock(), file), 'utf8')) : undefined; } catch { return; }
-}
-function holder() {
-  try { const file = readdirSync(lock()).find(name => /^owner-[\w-]+\.json$/.test(name)); return file ? (JSON.parse(readFileSync(join(lock(), file), 'utf8')) as Owner).id : undefined; } catch { return; }
-}
-async function save(value: Owner) {
-  await writeFile(record(value.token, true), JSON.stringify(value)); await rename(record(value.token, true), record(value.token));
-}
-async function ownerAlive(value: Owner) {
+const file = (dir: string, token: string) => join(dir, `owner-${token}.json`);
+const active = new Map<string, { base: string; job: Job; releasing: boolean }>();
+const kind = (job: Job) => job.kind ?? 'task-check';
+const label = (job: Job) => job.label ?? `a build for ${job.id}`;
+const byPriority = (a: Job, b: Job) => weight(kind(a)).priority - weight(kind(b)).priority || (a.order ?? 0) - (b.order ?? 0) || a.token.localeCompare(b.token);
+const live = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error: any) { return error.code === 'EPERM'; } };
+let identity: Promise<string | undefined> | undefined;
+const ownIdentity = () => identity ??= processIdentity(process.pid);
+const recentlyAlive = new Map<number, { identity: string; checked: number }>();
+async function alive(value: Marker) {
   if (!live(value.owner)) return false;
-  const identity = value.owner_identity ? await processIdentity(value.owner) : undefined;
-  return !identity || identity === value.owner_identity;
+  if (!value.owner_identity) return true;
+  const recent = recentlyAlive.get(value.owner);
+  if (recent?.identity === value.owner_identity && Date.now() - recent.checked < 5000) return true;
+  const current = await (value.owner === process.pid ? ownIdentity() : processIdentity(value.owner));
+  if (current === value.owner_identity) {
+    if (recentlyAlive.size > 128) recentlyAlive.clear();
+    recentlyAlive.set(value.owner, { identity: current, checked: Date.now() });
+  }
+  return !current || current === value.owner_identity;
 }
-async function retire(token: string) {
-  // Delete only this owner's names. rmdir can never remove a contender's populated lock.
-  await rm(record(token, true), { force: true }); await rm(record(token), { force: true });
-  try { await rmdir(lock()); } catch (error: any) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error; }
+function mutexOwner(dir: string): Marker | undefined {
+  try {
+    const name = readdirSync(dir).find(name => /^owner-[\w-]+\.json$/.test(name));
+    if (name) return JSON.parse(readFileSync(join(dir, name), 'utf8'));
+  } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
 }
-async function wait(signal: AbortSignal) {
-  await new Promise<void>((resolve, reject) => {
-    const stop = () => { clearTimeout(timer); reject(signal.reason); };
-    const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, 100);
-    signal.addEventListener('abort', stop, { once: true });
-    if (signal.aborted) { signal.removeEventListener('abort', stop); stop(); }
-  });
+function unlock(dir: string, token: string) {
+  // Another contender can already have replaced the empty directory. Its unique
+  // marker keeps rmdir from removing its lock, even when two processes reap us.
+  rmSync(file(dir, token), { force: true });
+  try { rmdirSync(dir); } catch (error: any) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error; }
 }
-async function machineSlot(entry: Waiting): Promise<Owner> {
-  await mkdir(root(), { recursive: true, mode: 0o700 });
-  const value: Owner = { id: entry.id, owner: process.pid, owner_identity: await processIdentity(process.pid), token: randomUUID(), ...(entry.recoveringPid ? { build_pid: entry.recoveringPid } : {}) };
-  const candidate = await mkdtemp(join(root(), 'claim-'));
-  await writeFile(join(candidate, `owner-${value.token}.json`), JSON.stringify(value));
+async function withMutex<T>(base: string, action: () => T, signal?: AbortSignal): Promise<T> {
+  const marker: Marker = { token: randomUUID(), owner: process.pid, owner_identity: await ownIdentity() };
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  const candidate = mkdtempSync(join(base, 'claim-')), mutex = join(base, 'mutex');
+  try {
+    writeFileSync(file(candidate, marker.token), JSON.stringify(marker), { mode: 0o600 });
+    for (;;) {
+      signal?.throwIfAborted();
+      try { renameSync(candidate, mutex); break; }
+      catch (error: any) { if (!['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error; }
+      const holder = mutexOwner(mutex);
+      if (holder && !await alive(holder)) unlock(mutex, holder.token);
+      else await sleep(20, undefined, { signal });
+    }
+    try { return action(); } finally { unlock(mutex, marker.token); }
+  } finally { rmSync(candidate, { recursive: true, force: true }); }
+}
+
+function stateText(base: string) {
+  try { return readFileSync(join(base, 'state.json'), 'utf8'); }
+  catch (error: any) { if (error.code === 'ENOENT') return '{"holders":[],"pending":[]}'; throw error; }
+}
+function snapshot(base: string): State { return JSON.parse(stateText(base)); }
+function update<T>(base: string, change: (state: State) => T, signal?: AbortSignal): Promise<T> {
+  return withMutex(base, () => {
+    const previous = stateText(base), state: State = JSON.parse(previous);
+    const result = change(state), next = JSON.stringify(state);
+    if (next !== previous) {
+      const temp = join(base, 'state.tmp');
+      writeFileSync(temp, next, { mode: 0o600 });
+      renameSync(temp, join(base, 'state.json'));
+    }
+    return result;
+  }, signal);
+}
+
+// Probe process identity and command ownership outside the mutex. Only act if
+// both owner and child still match when we next hold it.
+async function abandoned({ holders, pending }: State, recoveringPid?: number) {
+  const dead = new Map<string, Job>(), stoppable = new Set<string>();
+  const owners = new Map<string, Promise<boolean>>();
+  await Promise.all([...holders, ...pending].map(async job => {
+    const key = `${job.owner}/${job.owner_identity ?? ''}`;
+    if (!owners.has(key)) owners.set(key, alive(job));
+    if (await owners.get(key)) return;
+    dead.set(job.token, job);
+    if (!recoveringPid && job.build_pid && kind(job) !== 'release' && job.build_identity && await ownsCommand(job.build_pid, job.build_identity)) stoppable.add(job.token);
+  }));
+  return { matches(job: Job) {
+    const old = dead.get(job.token);
+    return old && old.owner === job.owner && old.owner_identity === job.owner_identity && old.build_pid === job.build_pid && old.build_identity === job.build_identity;
+  }, any: dead.size > 0, stoppable };
+}
+function blocker(entry: Job, running: Job[], waiting: Job[]) {
+  const first = waiting.sort(byPriority)[0];
+  if (first && first.token !== entry.token) return { job: first, queued: true };
+  if (!running.length) return;
+  const limit = Math.min(entry.capacity!, ...running.map(job => job.capacity ?? 1));
+  if (running.length >= limit || kind(entry) === 'release' || weight(kind(entry)).background) return { job: running[0], queued: false };
+  const conflict = running.find(job => kind(job) === 'release' || (entry.resource && entry.resource === job.resource));
+  if (conflict) return { job: conflict, queued: false };
+}
+function releaseHandle(base: string, job: Job): BuildRelease {
+  const holder = { base, job, releasing: false };
+  active.set(job.token, holder);
+  async function release() {
+    const { build_pid, build_identity } = holder.job;
+    if (build_pid && processGroupAlive(build_pid) && build_identity && await ownsCommand(build_pid, build_identity)) await stopCommand(build_pid).catch(() => {});
+    while (build_pid && processGroupAlive(build_pid)) await sleep(100);
+    await update(base, state => { state.holders = state.holders.filter(other => other.token !== job.token); });
+    active.delete(job.token);
+  }
+  let completion: Promise<void> | undefined;
+  return Object.assign(() => {
+    if (completion) return completion;
+    holder.releasing = true;
+    completion = release();
+    completion.catch(() => { completion = undefined; holder.releasing = false; });
+    return completion;
+  }, { token: job.token });
+}
+async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: BuildOptions, notify: (id: string | undefined, reason: string) => Promise<void>): Promise<BuildRelease> {
+  job.owner_identity = await ownIdentity();
+  await update(base, state => {
+    job.order = state.pending.reduce((latest, other) => Math.max(latest, other.order ?? 0), 0) + 1;
+    state.pending.push(job);
+  }, signal);
+  let checked = false, deadline: number | undefined;
   try {
     for (;;) {
-      if (entry.signal.aborted) throw entry.signal.reason;
-      try { await rename(candidate, lock()); return value; }
-      catch (error: any) { if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error; }
-      const current = await owner();
-      if (current) entry.notify(current.id);
-      // A populated directory is installed atomically. Unknown/corrupt ownership stays locked.
-      if (current && !await ownerAlive(current)) {
-        const latest = await owner();
-        if (latest?.token === current.token && !await ownerAlive(latest)) {
-          const building = latest.build_pid && processGroupAlive(latest.build_pid);
-          if (building && entry.recoveringPid === latest.build_pid) {
-            value.build_pid = latest.build_pid; value.build_identity = latest.build_identity;
-            const recovered = join(candidate, `owner-${value.token}.json`);
-            await writeFile(recovered, JSON.stringify(value)); await rename(recovered, record(value.token));
-            await retire(latest.token); return value;
-          }
-          if (building && latest.build_identity && (await owner())?.token === latest.token && await ownsCommand(latest.build_pid, latest.build_identity)) await stopCommand(latest.build_pid!);
-          if (!latest.build_pid || !processGroupAlive(latest.build_pid)) await retire(latest.token);
+      const observed = snapshot(base);
+      const dead = await abandoned(observed, job.build_pid);
+      // A blocked waiter can poll the atomic snapshot without contending for
+      // the mutex. Grant, adoption and orphan cleanup always recheck under it.
+      const blocked = !dead.any && blocker(job, observed.holders, observed.pending);
+      const step: Admission = blocked ? { ahead: blocked } : await update(base, state => {
+        state.pending = state.pending.filter(other => !dead.matches(other));
+        state.holders = state.holders.filter(other => !dead.matches(other) || Boolean(other.build_pid && processGroupAlive(other.build_pid)));
+        const adopted = job.build_pid && state.holders.find(other => other.build_pid === job.build_pid && dead.matches(other));
+        if (adopted) {
+          adopted.owner = job.owner;
+          adopted.owner_identity = job.owner_identity;
+          state.pending = state.pending.filter(other => other.token !== job.token);
+          return { granted: adopted };
         }
+        const orphan = !job.build_pid && state.holders.find(other => dead.matches(other) && dead.stoppable.has(other.token)
+          && !state.pending.some(recovering => recovering.build_pid === other.build_pid));
+        if (orphan) {
+          // Reserve cleanup before signalling so adoption cannot race the stop.
+          const previous = { ...orphan };
+          orphan.owner = job.owner; orphan.owner_identity = job.owner_identity;
+          return { orphan: previous };
+        }
+        const ahead = blocker(job, state.holders, state.pending);
+        if (ahead) return { ahead };
+        if (!checked && !job.build_pid) return {};
+        state.pending = state.pending.filter(other => other.token !== job.token);
+        state.holders.push(job);
+        return { granted: job };
+      }, signal);
+      if (step.granted) return releaseHandle(base, step.granted);
+      if (step.orphan) {
+        const orphan = step.orphan;
+        try { if (await ownsCommand(orphan.build_pid, orphan.build_identity)) await stopCommand(orphan.build_pid!); }
+        finally {
+          await update(base, state => {
+            state.holders = state.holders.filter(other => other.token !== orphan.token);
+            if (processGroupAlive(orphan.build_pid!)) state.holders.push(orphan);
+          });
+        }
+        continue;
       }
-      await wait(entry.signal);
+      if (step.ahead) {
+        const { job: other, queued } = step.ahead;
+        await notify(other.id, `Waiting for the Mac: ${label(other)} ${queued ? 'is ahead in the queue' : 'is running'}.`);
+        checked = false;
+        await sleep(100, undefined, { signal });
+      } else {
+        deadline ??= opts.clearBy ?? Date.now() + (opts.maxWaitMs ?? maxMachineWait);
+        const { cleared } = await waitForMachine(signal, { maxWaitMs: Math.max(0, deadline - Date.now()), pollMs: opts.pollMs, onWait: reason => notify(undefined, reason) });
+        if (!cleared && opts.clearBy !== undefined) throw new MachineStillBusy();
+        checked = true;
+      }
     }
-  } finally { await rm(candidate, { recursive: true, force: true }); }
+  } catch (error) {
+    await update(base, state => { state.pending = state.pending.filter(other => other.token !== job.token); });
+    throw error;
+  }
 }
-async function next() {
-  if (active || acquiring || !waiting.length) return;
-  const entry = waiting.shift()!; acquiring = true;
-  try {
-    const value = await machineSlot(entry);
-    entry.signal.removeEventListener('abort', entry.abort);
-    active = entry.id; activeOwner = value; activePid = value.build_pid;
-    let released = false;
-    entry.grant(() => {
-      if (released) return; released = true;
-      const release = async () => {
-        const marked = activeOwner ?? value;
-        if (marked.build_pid && processGroupAlive(marked.build_pid) && marked.build_identity && await ownsCommand(marked.build_pid, marked.build_identity)) await stopCommand(marked.build_pid);
-        while (marked.build_pid && processGroupAlive(marked.build_pid)) await wait(new AbortController().signal);
-        const ownRecord = await readFile(record(value.token), 'utf8').then(text => JSON.parse(text) as Owner, () => undefined);
-        if (ownRecord?.token === value.token) await retire(value.token);
-        active = undefined; activePid = undefined; activeOwner = undefined;
-        await next();
-      };
-      void release().catch(() => {});
-    });
-  } catch (error) { entry.signal.removeEventListener('abort', entry.abort); entry.reject(error); }
-  finally { acquiring = false; if (!active) void next(); }
-}
-/** A machine-wide native build slot shared by all Foreman instances for this user. */
-export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: number) {
-  const waitingFor = active ?? holder();
-  let notify!: (id: string) => void;
-  const waitingForSlot = new Promise<string>(resolve => { notify = resolve; });
-  // A second manager may adopt this exact verified group, never a different build of the same task.
-  if (recoveringPid && activePid === recoveringPid) return { waitingFor: undefined, waiting: waitingForSlot, ready: Promise.resolve(() => {}) };
-  if (waitingFor) notify(waitingFor);
-  const ready = new Promise<() => void>((grant, reject) => {
-    const entry: Waiting = { id, signal, recoveringPid, grant, reject, notify, abort: () => {
-      const index = waiting.indexOf(entry);
-      if (index !== -1) { waiting.splice(index, 1); reject(signal.reason ?? new Error('Stopped waiting for the build.')); }
-    } };
-    if (signal.aborted) { reject(signal.reason); return; }
-    waiting.push(entry); signal.addEventListener('abort', entry.abort, { once: true }); void next();
+
+/** A machine-wide slot shared by all Foreman instances for this user. */
+export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: number, opts: BuildOptions = {}) {
+  const base = root();
+  let resolveWaiting!: (id: string) => void;
+  const waiting = new Promise<string>(resolve => { resolveWaiting = resolve; });
+  // A second manager can attach to this exact existing group in this process.
+  const existing = recoveringPid && [...active.values()].find(holder => holder.base === base && holder.job.build_pid === recoveringPid);
+  if (existing) return { waitingFor: undefined, waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
+  const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource,
+    capacity: Number.isFinite(opts.capacity) ? Math.max(1, Math.floor(opts.capacity!)) : 1, order: Number.MAX_SAFE_INTEGER, build_pid: recoveringPid };
+  const { holders, pending } = snapshot(base);
+  const ahead = blocker(job, holders, [...pending, job]);
+  // The ready loop supplies the matching reason through onWait after rechecking.
+  const waitingFor = ahead?.job.id;
+  if (waitingFor) resolveWaiting(waitingFor);
+  let reported: { holder?: string; reason: string } | undefined;
+  const ready = machineSlot(base, job, signal, opts, async (holder, reason) => {
+    resolveWaiting(holder ?? 'the Mac');
+    if (reported?.reason === reason && reported.holder === holder) return;
+    reported = { holder, reason };
+    await opts.onWait?.(reason, holder);
   });
-  return { waitingFor, waiting: waitingForSlot, ready };
+  return { waitingFor, waiting, ready };
 }
+
 /** Persist the held command's group before its start gate opens. */
-export async function markBuildPid(pid: number, identity?: string) {
-  activePid = pid;
-  if (activeOwner) { activeOwner = { ...activeOwner, build_pid: pid, build_identity: identity }; await save(activeOwner); }
+export async function markBuildPid(pid: number, identity?: string, release?: BuildRelease) {
+  const holder = release ? active.get(release.token) : active.size === 1 ? [...active.values()][0] : undefined;
+  if (!holder || holder.releasing) throw new Error('The build command needs its own machine slot.');
+  await update(holder.base, state => {
+    const job = state.holders.find(other => other.token === holder.job.token);
+    if (!job || holder.releasing) throw new Error('The build command needs its own machine slot.');
+    job.build_pid = pid; job.build_identity = identity;
+    holder.job = job;
+  });
 }
-export async function acquireBuildSlot(id: string, signal: AbortSignal, onWait?: (id: string) => Promise<void>) {
-  const slot = queueBuild(id, signal);
+export async function acquireBuildSlot(id: string, signal: AbortSignal, onWait?: (id: string) => unknown, opts: BuildOptions = {}) {
+  const slot = queueBuild(id, signal, undefined, opts);
   void slot.waiting.then(holder => onWait?.(holder)).catch(() => {});
   return slot.ready;
 }
-
-export function buildSlotBusy() { return Boolean(active || acquiring || holder()); }
+export function heavyLane() {
+  const { holders, pending } = snapshot(root());
+  return { running: holders.filter(job => live(job.owner) || (job.build_pid && processGroupAlive(job.build_pid))).map(label),
+    waiting: pending.filter(job => live(job.owner)).sort(byPriority).map(label) };
+}
+export function buildSlotBusy() { const lane = heavyLane(); return Boolean(lane.running.length || lane.waiting.length); }

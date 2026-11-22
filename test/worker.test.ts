@@ -1,5 +1,7 @@
+import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, writeFile, readFile, readdir, rm, chmod, mkdir, lstat, symlink } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -13,6 +15,7 @@ import { mergeReviewDiff } from '../src/server/diff.ts';
 import { pushProblem } from '../src/worker/build-errors.ts';
 import { PLAN_VERSION, claimedWritePaths } from '../src/worker/managed-paths.ts';
 import { Worker, overlapHold, problemLines } from '../src/worker/index.ts';
+import { readMachine, setMachineReader } from '../src/worker/machine.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
 import { buildDetails } from '../src/server/builds.ts';
 
@@ -1199,21 +1202,42 @@ for (const missing of [false, true]) test(`research stores and indexes a report,
   await f.state('done');
 });
 
-test('a new failure that passes on re-run is flaky and needs no fix round', async t => {
+test('a flaky check is confirmed on the task even when the original revision also failed under load', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const project = await f.store.getProject('trial');
-  await f.store.writeProject({ ...project, checks: ["if grep -q 'answer = 0' answer.js; then exit 0; fi; if test -f .fake-checked; then exit 0; fi; touch .fake-checked; printf 'not ok 1 - flaky thing\\n'; exit 1"] });
+  const baselineAttempt = join(f.root, 'baseline-attempt');
+  const idle = await readMachine();
+  let observedBusy = false;
+  setMachineReader(() => {
+    if (observedBusy || !existsSync(baselineAttempt)) return idle;
+    observedBusy = true;
+    return { ...idle, pressure: 'warn' };
+  });
+  t.after(() => setMachineReader(() => idle));
+  const command = `marker=.fake-checked
+if grep -q 'answer = 0' answer.js; then marker='${baselineAttempt}'; fi
+if test -f "$marker"; then exit 0; fi
+touch "$marker"
+printf 'not ok 1 - flaky thing\\n'
+exit 1`;
+  await f.store.writeProject({ ...project, checks: [command] });
   await f.start();
   const ready = await f.state('ready');
   assert.match(ready.gates!.find(g => g.key === 'check-0')!.detail, /flaky/);
+  const pressure = (await f.store.readEvents(f.task.id)).filter(event => event.type === 'load-related-check');
+  assert.equal(pressure.length, 1);
+  assert.match(pressure[0].text, /original revision/);
+  assert.deepEqual(pressure[0].data.load_related, { retried: true, passed: true });
   assert.equal((await f.store.readRuns(f.task.id)).length, 1);
 });
 
 test('project check suites wait for one another when enabled', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
+  await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 2 });
   const marker = join(f.root, 'check-marker');
+  const finish = join(f.root, 'finish-check');
   const project = await f.store.getProject('trial');
-  await f.store.writeProject({ ...project, checks_one_at_a_time: true, checks: [`mkdir '${marker}' || exit 1; sleep 0.3; rmdir '${marker}'`] });
+  await f.store.writeProject({ ...project, checks_one_at_a_time: true, checks: [`mkdir '${marker}' || exit 1; while [ ! -f '${finish}' ]; do sleep 0.1; done; rmdir '${marker}'`] });
   await assert.rejects(f.store.saveProject({ checks_one_at_a_time: 'yes' }, 'trial'));
   await f.store.saveProject({ checks_one_at_a_time: false }, 'trial');
   assert.equal((await f.store.getProject('trial')).checks_one_at_a_time, false);
@@ -1221,10 +1245,16 @@ test('project check suites wait for one another when enabled', async t => {
   const second = await f.store.createTask('trial', { title: 'Second answer', request: 'Fix answer.js' });
   await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
   await f.start();
+  try {
+    await until(async () => {
+      if (!existsSync(marker)) return false;
+      const events = [...await f.store.readEvents(f.task.id), ...await f.store.readEvents(second.id)];
+      return events.some(e => e.text.startsWith('Waiting for the Mac: a check for ') && e.text.endsWith('is running.'));
+    });
+  } finally { await writeFile(finish, ''); }
   await f.state('ready');
   await until(async () => (await f.store.getTask(second.id)).state === 'ready');
   const events = [...await f.store.readEvents(f.task.id), ...await f.store.readEvents(second.id)];
-  assert.ok(events.some(e => e.text === "Waiting for another task's checks to finish."));
   assert.ok(!events.some(e => e.type === 'check-failed'));
 });
 

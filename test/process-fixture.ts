@@ -6,9 +6,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { setMachineReader } from '../src/worker/machine.ts';
 
 const buildLock = await mkdtemp(join(tmpdir(), 'foreman-machine-build-test-'));
 process.env.FOREMAN_BUILD_LOCK_DIR = buildLock;
+setMachineReader(() => ({ cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] }));
+after(() => setMachineReader());
 after(() => rm(buildLock, { recursive: true, force: true }));
 
 // The managed test sandbox denies ps. Stub only that OS lookup; commands and signals stay real.

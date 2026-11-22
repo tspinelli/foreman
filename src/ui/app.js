@@ -117,6 +117,8 @@ function statusSentence(t) {
   if (["inbox", "queued"].includes(t.state) && t.backlog) return t.state === "queued" ? "Plan approved and in the backlog. It starts when you start it." : "In the backlog. It starts when you start it.";
   if (t.worker?.pause?.reason && t.worker.pause.until > Date.now()) return t.worker.pause.reason;
   if (t.state === "queued" && t.after?.length) return `Waiting for ${t.after.join(", ")} to land.`;
+  const waiting = store.activity.get(t.id);
+  if (["inbox", "queued", ...LIVE].includes(t.state) && waiting?.startsWith("Waiting for the Mac:")) return waiting;
   if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
   if (t.kind === "research" && t.state === "running") return "Investigating the question.";
   if (t.state === "decision" && t.decision?.headline) return t.decision.headline;
@@ -522,6 +524,26 @@ document.addEventListener("toggle", ({ target }) => {
   poll();
 }, true);
 const gateLogs = new Map();
+function machineSettings(report, settings) {
+  const options = (values, selected) => values.map(n => `<option value="${n}" ${n === selected ? "selected" : ""}>${n}</option>`).join("");
+  const tasks = settings.concurrency ?? 3, heavy = settings.heavy_at_once ?? 1;
+  const controls = `<label for="conc">Tasks at once</label><select class="short-field" id="conc">${options([...new Set([1, 2, 3, 4, 5, 6, tasks])], tasks)}</select>
+    <p class="hint">Choose how many tasks Foreman can work on together. Chat replies can still run while tasks wait.</p>
+    <label for="heavy-jobs">Heavy jobs at once</label><select class="short-field" id="heavy-jobs">${options([1, 2, 3], heavy)}</select>
+    <p class="hint">Builds, installs and checks share these slots across projects. A release has the heavy slots to itself.</p>`;
+  const r = report?.reading;
+  const gib = n => (n / 1024 ** 3).toFixed(1) + " GB";
+  const list = (items, state) => items.length ? `<ul class="rows">${items.map(item => `<li>${esc(item)}</li>`).join("")}</ul>` : `<p class="hint">No jobs ${state}.</p>`;
+  return `<section class="card form"><h2>This Mac</h2>${r ? `
+    <p>${r.cores} cores · ${gib(r.memory)} memory · Load over 1, 5 and 15 minutes: ${r.load.map(n => n.toFixed(1)).join(", ")}</p>
+    <p>Swap: ${r.swapUsed != null && r.swapTotal != null ? gib(r.swapUsed) + " of " + gib(r.swapTotal) + " used" : "unavailable"} · Memory pressure: ${esc(r.pressure ?? "unavailable")}</p>
+    ${["heavy", "light"].map(key => `<details class="adv"><summary>${key === "heavy" ? "Heavy" : "Light"} work · ${report[key].running.length} running, ${report[key].waiting.length} waiting</summary>
+      <h3>Running</h3>${list(report[key].running, "running")}<h3>Waiting</h3>${list(report[key].waiting, "waiting")}</details>`).join("")}
+    <p class="hint">${report.samples ? "Suggested from this week’s measurements" : "Starting suggestion until Foreman records measurements"}: ${report.suggestion.heavy_at_once} heavy, ${report.suggestion.concurrency} tasks at once. Apply suggestion saves both values.</p>` : '<p class="empty">Mac readings are unavailable. Refresh the readings to try again.</p>'}
+    <div class="actions"><button type="button" class="quiet" id="machine-refresh">Refresh readings</button></div>
+    <form class="form" id="machine-form">${controls}<div class="actions"><button class="primary">Save limits</button>${r ? '<button type="button" id="machine-apply">Apply suggestion</button>' : ''}<span role="status" id="machine-status"></span></div></form></section>`;
+}
+
 function healthCard(health, openGroup) {
   const buttons = { secrets: "Check secret files", remote: "Check remotes", cli: "Check agent CLIs", disk: "Check disk space" };
   const hints = { secrets: "Lists secret files allowed in agent copies. Open Agent file access in Project settings to withhold one.", remote: "Checks whether each project can fetch and make a trial push to its remote.", cli: "Asks each signed-in agent for a short reply using its lightest model (Claude Haiku, Codex Luna), only when no tasks are running.", disk: "Measures free space and the space used by project copies and builds." };
@@ -984,7 +1006,8 @@ const pdot = (id) => `<span class="pdot" style="${pc(id)}" aria-hidden="true"></
 const tnum = (id) => `<span class="tnum">${esc(id)}</span>&nbsp;`;
 function row(t, { move = false, where = true, sub } = {}) {
   const live = LIVE.has(t.state);
-  const line = sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : (backlogWaits(t).length || t.state === "queued" && (t.overlap || t.after?.length)) ? statusSentence(t) : "");
+  const waiting = ["inbox", "queued"].includes(t.state) && store.activity.get(t.id)?.startsWith("Waiting for the Mac:");
+  const line = waiting ? statusSentence(t) : sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : (backlogWaits(t).length || t.state === "queued" && (t.overlap || t.after?.length)) ? statusSentence(t) : "");
   return `<li>
     <a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}
     <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>
@@ -2168,7 +2191,7 @@ const views = {
     async fetch() {
       // Model lists come from the providers when Foreman can read them; the built-in list is the fallback.
       try { const m = await api("/api/models"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; } catch {}
-      try { [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.error = null; } catch (e) { this.error = e.message; }
+      try { [this.data, this.providerInfo, this.machine] = await Promise.all([api("/api/settings"), api("/api/providers"), api("/api/machine").catch(() => null)]); this.error = null; } catch (e) { this.error = e.message; }
       this.paint();
     },
     async refresh() {},
@@ -2180,11 +2203,11 @@ const views = {
         <section><form class="card form" id="morning-summary"><h2>Morning summary</h2>
           <div><label for="morning-time">Local time</label><select id="morning-time" class="short-field">${timeOptions(d.morning_summary ?? "08:00")}</select><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Choose Off to stop it. Jira and Telegram are set up per project, in Project settings.</p></div>
           <div class="actions"><button class="primary" id="morning-save">Save time</button><button type="button" id="morning-send">Send it now</button><span id="morning-ok" role="status"></span></div><p class="inline-error" id="morning-err" role="alert" hidden></p></form></section>
+        <div id="machine-card">${machineSettings(this.machine, d)}</div>
         <section class="card form" id="providers">${providerRows(this.providerInfo)}</section>
         <section><form class="card form" id="work"><h2>How work runs</h2>
           ${["codex", "claude"].map(agent => `<label>Stop using ${agent === "codex" ? "Codex" : "Claude"} above (%)<input id="ceiling-${agent}" type="number" min="1" max="100" step="1" value="${esc(d.ceilings?.[agent] ?? "")}" aria-describedby="ceiling-hint"></label>`).join("")}
           <p class="hint" id="ceiling-hint">At this percentage Foreman uses the other agent for eligible steps, even when the recommended model belongs to the agent at its ceiling. Leave a field blank to turn that limit off.</p>
-          <div class="short-field"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
           <p class="hint">These are the defaults for every project. A project's own settings override them.</p>
           ${MODEL_STEPS.map((step) => modelRuleFields(step, step, mr[step])).join("")}
           <div id="global-routing">${routingRows(this.providerInfo)}</div>
@@ -2209,6 +2232,28 @@ const views = {
              <div class="actions flush"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
              <p class="hint">${d.login_item.active ? "Turning it off stops Foreman; start it again from Terminal with npm start." : "Foreman restarts once to hand itself over. It takes a few seconds and this page reconnects by itself."}</p>`
           : `<p class="soft">Not available in this version of Foreman.</p>`}<p class="inline-error" id="login-err" role="alert" hidden></p></div></section>`;
+      const machine = document.getElementById("machine-card");
+      machine.addEventListener("click", async event => {
+        if (event.target.id === "machine-refresh") {
+          this.machine = await api("/api/machine").catch(() => null);
+          machine.innerHTML = machineSettings(this.machine, { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value) });
+        }
+        if (event.target.id === "machine-apply") {
+          machine.querySelector("#conc").value = this.machine.suggestion.concurrency;
+          machine.querySelector("#heavy-jobs").value = this.machine.suggestion.heavy_at_once;
+          machine.querySelector("form").requestSubmit();
+        }
+      });
+      machine.addEventListener("submit", async event => {
+        event.preventDefault();
+        const status = machine.querySelector("#machine-status");
+        try {
+          const limits = { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value) };
+          await api("/api/settings", { method: "PUT", body: limits });
+          Object.assign(this.data, limits);
+          status.textContent = "Limits saved.";
+        } catch (error) { status.textContent = error.message + " Try saving again."; }
+      });
       const providerSection = document.getElementById("providers");
       let changingProvider = false;
       const changeProvider = async (event) => {
@@ -2277,7 +2322,7 @@ const views = {
       document.getElementById("work").addEventListener("submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
-        try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, ceilings: Object.fromEntries(["codex", "claude"].map(agent => { const field = document.getElementById("ceiling-" + agent); return [agent, field.value === "" ? null : field.valueAsNumber]; })), concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
+        try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, ceilings: Object.fromEntries(["codex", "claude"].map(agent => { const field = document.getElementById("ceiling-" + agent); return [agent, field.value === "" ? null : field.valueAsNumber]; })), model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save work settings"; }
       });
       paintTheme();

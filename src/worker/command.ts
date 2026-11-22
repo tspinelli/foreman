@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { spawn, execFile } from 'node:child_process';
-import { processGroupAlive } from './runner.ts';
+import { commandPriority, processGroupAlive } from './runner.ts';
 
 /** Keep the group leader stable, and hold the command until its ownership is on disk. */
-export function heldCommand(command: string, cwd: string, env: NodeJS.ProcessEnv) {
+export function heldCommand(command: string, cwd: string, env: NodeJS.ProcessEnv, background = false) {
   const identity = randomUUID();
-  const child = spawn('/bin/sh', ['-c', 'read -r foreman_start || exit 1; /bin/sh -c "$1"; code=$?; exit "$code"', 'foreman-cmd-' + identity, command], { cwd, env: { ...env, FOREMAN_COMMAND_ID: identity }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const invocation = commandPriority('/bin/sh', ['-c', 'read -r foreman_start || exit 1; /bin/sh -c "$1"; code=$?; exit "$code"', 'foreman-cmd-' + identity, command], background);
+  const child = spawn(invocation.command, invocation.args, { cwd, env: { ...env, FOREMAN_COMMAND_ID: identity }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.on('error', () => {});
   return Object.assign(child, { identity });
 }

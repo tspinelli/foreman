@@ -1,7 +1,7 @@
 import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, lstat, symlink, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, symlink, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -115,7 +115,7 @@ test('Full builds wait their turn, retain all output and use one incremental fol
   // Accelerate any reintroduced five-minute timeout. Native builds must never use it.
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   t.mock.method(AbortSignal, 'timeout', ms => timeout(ms >= 300000 ? 10 : ms));
-  const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
+  const { acquireBuildSlot, heavyLane } = await import('../src/worker/build-queue.ts');
   const release = await acquireBuildSlot(tasks[0].id, new AbortController().signal);
   t.after(release);
   const first = await json(`/api/tasks/${tasks[0].id}/try`, 'POST', { target: 'phone' });
@@ -127,6 +127,8 @@ test('Full builds wait their turn, retain all output and use one incremental fol
   assert.equal(second.data.task.trying.queued, true);
   assert.match(second.data.task.trying.reason, new RegExp(tasks[0].id));
   assert.equal(third.data.task.trying.queued, true);
+  assert.equal(first.data.task.trying.waiting_for, tasks[0].id);
+  assert.deepEqual(heavyLane().waiting, tasks.map(task => 'a build for ' + task.id));
   release();
   await json(`/api/tasks/${tasks[2].id}/try/stop`, 'POST', {});
   assert.equal((await store.getTask(tasks[2].id)).trying!.running, false);
@@ -192,9 +194,12 @@ test('The machine queue spans Foreman processes and retains an orphan build unti
   const script = join(f.root, 'machine-build.mjs');
   const queueURL = new URL('../src/worker/build-queue.ts', import.meta.url).href;
   const commandURL = new URL('../src/worker/command.ts', import.meta.url).href;
+  const machineURL = new URL('../src/worker/machine.ts', import.meta.url).href;
   await writeFile(script, `
 import { acquireBuildSlot, markBuildPid } from ${JSON.stringify(queueURL)};
 import { heldCommand } from ${JSON.stringify(commandURL)};
+import { setMachineReader } from ${JSON.stringify(machineURL)};
+setMachineReader(() => ({ cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] }));
 const id = process.argv[2];
 const release = await acquireBuildSlot(id, new AbortController().signal, async holder => { console.log('waiting:' + holder); });
 if (id === 'first') {
@@ -220,11 +225,12 @@ release();
   const until = async (check: () => boolean) => { for (let i = 0; i < 300; i++) { if (check()) return; await new Promise(r => setTimeout(r, 20)); } assert.fail('The machine build queue did not update.'); };
   const first = start('first'); await until(() => first.output().includes('acquired:first'));
   group = Number(first.output().match(/group:(\d+)/)![1]);
-  const marker = (await readdir(join(f.root, 'machine-lock/running'))).find(name => name.endsWith('.json'))!;
-  const record = JSON.parse(await readFile(join(f.root, 'machine-lock/running', marker), 'utf8'));
-  assert.equal(record.owner, first.child.pid); assert.equal(record.build_pid, group);
-  // A crash halfway through updating ownership must not leave cleanup permanently locked.
-  await writeFile(join(f.root, 'machine-lock/running', marker.replace('.json', '.tmp')), 'interrupted update');
+  const stateFile = join(f.root, 'machine-lock', 'state.json');
+  const { holders } = JSON.parse(await readFile(stateFile, 'utf8'));
+  assert.equal(holders.length, 1);
+  assert.equal(holders[0].owner, first.child.pid); assert.equal(holders[0].build_pid, group);
+  // A crash halfway through updating ownership must leave the last snapshot readable.
+  await writeFile(join(f.root, 'machine-lock', 'state.tmp'), 'interrupted update');
   const second = start('second'); await until(() => second.output().includes('waiting:first'));
   first.child.kill('SIGKILL');
   await until(() => first.child.exitCode !== null || first.child.signalCode !== null);

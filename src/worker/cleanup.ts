@@ -1,3 +1,4 @@
+import { commandPriority } from './runner.ts';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -31,8 +32,9 @@ export async function insideRoot(root: string, path: string): Promise<boolean> {
 export async function folderBytes(path: string): Promise<number> {
   try { return await measuredBytes(path); } catch { return 0; }
 }
-async function measuredBytes(path: string) {
-  const { stdout } = await exec('/usr/bin/du', ['-sk', path], { timeout: 60000 });
+async function measuredBytes(path: string, background = false) {
+  const invocation = commandPriority('/usr/bin/du', ['-sk', path], background);
+  const { stdout } = await exec(invocation.command, invocation.args, { timeout: 60000 });
   return Number(stdout.trimStart().split(/\s/)[0]) * 1024;
 }
 export async function workspacePath(folder: string): Promise<string | undefined> {
@@ -525,12 +527,12 @@ export async function sweep(store: ForemanStore, projectId?: string, selected?: 
     return result;
   });
 }
-export async function buildStorage(store: ForemanStore, project: Project) {
+export async function buildStorage(store: ForemanStore, project: Project, background = false) {
   const items = await inventory(store, project.id, project), last = await lastSweep(store);
   const sizes = new Map<string, number>();
   const warnings = new Set(Object.values(last.failures?.[project.id] ?? {}));
   for (const path of new Set(items.flatMap(i => i.paths))) {
-    try { sizes.set(path, await measuredBytes(path)); }
+    try { sizes.set(path, await measuredBytes(path, background)); }
     catch { sizes.set(path, 0); warnings.add('Could not measure ' + basename(path) + '. Refresh storage to try again.'); }
   }
   const copies = items.map(item => {
@@ -547,6 +549,6 @@ export async function buildStorage(store: ForemanStore, project: Project) {
     return { item: item.item, name: item.name, path: item.paths[0], bytes: Math.max(0, displayed), build_bytes: 0, removable: !!item.clean, removable_bytes: item.clean ? bytes : 0, manual: item.manual, why: error ? 'Could not be removed: ' + error : item.why };
   });
   const dd = derivedDataRoot(await store.readSettings());
-  const owner = (await Promise.all((await buildFoldersFor(dd, project.repo)).map(folderBytes))).reduce((a,b) => a+b, 0);
+  const owner = (await Promise.all((await buildFoldersFor(dd, project.repo)).map(path => measuredBytes(path, background).catch(() => 0)))).reduce((a,b) => a+b, 0);
   return { copies, prepared: copies.filter(i => i.item.startsWith('prepared/')).reduce((n,i) => n+i.bytes, 0), owner, last, warnings: [...warnings], total_removable: copies.reduce((n,i) => n + (i.manual ? 0 : i.removable_bytes), 0) };
 }

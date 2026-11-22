@@ -1,3 +1,4 @@
+import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventParser, subscriptionEnvironment, classifyFailure } from '../src/worker/runner.ts';

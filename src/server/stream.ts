@@ -1,7 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import type { ForemanStore, Task, Change } from '../core/index.ts';
 
-interface Snapshot { fingerprint: string; events: number }
+interface Snapshot { fingerprint: string; events: number; wait?: string }
 
 /** One store listener and one heartbeat for all clients; slow clients reconnect instead of buffering forever. */
 export class LiveStream {
@@ -54,7 +54,9 @@ export class LiveStream {
           this.#broadcast('task', task);
           for (const event of snapshot.events.slice(previous?.events ?? 0)) if (event.type === 'activity') this.#broadcast('activity', { id: task.id, text: event.text });
         }
-        this.#snapshots.set(task.id, { fingerprint: snapshot.fingerprint, events: snapshot.events.length });
+        const activity = snapshot.events.findLast(e => e.type === 'activity')?.text;
+          this.#snapshots.set(task.id, { fingerprint: snapshot.fingerprint, events: snapshot.events.length,
+            wait: ['inbox', 'queued', 'planning', 'running', 'checking', 'landing'].includes(task.state) && activity?.startsWith('Waiting for the Mac:') ? activity : undefined });
       }
       for (const id of this.#snapshots.keys()) if (!tasks.some(task => task.id === id)) this.#snapshots.delete(id);
       const overview = await this.#store.overview(); const counts = JSON.stringify({ projects: overview.projects, proposals: overview.proposals });
@@ -79,6 +81,7 @@ export class LiveStream {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders(); res.write(': connected\n\n');
     this.#clients.add(res);
+    for (const [id, snapshot] of this.#snapshots) if (snapshot.wait) this.#write(res, 'event: activity\ndata: ' + JSON.stringify({ id, text: snapshot.wait }) + '\n\n');
     res.on('close', () => this.#clients.delete(res));
   }
   close(): void {

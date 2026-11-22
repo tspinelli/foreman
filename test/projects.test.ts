@@ -63,7 +63,8 @@ test('repo inspection, unique projects, partial updates and redacted settings', 
   assert.equal((await json('/api/projects/my-app/connections')).data.jira.configured, true);
   assert.ok(!JSON.stringify(settings.data).includes('fixture-secret'));
   assert.ok(!JSON.stringify((await json('/api/settings')).data).includes('token'));
-  assert.equal((await store.readSettings()).limits.max_parallel, 2);
+  assert.equal((await store.readSettings()).concurrency, 2);
+  assert.equal((await store.readSettings()).limits, undefined);
   assert.equal((await json('/api/settings', 'PUT', { concurrency: 0 })).status, 400);
 });
 

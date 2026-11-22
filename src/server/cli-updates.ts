@@ -1,3 +1,5 @@
+import { withHeavy, weight } from '../worker/machine.ts';
+import type { BuildRelease } from '../worker/build-queue.ts';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,10 +14,10 @@ const day = 86400000;
 type Row = { state: string; message: string; at: string; method?: string; path?: string; version?: string; latest?: string; previous?: string; rollback?: string; owner_command?: string; error?: string };
 type History = { at: string; text: string };
 type Options = { enabled: boolean; idle(): Promise<boolean>; resume(): void; refresh(): Promise<unknown>; run?: typeof command; resolvePath?: (agent: Agent) => Promise<string> };
-async function command(file: string, args: string[], cwd = tmpdir()): Promise<string> {
+async function command(file: string, args: string[], cwd = tmpdir(), slot?: BuildRelease): Promise<string> {
   let stdout = '';
   const result = await runProcess(file, args, {
-    cwd, signal: AbortSignal.timeout(120000),
+    cwd, slot, background: Boolean(slot) && weight('maintenance').background, signal: AbortSignal.timeout(120000),
     env: { ...subscriptionEnvironment(), NONINTERACTIVE: '1', SUDO_ASKPASS: '/usr/bin/false', HOMEBREW_SUDO_ASKPASS: '/usr/bin/false' },
     stdout: chunk => { stdout = (stdout + chunk).slice(-65536); },
   });
@@ -35,15 +37,17 @@ export class CliUpdates {
   rows: Partial<Record<Agent, Row>> = {};
   history: History[] = [];
   timer?: ReturnType<typeof setInterval>;
+  #controller = new AbortController();
   queue: Promise<unknown> = Promise.resolve();
   constructor(store: ForemanStore, options: Options) { this.store = store; this.options = options; }
   view() { return { enabled: this.options.enabled, agents: this.rows }; }
   start() {
     if (!this.options.enabled) return;
+    this.#controller = new AbortController();
     const tick = () => { void this.check(false).catch(error => this.store.changes.emit('warning', error.message)); };
     tick(); this.timer = setInterval(tick, 3600000); this.timer.unref();
   }
-  stop() { clearInterval(this.timer); }
+  stop() { this.#controller.abort(); clearInterval(this.timer); }
   async save() {
     await atomicWrite(await this.store.path('cli-updates.json'), JSON.stringify({ agents: this.rows, history: this.history }, null, 2));
     this.store.changes.emit('change', { path: join(this.store.root, 'cli-updates.json') });
@@ -67,18 +71,20 @@ export class CliUpdates {
         return row?.state !== 'failed' && (force || !row || row.state === 'waiting' || Date.now() - Date.parse(row.at) >= day);
       });
       if (!due.length) return this.view();
-      if (!await this.options.idle()) {
-        if (test) throw new ForemanError('Wait until running work finishes, then test again.', 409);
-        for (const agent of due) this.rows[agent] = { ...this.rows[agent], state: 'waiting', message: 'Waiting for running work to finish.', at: new Date().toISOString() };
-        await this.save(); return this.view();
-      }
-      try {
-        for (const agent of due) {
-          if (test) await this.verify(agent, this.rows[agent]!);
-          else await this.update(agent);
+      return withHeavy(this.store, 'maintenance', 'agent CLI maintenance', this.#controller.signal, async slot => {
+        if (!await this.options.idle()) {
+          if (test) throw new ForemanError('Wait until running work finishes, then test again.', 409);
+          for (const agent of due) this.rows[agent] = { ...this.rows[agent], state: 'waiting', message: 'Waiting for running work to finish.', at: new Date().toISOString() };
+          await this.save(); return this.view();
         }
-        return this.view();
-      } finally { this.options.resume(); }
+        try {
+          for (const agent of due) {
+            if (test) await this.verify(agent, this.rows[agent]!, false, slot);
+            else await this.update(agent, slot);
+          }
+          return this.view();
+        } finally { this.options.resume(); }
+      });
     });
     this.queue = next.catch(() => {}); return next;
   }
@@ -92,8 +98,8 @@ export class CliUpdates {
     }
     if ((await this.store.chatPauses())[agent]?.kind === 'upgrade') await this.store.pauseChat(agent, { kind: 'upgrade', until: Date.now() });
   }
-  async update(agent: Agent) {
-    const run = this.options.run ?? command;
+  async update(agent: Agent, slot: BuildRelease) {
+    const run = this.options.run ?? ((file, args, cwd) => command(file, args, cwd, slot));
     const prior = this.rows[agent];
     const row: Row = { at: new Date().toISOString(), state: 'current', message: 'Up to date.' };
     this.rows[agent] = row;
@@ -103,7 +109,7 @@ export class CliUpdates {
       row.version = version(await run(agent, ['--version']));
       if (prior?.owner_command && prior.version && prior.version !== row.version) {
         Object.assign(row, { previous: prior.version, latest: row.version, method: prior.method, rollback: prior.rollback });
-        await this.verify(agent, row, true); return;
+        await this.verify(agent, row, true, slot); return;
       }
       if (prior?.owner_command && prior.previous && prior.version === row.version) {
         this.rows[agent] = { ...prior, state: 'needs-owner', message: 'Run the owner command in Terminal, then check again.', at: row.at };
@@ -143,7 +149,7 @@ export class CliUpdates {
         await this.save();
         await this.store.pauseChat(agent, { kind: 'upgrade', until: 8640000000000000 });
         await run(action[0], action.slice(1));
-        await this.verify(agent, row, true);
+        await this.verify(agent, row, true, slot);
         return;
       }
     } catch (error: any) {
@@ -163,8 +169,8 @@ export class CliUpdates {
     if (!row.owner_command) delete row.rollback;
     await this.save();
   }
-  async verify(agent: Agent, row: Row, justUpdated = false) {
-    const run = this.options.run ?? command;
+  async verify(agent: Agent, row: Row, justUpdated: boolean, slot: BuildRelease) {
+    const run = this.options.run ?? ((file, args, cwd) => command(file, args, cwd, slot));
     row.at = new Date().toISOString();
     try {
       row.version = version(await run(agent, ['--version']));

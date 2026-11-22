@@ -1,3 +1,4 @@
+import './process-fixture.ts';
 import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

@@ -27,7 +27,7 @@ import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord
 import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, preparationPolicy, required, string } from './validation.ts';
 
 const run = promisify(execFile);
-const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, limits: { max_parallel: 3 }, budget: { minutes: 45, tokens: 2000000 } };
+const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, concurrency: 3, heavy_at_once: 1, budget: { minutes: 45, tokens: 2000000 } };
 const seedProject: Project = { id: 'ibird-react', name: 'iBird React', repo: '/Users/anthonyspinelli/Development/MWG/ibird-react', subdir: '', base: 'Develop', setup: 'npm ci --ignore-scripts', checks: ['npx tsc --noEmit'], agent: 'codex', rules: '' };
 const slug = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'task';
 const projectId = (value: string) => { if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) throw new ForemanError('Choose a project name using lowercase letters, numbers and hyphens.'); return value; };
@@ -118,9 +118,14 @@ export class ForemanStore {
   }
   close(): void { this.#watcher?.close(); this.#watcher = undefined; clearInterval(this.#pollTimer); this.#pollTimer = undefined; for (const timer of this.#watchTimers.values()) clearTimeout(timer); this.#watchTimers.clear(); }
 
-  async readSettings(): Promise<Settings> { const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings'); settingsFile(value, await modelCatalog(this, true)); return value; }
+  #workLimits(settings: Settings): Settings {
+    const { limits, ...rest } = settings;
+    return { ...rest, concurrency: settings.concurrency ?? limits?.max_parallel ?? 3, heavy_at_once: settings.heavy_at_once ?? 1 };
+  }
+  async readSettings(): Promise<Settings> { const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings'); settingsFile(value, await modelCatalog(this, true)); return this.#workLimits(value); }
   async writeSettings(settings: Settings): Promise<Settings> {
     settingsFile(settings, await modelCatalog(this, true)); for (const p of settings.projects) projectId(p);
+    settings = this.#workLimits(settings);
     return withLock(join(this.root, 'settings'), async () => { await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n'); return settings; });
   }
   async writeTuningSettings(patch: Pick<Settings, 'model_rules_by_category' | 'auto_tune'>): Promise<void> {

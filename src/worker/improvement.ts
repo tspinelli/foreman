@@ -1,3 +1,5 @@
+import type { BuildRelease } from './build-queue.ts';
+import { withHeavy, weight } from './machine.ts';
 import { withheldPaths } from '../core/secrets.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { sharedRules, agentBoundaries } from '../core/rules.ts';
@@ -50,7 +52,7 @@ export class ImprovementRunner {
       const controller = new AbortController();
       const job = { controller, promise: Promise.resolve() };
       this.active.set(project.id, job);
-      job.promise = this.#run(project, controller.signal).catch(async error => {
+      job.promise = withHeavy(this.store, 'improvement', 'improvement pass for ' + project.name, controller.signal, slot => this.#run(project, controller.signal, slot)).catch(async error => {
         const path = await this.store.path('projects', project.id, 'improvement.json');
         await withLock(path, async () => {
           const latest = await passState(this.store, project.id);
@@ -60,7 +62,7 @@ export class ImprovementRunner {
       }).finally(() => { this.active.delete(project.id); });
     }
   }
-  async #run(project: Project, parentSignal: AbortSignal) {
+  async #run(project: Project, parentSignal: AbortSignal, slot: BuildRelease) {
     const store = this.store, settings = await store.readSettings(), rule = await oneShotRule(store, settings, project, 'plan');
     const signal = AbortSignal.any([parentSignal, AbortSignal.timeout(Math.min(settings.budget.minutes, 10) * 60000)]);
     const path = await store.path('projects', project.id, 'improvement.json'), state = await passState(store, project.id), started = new Date().toISOString();
@@ -99,7 +101,7 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
 `;
       await atomicWrite(join(runDir, 'prompt.md'), prompt);
       const budgetController = new AbortController();
-      const result = await runAgent({ ...rule, withheld: withheldPaths(project), readonly: true, readDirectories: [join(store.root, 'projects', project.id, 'notes')], executable: settings.worker?.executables?.[rule.agent], cwd: await workdir(tree, project.subdir), prompt, transcript: join(runDir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budgetController.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budgetController.abort(new Error('Improvement reached its token budget.')); } });
+      const result = await runAgent({ ...rule, background: weight('improvement').background, slot, withheld: withheldPaths(project), readonly: true, readDirectories: [join(store.root, 'projects', project.id, 'notes')], executable: settings.worker?.executables?.[rule.agent], cwd: await workdir(tree, project.subdir), prompt, transcript: join(runDir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budgetController.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budgetController.abort(new Error('Improvement reached its token budget.')); } });
       const receipt: RunReceipt = { context_bytes: contextSizes(shared?.content ?? '', [managed], index), run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId, skills_used: detectSkillsUsed(await textFile(join(runDir, 'transcript.jsonl'), '')) };
       await atomicWrite(join(runDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
       await store.appendUsage({ ...receipt, project: project.id, task: 'improvement-' + runDir.split('/').at(-1) });
