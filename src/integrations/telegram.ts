@@ -1,3 +1,4 @@
+import { collect, inBacklog, kinds, parseRequest, render, scope, visibleProjects, type Kind, type Live } from './telegram-lists.ts';
 import { fallbackTitle, guessKind, inferIntake, parseBacklog, retitleLater } from '../worker/intake.ts';
 import { decideProposal, getProposal, listProposals } from '../core/proposals.ts';
 import type { Proposal } from '../core/proposals.ts';
@@ -32,6 +33,7 @@ function messageLinks(message: any): string[] {
 }
 interface MessageRoute {
   id: string; bot?: string; chat: number; message: number; incoming?: boolean; thread?: number; project: string;
+  list?: { kind: Kind; filter: string; page: number }; items?: string[]; versions?: string[]; card?: boolean; target?: string;
   intake?: boolean; rename?: boolean; draft?: Draft; choices?: string[];
   confirmCancel?: boolean; proposal?: string; task?: string; chatMessage?: string; prefill?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
 }
@@ -96,8 +98,13 @@ const COMMANDS = [
   { command: 'research', description: 'Research a question: /research question' },
   { command: 'new', description: 'Describe a task. Foreman writes the title. Use backlog: or later to save it.' },
   { command: 'status', description: 'What is running and what is waiting for you' },
+  { command: 'running', description: 'Working tasks and tasks waiting to start' },
+  { command: 'needs', description: 'Tasks waiting for your answer or approval' },
+  { command: 'backlog', description: 'Browse and start saved tasks' },
+  { command: 'next', description: 'See the queue and what could start now' },
+  { command: 'start_task', description: 'Start a backlog task by number' },
   { command: 'tickets', description: 'Open Jira tickets you can start from' },
-  { command: 'task', description: 'Show one task: /task id' },
+  { command: 'task', description: 'Turn this conversation into a task' },
   { command: 'help', description: 'Show this list' },
 ];
 export class Telegram {
@@ -108,7 +115,8 @@ export class Telegram {
   #pollers = new Map<string, { controller: AbortController; loop: Promise<void> }>();
   #pending: Promise<void> = Promise.resolve();
   #infer: typeof inferIntake;
-  constructor(store: ForemanStore, jira: Jira, options: { fetch?: Transport; intake?: typeof inferIntake } = {}) { this.#infer = options.intake ?? inferIntake; this.store = store; this.#jira = jira; this.#fetch = options.fetch ?? globalThis.fetch; }
+  #live?: () => Live | undefined;
+  constructor(store: ForemanStore, jira: Jira, options: { live?: () => Live | undefined; fetch?: Transport; intake?: typeof inferIntake } = {}) { this.#live = options.live; this.#infer = options.intake ?? inferIntake; this.store = store; this.#jira = jira; this.#fetch = options.fetch ?? globalThis.fetch; }
   async #call(token: string, method: string, body: any = {}, signal?: AbortSignal): Promise<any> {
     const formatted = ['sendMessage', 'editMessageText'].includes(method) && body.parse_mode === 'HTML';
     const fallback = () => { const { parse_mode, ...rest } = body; return this.#call(token, method, { ...rest, text: plain(body.text).slice(0, 4000) }, signal); };
@@ -116,9 +124,13 @@ export class Telegram {
     try {
       const response = await this.#fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(12000) });
-      if (!response.ok) { await response.body?.cancel(); if (formatted && response.status === 400) return fallback(); throw new Error(); }
-      const result = await response.json() as any;
-      if (!result.ok) { if (formatted && result.error_code === 400) return fallback(); throw new Error(); } return result.result;
+      const result = await response.json().catch(() => null) as any;
+      if (response.ok && result?.ok) return result.result;
+      if (response.status === 400 || result?.error_code === 400) {
+        if (method === 'editMessageText' && /message is not modified/i.test(result?.description)) return true;
+        if (formatted) return fallback();
+      }
+      throw new Error();
     } catch { throw new ForemanError('Telegram could not complete the request.'); }
   }
   async #connection(project: string, secrets?: Secrets): Promise<Connection | undefined> {
@@ -232,7 +244,7 @@ export class Telegram {
       const events = await this.store.readEvents(task.id);
       const index = events.findLastIndex(saved => saved.t === event.t && saved.type === event.type && saved.data.to === event.data.to);
       const previousVersion = transitionStamp(events.slice(0, index));
-      const previous = (await this.#routing()).messages.filter(ref => ref.bot === connection.bot && ref.task === task.id && ref.active && !ref.incoming && ref.state === event.data.from && ref.version === previousVersion);
+      const previous = (await this.#routing()).messages.filter(ref => ref.bot === connection.bot && ref.task === task.id && ref.active && !ref.card && !ref.incoming && ref.state === event.data.from && ref.version === previousVersion);
       const action = task.kind === 'research' && event.data.from === 'ready' ? event.data.to === 'done' ? 'finish' : 'follow-up' : event.data.to === 'cancelled' ? 'cancel' : event.data.from === 'decision' ? event.data.to === 'done' ? 'stop-here' : 'choose' : event.data.from === 'questions' ? 'answer' : event.data.from === 'plan-ready' ? event.data.to === 'queued' ? 'approve' : 'change-plan' : event.data.from === 'ready' ? event.data.to === 'landing' ? 'accept' : 'request-changes' : event.text.startsWith('Accepted with') ? 'accept-anyway' : event.text.startsWith('Added more') ? 'more-budget' : 'retry';
       for (const ref of previous) if (!ref.note && telegramActions({ ...task, state: ref.state! }).length) {
         try { await this.#editChoice(connection, ref, task.title, labels[action] ?? event.text); }
@@ -268,7 +280,7 @@ export class Telegram {
       const ref = (await this.#routing()).messages.findLast(ref => ref.chatMessage === (message.reply_to ?? message.id));
       if (!ref) return;
       const connection = await this.#connection(ref.project);
-      if (!connection?.owner_id || !connection.chat_id || connection.bot !== ref.bot) return;
+      if (!connection?.owner_id || connection.chat_id !== ref.chat || connection.bot !== ref.bot || ref.target && !(await this.#visible(connection)).some(p => p.id === ref.target)) return;
       const task = scope === 'task' ? await this.store.getTask(id) : undefined;
       const routeId = randomBytes(5).toString('hex');
       const action = message.suggest_action;
@@ -398,14 +410,20 @@ export class Telegram {
     const routes = (await this.#routing()).messages;
     const ref = routes.find(ref => ref.bot === botId && ref.chat === chat.id && (callback ? ref.message === incoming.message_id && callback.data?.startsWith('f:' + ref.id + ':') : ref.message === message.reply_to_message?.message_id)) ??
       (!callback && message?.reply_to_message ? routes.findLast(r => r.bot === botId && r.chat === chat.id && r.active && r.draft?.source === message.reply_to_message.message_id) : undefined);
+    const body = message?.text || message?.caption || '';
+    const request = !message?.reply_to_message || body.startsWith('/') ? parseRequest(body) : undefined;
+    const general = !incoming.message_thread_id || incoming.message_thread_id === 1;
+    const generalCommand = request || body.startsWith('/') && !/^\/(tickets|task)(?:@|\s|$)/.test(body);
     let candidates: Connection[] = [];
     for (const project of Object.keys(secrets.projects ?? {})) {
       const c = await this.#connection(project, secrets);
-      if (c?.bot === botId && c.owner_id === sender.id && c.chat_id === chat.id &&
-        (ref ? ref.project === project : !c.is_forum || c.thread === incoming.message_thread_id || !incoming.message_thread_id && /^\/(new|research)\b/.test(message?.text || message?.caption || ''))) candidates.push(c);
+      if (!c || c.bot !== botId || c.owner_id !== sender.id || c.chat_id !== chat.id) continue;
+      const topic = c.thread !== undefined && c.thread === incoming.message_thread_id;
+      if (ref ? ref.project === project : !c.is_forum || topic || general && generalCommand) candidates.push(c);
     }
     if (!candidates.length) return;
     let connection = candidates[0];
+    if (ref?.target && !(await this.#visible(connection)).some(p => p.id === ref.target)) return;
     if (callback) {
       try { await this.#callback(connection, callback); }
       catch { await this.#call(token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'Could not complete that action. Try again shortly.' }); }
@@ -413,6 +431,26 @@ export class Telegram {
     }
     if (!message) return;
     const text = message.text || message.caption || '';
+    if (request) {
+      const thread = message.message_thread_id;
+      if (request.kind === 'card' || request.kind === 'start') {
+        const projects = await this.#visible(connection);
+        const tasks = (await this.store.listTasks()).filter(t => projects.some(p => p.id === t.project));
+        const match = /^(?:([a-z0-9]+)-)?0*(\d{1,4})$/.exec(request.arg);
+        const suffix = match && '-' + match[2].padStart(4, '0');
+        let matches = match ? tasks.filter(t => match[1] ? t.id === match[1] + suffix : t.id.endsWith(suffix!)) : [];
+        const local = matches.filter(t => t.project === connection.project);
+        if (!match?.[1] && connection.is_forum && thread && thread === connection.thread && local.length) matches = local;
+        if (matches.length !== 1) await this.#send(connection, matches.length ? 'Send the full task number: ' + matches.map(t => t.id).join(', ') : 'No matching task. Send a task number such as ibird-0042.', thread);
+        else if (request.kind === 'start') await this.#startTask(connection, thread, matches[0]);
+        else await this.#card(connection, thread, matches[0]);
+      } else await this.#list(connection, message.message_thread_id, request.kind, request.arg, 0);
+      return;
+    }
+    if (/^\/(?:help|start)(?:@\w+)?$/i.test(text)) { await this.#command(connection, message, 'help', ''); return; }
+    if (text.startsWith('/') && !/^\/(?:new|research|tickets|task)(?:@\w+)?(?:\s|$)/.test(text)) {
+      await this.#send(connection, 'I don’t know ' + html(text.split(/\s/)[0]) + '. Send /help to see what I can do.', message.message_thread_id); return;
+    }
     const commandMatch = text.match(/^\/(new|research|status|tickets|task|help|start)(?:@\w+)?(?:\s([\s\S]*))?$/);
     if (commandMatch && !connection.is_forum) {
       const args = commandMatch[2] ?? '';
@@ -481,12 +519,108 @@ export class Telegram {
     }
   }
 
+  async #visible(connection: Connection) {
+    const [projects, secrets] = await Promise.all([this.store.listProjects(), readSecrets(this.store)]);
+    return visibleProjects(projects, secrets, connection.owner_id!);
+  }
+  async #display(connection: Connection, thread: number | undefined, text: string, rows: string[][][], fields: Partial<MessageRoute>, old?: MessageRoute) {
+    // Bind each keyboard to the task ids and versions it displayed, even after a page changes.
+    const same = old && Object.entries(fields).every(([key, value]) => JSON.stringify(old[key as keyof MessageRoute]) === JSON.stringify(value));
+    const id = same ? old.id : randomBytes(5).toString('hex');
+    const reply_markup = { inline_keyboard: rows.map(row => row.map(([label, action]) => ({ text: label, callback_data: 'f:' + id + ':' + action }))) };
+    const body = { chat_id: connection.chat_id, parse_mode: 'HTML', text, reply_markup };
+    let message = old?.message;
+    if (old) await this.#call(connection.token, 'editMessageText', { ...body, message_id: message });
+    else message = (await this.#call(connection.token, 'sendMessage', { ...body, message_thread_id: thread })).message_id;
+    if (!same) await this.#updateRouting(state => {
+      if (old) state.messages = state.messages.filter(r => r.id !== old.id);
+      state.messages.push({ id, message: message!, thread, bot: connection.bot, chat: connection.chat_id!, project: connection.project, active: true, ...fields });
+    });
+  }
+  async #list(connection: Connection, thread: number | undefined, kind: Kind, filter: string, page: number, old?: MessageRoute) {
+    const visible = await this.#visible(connection);
+    const projects = scope(visible, filter, connection.is_forum && thread && connection.thread === thread ? connection.project : undefined);
+    const board = await collect(this.store, projects, this.#live?.(), visible);
+    const view = render(kind, board, projects, page, html);
+    const rows: string[][][] = [];
+    if (kind === 'status') rows.push([['Running','show-running'], ['Needs you','show-needs'], ['Backlog','show-backlog'], ['Next','show-next']]);
+    else view.items.forEach((task, i) => {
+      const row = [[task.id, 'card-' + i]];
+      if (inBacklog(task)) row.push(['Start ' + task.id, 'start-' + i]);
+      if (kind === 'needs') for (const action of telegramActions(task).filter(a => ['approve', 'accept', 'answer'].includes(a))) row.push([labels[action], action + '-' + i]);
+      rows.push(row);
+    });
+    const navigation = [['Refresh', 'refresh']];
+    if (view.page) navigation.unshift(['‹ Earlier', 'page-' + (view.page - 1)]);
+    if (view.page + 1 < view.pages) navigation.push(['More ›', 'page-' + (view.page + 1)]);
+    rows.push(navigation);
+    await this.#display(connection, thread, projects.length ? view.text : 'No matching project. Send the command without a project name to see all your tasks.', rows,
+      { list: { kind, filter, page: view.page }, items: view.items.map(t => t.id), versions: kind === 'needs' ? await Promise.all(view.items.map(async t => transitionStamp(await this.store.readEvents(t.id)) + '/' + t.state)) : undefined }, old);
+  }
+  async #startTask(connection: Connection, thread: number | undefined, task: Task) {
+    if (!inBacklog(task)) { await this.#send(connection, html(task.id + ' already started: ' + task.state + '.'), thread); return; }
+    try {
+      const started = await this.store.editTask(task.id, { backlog: false });
+      const board = await collect(this.store, await this.#visible(connection), this.#live?.());
+      const reason = board.reason(started);
+      const dependency = started.state === 'inbox' && board.dependencyFor(started);
+      const outcome = reason ? reason + '.' : dependency ? 'It waits for ' + dependency + ' to land before coding.' : started.state === 'inbox' ? 'Planning now.' : 'Queued to start.';
+      await this.#send(connection, html('Started ' + task.id + '. ' + outcome), thread);
+    } catch (error) {
+      await this.#send(connection, html(error instanceof ForemanError ? error.message : 'Could not start the task. Check its card.'), thread);
+    }
+  }
+  #cardActions(task: Task) {
+    const actions = telegramActions(task);
+    if (inBacklog(task)) actions.push('start');
+    else if (task.state === 'inbox') actions.push('to-backlog');
+    if (!actions.includes('cancel') && transition(task, 'cancel').ok) actions.push('cancel');
+    return [...actions, 'refresh'];
+  }
+  async #card(connection: Connection, thread: number | undefined, task: Task, old?: MessageRoute) {
+    const board = await collect(this.store, await this.#visible(connection), this.#live?.());
+    const events = await this.store.readEvents(task.id);
+    const activity = events.findLast(e => e.type === 'activity') ?? events.at(-1);
+    const working = board.working.some(t => t.id === task.id);
+    const detail = inBacklog(task) ? 'In backlog · ' + (board.reason(task) || 'ready to start') : task.needs_you_reason || (working ? 'Working now' : board.waiting.some(t => t.id === task.id) ? board.reason(task) || 'about to start' : task.state);
+    const text = ['<b>' + html(task.id + ' ' + task.title.slice(0,180)) + '</b>', html(task.state + ' · ' + detail), html((task.questions ?? []).join('\n').slice(0,600)), activity && 'Last activity: ' + html(activity.text.trim().split('\n').at(-1)!.slice(0,380)), 'Open on your Mac: http://127.0.0.1:4317/t/' + task.id].filter(Boolean).join('\n');
+    const names: Record<string,string> = { ...labels, start: 'Start', 'to-backlog': 'Move to backlog', refresh: 'Refresh' };
+    const rows = this.#cardActions(task).map(action => [[names[action] ?? task.decision!.choices[Number(action.slice(7))].label, action]]);
+    await this.#display(connection, thread, text, rows, { card: true, task: task.id, target: task.project, state: task.state, version: transitionStamp(events) }, old);
+  }
   async #callback(connection: Connection, callback: any) {
     const match = callback.data?.match(/^f:([a-f0-9]+):([a-z0-9-]+)$/); if (!match) return;
     const ref = (await this.#routing()).messages.find(ref => ref.bot === connection.bot && ref.project === connection.project && ref.id === match[1] && ref.chat === callback.message.chat.id && ref.message === callback.message.message_id);
     if (!ref?.active) { await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return; }
     const action = match[2] === 'confirm-cancel' && ref.confirmCancel ? 'cancel' : match[2];
-    if (ref.draft && ref.choices) {
+    if (ref.list) {
+      const {kind, filter, page} = ref.list;
+      const item = /^(start|card|answer|approve|accept)-(\d+)$/.exec(action);
+      if (item) {
+        const id = ref.items?.[Number(item[2])];
+        if (!id) return;
+        const task = await this.store.getTask(id);
+        if (!(await this.#visible(connection)).some(p => p.id === task.project)) return;
+        if (item[1] === 'card') await this.#card(connection, ref.thread, task);
+        else if (item[1] !== 'start') {
+          const version = transitionStamp(await this.store.readEvents(task.id));
+          if (ref.versions?.[Number(item[2])] !== version + '/' + task.state || !telegramActions(task).includes(item[1])) {
+            await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return;
+          }
+          if (item[1] === 'answer') await this.#prompt(connection, ref.thread, html((task.questions ?? []).join('\n')) + '\nReply with your answers.', { target: task.project, task: task.id, state: task.state, version, note: 'answer' });
+          else {
+            const result = await this.store.transition(task.id, item[1] as Action, undefined, { state: task.state, event: version });
+            if (!result.ok) await this.#send(connection, html(result.error.message), ref.thread);
+            await this.#list(connection, ref.thread, kind, filter, page, ref);
+          }
+        } else {
+          await this.#startTask(connection, ref.thread, task);
+          await this.#list(connection, ref.thread, kind, filter, page, ref);
+        }
+      } else if (action === 'refresh' || /^page-\d+$/.test(action) || kinds.includes(action.slice(5) as Kind) && action.startsWith('show-')) {
+        await this.#list(connection, ref.thread, action.startsWith('show-') ? action.slice(5) as Kind : kind, filter, action.startsWith('page-') ? Number(action.slice(5)) : action === 'refresh' ? page : 0, ref);
+      }
+    } else if (ref.draft && ref.choices) {
       const project = ref.choices[Number(/^pick-(\d+)$/.exec(action)?.[1])];
       const selected = project && await this.#connection(project);
       if (!selected || selected.owner_id !== connection.owner_id || selected.chat_id !== ref.chat || selected.bot !== ref.bot) return;
@@ -508,7 +642,9 @@ export class Telegram {
       await this.#updateRouting(state => { const route = state.messages.find(r => r.id === ref.id)!; route.task = task.id; route.state = task.state; route.active = false; });
     } else if (ref.task) {
       const task = await this.store.getTask(ref.task), version = transitionStamp(await this.store.readEvents(ref.task));
-      if (ref.intake && action === 'rename') {
+      if (ref.card && action === 'refresh') {
+        await this.#card(connection, ref.thread, task, ref);
+      } else if (ref.intake && action === 'rename') {
         await this.#prompt(connection, ref.thread, 'Reply with the new title.', { task: task.id, rename: true });
       } else if (ref.intake && ['research', 'change', 'backlog'].includes(action)) {
         if (!['inbox', 'planning', 'questions', 'plan-ready'].includes(task.state)) await this.#send(connection, 'It has already started. Open its task page to cancel it.', ref.thread);
@@ -526,13 +662,17 @@ export class Telegram {
         const stopped = await this.store.transition(task.id, 'cancel', undefined, { state: ref.state, event: ref.version });
         await this.#send(connection, stopped.ok ? 'Cancelled ' + html(task.id) + '.' : html(stopped.error.message), ref.thread);
         await this.#closeRoute(ref);
-      } else if (!(ref.intake && action === 'cancel') && (task.state !== ref.state || version !== ref.version || !telegramActions(task).includes(action))) {
+      } else if (!(ref.intake && action === 'cancel') && (task.state !== ref.state || version !== ref.version || !(ref.card ? this.#cardActions(task) : telegramActions(task)).includes(action))) {
         await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return;
       } else if (action === 'cancel' && match[2] !== 'confirm-cancel') {
         const id = randomBytes(5).toString('hex');
         const details = task.worktree ? ` its working folder (${task.worktree}) and its branch (${task.branch})` : ' its working folder and branch';
         const result = await this.#send(connection, `<b>Cancel and clean up this task?</b> Foreman stops all its work, then permanently deletes${html(details)} with any code you haven't accepted. The task's history and usage are kept.`, ref.thread, { reply_markup: { inline_keyboard: [[{ text: 'Confirm cancel and clean up', callback_data: `f:${id}:confirm-cancel` }]] } });
         await this.#updateRouting(state => state.messages.push({ ...ref, id, message: result.message_id, prefill: undefined, note: undefined, confirmCancel: true, state: task.state, version, parent: ref.id }));
+      } else if (ref.card && (action === 'start' || action === 'to-backlog')) {
+        if (action === 'start') await this.#startTask(connection, ref.thread, task);
+        else await this.store.editTask(task.id, { backlog: true });
+        await this.#card(connection, ref.thread, await this.store.getTask(task.id), ref);
       } else if (ref.prefill) await this.#apply(connection, ref, action as Action, ref.prefill);
       else if (/^choose-\d+$/.test(action)) {
         const choice = task.decision!.choices[Number(action.slice(7))];
@@ -547,18 +687,18 @@ export class Telegram {
   async #apply(connection: Connection, ref: MessageRoute, action: Action, note?: string) {
     const result = await this.store.transition(ref.task!, action, note, { state: ref.state, event: ref.version });
     if (!result.ok) { await this.#send(connection, `<b>${html(result.error.message)}</b>`, ref.thread); return; }
+    if (ref.card) {
+      const parent = ref.parent && (await this.#routing()).messages.find(r => r.id === ref.parent);
+      await this.#card(connection, ref.thread, await this.store.getTask(ref.task!), parent || ref);
+      if (parent) await this.#closeRoute(ref);
+    }
     // The saved transition listener edits the original notification and invalidates all its note prompts.
   }
   async #command(connection: Connection, message: any, command: string, args: string) {
     const project = await this.store.getProject(connection.project);
     if (command === 'help' || command === 'start') {
-      await this.#send(connection, [`<b>Foreman for ${html(project.name)}. What you can send here:</b>`, ...COMMANDS.map(item => `• /${html(item.command)} — ${html(item.description)}`), 'When a task needs you, the message has buttons to approve, accept or answer. A plain message that replies to one of those is sent as your note.'].join('\n'), message.message_thread_id);
+      await this.#send(connection, [`<b>Foreman${connection.is_forum && message.message_thread_id && connection.thread === message.message_thread_id ? ' for ' + html(project.name) : ''}. What you can send here:</b>`, ...COMMANDS.map(item => `• /${html(item.command)} — ${html(item.description)}`), 'When a task needs you, the message has buttons to approve, accept or answer. A plain message that replies to one of those is sent as your note.'].join('\n'), message.message_thread_id);
       return;
-    }
-    if (command === 'status') {
-      const tasks = await this.store.listTasks(project.id);
-      const list = (states: string[]) => tasks.filter(task => states.includes(task.state)).slice(0, 25).map(task => `• ${html(task.title)} — ${lite(task.needs_you_reason || task.state)}`).join('\n') || 'None.';
-      await this.#send(connection, `<b>Needs you</b>\n${list(['questions', 'plan-ready', 'ready', 'stuck', 'decision'])}\n\n<b>Working now</b>\n${list(['planning', 'queued', 'running', 'checking', 'landing'])}`, message.message_thread_id); return;
     }
     if (command === 'task') {
       const task = await projectChatTask(this.store, project.id, args.trim() || undefined);

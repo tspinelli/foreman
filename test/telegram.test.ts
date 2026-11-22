@@ -17,12 +17,15 @@ async function until(check: () => Promise<any>) {
 }
 const stubIntake: typeof inferIntake = async (_store, _project, text) => ({ title: fallbackTitle(text), project: '', questions: [] });
 async function telegramFixture(t: test.TestContext, forum = false, intake = stubIntake) {
+  const live = { active: [] as string[], chats: [] as string[], improvements: 0, closed: false, paused: false };
+  let unchanged = false;
   const calls: { method: string; body: any }[] = []; const updates: any[] = []; let nextId = 100; let nextThread = 77; let fail = false;
   const remote = await fakeHTTP(t, (path, body, req, res) => {
     if (path.startsWith('/rest/api/3/search/jql')) return { issues: [{ key: 'HELP-57', fields: { summary: 'Ticket to import', status: { name: 'Open' } } }] };
     if (path === '/rest/api/3/issue/HELP-57') return { fields: { summary: 'Ticket to import', description: { type: 'doc', content: [] }, attachment: [] } };
     if (path.startsWith('/rest/api/3/issue/HELP-57/comment')) return { comments: [], total: 0 };
     const method = path.split('/').at(-1)!; calls.push({ method, body });
+    if (unchanged && method === 'editMessageText') { res.statusCode = 400; return { ok: false, error_code: 400, description: 'Bad Request: message is not modified' }; }
     if (fail) { res.statusCode = 401; return { ok: false }; }
     if (method === 'getMe') return { ok: true, result: { id: 8, username: 'foreman_test_bot' } };
     if (method === 'getUpdates') return { ok: true, result: updates.splice(0) };
@@ -44,7 +47,7 @@ async function telegramFixture(t: test.TestContext, forum = false, intake = stub
   let telegram!: Telegram; let jira!: Jira;
   const { store, json, beforeClose } = await fixture(t, store => {
     jira = new Jira(store, { fetch: remote.fetch });
-    telegram = new Telegram(store, jira, { fetch: transport, intake }); return { telegram };
+    telegram = new Telegram(store, jira, { fetch: transport, intake, live: () => live }); return { telegram };
   });
   t.after(() => telegram.stop());
   const connection = (await json('/api/projects/ibird-react/telegram', 'PUT', { token: 'fixture-private' })).data;
@@ -57,7 +60,7 @@ async function telegramFixture(t: test.TestContext, forum = false, intake = stub
   await until(async () => (await readSecrets(store)).projects?.['ibird-react']?.telegram?.owner_id === 1);
   await until(async () => calls.some(c => c.method === 'sendMessage' && c.body.text === '<b>Paired.</b>'));
   const callback = (data: string, message_id: number, owner = 1) => updates.push({ update_id: updateId++, callback_query: { id: 'cb-' + updateId, from: { id: owner }, data, message: message('', { message_id }) } });
-  return { store, json, beforeClose, telegram, jira, transport, peakPolls: () => peakPolls, calls, push, message, callback, setForum: (value: boolean) => { forum = value; }, setFailed: (value: boolean) => { fail = value; } };
+  return { live, setUnchanged: () => { unchanged = true; }, store, json, beforeClose, telegram, jira, transport, peakPolls: () => peakPolls, calls, push, message, callback, setForum: (value: boolean) => { forum = value; }, setFailed: (value: boolean) => { fail = value; } };
 }
 
 test('Telegram pairs once, ignores non-owner, sends needs-you once and applies board buttons', async t => {
@@ -354,4 +357,107 @@ test('Telegram infers a title without altering the request and keeps a fallback 
   f.push(f.message('/new Add settings. Keep both agents available.'));
   const change = await until(async () => (await f.store.listTasks()).find(t => t.title === 'Add settings.'));
   assert.equal(change.kind, undefined);
+});
+
+test('Telegram scopes live lists, task cards and actions to the paired owner', async t => {
+  const f = await telegramFixture(t, true);
+  const first = await f.store.getProject('ibird-react');
+  for (const id of ['second','hidden']) await f.store.writeProject({ ...first, id, name: id });
+  const other = (await f.json('/api/projects/hidden/telegram', 'PUT', { same_as: first.id })).data;
+  f.push(f.message('/pair ' + other.pairing_code, { chat: { id: 20, is_forum: true } }, 2));
+  await until(async () => (await readSecrets(f.store)).projects?.hidden?.telegram?.owner_id === 2);
+  const make = (project: string, title: string, backlog = false) => f.store.createTask(project, { title, request: title, backlog });
+  const working = await make(first.id, 'Agent at work');
+  await f.store.transition(working.id, 'start-planning');
+  await f.store.appendEvent(working.id, { t: new Date(Date.now() - 365000).toISOString(), type: 'transition', text: 'Planning', data: { to: 'planning' } });
+  f.live.active.push(working.id);
+  const waiting = await make('second', 'Waiting for chat');
+  f.live.chats.push('task:' + waiting.id);
+  const hidden = await make('hidden', 'Other owner', true);
+  const saved = await make('second', 'Saved for later', true);
+  const review = await make('second', 'Review plan');
+  await f.store.transition(review.id, 'start-planning');
+  await f.store.transition(review.id, 'plan-ready');
+  const stuck = await make(first.id, 'Check stopped');
+  await f.store.transition(stuck.id, 'stuck', 'Check failed.');
+  await f.telegram.idle();
+  const send = async (text: string, extra = {}) => {
+    const from = f.calls.length;
+    f.push(f.message(text, extra));
+    return (await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage'))).body;
+  };
+  const running = (await send('What is running?')).text;
+  assert.match(running, new RegExp(working.id + ' planning, 6 min'));
+  assert.ok(running.indexOf(waiting.id) > running.indexOf('Waiting to start'));
+  assert.match(running, /waiting for its chat to finish/);
+  assert.deepEqual(await f.store.readChat('project', first.id), []);
+  assert.ok(!(await send('/running', { message_thread_id: 77 })).text.includes(waiting.id));
+  assert.ok(!(await send('/running second')).text.includes(working.id));
+  const needs = (await send('/needs')).text;
+  assert.ok(needs.indexOf(stuck.id) >= 0 && needs.indexOf(stuck.id) < needs.indexOf(review.id));
+  assert.match((await send('/next')).text, new RegExp('Could start now from the backlog[\\s\\S]*' + saved.id));
+  f.live.improvements = 3;
+  assert.match((await send('/next')).text, /slots busy/i);
+  f.live.improvements = 0;
+  const list = await send('/backlog');
+  assert.ok(!list.text.includes(hidden.id));
+  assert.match((await send('/start-task ' + hidden.id)).text, /No matching task/);
+  const button = list.reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Start ' + saved.id);
+  const route = await until(async () => (await routing(f.store)).messages.find((r: any) => button.callback_data.startsWith('f:' + r.id + ':')));
+  const before = f.calls.filter(c => ['sendMessage','answerCallbackQuery'].includes(c.method)).length;
+  f.push(f.message('/running', {}, 2)); f.push(f.message(saved.id, {}, 2)); f.callback(button.callback_data, route.message, 2);
+  await send('/foo').then(body => assert.match(body.text, /\/help/));
+  assert.equal(f.calls.filter(c => ['sendMessage','answerCallbackQuery'].includes(c.method)).length, before + 1);
+  assert.equal((await f.store.getTask(saved.id)).backlog, true);
+  f.callback(button.callback_data, route.message);
+  await until(async () => f.calls.some(c => c.body.text?.includes('Started ' + saved.id + '. Planning now.')));
+  assert.equal((await f.store.getTask(saved.id)).backlog, false);
+  assert.match((await send('/start_task ' + saved.id)).text, /already started/);
+  const another = await make('second', 'Queued by command', true);
+  assert.match((await send('/start_task second-' + Number(another.id.split('-')[1]))).text, /Planning now/);
+  const batchItem = await make('second', 'Plan together', true);
+  const batchPeer = await make('second', 'Related change', true);
+  await f.json('/api/projects/second/batches', 'POST', { tasks: [batchItem.id, batchPeer.id] });
+  assert.match((await send('start ' + batchItem.id)).text, /open batch/);
+  assert.equal((await f.store.getTask(batchItem.id)).backlog, true);
+  const dependent = await f.store.createTask('second', { title: 'Build after review', request: '', kind: 'research', after: [review.id], backlog: true });
+  assert.match((await send('start ' + dependent.id)).text, new RegExp('waits for ' + review.id));
+  assert.match((await send('/running')).text, new RegExp(dependent.id + ' waits for ' + review.id));
+  const card = await send(review.id);
+  assert.match(card.text, /Open on your Mac/);
+  const cardRoute = await until(async () => (await routing(f.store)).messages.find((r: any) => r.card && r.task === review.id));
+  f.callback('f:' + cardRoute.id + ':change-plan', cardRoute.message);
+  const prompt = await until(async () => (await routing(f.store)).messages.find((r: any) => r.note === 'change-plan'));
+  f.push(f.message('Include the missing detail', { reply_to_message: { message_id: prompt.message } }));
+  await until(async () => (await f.store.getTask(review.id)).state === 'planning');
+  await f.store.transition(review.id, 'plan-ready');
+  await send(review.id);
+  const refreshed = await until(async () => (await routing(f.store)).messages.findLast((r: any) => r.card && r.task === review.id && r.state === 'plan-ready' && r.id !== cardRoute.id && !r.note));
+  f.callback('f:' + refreshed.id + ':approve', refreshed.message);
+  await until(async () => (await f.store.getTask(review.id)).state === 'queued');
+});
+
+test('Telegram backlog pages keep their order and refresh the same message', async t => {
+  const f = await telegramFixture(t);
+  const ids = [];
+  for (let i = 0; i < 45; i++) ids.push((await f.store.createTask('ibird-react', { title: 'Saved ' + i, request: '', backlog: true })).id);
+  f.push(f.message('/backlog'));
+  const page = (n: number) => until(async () => (await routing(f.store)).messages.find((r: any) => r.list?.page === n));
+  let route = await page(0);
+  const message = route.message;
+  assert.deepEqual(route.items, ids.slice(0, 10));
+  for (let i = 1; i <= 4; i++) {
+    f.callback('f:' + route.id + ':page-' + i, message);
+    route = await page(i);
+    assert.equal(route.message, message);
+    assert.deepEqual(route.items, ids.slice(i * 10, i * 10 + 10));
+  }
+  const edits = f.calls.filter(c => c.method === 'editMessageText');
+  assert.ok(edits.every(c => c.body.message_id === message));
+  assert.match(edits.at(-1)!.body.text, /Page 5 of 5/);
+  await until(async () => f.calls.filter(c => c.method === 'answerCallbackQuery').length === 4);
+  f.setUnchanged();
+  f.callback('f:' + route.id + ':refresh', message); f.callback('f:' + route.id + ':refresh', message);
+  await until(async () => f.calls.filter(c => c.method === 'answerCallbackQuery').length === 6);
+  assert.ok(f.calls.filter(c => c.method === 'answerCallbackQuery').every(c => !c.body.text));
 });

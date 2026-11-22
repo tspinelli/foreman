@@ -194,6 +194,9 @@ export class Worker {
     if (!this.#active.size && !this.#chats.size && !this.#improvements.active.size) return true;
     this.resume(); return false;
   }
+  live() {
+    return { active: [...this.#active.keys()], chats: [...this.#chats.keys()], improvements: this.#improvements.active.size, paused: this.#paused, closed: this.#closed };
+  }
   resume() { this.#paused = false; void this.#pump(); }
   async start(): Promise<void> {
     if (!this.#closed) return;

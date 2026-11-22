@@ -36,7 +36,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
       await mkdir(root, { recursive: true }); execFile('/usr/bin/tmutil', ['addexclusion', root], () => {});
     } catch { /* backups are the owner's concern; never block startup on this */ }
     jira = new Jira(store);
-    telegram = new Telegram(store, jira);
+    telegram = new Telegram(store, jira, { live: () => worker?.live() });
     trying = new TryManager(store);
     await trying.recover();
     worker = new Worker(store);
