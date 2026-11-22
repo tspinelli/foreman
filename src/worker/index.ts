@@ -792,11 +792,14 @@ export class Worker {
           result = await this.#codingResult(ctx, project, 'code', cwd);
         } catch (error) {
           const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges && !(error.value as any)?.wrong_project ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
-          if (decision) {
+          // The owner already retried or answered and the work is on the branch: asking again is a loop. Check what is there.
+          const answered = decision && ['retried', 'decided'].includes((await this.store.readEvents(ctx.id)).findLast(event => event.data?.to === 'queued')?.type ?? '') && await hasChanges(task, ctx.controller.signal);
+          if (decision && !answered) {
             task = await this.#save(ctx, t => ({ ...t, decision, agent_note: decision.report }));
             await this.#finishReport(ctx, project, task, cwd); return;
           }
-          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || !task.plan_problem && (await this.store.readEvents(ctx.id)).findLast(event => event.data?.to === 'queued')?.type !== 'retried' || !await hasChanges(task, ctx.controller.signal)) throw error;
+          if (answered) error = new NoChanges({ summary: decision!.report, how_to_test: '', learned: [], check_steps: task.check_steps, watch_for: task.watch_for });
+          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || !task.plan_problem && !['retried', 'decided'].includes((await this.store.readEvents(ctx.id)).findLast(event => event.data?.to === 'queued')?.type ?? '') || !await hasChanges(task, ctx.controller.signal)) throw error;
           await this.#event(ctx.id, 'rechecking', 'Nothing new to change; checking the work already on the branch.');
           result = await this.#codingResult(ctx, project, 'code', cwd, '', codeResult(error.value, false));
         }
