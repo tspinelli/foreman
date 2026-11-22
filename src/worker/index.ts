@@ -753,7 +753,9 @@ export class Worker {
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }
     if (task.state === 'queued' && task.plan_version !== PLAN_VERSION) {
-      await this.#move(ctx, 'plan-stale'); return;
+      // Only a plan the change really affects stops for the owner: one that has not run yet and names a Foreman-owned folder or a report/research note as its output.
+      if (!task.gates?.length && /\.foreman\b|\b(?:report|research) note\b/i.test(task.plan ?? '')) { await this.#move(ctx, 'plan-stale'); return; }
+      task = await this.#save(ctx, t => ({ ...t, plan_version: PLAN_VERSION }));
     }
     if (task.state === 'queued' && task.outcome === 'research') {
       task = await this.#save(ctx, t => ({ ...t, kind: 'research' }));

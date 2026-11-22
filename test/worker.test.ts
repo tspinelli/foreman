@@ -49,6 +49,17 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   return { root, repo, store, task, start, state, git };
 }
 
+test('an older approved plan stops for the owner only when it names a Foreman-owned folder or a report note', async t => {
+  const f = await fixture(t, 'hang', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, plan_version: PLAN_VERSION - 1 }));
+  await f.start(); await f.state('running');
+  assert.equal((await f.store.getTask(f.task.id)).plan_version, PLAN_VERSION);
+  const g = await fixture(t, 'hang', true);
+  await g.store.updateTask(g.task.id, task => ({ ...task, plan_version: PLAN_VERSION - 1, plan: 'Write one report note in `.foreman/context/notes/research/`.' }));
+  await g.start(); const stale = await g.state('plan-ready');
+  assert.equal(stale.plan_stale, true);
+});
+
 test('login handover pauses queued starts but refuses to pause an active worker', async t => {
   const f = await fixture(t, 'hang', true);
   const worker = await f.start(true);
