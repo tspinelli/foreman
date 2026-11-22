@@ -2865,7 +2865,7 @@ function connect() {
   es.addEventListener("overview", (e) => { try { store.overview = { ...store.overview, ...JSON.parse(e.data) }; paintNav(); } catch {} refreshSoon(); });
   es.addEventListener("activity", (e) => {
     try {
-      const { id, text } = JSON.parse(e.data); store.activity.set(id, text);
+      const { id, text } = JSON.parse(e.data); const line = String(text ?? "").split("\n").find((l) => l.trim()) ?? ""; store.activity.set(id, line.length > 200 ? line.slice(0, 200).trimEnd() + "…" : line); // a tile shows one short sentence, never a command's whole output
       const nodes = document.querySelectorAll(`[data-activity="${CSS.escape(id)}"]`);
       if (nodes.length) nodes.forEach((n) => (n.textContent = text)); else if (current === views.task && current.id === id) current.paint();
     } catch {}
