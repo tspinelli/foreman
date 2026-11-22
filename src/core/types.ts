@@ -84,7 +84,7 @@ export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
   pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; reason?: string };
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
-  pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string };
+  pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string; weak_before?: string[] };
   process?: { pid: number; identity?: string };
 }
 export interface Attachment { name: string; url: string }
@@ -139,6 +139,7 @@ export interface Task {
   device_check?: boolean;
   lockfiles?: string[];
   npm?: { packages: string[]; files?: string[] };
+  test_weakening?: import('../worker/test-weakening.ts').Finding[];
   gates?: Gate[]; requested_gates?: string[];
   revert_applied?: boolean;
   reverts?: { task: string; commit: string };

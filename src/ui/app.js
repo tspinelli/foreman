@@ -1570,7 +1570,9 @@ const views = {
         plan: `${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
         history: history + (earlierFindings.length ? `<details class="adv" id="earlier-findings"><summary>Earlier review findings</summary>
           ${earlierFindings.map(r => gateReviewHtml({ key: r.gate, commit: r.commit }, [r])).join("")}</details>` : ""),
-        changes: "",
+        changes: t.test_weakening?.length ? `<section class="card"><details class="adv" id="test-weakening" open><summary>This change weakens ${t.test_weakening.length} test${t.test_weakening.length === 1 ? "" : "s"}</summary>
+          <p class="hint">Foreman spotted test or check changes that could make a failing test pass without fixing the code. The reviewer must explain each one, or the task is blocked until it is fixed.</p>
+          <ul class="rows">${t.test_weakening.map(f => `<li><span class="t">${esc(f.kind)}</span><span class="sub">${esc(f.key)} · ${esc(f.file)}<br><code>${esc(f.line)}</code></span></li>`).join("")}</ul></details></section>` : "",
       };
       patch(document.getElementById("task-rest"), pages[tab]);
       document.querySelectorAll("#task [data-wrong-finding], #task-rest [data-wrong-finding]").forEach(button => {

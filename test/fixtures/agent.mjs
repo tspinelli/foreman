@@ -70,7 +70,9 @@ if (step === 'research') {
     setInterval(() => {}, 1000);
   } else {
     const blocking = request.includes('blocking-review') && !/owner marked these findings wrong/i.test(prompt) && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
-    done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'] });
+    const weakening = prompt.match(/(W-[0-9a-f]{6}) [^\n]+: Test skipped or restricted/);
+    if (weakening && request.includes('justify-skip')) done({ blocking: [], notes: [weakening[1] + ' justified: the test was wrong because it assumes the optional service is installed.'] });
+    else done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'] });
   }
 } else if (prompt.includes('FOREMAN_MERGE_RESOLVE')) {
   if (!request.includes('merge-markers-left') || prompt.includes('Owner notes:\nresolve-now')) {
@@ -116,6 +118,7 @@ if (step === 'research') {
   } else if (prompt.includes('Owner notes:\nno-op') || request.includes('no-change') && !prompt.includes('Owner notes:\ntry now')) {
     done({ summary: 'No changes\n- `src/x.ts`: handles it\n- `test/x.test.ts`: covers it', how_to_test: 'node --test', learned: [] });
   } else {
+    if (step === 'code' && request.includes('add-skip') || step === 'fix' && request.includes('fix-skip')) writeFileSync('optional.test.js', "import test from 'node:test';\ntest.skip('optional service', () => {});\n");
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
     writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && request.includes('blocking-review') ? '// Reviewed edge case\n' : ''}`);

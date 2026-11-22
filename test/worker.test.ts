@@ -338,6 +338,49 @@ for (const scenario of ['preparation retry', 'requested changes retry', 'process
   }
 });
 
+for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manual justify-skip', 'manual uncommitted justify-skip', 'fix-round fix-skip justify-skip']) {
+  test('weakening requires a named review reason: ' + scenario, async t => {
+    const f = await fixture(t, scenario, true);
+    const manual = scenario.startsWith('manual');
+    const uncommitted = scenario.includes('uncommitted');
+    const skippedTest = "import test from 'node:test';\ntest.skip('optional service', () => {});\n";
+    if (uncommitted) {
+      const project = await f.store.getProject('trial');
+      await f.store.writeProject({ ...project, checks: ["echo 'Validation Error: missing preset'; exit 1"] });
+      const worker = await f.start();
+      const stuck = await f.state('stuck');
+      await worker.stop();
+      await writeFile(join(stuck.worktree, 'optional.test.js'), skippedTest);
+      await f.store.writeProject(project);
+      assert.ok((await f.store.transition(stuck.id, 'retry')).ok);
+    } else if (manual) {
+      const worktree = join(f.root, 'copy'), base = f.git('rev-parse', 'HEAD');
+      f.git('worktree', 'add', '-qb', 'task-copy', worktree);
+      await writeFile(join(worktree, 'answer.js'), 'export const answer = 42;\n');
+      await writeFile(join(worktree, 'optional.test.js'), skippedTest);
+      f.git('-C', worktree, 'add', 'answer.js', 'optional.test.js');
+      f.git('-C', worktree, 'commit', '-qm', 'Apply manual edits');
+      await f.store.updateTask(f.task.id, task => ({ ...task, worktree, base, branch: 'task-copy', state: 'running' }));
+      await f.store.transition(f.task.id, 'stuck', "Couldn't get the project ready: setup stopped.");
+      await f.store.transition(f.task.id, 'retry');
+    }
+    await f.start();
+    const justified = scenario.includes('justify-skip');
+    const task = await f.state(justified ? 'ready' : 'stuck');
+    const key = task.test_weakening[0].key;
+    const review = (await f.store.readReviews(task.id)).at(-1)!;
+    assert.equal(review.gate, 'review');
+    assert.equal(review.result, justified ? 'passed' : 'failed');
+    assert.ok((justified ? review.notes : review.findings.map(f => f.text)).some(text => text.startsWith(key)));
+    const events = await f.store.readEvents(task.id);
+    const fix = scenario.startsWith('fix-round');
+    assert.deepEqual(events.filter(e => e.type === 'test-weakening').map(e => e.data),
+      [{ keys: [key], round: fix ? { kind: 'check', gate: 'check-0' } : null, source: fix ? 'fix' : manual ? 'manual' : 'code' }]);
+    if (uncommitted) assert.deepEqual((await f.store.readRuns(task.id)).map(run => run.step), ['code', 'review']);
+    else if (manual) assert.ok(events.some(e => e.type === 'retry-checks'));
+  });
+}
+
 test('stuck retry rechecks existing branch work with fresh gates when the coder makes no changes', async t => {
   const f = await fixture(t, 'Fix answer.js', true); await f.start(); await f.state('ready');
   await f.store.updateTask(f.task.id, task => ({ ...task, state: 'stuck', needs_you: true, needs_you_reason: 'Tests still fails after two fix attempts: x.', gates: task.gates!.map(gate => gate.key === 'tests' ? { ...gate, status: 'failed', rounds: 2 } : gate), worker: undefined }));

@@ -27,6 +27,7 @@ import { runAgent, runProcess, subscriptionEnvironment, processIdentity, process
 import type { Pause } from './runner.ts';
 import { ceilings, currentReading, probeCodex } from './allowance.ts';
 import { modelCatalog } from '../core/models.ts';
+import { weakenedTests } from './test-weakening.ts';
 import { allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
@@ -796,6 +797,7 @@ export class Worker {
       }
       task = await this.#move(ctx, 'start');
     }
+    let changeSource = task.branch?.startsWith('foreman/chat-') ? 'chat' : 'manual';
     if (task.state === 'running') {
       if (!task.worktree || !task.base || !task.branch) {
         const settings = await this.store.readSettings();
@@ -828,6 +830,7 @@ export class Worker {
           await this.#event(ctx.id, 'retry-checks', "The work is already on this task's branch and it stopped for a reason outside the code, so Foreman is checking it without another coding run.");
           result = { summary: task.result || 'Implemented. Needs a device check.', how_to_test: 'Needs a device check. Use Try it.', learned: [], check_steps: task.check_steps?.length ? task.check_steps : ['Use Try it and check the requested behaviour.'], watch_for: task.watch_for ?? [] };
         } else try {
+          changeSource = 'code';
           result = await this.#codingResult(ctx, project, 'code', cwd);
         } catch (error) {
           const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges && !(error.value as any)?.wrong_project ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
@@ -862,7 +865,7 @@ export class Worker {
       const result = await this.#codingResult(ctx, project, 'code', cwd, '', task.worker!.result);
       task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
     }
-    await this.#verify(ctx, project, cwd);
+    await this.#verify(ctx, project, cwd, changeSource);
     task = await this.#task(ctx);
     if (!needsDeviceCheck(task.worker!.result) && !await hasChanges(task, ctx.controller.signal)) {
       throw new NoChanges(task.worker?.result);
@@ -1605,6 +1608,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const result = await this.#codingResult(ctx, project, 'fix', cwd, pending.extra);
     await this.#prepareTaskCopy(ctx, project, task);
     const changed = pending.before !== await snapshot(task, ctx.controller.signal);
+    await this.#recordWeakening(ctx, task, 'fix', pending);
     const unchangedReview = !changed && pending.kind === 'review' && !await corrected();
     const files = await changedFiles(task, project.subdir, ctx.controller.signal);
     await this.#save(ctx, task => {
@@ -1656,7 +1660,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const scope = asked.length ? `\n\nThe coder was told to fix these findings from the ${other.toLowerCase()}. Changes that resolve them are in scope; do not report them as unrequested, and do not ask for them to be undone:\n${asked.map(text => `- ${text}`).join('\n')}` : '';
     const pairs = generatedPairs(project, await inspectPreparation(project, task.worktree!));
     const generated = generatedReviewNote(pairs, files);
-    const extra = scope + generated + '\n' + (task.managed_write ?? '');
+    const weakening = step === 'review' && task.test_weakening?.length
+      ? '\nForeman found these test or check weakenings. For each id, either list it in blocking or add a note starting "<id> justified: the test was wrong because …".\n' +
+        task.test_weakening.map(f => f.key + ' ' + f.file + ': ' + f.kind + ' — ' + f.line).join('\n') : '';
+    const extra = scope + weakening + generated + '\n' + (task.managed_write ?? '');
     const prompt = await promptFor(this.store, project, task, step, extra, await this.#troubleshootDirectories(project));
     return { extra, generated_paths: generatedInScope(pairs, files), hash: await this.#reviewContextHash(task, prompt) };
   }
@@ -1706,6 +1713,13 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     }
     if (gate === 'report') review = { ...review, notes: review?.notes ?? [] };
     if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) throw new Error('The reviewer did not return the required review JSON.');
+    if (gate === 'review') for (const finding of task.test_weakening ?? []) {
+      const prefix = finding.key + ' justified:';
+      if (!review.notes.some((note: string) => note.startsWith(prefix) && note.slice(prefix.length).trim()) &&
+          !review.blocking.some((text: string) => text.includes(finding.key))) {
+        review.blocking.push(finding.key + ' weakens a test without a reason: ' + finding.file + ' — ' + finding.line);
+      }
+    }
     record.result = review.plan_wrong ? 'plan-problem' : review.blocking.length ? 'failed' : 'passed';
     record.notes = review.notes;
     if (material.generated_paths.length) record.generated_paths = material.generated_paths;
@@ -1726,7 +1740,20 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (reused) await this.#event(ctx.id, 'review-reused', `Reused the ${gate} from commit ${reused.commit} for identical content and instructions.`, { gate, reused_from: reused.id, commit: reused.commit });
     return record;
   }
-  async #verify(ctx: Context, project: Project, cwd: string): Promise<void> {
+  async #recordWeakening(ctx: Context, task: Task, source: string, pending = task.worker?.pending_fix) {
+    const findings = weakenedTests(await diff(task, ctx.controller.signal));
+    if (findings.length) {
+      const events = await this.store.readEvents(ctx.id);
+      const seen = new Set(events.filter(e => e.type === 'test-weakening').flatMap(e => Array.isArray(e.data.keys) ? e.data.keys : []));
+      const keys = findings.map(f => f.key).filter(key => !seen.has(key) && !pending?.weak_before?.includes(key));
+      if (keys.length) await this.#event(ctx.id, 'test-weakening', 'Flagged changes that weaken tests or checks.', {
+        keys, source, round: pending ? { kind: pending.kind, gate: pending.gate } : null,
+      });
+    }
+    if (JSON.stringify(findings) === JSON.stringify(task.test_weakening ?? [])) return task;
+    return this.#save(ctx, current => ({ ...current, test_weakening: findings }));
+  }
+  async #verify(ctx: Context, project: Project, cwd: string, source: string): Promise<void> {
     let task = await this.#task(ctx);
     if (!task.gates) {
       const files = await changedFiles(task, project.subdir, ctx.controller.signal);
@@ -1735,12 +1762,15 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (task.worker!.pending_fix) await this.#fixGate(ctx, project, cwd);
     for (;;) {
       task = await this.#task(ctx);
+      task = await this.#recordWeakening(ctx, task, source);
       const pendingChat = (await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
       if (pendingChat) {
         const result = await this.#codingResult(ctx, project, 'code', cwd);
         await this.#prepareTaskCopy(ctx, project, task);
         const files = await changedFiles(task, project.subdir, ctx.controller.signal);
         task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
+        source = 'chat';
+        task = await this.#recordWeakening(ctx, task, source);
         await this.#event(ctx.id, 'check-restarted', 'Checking again after your message.');
       }
       const files = await changedFiles(task, project.subdir, ctx.controller.signal);
@@ -1820,9 +1850,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
       // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
       let extra = model ? `Blocking ${gate.name.toLowerCase()} findings:\n${failure}` : `Failing checks (worker verified):\n${command}\n${failure}\nFull output: ${join(dirname(await this.store.taskFile(ctx.id)), 'runs', log!)}`;
+      extra += '\nFix the code, not the tests. Change a test only when the test itself is wrong, and say which test and why in your summary.';
       if (gate.key === 'lint') extra += '\nFix only the reported problems on lines this task changed. You may use auto-fix on those files only. Preserve unrelated lines and never run auto-fix on the whole project.';
       const before = await snapshot(task, ctx.controller.signal);
-      await this.#save(ctx, task => { task.worker!.pending_fix = { kind: model ? 'review' : 'check', gate: gate.key, extra, before }; return task; });
+      await this.#save(ctx, task => { task.worker!.pending_fix = { kind: model ? 'review' : 'check', gate: gate.key, extra, before, weak_before: task.test_weakening?.map(f => f.key) ?? [] }; return task; });
       await this.#fixGate(ctx, project, cwd);
     }
   }
