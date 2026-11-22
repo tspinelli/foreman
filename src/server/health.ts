@@ -13,7 +13,7 @@ import { runProcess, subscriptionEnvironment } from '../worker/runner.ts';
 // Headroom for a full Xcode build and archive.
 const GB = 1e9, warnGB = 20, failGB = 8;
 type Status = 'pass' | 'warn' | 'fail';
-type Item = { id: string; group: 'remote' | 'cli' | 'disk'; project?: string; agent?: Agent; title: string; status: Status; message: string; detail?: string; fix?: string };
+type Item = { id: string; group: 'remote' | 'cli' | 'disk'; project?: string; agent?: Agent; title: string; status: Status; message: string; storage?: Awaited<ReturnType<typeof buildStorage>>; detail?: string; fix?: string };
 type Group = Item['group'];
 const groups: Group[] = ['remote', 'cli', 'disk'];
 type Result = { checked_at: string | null; checked?: Partial<Record<Group, string>>; items: Item[] };
@@ -165,9 +165,8 @@ export class HealthCheck {
         const row = { group: 'disk' as const, id: 'storage-' + project.id, project: project.id, title: project.name + ' storage' };
         try {
           const storage = await buildStorage(this.store, project);
-          let copies = 0, builds = 0;
-          for (const copy of storage.copies) { copies += copy.bytes; builds += copy.build_bytes; }
-          items.push({ ...row, status: 'pass', message: 'Task copies: ' + (copies / GB).toFixed(2) + ' GB. Build folders: ' + (builds / GB).toFixed(2) + ' GB. Prepared cache: ' + (storage.prepared / GB).toFixed(2) + ' GB.' });
+          const amount = (storage.total_removable / GB).toFixed(2) + ' GB can be freed.';
+          items.push({ ...row, status: storage.total_removable > 10 * GB || storage.warnings.length ? 'warn' : 'pass', message: [amount, ...storage.warnings].join(' '), storage });
         } catch { items.push({ ...row, status: 'warn', message: 'Storage could not be measured. Review the project storage settings.' }); }
       }
     }

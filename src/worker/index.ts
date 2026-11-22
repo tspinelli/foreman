@@ -5,7 +5,7 @@ import { processOnlyDecision, choicesFromNote, parseDecision } from '../core/dec
 import { pushProblem } from './build-errors.ts';
 import { keepLocalBase } from './local-base.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild } from './build-copy.ts';
-import { removeCopy, temporaryCopy } from './cleanup.ts';
+import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } from './cleanup.ts';
 import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
@@ -178,6 +178,7 @@ export class Worker {
   #paused = false;
   #nextStart = 0;
   #cleaned = new Set<string>();
+  #cleanup?: Promise<unknown>;
   #recovering = new Set<string>();
   #orphanStops = new Map<number, number>();
   #waiting = new Set<string>();
@@ -204,6 +205,7 @@ export class Worker {
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
     while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
+    await this.#cleanup;
     for (const chat of this.#chats.values()) chat.controller.abort();
     await Promise.allSettled([...this.#active.values()].map(ctx => ctx.promise).concat([...this.#chats.values()].map(chat => chat.promise)));
   }
@@ -211,6 +213,7 @@ export class Worker {
   #stopChat = (id: string, pending: Promise<void>[]) => { this.#endingChats.add(id); const chat = this.#chats.get(`project:${id}`); if (chat) { chat.controller.abort(); pending.push(chat.promise); } };
   #changed = (change: Change) => { if (change.path.endsWith('/improvement.json')) this.#improvements.wake(); if (!change.activity) void this.#pump(); };
   async #event(id: string, type: string, text: string, data: Record<string, unknown> = {}) {
+    if (type === 'cleanup-failed' && (await this.store.readEvents(id)).at(-1)?.text === text) return;
     await this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data });
   }
   async #pump(): Promise<void> {
@@ -231,6 +234,11 @@ export class Worker {
           if (!ctx.controller.signal.aborted && Date.now() - ctx.lastSave > 1000) { ctx.lastSave = Date.now(); await this.#save(ctx, task => task); }
         }
       }
+      const freed: Record<string, number> = {};
+      const countRemoved = (task: Task, entries: { bytes: number }[]) => {
+        freed[task.project] = (freed[task.project] ?? 0) + entries.reduce((sum, entry) => sum + entry.bytes, 0);
+      };
+      let finishedTasks = false;
       for (const task of tasks) {
         if (this.#closed) break;
         if (task.state === 'done' && task.reverts && task.landed_commit && !tasks.find(t => t.id === task.reverts!.task)?.undone) {
@@ -259,7 +267,7 @@ export class Worker {
         if (task.state === 'cancelled' && !waiting.has(task.id) && !this.#recovering.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           const chat = this.#chats.get(`task:${task.id}`);
           if (chat) { chat.controller.abort(); await chat.promise; continue; }
-          this.#cleaned.add(task.id);
+          this.#cleaned.add(task.id); finishedTasks = true;
           const project = await this.store.getProject(task.project);
           let part = 'folder', folderRemoved = false;
           try {
@@ -275,7 +283,9 @@ export class Worker {
               if (parent && actualRoot && (parent !== actualRoot || folder === await realpath(project.repo))) throw new Error('The task folder is not directly inside the project worktree root');
             }
             if (task.branch && task.branch !== `foreman/${task.id}` && !adoptedChat) { part = 'branch'; throw new Error('The task branch does not match its task'); }
+            if (folder) countRemoved(task, await removeBuildOutput(this.store, worktreeRoot(settings), task));
             const result = await removeCopy(this.store, project, { worktree: folder ?? join(root, task.id), branch: task.branch, force: true, taskId: task.id });
+            countRemoved(task, result.removed);
             folderRemoved = Boolean(result?.removed.some(entry => entry.path === folder));
             const removed = folderRemoved || result?.branchRemoved;
             if (removed) await this.#event(task.id, 'worktree-removed', "Removed the task's working folder and its unaccepted code. History and usage are kept.");
@@ -283,16 +293,21 @@ export class Worker {
             await this.#event(task.id, 'cleanup-failed', `Could not finish cleaning up the ${part}. ${folderRemoved ? `Folder ${task.worktree} was removed. ` : task.worktree ? `Kept folder ${task.worktree}. ` : ''}${task.branch ? `Kept branch ${task.branch}. ` : ''} History and usage are kept. ${firstLine(error)}.`);
           }
         }
-        if (task.state === 'done' && task.landed_commit && task.worktree && !waiting.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
-          this.#cleaned.add(task.id);
+        if (task.state === 'done' && !waiting.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
+          this.#cleaned.add(task.id); finishedTasks = true;
           try {
             const project = await this.store.getProject(task.project);
+            if (!task.worktree) continue;
+            countRemoved(task, await removeBuildOutput(this.store, worktreeRoot(settings), task));
+            if (!task.landed_commit || task.trying?.running || task.worker?.process) continue;
             // No force: unexpected untracked work is kept and reported.
-            const { branchRemoved: gone } = await removeCopy(this.store, project, { worktree: task.worktree, branch: task.branch, keepBranchUnlessPushed: true, taskId: task.id });
+            const { removed, branchRemoved: gone } = await removeCopy(this.store, project, { worktree: task.worktree, branch: task.branch, keepBranchUnlessPushed: true, taskId: task.id });
+            countRemoved(task, removed);
             await this.#event(task.id, 'worktree-removed', gone ? "Removed the task's working copy and branch." : 'Removed the accepted worktree and kept the branch.');
           } catch (error) { await this.#event(task.id, 'cleanup-failed', `Kept the worktree: ${firstLine(error)}.`); }
         }
       }
+      if (finishedTasks) this.#cleanup = sweep(this.store, undefined, undefined, freed).catch(error => this.store.changes.emit('warning', firstLine(error)));
       const blocked = new Map<Agent, 'limit' | 'auth' | 'upgrade'>();
       for (const pause of [...Object.values(await this.store.chatPauses()), ...tasks.map(t => t.worker?.pause?.reason ? undefined : t.worker?.pause)]) {
         if (pause && pause.until > Date.now() && (!blocked.has(pause.agent) || pause.kind !== 'limit')) blocked.set(pause.agent, pause.kind);
@@ -551,7 +566,7 @@ export class Worker {
     }
     if (task.worker) {
       const tokens = runs.filter(run => run.budget_epoch === task.worker!.epoch).reduce((total, run) => total + run.tokens.input - run.tokens.cached + run.tokens.output, 0); // cached input is re-read context, not new work
-      await this.store.updateTask(task.id, latest => { if (latest.worker?.epoch === task.worker!.epoch) { latest.worker.tokens = Math.max(latest.worker.tokens, tokens); delete latest.worker.process; } return latest; });
+      if (task.worker.process || tokens > task.worker.tokens) await this.store.updateTask(task.id, latest => { if (latest.worker?.epoch === task.worker!.epoch) { latest.worker.tokens = Math.max(latest.worker.tokens, tokens); delete latest.worker.process; } return latest; });
     }
     if (['planning', 'running', 'checking', 'landing'].includes(task.state)) await this.#event(task.id, 'recovered', 'Foreman restarted and picked this back up.');
     return true;
@@ -1768,13 +1783,16 @@ async function idleProjectChat(store: ForemanStore, id: string) {
   if (messages.some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) throw new ForemanError('Wait for the current conversation turn to finish.', 409);
   return messages;
 }
+async function chatCopyPresent(session: ChatSession) {
+  return session.prepared !== false || await lstat(session.worktree).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
+}
 export async function projectChatInfo(store: ForemanStore, id: string): Promise<{ messages: ChatMessage[]; changes: boolean }> {
   const messages = await store.readChat('project', id), session = await store.readChatSession(id);
-  return { messages, changes: session ? await hasChanges(session as Task, AbortSignal.timeout(20000)) : false };
+  return { messages, changes: session && await chatCopyPresent(session) ? await hasChanges(session as Task, AbortSignal.timeout(20000)) : false };
 }
 export async function projectChatDiff(store: ForemanStore, id: string, full = false): Promise<{ diff: string; head?: string }> {
   const session = await store.readChatSession(id);
-  if (!session) return { diff: '' };
+  if (!session || !await chatCopyPresent(session)) return { diff: '' };
   const signal = AbortSignal.timeout(20000);
   const head = await git(session.worktree, ['rev-parse', 'HEAD'], signal);
   let output = '';
@@ -1808,7 +1826,7 @@ export async function projectChatTask(store: ForemanStore, id: string, title?: s
     const messages = await idleProjectChat(store, id);
     if (!messages.length) throw new ForemanError('Start a project conversation first.', 409);
     const session = await store.readChatSession(id);
-    const changes = session && await hasChanges(session as Task, AbortSignal.timeout(20000));
+    const changes = session && await chatCopyPresent(session) && await hasChanges(session as Task, AbortSignal.timeout(20000));
     if (changes) {
       const project = await store.getProject(id);
       const adopted = join(dirname(session.worktree), `${session.branch.split('/').at(-1)}-task`);

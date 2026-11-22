@@ -367,7 +367,10 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/cleanup$/)) && method === 'POST') {
       if (options.workerEnabled !== true || process.env.FOREMAN_WORKER === 'off') throw new ForemanError('Cleanup is unavailable while the worker is disabled.', 409);
-      await store.getProject(match[1]); await sweep(store); return send(res, await storage(match[1]));
+      await store.getProject(match[1]);
+      const { item } = await body(req);
+      if (item !== undefined && (typeof item !== 'string' || !item)) throw new ForemanError('Choose a listed storage item.');
+      await sweep(store, match[1], item); return send(res, await storage(match[1]));
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage$/)) && method === 'GET') return send(res, await storage(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/storage\/file$/)) && method === 'DELETE') { await releases.deleteFile(match[1], String((await body(req)).file ?? '')); return send(res, await storage(match[1])); }

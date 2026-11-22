@@ -34,8 +34,11 @@ test('preflight finds mentioned ignored folders, skips generated, unmentioned an
 });
 
 test('Cut checks the push destination and extra commands before reserving a release, and only overrides warnings', async t => {
-  const { dir, store, json } = await fixture(t);
+  const { dir, store, json, beforeClose } = await fixture(t);
   const repo = join(dir, 'repo'), origin = join(dir, 'origin.git'), path = '/api/projects/ibird-react/release';
+  beforeClose(async () => {
+    assert.equal((await json(path + '/stop', 'POST', {})).status, 200);
+  });
   const git = (...args: string[]) => promisify(execFile)('git', args);
   await git('init', '-b', 'main', repo);
   await git('-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');

@@ -5,7 +5,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
 import { atomicWrite, withLock } from '../core/files.ts';
-import type { ForemanStore, Project, Settings } from '../core/index.ts';
+import { ForemanError } from '../core/index.ts';
+import type { ForemanStore, Project, Settings, Task } from '../core/index.ts';
 import { git } from './git.ts';
 import { findBuilds, stopCommand } from './command.ts';
 
@@ -28,7 +29,11 @@ export async function insideRoot(root: string, path: string): Promise<boolean> {
   return beneath(await realpath(root), await realpath(path));
 }
 export async function folderBytes(path: string): Promise<number> {
-  try { return Number((await exec('/usr/bin/du', ['-sk', path], { timeout: 60000 })).stdout.split(/\s/)[0]) * 1024 || 0; } catch { return 0; }
+  try { return await measuredBytes(path); } catch { return 0; }
+}
+async function measuredBytes(path: string) {
+  const { stdout } = await exec('/usr/bin/du', ['-sk', path], { timeout: 60000 });
+  return Number(stdout.trimStart().split(/\s/)[0]) * 1024;
 }
 export async function workspacePath(folder: string): Promise<string | undefined> {
   const file = join(folder, 'info.plist');
@@ -87,21 +92,82 @@ async function stopBuilds(folder: string, markers: { pid?: number; identity?: st
     await stopCommand(build.pid);
   }
 }
-async function erase(root: string, path: string): Promise<Removal | undefined> {
+async function erase(root: string, path: string, eligible?: () => Promise<boolean>): Promise<Removal | undefined> {
   if (resolve(root) === resolve(path) || !await insideRoot(root, path)) throw new Error('Refusing cleanup outside a managed folder or through a symbolic link');
   if (!await exists(path)) return;
   const bytes = await folderBytes(path);
+  if (eligible && !await eligible()) return;
   if (!await insideRoot(root, path)) throw new Error('Cleanup path changed');
   await rm(path, { recursive: true, force: true }); return { path, bytes };
 }
-export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id' | 'repo'>, options: { worktree: string; branch?: string; force?: boolean; keepBranchUnlessPushed?: boolean; taskId?: string; expiredBefore?: number; onRemoved?: (entry: Removal) => Promise<void> }) {
+const finished = (task: Task) => ['done', 'cancelled'].includes(task.state) && !task.worker?.process && !task.trying?.running;
+async function finishedAt(store: ForemanStore, task: Task) {
+  const event = (await store.readEvents(task.id)).findLast(e => e.data.to === 'done' || e.data.to === 'cancelled');
+  return Date.parse(event?.t ?? task.updated);
+}
+const gitRead = (repo: string, args: string[]) => git(repo, args, AbortSignal.timeout(20000));
+async function registered(repo: string, copy: string) {
+  const listing = await gitRead(repo, ['worktree', 'list', '--porcelain', '-z']);
+  return listing.split('\0').includes('worktree ' + await realpath(copy));
+}
+async function unsafeGitDir(copy: string) {
+  return lstat(join(copy, '.git')).then(info => !info.isFile(), error => { if (error.code === 'ENOENT') return false; throw error; });
+}
+async function untracked(copy: string, path: string) {
+  copy = resolve(copy); path = resolve(path);
+  if (path === copy || !await insideRoot(copy, path)) return false;
+  for (let parent = dirname(path); parent !== copy; parent = dirname(parent)) {
+    if (await exists(join(parent, '.git'))) return false;
+  }
+  if ((await lstat(path)).isDirectory() && await exists(join(path, '.git'))) return false;
+  return !await gitRead(copy, ['--literal-pathspecs', 'ls-files', '-z', '--', relative(copy, path)]);
+}
+async function disposableBuildPath(store: ForemanStore, root: string, task: Task, path: string) {
+  const copy = task.worktree!;
+  if (!finished(task) || dirname(copy) !== join(root, task.project) || !await insideRoot(root, path) || await protectedOwner(store, path) || await unsafeGitDir(copy)) return false;
+  if (basename(copy) !== task.id && !(task.branch?.startsWith('foreman/chat-') && basename(copy) === task.branch.slice('foreman/'.length) + '-task')) return false;
+  const project = await store.getProject(task.project);
+  if (await registered(project.repo, copy)) return await exists(join(copy, '.git')) && untracked(copy, path);
+  // An unregistered copy has no usable index. Check its recorded commit or surviving task branch.
+  const ref = task.landed_commit && /^[a-f0-9]{7,64}$/i.test(task.landed_commit) ? task.landed_commit : task.branch === 'foreman/' + task.id ? 'refs/heads/' + task.branch : undefined;
+  if (!ref || await exists(join(copy, '.git')) || await exists(join(copy, 'HEAD'))) return false;
+  for (let parent = path; parent !== resolve(copy); parent = dirname(parent)) {
+    if (await exists(join(parent, '.git'))) return false;
+  }
+  return !await gitRead(project.repo, ['--literal-pathspecs', 'ls-tree', '-z', ref, '--', relative(copy, path)]).catch(() => 'unknown');
+}
+async function buildOutputPaths(store: ForemanStore, root: string, task: Task) {
+  const paths: string[] = [];
+  if (!task.worktree || !finished(task)) return paths;
+  for (const name of ['ios/build', 'android/build', 'android/app/build']) {
+    const path = resolve(task.worktree, name);
+    if (await insideRoot(root, path) && await exists(path) && await disposableBuildPath(store, root, task, path)) paths.push(path);
+  }
+  return paths;
+}
+export async function removeBuildOutput(store: ForemanStore, root: string, task: Task) {
+  const copy = task.worktree!;
+  return withLock(resolve(copy) + ':cleanup', async () => {
+    const removed: Removal[] = [];
+    for (const path of await buildOutputPaths(store, root, task)) {
+      const entry = await erase(root, path, async () => {
+        const latest = await store.getTask(task.id);
+        return latest.worktree === copy && await disposableBuildPath(store, root, latest, path) && !(await findBuilds(copy)).length;
+      });
+      if (entry) { removed.push(entry); await record(store, task.project, entry, 'finished task build output'); }
+    }
+    return removed;
+  });
+}
+export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id' | 'repo'>, options: { worktree: string; branch?: string; force?: boolean; keepBranchUnlessPushed?: boolean; taskId?: string; expiredBefore?: number; keepBranch?: boolean; onRemoved?: (entry: Removal) => Promise<void> }) {
   return withLock(resolve(options.worktree) + ':cleanup', async () => {
     const settings = await store.readSettings(), root = worktreeRoot(settings), copy = resolve(options.worktree), dd = derivedDataRoot(settings);
     if (dirname(copy) !== join(root, project.id) || !await insideRoot(root, copy) || await protectedOwner(store, copy)) throw new Error('The copy is outside the allowed cleanup location or is a symbolic link');
     if (await lstat(join(copy, '.git')).then(info => info.isDirectory() || info.isSymbolicLink(), () => false)) throw new Error('Not a disposable git worktree');
+    if (options.taskId && basename(copy) !== options.taskId && !(options.branch?.startsWith('foreman/chat-') && basename(copy) === options.branch.slice('foreman/'.length) + '-task')) throw new Error('The folder does not belong to this task.');
     if (options.taskId && options.expiredBefore !== undefined) {
       const task = await store.getTask(options.taskId);
-      if (!['done', 'cancelled'].includes(task.state) || task.worker?.process || Date.parse(task.updated) >= options.expiredBefore) return { removed: [], branchRemoved: false };
+      if (!['done', 'cancelled'].includes(task.state) || task.worker?.process || task.trying?.running || task.worktree !== copy || await finishedAt(store, task) >= options.expiredBefore) return { removed: [], branchRemoved: false };
     }
     // A removed project still has a git common directory recorded in its surviving copy.
     if (!project.repo && await exists(copy)) {
@@ -115,6 +181,10 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
     }
     const name = basename(copy);
     if (branch && !(branch === `foreman/${name}` || name === '_release' && branch === `foreman/release-${project.id}` || /^foreman\/chat-[\w-]+$/.test(branch) && (name === 'chat' || name === `${branch.slice('foreman/'.length)}-task`))) throw new Error('The branch does not belong to this Foreman copy');
+    if (options.taskId && (options.expiredBefore !== undefined || !options.force)) {
+      const latest = await store.getTask(options.taskId);
+      if (!finished(latest) || (await findBuilds(copy)).length) throw new Error('A task or build is still using the copy.');
+    }
     if (options.taskId) await stoppers.get(store)?.(options.taskId);
     const markers = options.taskId ? [(await store.getTask(options.taskId)).trying ?? {}] : [];
     await stopBuilds(copy, markers);
@@ -124,15 +194,21 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
       if (await protectedOwner(store, folder)) throw new Error('The build folder overlaps an owner checkout');
       await stopBuilds(folder);
     }
-    const add = async (entry: Removal) => { removed.push(entry); storageSizes.get(store)?.delete(project.id); await options.onRemoved?.(entry); };
+    const add = async (entry: Removal) => { removed.push(entry); await options.onRemoved?.(entry); };
     if (await exists(copy)) {
       const bytes = await folderBytes(copy);
       if (!await insideRoot(root, copy) || await protectedOwner(store, copy)) throw new Error('Cleanup path changed');
       try { if (!project.repo) throw new Error('Project removed'); await git(project.repo, ['worktree', 'remove', ...(options.force ? ['--force'] : []), copy], AbortSignal.timeout(20000)); }
       catch (error) {
-        if (!options.force) throw error;
+        const task = options.taskId ? await store.getTask(options.taskId) : undefined;
+        if (task ? !finished(task) || task.worktree !== copy : !await ownsTemporary(store, copy)) throw error;
+        if (!project.repo ? !!task : await registered(project.repo, copy)) throw error;
+        if (await protectedOwner(store, copy) || await unsafeGitDir(copy)) throw error;
+        const bare = await exists(join(copy, 'HEAD')) && await exists(join(copy, 'objects'));
+        if (bare || await exists(join(copy, '.git')) && await gitRead(copy, ['rev-parse', '--absolute-git-dir']).catch(() => '')) throw error;
+        await stopBuilds(copy);
+        if (project.repo) await gitRead(project.repo, ['worktree', 'prune']);
         await erase(root, copy);
-        if (project.repo) await git(project.repo, ['worktree', 'prune'], AbortSignal.timeout(20000)).catch(() => {});
       }
       await add({ path: copy, bytes });
     }
@@ -148,17 +224,74 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
       const entry = await erase(store.root, await store.path('cache', 'copies', project.id, `${hash}.${ext}`)); if (entry) await add(entry);
     }
     let branchRemoved = false;
-    if (branch && project.repo && await git(project.repo, ['branch', '--list', branch], AbortSignal.timeout(20000))) {
+    if (!options.keepBranch && branch && project.repo && await git(project.repo, ['branch', '--list', branch], AbortSignal.timeout(20000))) {
       if (!options.keepBranchUnlessPushed || await git(project.repo, ['branch', '-r', '--contains', branch], AbortSignal.timeout(20000))) {
         await git(project.repo, ['branch', '-D', branch], AbortSignal.timeout(20000)); branchRemoved = true;
       }
     }
-    activeTemporary.delete(copy); storageSizes.get(store)?.delete(project.id);
+    activeTemporary.delete(copy);
     return { removed, branchRemoved };
   });
 }
 async function record(store: ForemanStore, project: string, entry: Removal, reason: string) {
   await appendFile(await store.path('cleanup.jsonl'), JSON.stringify({ t: new Date().toISOString(), project, ...entry, reason }) + '\n');
+}
+type ReleaseOptions = { cache: boolean; cacheOnly?: boolean };
+type ReleaseCleaner = (id: string, options: ReleaseOptions) => Promise<Removal[]>;
+const cleaners = new WeakMap<ForemanStore, { clean: ReleaseCleaner; busy: () => boolean }>();
+export function registerReleaseCleanup(store: ForemanStore, clean: ReleaseCleaner, busy: () => boolean) {
+  cleaners.set(store, { clean, busy });
+}
+async function readRecord(store: ForemanStore, id: string, file: string) {
+  const path = await store.path('projects', id, file);
+  return await exists(path) ? JSON.parse(await readFile(path, 'utf8')) : undefined;
+}
+async function releaseLeftoverPaths(store: ForemanStore, project: Project, copy: string) {
+  const settings = await store.readSettings(), root = worktreeRoot(settings), dd = derivedDataRoot(settings);
+  const paths: { root: string; path: string; cache: boolean }[] = [];
+  if (copy !== join(root, project.id, '_release') || !await insideRoot(root, copy) || await protectedOwner(store, copy) || await unsafeGitDir(copy) || !await registered(project.repo, copy) || await gitRead(copy, ['rev-parse', '--show-toplevel']) !== await realpath(copy) || await gitRead(copy, ['symbolic-ref', '--short', 'HEAD']) !== 'foreman/release-' + project.id) throw new Error('The release folder is not a managed worktree.');
+  const made = (await readRecord(store, project.id, 'made-files.json') ?? []) as { file: string }[];
+  const archives: { path: string; time: number }[] = [];
+  async function add(path: string, cache = false, parent = root) {
+    if (!await insideRoot(parent, path) || !await exists(path) || await protectedOwner(store, path)) return;
+    if (made.some(entry => beneath(path, resolve(entry.file)))) return;
+    if (parent === root && !await untracked(copy, path)) return;
+    paths.push({ root: parent, path, cache });
+  }
+  async function scan(folder: string, depth: number) {
+    if (!await insideRoot(root, folder)) return;
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (depth < 3 && entry.isFile() && /\.(ipa|dSYM\.zip)$/i.test(entry.name)) await add(path);
+      if (!entry.isDirectory() || ['node_modules', 'Pods', '.git', 'DerivedData'].includes(entry.name)) continue;
+      if (entry.name.endsWith('.xcarchive')) archives.push({ path, time: (await lstat(path)).mtimeMs });
+      else if (!await exists(join(path, '.git'))) await scan(path, depth + 1);
+    }
+  }
+  await scan(copy, 0);
+  archives.sort((a, b) => b.time - a.time || a.path.localeCompare(b.path));
+  for (const archive of archives.slice(1)) await add(archive.path);
+  const iosBuild = join(copy, 'ios/build');
+  if (!archives.length || !beneath(iosBuild, archives[0].path)) await add(iosBuild);
+  await add(join(copy, 'ios/fastlane/DerivedData'), true);
+  for (const path of await buildFoldersFor(dd, copy)) await add(path, true, dd);
+  return paths.filter(item => !paths.some(other => other !== item && beneath(other.path, item.path)));
+}
+export async function releaseLeftovers(store: ForemanStore, project: Project, copy: string, options: ReleaseOptions) {
+  return withLock(resolve(copy) + ':cleanup', async () => {
+    const removed: Removal[] = [];
+    if (!await exists(copy)) return removed;
+    for (const item of await releaseLeftoverPaths(store, project, copy)) {
+      if (item.cache ? !options.cache : options.cacheOnly) continue;
+      const entry = await erase(item.root, item.path, async () => {
+        if ((await findBuilds(copy)).length || (await findBuilds(item.path)).length) throw new Error('A running command is using the release files.');
+        if (await protectedOwner(store, item.path)) return false;
+        return beneath(copy, item.path) ? untracked(copy, item.path) : (await buildFoldersFor(item.root, copy)).includes(item.path);
+      });
+      if (entry) { removed.push(entry); await record(store, project.id, entry, item.cache ? 'release build cache' : 'release leftovers'); }
+    }
+    return removed;
+  });
 }
 export async function prunePrepared(store: ForemanStore, project: string, keep?: string): Promise<Removal[]> {
   const root = await store.path('cache', 'prepared', project), removed: Removal[] = [];
@@ -167,81 +300,6 @@ export async function prunePrepared(store: ForemanStore, project: string, keep?:
     const entry = await erase(store.root, folder); if (entry) { removed.push(entry); await record(store, project, entry, 'unused prepared cache'); }
   }
   return removed;
-}
-export async function lastSweep(store: ForemanStore): Promise<{ at?: string; freed: number; projects?: Record<string, number> }> {
-  try { return JSON.parse(await readFile(await store.path('cleanup.json'), 'utf8')); } catch { return { freed: 0 }; }
-}
-export async function sweep(store: ForemanStore) {
-  return withLock(await store.path('cleanup'), async () => {
-    const settings = await store.readSettings(), root = worktreeRoot(settings), dd = derivedDataRoot(settings);
-    const projects = await store.listProjects(), tasks = await store.listTasks(), totals: Record<string, number> = {};
-    const errors: string[] = [];
-    const add = async (project: string, entries: Removal[], reason: string) => { for (const entry of entries) { await record(store, project, entry, reason); totals[project] = (totals[project] ?? 0) + entry.bytes; } };
-    for (const projectRoot of await children(root)) {
-      if (!await insideRoot(root, projectRoot)) continue;
-      const id = basename(projectRoot), project = projects.find(p => p.id === id);
-      const chat = project ? await store.readChatSession(id) : undefined;
-      for (const copy of await children(projectRoot)) {
-        if (['_release', 'chat'].includes(basename(copy)) || activeTemporary.has(copy) || chat?.worktree === copy) continue;
-        // A shared root (or a matching task name) is not evidence this data folder owns a copy.
-        const task = tasks.find(t => t.project === id && t.worktree && resolve(t.worktree) === copy);
-        if (!task && !await ownsTemporary(store, copy)) continue;
-        if (task && (!['done', 'cancelled'].includes(task.state) || task.worker?.process || Date.now() - Date.parse(task.updated) <= (project?.keep_finished_days ?? 1) * day)) continue;
-        if (!task && (await store.listTasks()).some(t => t.worktree && resolve(t.worktree) === copy)) continue;
-        if (!task && basename(copy).startsWith('_temporary-') && Date.now() - (await lstat(copy)).mtimeMs < day) continue;
-        try { await removeCopy(store, project ?? { id, repo: '' }, { worktree: copy, branch: task?.branch, taskId: task?.id, force: true, keepBranchUnlessPushed: task?.state === 'done', expiredBefore: Date.now() - (project?.keep_finished_days ?? 1) * day, onRemoved: entry => add(id, [entry], 'expired copy') }); }
-        catch (error) { errors.push(`${copy}: ${(error as Error).message}`); }
-      }
-    }
-    for (const folder of await children(dd)) {
-      const workspace = await workspacePath(folder);
-      if (!workspace || !await insideRoot(root, workspace) || await protectedOwner(store, workspace) || await protectedOwner(store, folder)) continue;
-      const parts = relative(root, workspace).split(sep);
-      if (parts.length < 3) continue;
-      const copy = join(root, parts[0], parts[1]);
-      const task = tasks.find(t => t.project === parts[0] && t.worktree && resolve(t.worktree) === copy);
-      if (!task && !await ownsTemporary(store, copy)) continue;
-      if (task && (!['done', 'cancelled'].includes(task.state) || task.worker?.process)) continue;
-      if (await exists(copy)) continue;
-      try {
-        await stopBuilds(folder);
-        if (await workspacePath(folder) !== workspace || !await insideRoot(root, workspace) || await exists(copy) || await protectedOwner(store, workspace)) continue;
-        const entry = await erase(dd, folder); if (entry) await add(parts[0], [entry], 'orphaned Xcode build folder');
-      }
-      catch (error) { errors.push(`${folder}: ${(error as Error).message}`); }
-    }
-    for (const folder of await children(await store.path('cache', 'prepared'))) {
-      const id = basename(folder);
-      const entries = await withLock(folder, () => prunePrepared(store, id));
-      totals[id] = (totals[id] ?? 0) + entries.reduce((n, e) => n + e.bytes, 0);
-    }
-    for (const task of tasks) {
-      const project = projects.find(p => p.id === task.project);
-      if (!['done', 'cancelled'].includes(task.state) || task.trying?.running || Date.now() - Date.parse(task.updated) <= (project?.keep_finished_days ?? 1) * day) continue;
-      const folder = dirname(await store.taskFile(task.id)), runs = join(folder, 'runs');
-      if (!await insideRoot(store.root, runs)) { errors.push(`${runs}: symbolic link refused`); continue; }
-      const logs = ['try.log', 'preparation.log', ...(await readdir(runs).catch(() => [])).filter(name => name.endsWith('-base.log')).map(name => join('runs', name))];
-      for (const log of logs) { const entry = await erase(store.root, join(folder, log)); if (entry) await add(task.project, [entry], 'expired build log'); }
-    }
-    const result = { at: new Date().toISOString(), freed: Object.values(totals).reduce((a, b) => a + b, 0), projects: totals, errors };
-    await atomicWrite(await store.path('cleanup.json'), JSON.stringify(result)); storageSizes.delete(store); return result;
-  });
-}
-const storageSizes = new WeakMap<ForemanStore, Map<string, { at: number; value: Promise<unknown> }>>();
-export async function buildStorage(store: ForemanStore, project: Project): Promise<any> {
-  let cache = storageSizes.get(store); if (!cache) storageSizes.set(store, cache = new Map());
-  const previous = cache.get(project.id); if (previous && Date.now() - previous.at < 60000) return previous.value;
-  const value = (async () => {
-    const settings = await store.readSettings(), root = worktreeRoot(settings), dd = derivedDataRoot(settings), rows = [];
-    for (const copy of await children(join(root, project.id))) {
-      if (!await insideRoot(root, copy) || await protectedOwner(store, copy)) continue;
-      const folders = await buildFoldersFor(dd, copy);
-      rows.push({ name: basename(copy) === '_release' ? 'Release copy' : basename(copy), path: copy, bytes: await folderBytes(copy), build_bytes: (await Promise.all(folders.map(folderBytes))).reduce((a, b) => a + b, 0) });
-    }
-    const owner = (await Promise.all((await buildFoldersFor(dd, project.repo)).map(folderBytes))).reduce((a, b) => a + b, 0);
-    return { copies: rows, prepared: await folderBytes(await store.path('cache', 'prepared', project.id)), owner, last: await lastSweep(store) };
-  })();
-  cache.set(project.id, { at: Date.now(), value }); return value;
 }
 export class CleanupSweep {
   #timer?: ReturnType<typeof setInterval>;
@@ -254,4 +312,240 @@ export class CleanupSweep {
   }
   async tick() { const last = await lastSweep(this.store); if (!last.at || Date.now() - Date.parse(last.at) >= day) await sweep(this.store); }
   stop() { clearInterval(this.#timer); this.#timer = undefined; }
+}
+
+type SweepReport = { at?: string; freed: number; projects?: Record<string, number>; errors?: string[]; failures?: Record<string, Record<string, string>> };
+export async function lastSweep(store: ForemanStore): Promise<SweepReport> {
+  try { return JSON.parse(await readFile(await store.path('cleanup.json'), 'utf8')); } catch { return { freed: 0 }; }
+}
+type StorageItem = {
+  item: string; name: string; paths: string[]; why: string; error?: string; manual?: boolean;
+  clean?: () => Promise<Removal[]>;
+};
+async function chatReason(store: ForemanStore, project: Project, copy: string) {
+  const session = await store.readChatSession(project.id);
+  if (session?.worktree !== copy) return 'Chat ownership could not be verified';
+  const messages = await store.readChat('project', project.id);
+  if (messages.some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) return 'A chat turn is waiting or running';
+  const last = Date.parse(messages.at(-1)?.t ?? '');
+  if (!Number.isFinite(last) || Date.now() - last < (project.keep_finished_days ?? 1) * day) return 'The chat is within its retention period';
+  if (await unsafeGitDir(copy) || !await registered(project.repo, copy) || await gitRead(copy, ['symbolic-ref', '--short', 'HEAD']) !== session.branch) return 'Chat ownership could not be verified';
+  if (await gitRead(copy, ['status', '--porcelain']) || await gitRead(copy, ['rev-parse', 'HEAD']) !== session.base) return 'Chat changes are waiting';
+  return '';
+}
+async function inventory(store: ForemanStore, id: string, project?: Project): Promise<StorageItem[]> {
+  const settings = await store.readSettings(), root = worktreeRoot(settings), dd = derivedDataRoot(settings);
+  const tasks = project ? await store.listTasks(id) : [], items: StorageItem[] = [];
+  const cutoff = Date.now() - (project?.keep_finished_days ?? 1) * day;
+  const projectRoot = join(root, id);
+  if (!await insideRoot(root, projectRoot)) throw new Error('The project copy folder is a symbolic link.');
+  const folders = new Map<string, string[]>();
+  for (const path of await children(dd)) {
+    const workspace = await workspacePath(path);
+    if (!workspace || !await insideRoot(projectRoot, workspace) || await protectedOwner(store, path) || await protectedOwner(store, workspace)) continue;
+    const parts = relative(projectRoot, workspace).split(sep);
+    if (parts.length < 2) continue;
+    const copy = join(projectRoot, parts[0]);
+    folders.set(copy, [...folders.get(copy) ?? [], path]);
+  }
+  for (const copy of await children(projectRoot)) {
+    if (await protectedOwner(store, copy)) continue;
+    const name = basename(copy), task = tasks.find(t => t.worktree === copy);
+    const item: StorageItem = { item: 'copy/' + name, name, paths: [copy], why: 'Ownership could not be verified' };
+    items.push(item);
+    const builds = folders.get(copy) ?? [];
+    folders.delete(copy);
+    try {
+      if (name === '_release' && project) {
+        item.name = 'Release copy'; item.why = 'Kept for the next release';
+        const state = await readRecord(store, id, 'release.json'), made = await readRecord(store, id, 'export.json');
+        const reason = cleaners.get(store)?.busy() || state?.running || made?.running ? 'A release or file is being made' : state?.unpushed ? 'The version commit needs to be pushed' : !state?.ok ? 'Kept until a release succeeds' : '';
+        if (state?.cleanup_error) item.error = state.cleanup_error;
+        const paths = await releaseLeftoverPaths(store, project, copy);
+        const busy = (await findBuilds(copy)).length > 0;
+        for (const cache of [false, true]) {
+          const pathsForRow = paths.filter(p => p.cache === cache).map(p => p.path);
+          const row: StorageItem = { item: cache ? 'release-cache' : 'release-output', name: cache ? 'Release build cache' : 'Release leftovers', paths: pathsForRow, why: reason || (busy ? 'A running command is using the release files' : '') || (cache && project.keep_release_cache !== false ? 'Keep the release build cache is on' : 'The release has finished'), manual: cache && project.keep_release_cache !== false };
+          const cleaner = cleaners.get(store);
+          if (!reason && !busy && pathsForRow.length && cleaner) row.clean = () => cleaner.clean(id, { cache, cacheOnly: cache });
+          items.push(row);
+        }
+        continue;
+      }
+      if (task) {
+        item.name += ' · ' + task.state;
+        item.why = task.state === 'ready' ? 'Ready to try' : 'Active';
+        if (finished(task)) {
+          const at = await finishedAt(store, task), expired = at < cutoff;
+          item.name += ' · finished ' + Math.floor((Date.now() - at) / day) + ' days ago';
+          item.why = expired ? 'Retention period has ended' : 'Kept ' + Math.max(1, Math.ceil((at - cutoff) / day)) + ' more day(s)';
+          const event = (await store.readEvents(task.id)).findLast(e => ['worktree-removed', 'cleanup-failed'].includes(e.type));
+          if (event?.type === 'cleanup-failed') item.error = event.text;
+          if (expired && (await findBuilds(copy)).length) item.why = 'A running command is using the copy';
+          else if (expired) item.clean = async () => {
+            const output = await removeBuildOutput(store, root, task);
+            const result = await removeCopy(store, project!, { worktree: copy, branch: task.branch, taskId: task.id, force: true, expiredBefore: cutoff, keepBranchUnlessPushed: task.state === 'done' });
+            if (result.removed.some(entry => entry.path === copy)) {
+              await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'worktree-removed', text: 'Removed the finished working copy after its retention period.', data: {} });
+            }
+            return [...output, ...result.removed];
+          };
+          else {
+            const paths = await buildOutputPaths(store, root, task);
+            if (paths.length) {
+              const busy = (await findBuilds(copy)).length > 0;
+              items.push({ item: 'output/' + name, name: name + ' build output', paths, why: busy ? 'A command is running' : 'The task has finished', clean: busy ? undefined : () => removeBuildOutput(store, root, task) });
+            }
+          }
+        }
+      } else if (name === 'chat' && project && await store.readChatSession(id)) {
+        item.name = 'Chat copy';
+        const reason = await chatReason(store, project, copy);
+        item.why = reason || 'The chat is idle and has no changes';
+        if (!reason) item.clean = async () => withLock(await store.chatPath('project', id, 'chat-control'), async () => {
+          if (await chatReason(store, project, copy)) return [];
+          const session = (await store.readChatSession(id))!;
+          await store.writeChatSession(id, { ...session, prepared: false });
+          const result = await removeCopy(store, project, { worktree: copy, force: true, keepBranch: true, branch: session.branch });
+          return result.removed;
+        });
+      } else if (await ownsTemporary(store, copy)) {
+        const active = activeTemporary.has(copy) || name.startsWith('_temporary-') && Date.now() - (await lstat(copy)).mtimeMs < day;
+        item.why = active ? 'Temporary copy in use' : 'Unused temporary copy';
+        if (!active) item.clean = async () => {
+          if ((await store.listTasks()).some(t => t.worktree && resolve(t.worktree) === copy) || activeTemporary.has(copy)) return [];
+          return (await removeCopy(store, project ?? { id, repo: '' }, { worktree: copy, force: true })).removed;
+        };
+      } else if (name === '_build') item.why = 'Fixed build copy used by Try';
+    } catch (error) { item.error = (error as Error).message; }
+    for (const path of builds) {
+      const row: StorageItem = { item: 'build/' + basename(path), name: name + ' · Xcode build folder', paths: [path], why: item.clean ? 'Also removed with the copy' : 'Used by this copy', manual: true };
+      if (item.clean) row.clean = () => withLock(copy + ':cleanup', async () => {
+        if (task) {
+          const latest = await store.getTask(task.id);
+          if (latest.worktree !== copy || !finished(latest) || await finishedAt(store, latest) >= cutoff) return [];
+        } else if (name === 'chat' && project && await store.readChatSession(id)) {
+          if (await chatReason(store, project, copy)) return [];
+        } else if (activeTemporary.has(copy) || !await ownsTemporary(store, copy)) return [];
+        const workspace = await workspacePath(path);
+        if (!workspace || !await insideRoot(root, workspace) || !await insideRoot(copy, workspace) || await protectedOwner(store, path) || await protectedOwner(store, workspace)) return [];
+        if ((await findBuilds(copy)).length || (await findBuilds(path)).length) throw new Error('A running command is using this build folder.');
+        const entry = await erase(dd, path);
+        return entry ? [entry] : [];
+      });
+      items.push(row);
+    }
+    if (item.clean) {
+      item.paths.push(...builds);
+      const key = createHash('sha256').update(await realpath(copy)).digest('hex');
+      for (const ext of ['json', 'log']) {
+        const path = await store.path('cache', 'copies', id, key + '.' + ext);
+        if (await exists(path)) item.paths.push(path);
+      }
+    }
+  }
+  for (const [copy, paths] of folders) {
+    const task = tasks.find(t => t.worktree === copy);
+    if (task ? !finished(task) : !await ownsTemporary(store, copy)) continue;
+    for (const path of paths) {
+      items.push({ item: 'orphan/' + basename(path), name: basename(path), paths: [path], why: 'The copy for this Xcode build folder is gone', clean: () => withLock(copy + ':cleanup', async () => {
+        const workspace = await workspacePath(path);
+        if (!workspace || !await insideRoot(copy, workspace) || !await insideRoot(root, workspace) || await exists(copy) || await protectedOwner(store, path) || await protectedOwner(store, workspace)) return [];
+        await stopBuilds(path);
+        if (await workspacePath(path) !== workspace || !await insideRoot(root, workspace) || await exists(copy) || await protectedOwner(store, workspace)) return [];
+        const entry = await erase(dd, path);
+        return entry ? [entry] : [];
+      }) });
+    }
+  }
+  const fixedBuild = await store.path('cache', 'builds', id);
+  if (await exists(fixedBuild)) items.push({ item: 'fixed-build', name: 'Project build folder', paths: [fixedBuild], why: 'Reused by Try builds' });
+  const prepared = await store.path('cache', 'prepared', id);
+  for (const path of await children(prepared)) {
+    const expired = async () => Date.now() - (await lstat(path)).mtimeMs > 14 * day && !await protectedOwner(store, path);
+    const unused = await expired();
+    items.push({ item: 'prepared/' + basename(path), name: 'Prepared cache · ' + basename(path), paths: [path], why: unused ? 'Unused for 14 days' : 'Kept for faster preparation', clean: unused ? () => withLock(prepared, async () => {
+      const entry = await expired() && await erase(store.root, path); return entry ? [entry] : [];
+    }) : undefined });
+  }
+  for (const task of tasks.filter(finished)) {
+    if (!task.worktree || !items.some(item => item.item === 'copy/' + basename(task.worktree!))) {
+      const event = (await store.readEvents(task.id)).findLast(e => ['worktree-removed', 'cleanup-failed'].includes(e.type));
+      if (event?.type === 'cleanup-failed') items.push({ item: 'failed/' + task.id, name: task.id + ' · ' + task.state, paths: [], why: 'Cleanup needs attention', error: event.text });
+    }
+    const folder = dirname(await store.taskFile(task.id)), runs = join(folder, 'runs');
+    if (!await insideRoot(store.root, runs)) {
+      items.push({ item: 'logs/' + task.id, name: task.id + ' build logs', paths: [], why: 'Kept', error: 'The logs folder is a symbolic link.' });
+      continue;
+    }
+    const paths = [];
+    for (const path of [join(folder, 'try.log'), join(folder, 'preparation.log'), ...(await readdir(runs).catch(() => [])).filter(n => n.endsWith('-base.log')).map(n => join(runs, n))]) if (await insideRoot(store.root, path) && await exists(path)) paths.push(path);
+    if (!paths.length) continue;
+    const expired = await finishedAt(store, task) < cutoff;
+    items.push({ item: 'logs/' + task.id, name: task.id + ' build logs', paths, why: expired ? 'Retention period has ended' : 'Kept during the retention period', clean: expired ? async () => {
+      const latest = await store.getTask(task.id);
+      if (!finished(latest) || await finishedAt(store, latest) >= cutoff) return [];
+      const entries = [];
+      for (const path of paths) { const entry = await erase(store.root, path); if (entry) entries.push(entry); }
+      return entries;
+    } : undefined });
+  }
+  return items;
+}
+
+export async function sweep(store: ForemanStore, projectId?: string, selected?: string, alreadyFreed: Record<string, number> = {}) {
+  return withLock(await store.path('cleanup'), async () => {
+    const projects = await store.listProjects(), settings = await store.readSettings();
+    const ids = projectId ? [projectId] : [...new Set([...projects.map(p => p.id), ...(await children(worktreeRoot(settings))).map(p => basename(p)), ...(await children(await store.path('cache', 'prepared'))).map(p => basename(p))])];
+    const previous = await lastSweep(store), failures: NonNullable<SweepReport['failures']> = Object.assign(Object.create(null), projectId ? previous.failures : undefined);
+    const totals: Record<string, number> = Object.assign(Object.create(null), alreadyFreed);
+    for (const id of ids) {
+      if (!selected || !failures[id]) failures[id] = Object.create(null);
+      try {
+        const items = await inventory(store, id, projects.find(p => p.id === id));
+        if (selected && !items.some(i => i.item === selected && i.clean)) throw new ForemanError('This item is no longer available for cleanup. Refresh storage.', 409);
+        for (const item of items) {
+          if (selected && item.item !== selected) continue;
+          if (item.error) failures[id][item.item] = item.error;
+          if (!item.clean || item.manual && !selected) continue;
+          try {
+            for (const entry of await item.clean()) {
+              totals[id] = (totals[id] ?? 0) + entry.bytes;
+              if (!['release-cache', 'release-output'].includes(item.item) && !item.item.startsWith('output/')) await record(store, id, entry, item.item.startsWith('orphan/') ? 'orphaned Xcode build folder' : item.name);
+            }
+            delete failures[id][item.item];
+            if (item.item === 'release-output' || item.item === 'release-cache') delete failures[id]['copy/_release'];
+          } catch (error) { failures[id][item.item] = (error as Error).message; }
+        }
+      } catch (error) { if (selected) throw error; failures[id].project = (error as Error).message; }
+    }
+    const result = { at: projectId ? previous.at : new Date().toISOString(), freed: Object.values(totals).reduce((a,b) => a+b, 0), projects: totals, failures, errors: Object.values(failures).flatMap(Object.values) };
+    await atomicWrite(await store.path('cleanup.json'), JSON.stringify(result));
+    return result;
+  });
+}
+export async function buildStorage(store: ForemanStore, project: Project) {
+  const items = await inventory(store, project.id, project), last = await lastSweep(store);
+  const sizes = new Map<string, number>();
+  const warnings = new Set(Object.values(last.failures?.[project.id] ?? {}));
+  for (const path of new Set(items.flatMap(i => i.paths))) {
+    try { sizes.set(path, await measuredBytes(path)); }
+    catch { sizes.set(path, 0); warnings.add('Could not measure ' + basename(path) + '. Refresh storage to try again.'); }
+  }
+  const copies = items.map(item => {
+    const bytes = item.paths.reduce((sum, p) => sum + sizes.get(p)!, 0);
+    let displayed = bytes;
+    if (item.item.startsWith('copy/')) {
+      for (const other of items) {
+        if (other === item) continue;
+        for (const path of other.paths) if (item.paths.some(parent => beneath(parent, path))) displayed -= sizes.get(path)!;
+      }
+    }
+    const error = item.error ?? last.failures?.[project.id]?.[item.item];
+    if (error) warnings.add(error);
+    return { item: item.item, name: item.name, path: item.paths[0], bytes: Math.max(0, displayed), build_bytes: 0, removable: !!item.clean, removable_bytes: item.clean ? bytes : 0, manual: item.manual, why: error ? 'Could not be removed: ' + error : item.why };
+  });
+  const dd = derivedDataRoot(await store.readSettings());
+  const owner = (await Promise.all((await buildFoldersFor(dd, project.repo)).map(folderBytes))).reduce((a,b) => a+b, 0);
+  return { copies, prepared: copies.filter(i => i.item.startsWith('prepared/')).reduce((n,i) => n+i.bytes, 0), owner, last, warnings: [...warnings], total_removable: copies.reduce((n,i) => n + (i.manual ? 0 : i.removable_bytes), 0) };
 }

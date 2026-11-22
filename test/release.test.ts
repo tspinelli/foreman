@@ -1,7 +1,7 @@
 import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath, stat } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -22,7 +22,7 @@ async function fixture(t: test.TestContext) {
   execFileSync('git', ['init', '--bare', '-q', remote]);
   git(repo, 'remote', 'add', 'origin', remote); git(repo, 'push', '-qu', 'origin', 'main');
   const store = await ForemanStore.open(join(root, 'data'), { watch: false });
-  await store.writeSettings({ ...await store.readSettings(), worker: { worktree_root: join(root, 'worktrees') } });
+  await store.writeSettings({ ...await store.readSettings(), worker: { worktree_root: join(root, 'worktrees'), derived_data_root: join(root, 'DerivedData') } });
   await store.writeProject({ id: 'trial', name: 'Trial', repo, base: 'main', subdir: '', setup: '', checks: [], agent: 'codex', rules: '', release: 'true' });
   const releases = new ReleaseManager(store, { syncDone: async () => {} } as unknown as Jira);
   t.after(async () => { await releases.close(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -192,7 +192,7 @@ test('a legacy sent build survives failed cuts and restart as the build number f
 test('a sent build with a rejected push blocks cutting, reserves its number and can be pushed later', async t => {
   const f = await fixture(t), hook = join(f.root, 'remote', 'hooks', 'pre-receive');
   await writeFile(hook, '#!/bin/sh\necho "remote refuses version commit" >&2\nexit 1\n', { mode: 0o755 });
-  await f.store.writeProject({ ...await f.store.getProject('trial'), release: bump });
+  await f.store.writeProject({ ...await f.store.getProject('trial'), release: bump + ' && touch waiting.ipa' });
   await f.releases.start('trial'); const state = await f.wait();
   assert.equal(state.ok, true);
   assert.equal(state.build, '2');
@@ -201,11 +201,13 @@ test('a sent build with a rejected push blocks cutting, reserves its number and 
   await assert.rejects(f.releases.start('trial'), /Push it first/);
   assert.equal((await f.releases.view('trial')).next_build, '3');
   await assert.rejects(f.releases.pushNow('trial'), /remote refuses version commit/);
+  await stat(join(f.copy, 'waiting.ipa'));
   await rm(hook);
   const recovered = new ReleaseManager(f.store, {} as Jira); t.after(() => recovered.close());
   assert.equal(await recovered.nextBuild('trial'), '3');
   const pushed = await recovered.pushNow('trial');
   assert.equal(pushed.unpushed, undefined);
+  await assert.rejects(stat(join(f.copy, 'waiting.ipa')), { code: 'ENOENT' });
   assert.equal(f.git(f.repo, 'ls-remote', 'origin', 'refs/heads/main').split('\t')[0], pushed.commit);
   assert.match(f.git(f.repo, 'show', 'origin/main:app.pbxproj'), /VERSION = 2/);
 });
@@ -277,4 +279,22 @@ test('tester notes use result, check steps and project style, account for tasks 
   await writeFile(fake, `for await (const c of process.stdin) {} console.log(JSON.stringify({type:'item.completed', item:{type:'agent_message', text:'invalid'}}));`);
   assert.deepEqual((await json(path, 'POST', {})).data, draft.data);
   assert.equal((await json(path, 'POST', { fresh: true })).status, 502);
+});
+
+for (const succeeds of [true, false]) test('release output cleanup after a ' + (succeeds ? 'successful' : 'failed') + ' release', async t => {
+  const f = await fixture(t);
+  const release = [
+    'mkdir -p ios/build ios/fastlane/DerivedData old.xcarchive latest.xcarchive',
+    'touch -t 202001010000 old.xcarchive',
+    'touch app.ipa app.dSYM.zip',
+    succeeds ? 'git commit --allow-empty -qm version' : 'exit 1',
+  ].join(' && ');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), release });
+  await f.releases.start('trial');
+  const state = await f.wait();
+  assert.equal(state.ok, succeeds); assert.equal(state.cleanup_error, undefined);
+  for (const name of ['app.ipa', 'app.dSYM.zip', 'ios/build', 'old.xcarchive', 'latest.xcarchive', 'ios/fastlane/DerivedData']) {
+    const exists = await stat(join(f.copy, name)).then(() => true, () => false);
+    assert.equal(exists, !succeeds || ['latest.xcarchive', 'ios/fastlane/DerivedData'].includes(name), name);
+  }
 });

@@ -5,11 +5,12 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 const lines = (items) => (items || []).map(item => typeof item === 'string' ? item : item.path || item.command).join('\n');
 export function buildStorageHtml(project, builds) {
   if (!builds) return '';
-  const size = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.round((n || 0) / 1048576) + ' MB';
-  return `<div data-build-storage><h3>Task copies</h3><ul class="rows">${builds.copies.map(copy => `<li><span class="t">${esc(copy.name)}</span><span class="sub">Copy: ${size(copy.bytes)}${copy.build_bytes > 0 ? ` · Xcode build folders: ${size(copy.build_bytes)}` : ''}</span></li>`).join('')}<li>Your own checkout: ${size(builds.owner)}, not managed by Foreman</li></ul><div class="actions"><button type="button" class="quiet" data-cleanup="${esc(project)}">Clean up now</button></div><p class="hint" aria-live="polite">${builds.last?.freed > 0 ? `Freed ${(builds.last.freed / 1073741824).toFixed(2)} GB in the last sweep` : ''}</p>${builds.last?.errors?.length ? `<p class="hint">Some folders were kept: ${builds.last.errors.map(esc).join('; ')}</p>` : ''}</div>`;
+  const size = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 0 && n < 1e6 ? 'under 1 MB' : Math.round((n || 0) / 1e6) + ' MB';
+  const rows = builds.copies.map(copy => `<li><span class="t">${esc(copy.name)}</span><span class="sub">${size(copy.bytes)} · ${esc(copy.why)}</span>${copy.removable ? `<button type="button" class="quiet" data-cleanup="${esc(project)}" data-item="${esc(copy.item)}" aria-label="Clean up ${esc(copy.name)}">${copy.item === 'release-cache' ? 'Remove build cache' : 'Clean up now'} (${size(copy.removable_bytes)})</button>` : ''}</li>`).join('');
+  return `<div data-build-storage><h3>Project storage</h3><details class="adv"><summary>Storage items (${builds.copies.length})</summary>${rows ? `<ul class="rows">${rows}</ul>` : '<p class="empty">No working copies or caches yet. Run a task to create one.</p>'}<p class="hint">Xcode folders for your own checkout use ${size(builds.owner)}. You manage those in Xcode.</p></details><button type="button" class="quiet" data-cleanup="${esc(project)}">Clean up all (frees ${size(builds.total_removable)})</button><p class="hint">Removes eligible items for this project. Open Storage items to see what will be kept.</p>${builds.last?.projects?.[project] > 0 ? `<p class="hint" role="status">Freed ${size(builds.last.projects[project])} in the last cleanup.</p>` : ''}${(builds.warnings || []).map(w => `<p class="hint">Cleanup warning: ${esc(w)}</p>`).join('')}</div>`;
 }
 export function retentionField(project) {
-  return `<div><label for="pf-keep-finished">Keep finished copies for N days</label><input id="pf-keep-finished" type="number" min="0" max="30" step="1" value="${esc(project.keep_finished_days ?? 1)}"><p class="hint">Ready and Stuck copies stay available to Try. Accepted and cancelled copies are cleaned up immediately.</p></div>`;
+  return `<div><label for="pf-keep-finished">Keep finished copies for N days</label><input id="pf-keep-finished" type="number" min="0" max="30" step="1" value="${esc(project.keep_finished_days ?? 1)}"><p class="hint">Remaining finished copies, their build logs and an idle chat copy without changes expire after this many days. Finished task build output is cleared immediately. Active, Ready, Stuck, release and fixed build copies stay available.</p><label><input id="pf-keep-release-cache" type="checkbox" ${project.keep_release_cache !== false ? 'checked' : ''}> Keep the release build cache</label><p class="hint">Keeps Xcode’s release build files so the next release builds faster. Turn off to free the space after each release.</p></div>`;
 }
 export function setupProject(check) {
   const s = check.suggestion;
@@ -62,7 +63,7 @@ export function mountSetup(host, { api, folder, project, initial, adding = false
       };
       disk.append(card);
     }
-    api(`/api/projects/${encodeURIComponent(project)}/release/storage`).then(storage => { if (disk.isConnected) disk.insertAdjacentHTML('beforeend', buildStorageHtml(project, storage.builds)); }).catch(() => {});
+    api(`/api/projects/${encodeURIComponent(project)}/release/storage`).then(storage => { if (disk.isConnected) disk.insertAdjacentHTML('beforeend', buildStorageHtml(project, storage.builds)); }).catch(() => { if (disk.isConnected) disk.insertAdjacentHTML('beforeend', '<p class="hint">Storage could not be measured. Reopen project settings to try again.</p>'); });
   }).catch(() => {});
   const out = host.querySelector('[data-setup-result]');
   let busy = false;

@@ -1,5 +1,5 @@
 import { keepLocalBase } from './local-base.ts';
-import { folderBytes, removeCopy } from './cleanup.ts';
+import { folderBytes, registerReleaseCleanup, releaseLeftovers, removeCopy, sweep } from './cleanup.ts';
 import { spawn } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
 import { homedir } from 'node:os';
@@ -14,7 +14,7 @@ import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 import type { Jira } from '../integrations/jira.ts';
 
-export interface ReleaseState { disk_used?: number; running: boolean; since: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
+export interface ReleaseState { cleanup_error?: string; disk_used?: number; running: boolean; since: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
 const signal = () => AbortSignal.timeout(120000);
 export interface MadeFile { name: string; file: string; build: string; at: string }
 /** Cuts one release at a time: runs the project's release command in Foreman's own copy of the base branch. */
@@ -77,7 +77,35 @@ export class ReleaseManager {
   #pid?: number;
   #stopped = false;
   readonly store: ForemanStore; readonly jira: Jira;
-  constructor(store: ForemanStore, jira: Jira) { this.store = store; this.jira = jira; }
+  constructor(store: ForemanStore, jira: Jira) { this.store = store; this.jira = jira;
+    registerReleaseCleanup(store, (id, options) => this.cleanLeftovers(id, options), () => this.alive);
+  }
+  async #clean(id: string, state: ReleaseState, options: { cache: boolean; cacheOnly?: boolean }) {
+    try {
+      const removed = await releaseLeftovers(this.store, await this.store.getProject(id), await this.#copy(id), options);
+      delete state.cleanup_error; this.#sizes.delete(id); return removed;
+    } catch (error) { state.cleanup_error = (error as Error).message; return []; }
+  }
+  async #finishCleanup(id: string, state: ReleaseState, cache: boolean) {
+    const removed = await this.#clean(id, state, { cache });
+    if (process.env.FOREMAN_WORKER !== 'off') {
+      const freed = removed.reduce((sum, entry) => sum + entry.bytes, 0);
+      this.#track(sweep(this.store, id, undefined, { [id]: freed }).then(() => {}).catch(error => { this.store.changes.emit('warning', (error as Error).message); }));
+    }
+  }
+  async cleanLeftovers(id: string, options: { cache: boolean; cacheOnly?: boolean }) {
+    if (this.alive) throw new ForemanError('Wait for the release or file being made to finish.', 409);
+    this.#starting = true;
+    try {
+      await this.#recover();
+      const state = this.#state.get(id);
+      if ([...this.#state.values(), ...this.#made.values()].some(s => s.running) || !state?.ok || state.unpushed) throw new ForemanError('Finish the release and push its version commit first.', 409);
+      const removed = await this.#clean(id, state, options);
+      await this.#record(id, state);
+      if (state.cleanup_error) throw new Error(state.cleanup_error);
+      return removed;
+    } finally { this.#starting = false; }
+  }
   #file(id: string, name = 'release.json') { return this.store.path('projects', id, name); }
   get alive() { return this.#starting || [...this.#state.values(), ...this.#made.values()].some(state => state.running); }
   async #waiting(id: string): Promise<Task[]> { return (await this.store.listTasks(id)).filter(task => !task.kind && task.state === 'done' && !task.build && !task.undone && !task.reverts); }
@@ -144,6 +172,7 @@ export class ReleaseManager {
         state.commit = await this.#push(copy, project.base);
         await keepLocalBase(this.store, project, project.base, state.commit!, this.#signal()).catch(() => {});
         delete state.unpushed;
+        if (state.ok) await this.#finishCleanup(id, state, project.keep_release_cache === false);
       } catch (error) {
         state.unpushed = (error as Error).message;
         await this.#record(id, state);
@@ -248,6 +277,7 @@ export class ReleaseManager {
     }
     state.carried = carried;
     state.skipped = skipped;
+    if (!state.unpushed) await this.#finishCleanup(id, state, project.keep_release_cache === false);
     state.running = false; state.ok = true;
     state.sent_build = this.#sentBuild(state)?.toString();
     state.result = [`Build ${state.build || '(number unknown)'} went out with ${shipped} task${shipped === 1 ? '' : 's'}; ${tickets} Jira ticket${tickets === 1 ? '' : 's'} updated.`, ...problems].join(' ');

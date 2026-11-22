@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, realpath, symlink, utim
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { ForemanStore } from '../src/core/index.ts';
+import { Worker } from '../src/worker/index.ts';
 import { removeCopy, sweep, buildStorage, temporaryCopy } from '../src/worker/cleanup.ts';
 
 async function fixture(t: any) {
@@ -131,4 +132,48 @@ test('sweep cannot claim another data folder’s copies or orphan builds, even w
   assert.equal(await present(task.worktree!), false);
   assert.equal(await present(build), false);
   assert.equal(await present(orphan), true);
+});
+
+test('restart preserves the finished timestamp and expires the copy from its final transition', async t => {
+  const f = await fixture(t), task = await f.copy('done', 0);
+  await f.store.appendEvent(task.id, { type: 'done', text: 'Finished', data: { to: 'done' }, t: new Date(Date.now() - 2 * 86400000).toISOString() });
+  const before = await f.store.updateTask(task.id, t => ({ ...t, worker: { epoch: 'test', tokens: 0, spent_ms: 0 } }));
+  const worker = new Worker(f.store);
+  try { await worker.start(); } finally { await worker.stop(); }
+  assert.equal((await f.store.getTask(task.id)).updated, before.updated);
+  assert.equal(await present(task.worktree!), false);
+});
+
+test('a finished copy left behind after git prunes its registration can be removed without force', async t => {
+  const f = await fixture(t), task = await f.copy('done');
+  await rm(join(task.worktree!, '.git')); f.git('worktree', 'prune');
+  await removeCopy(f.store, f.project, { worktree: task.worktree!, taskId: task.id, keepBranchUnlessPushed: true });
+  assert.equal(await present(task.worktree!), false);
+});
+
+test('finished build output can be removed while the working copy is retained', async t => {
+  const f = await fixture(t), task = await f.copy('done', 0);
+  const output = join(task.worktree!, 'ios/build');
+  await mkdir(output, { recursive: true }); await writeFile(join(output, 'product'), 'compiled');
+  const before = await buildStorage(f.store, f.project);
+  const row = before.copies.find(i => i.item === 'output/' + task.id)!;
+  assert.ok(row.removable_bytes > 0);
+  const result = await sweep(f.store, f.project.id, row.item);
+  assert.equal(result.freed, row.removable_bytes);
+  assert.equal(await present(output), false); assert.equal(await present(task.worktree!), true);
+});
+
+test('only an idle unchanged chat loses its copy, and its branch and messages survive', async t => {
+  const f = await fixture(t), copy = join(f.trees, f.project.id, 'chat'), branch = 'foreman/chat-123';
+  f.git('worktree', 'add', '-qb', branch, copy);
+  await f.store.writeChatSession(f.project.id, { branch, base: f.git('rev-parse', 'HEAD'), worktree: copy, prepared: true });
+  const message = { id: 'old', t: new Date(Date.now() - 3 * 86400000).toISOString(), role: 'you' as const, state: 'answered' as const, text: 'Check this project.' };
+  await f.store.saveChat('project', f.project.id, message);
+  await writeFile(join(copy, 'pending'), 'unaccepted change');
+  await sweep(f.store); assert.equal(await present(copy), true);
+  await rm(join(copy, 'pending')); await sweep(f.store);
+  assert.equal(await present(copy), false);
+  assert.equal((await f.store.readChatSession(f.project.id))?.prepared, false);
+  assert.equal((await f.store.readChat('project', f.project.id))[0].text, message.text);
+  assert.ok(f.git('branch', '--list', branch));
 });

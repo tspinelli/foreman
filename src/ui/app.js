@@ -527,6 +527,7 @@ function healthCard(health, openGroup) {
     <p>${esc(i.message)}</p>${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
     ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
     ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}
+    ${i.storage ? buildStorageHtml(i.project, i.storage) : ""}
     ${i.group === "disk" && i.project ? `<a href="/p/${encodeURIComponent(i.project)}/settings#pf-setup-review">Open project settings for cleanup</a>` : ""}</li>`;
   return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh all three.</p>
     ${health?.checked_at ? `<p>Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
@@ -823,8 +824,10 @@ document.addEventListener("click", async (e) => {
   if (cleanup) {
     const cleanupView = current, cleanupProject = cleanup.dataset.cleanup;
     cleanup.disabled = true; cleanup.textContent = "Cleaning up…";
-    api(`/api/projects/${encodeURIComponent(cleanup.dataset.cleanup)}/cleanup`, { method: "POST" }).then(st => {
+    api(`/api/projects/${encodeURIComponent(cleanup.dataset.cleanup)}/cleanup`, { method: "POST", body: { item: cleanup.dataset.item } }).then(st => {
+      const health = cleanup.closest("#health");
       cleanup.closest("[data-build-storage]").outerHTML = buildStorageHtml(cleanup.dataset.cleanup, st.builds);
+      health?.querySelector('[data-health-check="disk"]')?.click();
       if (current === cleanupView && current?.p === cleanupProject && current?.storage) { current.storage = st; current.paint(); }
     }).catch(error => { cleanup.disabled = false; cleanup.textContent = error.message; }); return;
   }
@@ -2695,7 +2698,7 @@ function readProjectFields(prepare) {
   const keys = [...new Set(jira.split(/[\s,]+/).filter(Boolean))];
   const flowOf = (K) => { const who = document.getElementById("pf-jdone-who-" + K); return who ? { start_status: pick("pf-jstart-" + K), done_status: pick("pf-jdone-" + K), done_assignee: who.value || undefined, done_assignee_name: who.value ? who.selectedOptions[0].textContent : undefined } : (savedJiraFlows[K] || {}); };
   const flow = keys.length ? { ...flowOf(keys[0]), ...(keys.length > 1 ? { also: keys.slice(1).map((K) => ({ project: K, ...flowOf(K) })) } : {}) } : {};
-  return { keep_local_base: document.getElementById("pf-keep-local").checked, keep_finished_days: Number(v("pf-keep-finished")), checks_one_at_a_time: document.getElementById("pf-checks-serial").checked, plan_critic: document.getElementById("pf-plan-critic").checked, research_web: document.getElementById("pf-research-web").checked, research_budget: { minutes: Number(v("pf-research-minutes")), tokens: Number(v("pf-research-tokens")) }, model_rules: { research: readModelRule("research") }, name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), shared_rules: v("pf-shared-mode") === "off" ? "" : v("pf-shared-mode") === "file" ? v("pf-shared-rules") : null, ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
+  return { keep_local_base: document.getElementById("pf-keep-local").checked, keep_release_cache: document.getElementById("pf-keep-release-cache").checked, keep_finished_days: Number(v("pf-keep-finished")), checks_one_at_a_time: document.getElementById("pf-checks-serial").checked, plan_critic: document.getElementById("pf-plan-critic").checked, research_web: document.getElementById("pf-research-web").checked, research_budget: { minutes: Number(v("pf-research-minutes")), tokens: Number(v("pf-research-tokens")) }, model_rules: { research: readModelRule("research") }, name: v("pf-name"), base: v("pf-base"), setup: v("pf-setup"), checks: v("pf-checks").split("\n").map((x) => x.trim()).filter(Boolean), agent: v("pf-agent"), rules: v("pf-rules"), shared_rules: v("pf-shared-mode") === "off" ? "" : v("pf-shared-mode") === "file" ? v("pf-shared-rules") : null, ...(keys.length ? { jira: { project: keys[0], ...flow } } : {}),
     prepare: { generated_from: prepare?.generated_from, ...Object.fromEntries([["packages", "pf-packages"], ["pods", "pf-pods"], ["generated", "pf-generated"]].filter(([, id]) => v(id)).map(([key, id]) => [key, v(id).split(",").map(x => x.trim()).filter(Boolean)])), ...(v("pf-install") ? { install_command: v("pf-install") } : {}), ...(v("pf-pod-command") ? { pod_command: v("pf-pod-command") } : {}), ...(v("pf-build-dir") ? { build_dir: v("pf-build-dir") } : {}) },
     share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
     release: v("pf-release"),
