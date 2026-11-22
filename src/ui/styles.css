@@ -344,6 +344,10 @@ section > .attachments { margin-top: var(--s3); }
 .dv-stat { white-space: nowrap; font: 600 0.82rem/1.5 var(--mono); }
 .dv-stat .p { color: var(--good); } .dv-stat .m { color: var(--bad-ink); }
 .dv-file { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: clip; scroll-margin-top: 4.5rem; }
+.dv-pos { font-size: 0.85rem; color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dv-cnav { display: inline-flex; flex-wrap: wrap; gap: var(--s3); align-items: center; }
+.dv-cnav[hidden] { display: none; }
+.dv tr.dv-current > td { box-shadow: inset 0 2px 0 var(--accent), inset 0 -2px 0 var(--accent), inset 0 0 0 999px color-mix(in srgb, var(--accent) 18%, transparent); }
 .dv-head { display: flex; justify-content: space-between; gap: var(--s3); align-items: center; padding: 0.45rem var(--s4); background: var(--code-bg); position: sticky; top: calc(3.3rem + var(--pin-h, 0px)); z-index: 2; border-bottom: 1px solid var(--code-line); }
 .dv-toggle { border: 0; background: transparent; padding: 0.2rem 0; border-radius: var(--r-sm); text-align: left; font-weight: 600; overflow-wrap: anywhere; }
 .dv-toggle code { font: 600 0.86rem/1.4 var(--mono); color: var(--accent); }

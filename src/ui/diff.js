@@ -114,7 +114,7 @@ export function mountDiff(host, { taskId, api, url, before, after, name = "Chang
     narrow = matchMedia("(max-width: 60rem)");
     narrow.addEventListener?.("change", () => updateViewers());
   }
-  let shown, lastChange;
+  let shown;
   const state = { files: null, error: null, view: "unified", closed: new Set(), open: new Set(), since: false, prev: null, head: null, editing: null };
   try { if (localStorage.getItem(modeKey) === "split") state.view = "split"; } catch {}
   viewers.set(host, (mode) => { if (mode) state.view = mode; paint(); });
@@ -197,6 +197,8 @@ export function mountDiff(host, { taskId, api, url, before, after, name = "Chang
         ${state.prev || state.since ? `<label class="dv-check"><input type="checkbox" data-since ${state.since ? "checked" : ""}> Only what changed since I last looked</label>` : ""}
         <button type="button" class="quiet" data-step="-1" ${visibleChanges ? "" : "disabled"}>Previous change</button>
         <button type="button" class="quiet" data-step="1" ${visibleChanges ? "" : "disabled"}>Next change</button>
+        <span class="dv-pos" data-pos aria-live="polite"></span>
+        <span class="dv-cnav" data-cnav hidden><button type="button" class="quiet" data-cstep="-1">Previous conflict</button><button type="button" class="quiet" data-cstep="1">Next conflict</button><span class="dv-pos" data-cpos aria-live="polite"></span></span>
         ${!visibleChanges ? '<span class="hint">No changes in the open files.</span>' : ""}
         ${supplied ? "" : `<button type="button" class="quiet" data-all="${state.closed.size ? "open" : "close"}">${state.closed.size ? "Expand all files" : "Collapse all files"}</button>`}
         ${nc ? `<span class="dv-count">${nc} line comment${nc === 1 ? "" : "s"}, sent with Request changes</span>` : ""}</div>
@@ -206,7 +208,45 @@ export function mountDiff(host, { taskId, api, url, before, after, name = "Chang
         ${state.closed.has(i) ? "" : `<div class="dv-scroll"><table class="${shown}${supplied ? " wrap" : ""}"><tbody>${chunks(f.lines).map((c, ci) => c.show ? rows(f, i, c.show).replace(/^<tr/, c.show[0].t === " " ? "<tr" : "<tr data-change") : state.open.has(`${i}:${ci}`) ? rows(f, i, c.fold) : `<tr class="fold"><td colspan="4"><button type="button" data-open="${i}:${ci}">Show ${c.fold.length} unchanged lines</button></td></tr>`).join("")}</tbody></table></div>`}</div>`).join("")}</section>`;
     scrollTo(0, keepY);
     host.querySelector("[data-cm-text]")?.focus();
+    if (typeof host.querySelectorAll === "function") {
+      for (const row of host.querySelectorAll(".dv-scroll tr")) if (/<{7}(?: |$)/.test(row.textContent)) row.dataset.conflict = "";
+      locate();
+    }
   }
+
+  // Where the reader is: the last change (and conflict) at or above the middle of the window.
+  const lists = () => ({ c: [...host.querySelectorAll("[data-change]")], k: [...host.querySelectorAll("tr[data-conflict]")] });
+  // The reading line sits just under the sticky bar, where a stepped-to change lands.
+  const stuck = () => { const bar = host.querySelector(".dv-bar"); return bar ? (parseFloat(getComputedStyle(bar).top) || 0) + bar.offsetHeight + 14 : 14; };
+  const line = () => Math.max(stuck(), (host.querySelector(".dv-bar")?.getBoundingClientRect().bottom ?? 0) + 14);
+  const at = (rows) => rows.findLastIndex(row => row.getBoundingClientRect().top <= line() + 1);
+  let highlight = "c";
+  function locate() {
+    const { c, k } = lists(), ci = at(c), ki = at(k);
+    const say = (i, n, word) => !n ? "" : i >= 0 ? `${word} ${i + 1} of ${n}` : `${n} ${word.toLowerCase()}${n === 1 ? "" : "s"}`;
+    const pos = host.querySelector("[data-pos]"), cnav = host.querySelector("[data-cnav]");
+    if (pos) pos.textContent = say(ci, c.length, "Change");
+    if (cnav) { cnav.hidden = !k.length; cnav.querySelector("[data-cpos]").textContent = say(ki, k.length, "Conflict"); }
+    const current = highlight === "k" ? k[ki] : c[ci];
+    for (const row of host.querySelectorAll("tr.dv-current")) if (row !== current) row.classList.remove("dv-current");
+    current?.classList.add("dv-current");
+  }
+  function step(kind, direction) {
+    const rows = lists()[kind]; if (!rows.length) return;
+    const i = at(rows), rect = rows[i]?.getBoundingClientRect();
+    const onLine = rect && Math.abs(rect.top - line()) <= rect.height;
+    const next = direction > 0 ? i + 1 : onLine ? i - 1 : i;
+    highlight = kind;
+    scrollBy({ top: rows[(next + rows.length) % rows.length].getBoundingClientRect().top - stuck(), behavior: "instant" });
+    locate();
+  }
+  let locating = false;
+  const onScroll = () => {
+    if (!host.isConnected) { removeEventListener("scroll", onScroll); return; }
+    if (locating) return;
+    locating = true; requestAnimationFrame(() => { locating = false; locate(); });
+  };
+  if (typeof addEventListener === "function") addEventListener("scroll", onScroll, { passive: true });
 
   host.addEventListener("click", (e) => {
     const t = e.target.closest("button, a, input"); if (!t || !host.contains(t)) return;
@@ -217,18 +257,8 @@ export function mountDiff(host, { taskId, api, url, before, after, name = "Chang
       if (!host.isConnected) paint();
       host.querySelector(`[data-view="${d.view}"]`)?.focus();
     }
-    else if (d.step) {
-      const changes = [...host.querySelectorAll("[data-change]")];
-      if (d.step === "-1") changes.reverse();
-      const direction = Number(d.step);
-      const previous = changes.indexOf(lastChange);
-      const target = previous >= 0 ? changes[(previous + 1) % changes.length] : changes.find(row => {
-        const rect = row.getBoundingClientRect();
-        return direction * (rect.top + rect.height / 2 - innerHeight / 2) > 1;
-      });
-      lastChange = target || changes[0];
-      lastChange?.scrollIntoView({ block: "center" });
-    }
+    else if (d.step) step("c", Number(d.step));
+    else if (d.cstep) step("k", Number(d.cstep));
     else if (d.all) { state.closed = d.all === "close" ? new Set(state.files.map((_, i) => i)) : new Set(); paint(); }
     else if (d.toggle != null) { const i = +d.toggle; state.closed.has(i) ? state.closed.delete(i) : state.closed.add(i); paint(); }
     else if (d.open) { state.open.add(d.open); paint(); }
