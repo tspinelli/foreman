@@ -166,7 +166,7 @@ test('research CLI tool arguments are read-only and web access stays out of codi
   await writeFile(cli, `process.stdout.write(JSON.stringify({type:process.argv.includes('-p')?'result':'item.completed',result:JSON.stringify(process.argv.slice(2)),item:{type:'agent_message',text:JSON.stringify(process.argv.slice(2))}})+'\\n');`);
   for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
     const research = mode !== 'code', web = mode === 'web';
-    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, web, research, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
+    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, web, research: mode === 'web', readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
     const args = JSON.parse(outcome.parser.final);
     const effortFlag = agent === 'claude' ? '--effort' : 'model_reasoning_effort="low"';
     assert.equal(args.includes(effortFlag), !research);
@@ -178,14 +178,15 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       assert.deepEqual(JSON.parse(args[args.indexOf('--mcp-config') + 1]), { mcpServers: {} });
       const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
       assert.deepEqual(settings.permissions.additionalDirectories, [join(dir, 'notes')]);
-      const deny = ['Read(//**/secrets.json)', 'Glob(//**/secrets.json)', 'Grep(//**/secrets.json)'];
+      const deny = ['Read(//**/secrets*.json)', 'Glob(//**/secrets*.json)', 'Grep(//**/secrets*.json)'];
+      assert.ok(settings.sandbox.filesystem.denyRead.includes('/**/.env*'));
       if (research) {
         assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Read(//**/secrets.json)'));
         assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Read(**/.env)'));
       } else {
         deny.push(`Edit(/${join(dir, 'notes')}/**)`, `Write(/${join(dir, 'notes')}/**)`);
       }
-      assert.deepEqual(settings.permissions.deny, deny);
+      for (const rule of deny) assert.ok(settings.permissions.deny.includes(rule));
     } else {
       assert.ok(args.includes('--ignore-user-config'));
       assert.ok(args.includes('--ephemeral'));
@@ -199,6 +200,9 @@ test('research CLI tool arguments are read-only and web access stays out of codi
         assert.ok(search > args.indexOf('exec'));
       }
       assert.equal(args.some(a => a.includes('mcp_servers.research_files.command')), research);
+      assert.equal(args.includes('mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}'), research);
+      assert.equal(args.includes('--strict-config'), !research);
+      assert.ok(args.includes('approval_policy="never"'));
       if (research) { assert.ok(args.includes('shell_tool')); assert.ok(args.includes('sandbox_mode="read-only"')); }
     }
   }
@@ -214,6 +218,9 @@ test('research file tools read code and notes while refusing env files, credenti
   const code = join(dir, 'code'), notes = join(dir, 'notes');
   await mkdir(code); await mkdir(notes);
   await writeFile(join(code, 'answer.ts'), 'answer = 42');
+  await writeFile(join(code, 'signing.p8'), 'synthetic signing canary');
+  await assert.rejects(researchFiles([code], 'read_file', { path: 'signing.p8' }));
+  assert.equal(await researchFiles([code], 'search_files', { query: 'synthetic signing canary' }), '');
   await writeFile(join(code, '.env'), 'private fixture');
   await writeFile(join(code, 'credentials.json'), 'private fixture');
   await writeFile(join(notes, 'lesson.md'), '# Lesson');

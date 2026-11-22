@@ -1,3 +1,4 @@
+import { readableSecretFiles } from '../core/shared.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, rm, statfs } from 'node:fs/promises';
@@ -13,9 +14,9 @@ import { runProcess, subscriptionEnvironment } from '../worker/runner.ts';
 // Headroom for a full Xcode build and archive.
 const GB = 1e9, warnGB = 20, failGB = 8;
 type Status = 'pass' | 'warn' | 'fail' | 'info';
-type Item = { installed?: boolean; version?: string; signed_in?: boolean; id: string; group: 'remote' | 'cli' | 'disk'; project?: string; agent?: Agent; title: string; status: Status; message: string; storage?: Awaited<ReturnType<typeof buildStorage>>; detail?: string; fix?: string };
+type Item = { installed?: boolean; version?: string; signed_in?: boolean; id: string; group: 'remote' | 'cli' | 'disk' | 'secrets'; project?: string; agent?: Agent; title: string; status: Status; message: string; storage?: Awaited<ReturnType<typeof buildStorage>>; detail?: string; fix?: string };
 type Group = Item['group'];
-const groups: Group[] = ['remote', 'cli', 'disk'];
+const groups: Group[] = ['remote', 'cli', 'disk', 'secrets'];
 type Result = { checked_at: string | null; checked?: Partial<Record<Group, string>>; items: Item[] };
 function offItem(agent: Agent): Item {
   return { group: 'cli', agent, id: agent, title: agent === 'claude' ? 'Claude CLI' : 'Codex CLI',
@@ -165,6 +166,17 @@ export class HealthCheck {
     const saved = group ? await this.view() : undefined;
     const projects = group === 'cli' ? [] : await this.store.listProjects();
     const items: Item[] = [];
+    if (!group || group === 'secrets') {
+      for (const project of projects) {
+        const row = { group: 'secrets' as const, id: 'secrets-' + project.id, project: project.id, title: project.name + ' · Secret files readable by agents' };
+        try {
+          const names = await readableSecretFiles(project);
+          items.push({ ...row, status: names.length ? 'fail' : 'pass', message: names.length
+            ? 'Available in agent copies: ' + names.slice(0, 10).join(', ') + (names.length > 10 ? ` and ${names.length - 10} more.` : '.') + ' Review Agent file access in Project settings.'
+            : 'No secret files are marked readable in the agent copy.' });
+        } catch { items.push({ ...row, status: 'fail', message: 'Could not inspect file names. Check the project folder and shared paths.' }); }
+      }
+    }
     if (!group || group === 'remote') {
       for (const project of projects) items.push(await remoteCheck(project));
     }
@@ -195,7 +207,7 @@ export class HealthCheck {
     const result = group && saved ? {
       checked_at: saved.checked_at, checked: { ...saved.checked, [group]: now },
       items: groups.flatMap(key => key === group ? items : saved.items.filter(item => item.group === key)),
-    } : { checked_at: now, checked: { remote: now, cli: now, disk: now }, items };
+    } : { checked_at: now, checked: { remote: now, cli: now, disk: now, secrets: now }, items };
     await atomicWrite(path, JSON.stringify(result));
     this.store.changes.emit('change', { path });
     return result;

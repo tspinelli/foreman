@@ -485,7 +485,7 @@ test('cancel terminates a live process before cleaning its branch and worktree',
 });
 
 for (const regression of [false, true]) test(`command gates compare findings with installed baseline dependencies (${regression ? 'new error' : 'same errors'})`, async t => {
-  const f = await fixture(t, 'Fix answer.js', true, 'mkdir -p node_modules .fake-cache; echo installed > node_modules/marker; echo prepared > .fake-cache/marker');
+  const f = await fixture(t, 'Fix answer.js', true, 'test -f .env || exit 1; mkdir -p node_modules .fake-cache; echo installed > node_modules/marker; echo prepared > .fake-cache/marker');
   await writeFile(join(f.repo, '.gitignore'), 'node_modules/\n.fake-*\n.env\n');
   await writeFile(join(f.repo, '.env'), 'owner input');
   await writeFile(join(f.repo, 'check.js'), `
@@ -1098,10 +1098,15 @@ test('steering during checking continues coding and restarts gates without fix r
 test('decision chat stores a read-only reply without changing state or files', async t => {
   const f = await fixture(t); await f.start(); const ready = await f.state('ready');
   const before = await readFile(await f.store.taskFile(ready.id), 'utf8');
+  const shared = '.fake-check-input';
+  await f.store.writeProject({ ...await f.store.getProject('trial'), share: [shared], share_agents: { [shared]: false } });
+  await writeFile(join(f.repo, shared), 'scratch input');
+  await writeFile(join(ready.worktree!, shared), 'in use by Try it');
   await mkdir(join(ready.worktree!, '.foreman-chat')); // Left behind by an interrupted turn.
   await f.store.sendChat('task', ready.id, 'Why did you use 42?');
   await until(async () => (await f.store.readChat('task', ready.id)).some(m => m.role === 'agent'));
   assert.equal(await readFile(await f.store.taskFile(ready.id), 'utf8'), before);
+  assert.equal(await readFile(join(ready.worktree!, shared), 'utf8'), 'in use by Try it');
   assert.equal(await readFile(join(ready.worktree!, 'answer.js'), 'utf8'), 'export const answer = 42;\n');
   const run = (await f.store.readRuns(ready.id)).at(-1)!;
   assert.equal(run.step, 'chat');

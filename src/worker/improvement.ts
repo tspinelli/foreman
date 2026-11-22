@@ -1,3 +1,4 @@
+import { withheldPaths } from '../core/secrets.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { sharedRules, agentBoundaries } from '../core/rules.ts';
 import { fileURLToPath } from 'node:url';
@@ -98,7 +99,7 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
 `;
       await atomicWrite(join(runDir, 'prompt.md'), prompt);
       const budgetController = new AbortController();
-      const result = await runAgent({ ...rule, readonly: true, readDirectories: [join(store.root, 'projects', project.id, 'notes')], executable: settings.worker?.executables?.[rule.agent], cwd: await workdir(tree, project.subdir), prompt, transcript: join(runDir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budgetController.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budgetController.abort(new Error('Improvement reached its token budget.')); } });
+      const result = await runAgent({ ...rule, withheld: withheldPaths(project), readonly: true, readDirectories: [join(store.root, 'projects', project.id, 'notes')], executable: settings.worker?.executables?.[rule.agent], cwd: await workdir(tree, project.subdir), prompt, transcript: join(runDir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budgetController.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budgetController.abort(new Error('Improvement reached its token budget.')); } });
       const receipt: RunReceipt = { context_bytes: contextSizes(shared?.content ?? '', [managed], index), run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId, skills_used: detectSkillsUsed(await textFile(join(runDir, 'transcript.jsonl'), '')) };
       await atomicWrite(join(runDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
       await store.appendUsage({ ...receipt, project: project.id, task: 'improvement-' + runDir.split('/').at(-1) });

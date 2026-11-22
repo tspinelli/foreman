@@ -1,3 +1,4 @@
+import { withheldPaths, agentsMayRead } from '../core/secrets.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ import { runAgent } from './runner.ts';
 const titles = { layout: 'Layout', assets: 'Assets', database: 'Database', 'how-to-work': 'How to work here' };
 type Name = keyof typeof titles;
 const names = Object.keys(titles) as Name[];
-const allowed = (path: string) => !path.split('/').some(p => /^(?:\.git|node_modules|Pods|build|dist|DerivedData|\.expo|\.aws|\.ssh|\.npmrc|\.netrc|\.pypirc|id_rsa|id_ed25519)$|^\.env|secret|credential|token|private[-_]?key|\.(?:pem|p12|key|keystore|mobileprovision)$/i.test(p));
+const safeMapPath = (path: string) => !path.split('/').some(p => /^(?:\.git|node_modules|Pods|build|dist|DerivedData|\.expo|\.aws|\.ssh|\.npmrc|\.netrc|\.pypirc|id_rsa|id_ed25519)$|^\.env|secret|credential|token|private[-_]?key|\.(?:pem|p12|key|keystore|mobileprovision)$/i.test(p));
 const database = (path: string) => /\.(db|sqlite3?)$/i.test(path);
 const asset = (path: string) => /(?:^|\/)assets\/|\.(png|jpe?g|webp|svg|gif|avif|mp3|wav|mp4|ttf|otf)$/i.test(path);
 const tests = (path: string) => /(?:^|\/)(?:__tests__|tests?|spec)\/|\.(test|spec)\./i.test(path);
@@ -59,6 +60,7 @@ async function inspectDatabase(source: string, root: string, path: string) {
 }
 
 async function collector(project: Project, tree: string, signal: AbortSignal) {
+  const allowed = (path: string) => safeMapPath(path) && agentsMayRead(project, path);
   const root = await workdir(tree, project.subdir);
   const blobs = new Map<string, string>();
   for (const record of (await git(root, ['ls-files', '--stage', '-z'], signal)).split('\0')) {
@@ -202,7 +204,7 @@ async function refresh(store: ForemanStore, project: Project, path: string, stat
         const budget = new AbortController(), started = new Date().toISOString();
         const current = await store.readSettings();
         const rule = await oneShotRule(store, current, project, 'plan');
-        const result = await runAgent({ ...rule, readonly: true, executable: current.worker?.executables?.[rule.agent], cwd: workspace, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budget.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budget.abort(); } });
+        const result = await runAgent({ ...rule, withheld: withheldPaths(project), readonly: true, executable: current.worker?.executables?.[rule.agent], cwd: workspace, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budget.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budget.abort(); } });
         const receipt = { run: 1, ...rule, step: 'mapping' as const, started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId };
         await atomicWrite(join(dir, 'receipt.json'), JSON.stringify(receipt));
         await store.appendUsage({ ...receipt, project: project.id, task: 'map:' + project.id + ':' + name });

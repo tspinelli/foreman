@@ -95,7 +95,7 @@ test('disk checks preserve other results and only full checks refresh every time
   await health.check();
   const full = await health.view();
   assert.notEqual(full.checked_at, old);
-  assert.deepEqual(full.checked, { remote: full.checked_at, cli: full.checked_at, disk: full.checked_at });
+  assert.deepEqual(full.checked, { remote: full.checked_at, cli: full.checked_at, disk: full.checked_at, secrets: full.checked_at });
 });
 
 test('provider settings report the chosen route, test the configured CLI and skip disabled health checks', async t => {

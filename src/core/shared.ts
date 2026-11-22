@@ -1,10 +1,11 @@
-import { lstat, mkdir, realpath, copyFile, constants } from 'node:fs/promises';
+import { lstat, unlink, mkdir, realpath, copyFile, constants } from 'node:fs/promises';
 import { resolve, relative, join, dirname, isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { git, ignored } from './repositories.ts';
 import { ForemanError } from './types.ts';
 import type { Project } from './types.ts';
+import { agentsMayRead, looksSecret, secretPatterns, withheldPaths } from './secrets.ts';
 const run = promisify(execFile);
 const absent = (error: any) => error.code === 'ENOENT';
 export function sharePath(path: string) {
@@ -32,10 +33,47 @@ export async function sharedEntries(project: Project): Promise<{ path: string; f
   }
   return result;
 }
-export async function shareFiles(project: Project, destination: string, event: (text: string) => Promise<void> = async () => {}) {
+export async function fileAccess(project: Project) {
+  const root = resolve(project.repo, project.subdir);
+  const tracked = (await git(root, 'ls-files', '-z')).split('\0').filter(looksSecret);
+  const paths = new Set([...tracked, ...Object.keys(project.share_agents ?? {})]);
+  for (const entry of await sharedEntries(project)) {
+    paths.add(entry.path);
+    for (const file of entry.files) paths.add(file);
+  }
+  return [...paths].sort().map(path => ({ path, readable: agentsMayRead(project, path) }));
+}
+
+// Ask Git about paths, never blobs. A deleted secret can still be recovered from a commit.
+export async function hasProtectedGitFiles(project: Project, tree = project.repo) {
+  const paths = secretPatterns.flatMap(name => [`:(icase,glob)**/${name}`, `:(icase,glob)**/${name}/**`]);
+  for (const path of withheldPaths(project)) paths.push(':(literal)' + join(project.subdir, path));
+  const [tracked, commit] = await Promise.all([
+    git(tree, 'ls-files', '-z', '--', ...paths),
+    git(tree, 'log', '--all', '-1', '--format=%H', '--', ...paths),
+  ]);
+  return Boolean(tracked || commit);
+}
+
+export async function readableSecretFiles(project: Project) {
+  const root = resolve(project.repo, project.subdir);
+  const tracked = new Set((await git(root, 'ls-files', '-z', '--', '.', ':(exclude,glob)**/node_modules/**', ':(exclude,glob)**/Pods/**')).split('\0'));
+  const names = [];
+  // A secret needs an explicit grant. Inspect those paths without walking ignored folders.
+  for (const path of Object.keys(project.share_agents ?? {}).sort()) {
+    if (!looksSecret(path) || !agentsMayRead(project, path) || path.split('/').some(part => part === 'node_modules' || part === 'Pods')) continue;
+    if (!tracked.has(path) && !project.share?.some(shared => shared === path || path.startsWith(shared + '/'))) continue;
+    const info = await lstat(resolve(root, path)).catch(error => { if (!absent(error)) throw error; });
+    if (info?.isFile()) names.push(path);
+  }
+  return names;
+}
+
+export async function shareFiles(project: Project, destination: string, event: (text: string) => Promise<void> = async () => {}, forAgent = false) {
   if (!project.share?.length) return;
   const sourceRoot = await realpath(resolve(project.repo, project.subdir)); const targetRoot = await realpath(resolve(destination, project.subdir));
   if (sourceRoot === targetRoot) throw new ForemanError('Shared files need a separate task copy.');
+  const tracked = forAgent ? new Set((await git(targetRoot, 'ls-files', '-z')).split('\0')) : undefined;
   for (const entry of await sharedEntries(project)) {
     if (entry.missing) { await event(`Couldn't find ${entry.path} in your checkout to share.`); continue; }
     if (entry.directory) {
@@ -45,6 +83,11 @@ export async function shareFiles(project: Project, destination: string, event: (
     for (const file of entry.files) {
       const source = resolve(sourceRoot, file), target = resolve(targetRoot, file);
       await noLinks(sourceRoot, source); await noLinks(targetRoot, target);
+      if (forAgent && !agentsMayRead(project, file)) {
+        if (tracked?.has(file)) throw new ForemanError('A withheld shared file is tracked in the task copy: ' + file);
+        await unlink(target).catch(error => { if (!absent(error)) throw error; });
+        continue;
+      }
       try { await lstat(target); continue; } catch (error) { if (!absent(error)) throw error; }
       await mkdir(dirname(target), { recursive: true });
       try { await run('cp', ['-Rc', '-n', source, target]); }

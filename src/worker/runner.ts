@@ -1,7 +1,11 @@
+import { hasProtectedGitFiles, readableSecretFiles } from '../core/shared.ts';
+import type { Project } from '../core/types.ts';
+import { secretPatterns as privatePaths } from '../core/secrets.ts';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createWriteStream } from 'node:fs';
+import { lstat, realpath } from 'node:fs/promises';
 import { finished } from 'node:stream/promises';
 import { basename, relative, resolve, isAbsolute } from 'node:path';
 import { claudeReading } from './allowance.ts';
@@ -205,13 +209,13 @@ export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
   } finally { activeRuns--; }
 }
 async function executeAgent(options: {
-  agent: Agent; model: string; requestedEffort?: Effort; readonly: boolean; web?: boolean; research?: boolean; readDirectories?: string[]; executable?: Executable; cwd: string;
+  agent: Agent; model: string; requestedEffort?: Effort; readonly: boolean; web?: boolean; research?: boolean; project?: Project; withheld?: string[]; readDirectories?: string[]; executable?: Executable; cwd: string;
   prompt: string; transcript: string; signal: AbortSignal;
   onEvent: (parser: EventParser, activity?: Activity) => void;
   onSpawn?: (pid: number) => Promise<void>;
   gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
 }): Promise<{ parser: EventParser; exit: number }> {
-  const research = options.research || options.readonly && options.web;
+  const research = options.research || options.readonly;
   // Ephemeral Codex runs stay out of desktop history and cannot be resumed. Replay the full prompt instead.
   if (options.agent === 'codex' && options.sessionId) {
     options = { ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt };
@@ -224,15 +228,24 @@ async function executeAgent(options: {
   // Config values: https://developers.openai.com/codex/config-reference/
   // 0.169.0 exec/resume help documents --disable FEATURE; features list marks plugins stable.
   // Exclude plugin-provided build/simulator MCP tools from Foreman's Codex runs.
-  const deny = ['Read(//**/secrets.json)', 'Glob(//**/secrets.json)', 'Grep(//**/secrets.json)'];
+  const patterns = [...privatePaths, ...(options.withheld ?? []).flatMap(path => [path, path + '/**'])];
+  const restrictHistory = !options.readonly && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
+  if (restrictHistory) patterns.push('.git/objects', '.git/objects/**');
+  const denyRead = patterns.map(pattern => `/**/${pattern}`);
+  if (restrictHistory && options.gitDir) denyRead.push(resolve(options.gitDir, 'objects'));
+  const deny = ['Read', 'Glob', 'Grep'].flatMap(tool => patterns.map(pattern => `${tool}(//**/${pattern})`));
+  if (restrictHistory && options.gitDir) {
+    for (const tool of ['Read', 'Glob', 'Grep']) deny.push(`${tool}(/${resolve(options.gitDir, 'objects')}/**)`);
+  }
   if (!options.readonly) {
     for (const dir of options.readDirectories ?? []) deny.push(`Edit(/${dir}/**)`, `Write(/${dir}/**)`);
   }
-  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: options.readDirectories ?? [], deny }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash'] :
-    ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), ...(research && options.readonly && options.web ? ['-c', 'web_search="live"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', '-c', `sandbox_mode="${options.readonly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
+  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: options.readDirectories ?? [], deny }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { denyRead, allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash', '--allowedTools', options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash'] :
+    ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), ...(research && options.readonly && options.web ? ['-c', 'web_search="live"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', ...(options.readonly ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
   if (research && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec',
+    '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',
     '-c', `mcp_servers.research_files.command=${JSON.stringify(process.execPath)}`,
-    '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)), options.worktree ?? options.cwd, ...options.readDirectories ?? []])}`);
+    '-c', `mcp_servers.research_files.args=${JSON.stringify([fileURLToPath(new URL('./research-files.ts', import.meta.url)), JSON.stringify(options.withheld ?? []), options.worktree ?? options.cwd, ...options.readDirectories ?? []])}`);
   if (research && options.agent === 'claude') args.push('--disallowedTools', ['Read', 'Glob', 'Grep'].flatMap(tool => ['//**/secrets.json', '**/.env', '**/.env.*', '**/.envrc', '**/.netrc', '**/.npmrc', '**/.pypirc', '**/*.pem', '**/*.key', '**/*credentials*', '**/.aws/**', '**/.ssh/**', '**/.git/**', '**/docs/agent-handoff.md'].map(path => `${tool}(${path})`)).join(','));
   if (options.agent === 'claude' && options.sessionId) args.push('--resume', options.sessionId);
   // Claude --help lists --effort <level>. Codex accepts model_reasoning_effort via -c.
@@ -241,7 +254,23 @@ async function executeAgent(options: {
     else args.push('-c', `model_reasoning_effort=${JSON.stringify(options.requestedEffort)}`);
   }
   if (options.model) args.push('--model', options.model);
-  if (options.agent === 'codex' && !options.readonly && options.gitDir) args.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify([options.gitDir])}`);
+  if (options.agent === 'codex' && !options.readonly) {
+    // codex 0.171 sandbox --help supports named profiles. Extending :workspace keeps
+    // its write and network limits while adding filesystem read denials.
+    const filesystem = new Map(denyRead.map(path => [path, 'deny']));
+    if (options.gitDir) filesystem.set(options.gitDir, 'write');
+    if (options.project?.share_agents && options.worktree) {
+      for (const path of await readableSecretFiles(options.project)) {
+        const file = resolve(options.worktree, options.project.subdir, path);
+        // Reopen only a literal file in the copy. A folder or glob would grant access to other files.
+        if (/[*?{}[\]\\]/.test(file) || await realpath(file).catch(() => '') !== file) continue;
+        if ((await lstat(file)).isFile()) filesystem.set(file, 'read');
+      }
+    }
+    const entries = [...filesystem].map(([path, mode]) => `${JSON.stringify(path)}=${JSON.stringify(mode)}`);
+    args.push('--strict-config', '-c', 'default_permissions="foreman"', '-c', 'permissions.foreman.extends=":workspace"',
+      '-c', `permissions.foreman.filesystem={${entries.join(',')}}`);
+  }
   if (options.agent === 'codex') args.push('-');
   const writer = createWriteStream(options.transcript, { flags: 'a' });
   const writerDone = finished(writer); writerDone.catch(() => {});

@@ -57,6 +57,11 @@ export const gatePolicy = (value: any) => object(value) && Object.keys(value).ev
 export const tryTargets = (value: any) => Array.isArray(value) && value.every(target => object(target) && typeof target.name === 'string' && target.name.trim() && typeof target.full === 'string' && target.full.trim() && (target.fast === undefined || typeof target.fast === 'string' && target.fast.trim()) && (target.native === undefined || strings(target.native))) && new Set(value.map(target => target.name)).size === value.length;
 const preparationPath = (path: string) => Boolean(path) && !path.startsWith('/') && !path.includes('\\') && !path.split('/').includes('..');
 export const preparationPolicy = (value: any) => object(value) && Object.keys(value).every(key => ['packages', 'pods', 'generated', 'generated_from', 'pod_command', 'install_command', 'build_dir'].includes(key)) && ['packages', 'pods', 'generated'].every(key => value[key] === undefined || strings(value[key]) && value[key].every(preparationPath)) && (value.generated_from === undefined || object(value.generated_from) && Object.entries(value.generated_from).every(([path, sources]) => preparationPath(path) && Array.isArray(sources) && strings(sources) && sources.length && sources.every(preparationPath))) && ['pod_command', 'install_command', 'build_dir'].every(key => value[key] === undefined || typeof value[key] === 'string');
+export function validFileAccess(value: unknown) {
+  return object(value) && Object.entries(value).every(([path, allow]) =>
+    typeof allow === 'boolean' && path.split(/[\\/]/).every(part => part && part !== '.' && part !== '..' && part !== '.git'));
+}
+
 export function projectFile(value: any, catalog?: ModelCatalog): asserts value is Project {
   validFile(value.keep_release_cache === undefined || typeof value.keep_release_cache === 'boolean', 'release cache retention');
   validFile(value.keep_finished_days === undefined || Number.isInteger(value.keep_finished_days) && value.keep_finished_days >= 0 && value.keep_finished_days <= 30, 'finished copy retention');
@@ -65,7 +70,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.research_web === undefined || typeof value.research_web === 'boolean', 'research web setting');
   validFile(value.research_budget === undefined || budget(value.research_budget) && value.research_budget.minutes > 0 && value.research_budget.tokens > 0, 'research budget');
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && [value.jira, ...(Array.isArray(value.jira.also) ? value.jira.also : value.jira.also === undefined ? [] : [null])].every(flow => object(flow) && typeof flow.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => flow[key] === undefined || typeof flow[key] === 'string'))), 'project');
-  validFile((value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
+  validFile((value.share_agents === undefined || validFileAccess(value.share_agents)) && (value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
   validFile(value.prepare === undefined || preparationPolicy(value.prepare), 'project preparation');
   validFile(value.last_full_build_ms === undefined || count(value.last_full_build_ms), 'project build duration');

@@ -33,6 +33,10 @@ test('shared inputs fill mixed tracked folders without links, overwrites, or sou
   assert.equal(await readFile(join(f.tree, '.env'), 'utf8'), 'local');
   assert.equal(await readFile(join(f.tree, 'assets/db/birds.db'), 'utf8'), 'database');
   assert.equal((await lstat(join(f.tree, '.env'))).isSymbolicLink(), false);
+  await shareFiles(f.project, f.tree, undefined, true);
+  await assert.rejects(lstat(join(f.tree, '.env')), { code: 'ENOENT' });
+  await shareFiles(f.project, f.tree);
+  assert.equal(await readFile(join(f.tree, '.env'), 'utf8'), 'local');
   await writeFile(join(f.tree, '.env'), 'task edit');
   await shareFiles(f.project, f.tree);
   assert.equal(await readFile(join(f.tree, '.env'), 'utf8'), 'task edit');

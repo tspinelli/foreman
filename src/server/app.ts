@@ -1,3 +1,4 @@
+import { fileAccess } from '../core/shared.ts';
 import { undoPreview } from '../worker/undo.ts';
 import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
 import { checkProvider, providerLines, providerNotices, providerView } from './providers.ts';
@@ -166,7 +167,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (method === 'GET' && path === '/api/health') return send(res, await health.view());
     if (method === 'POST' && path === '/api/health/check') {
       const group = url.searchParams.get('group');
-      if (group !== null && group !== 'remote' && group !== 'cli' && group !== 'disk') throw new ForemanError('Choose remotes, agent CLIs or disk space to check.', 400);
+      if (group !== null && group !== 'remote' && group !== 'cli' && group !== 'disk' && group !== 'secrets') throw new ForemanError('Choose remotes, agent CLIs, secret files or disk space to check.', 400);
       return send(res, await health.check(group ?? undefined));
     }
     if (method === 'GET' && path === '/api/overview') {
@@ -399,7 +400,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req)).auto_plan === true) }, 201);
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
-      const project = await store.getProject(match[1]); return send(res, { project, local_base: await localBaseNotice(store, project).catch(() => null), build_speed: await buildSpeed(store, project), shared_rules_default: (await sharedRules({ ...project, shared_rules: undefined }).catch(() => null))?.path ?? null, tasks: await store.listTasks(project.id), next_build: await releases.nextBuild(project.id) });
+      const project = await store.getProject(match[1]); return send(res, { project, share_access: await fileAccess(project).catch(() => null), local_base: await localBaseNotice(store, project).catch(() => null), build_speed: await buildSpeed(store, project), shared_rules_default: (await sharedRules({ ...project, shared_rules: undefined }).catch(() => null))?.path ?? null, tasks: await store.listTasks(project.id), next_build: await releases.nextBuild(project.id) });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
