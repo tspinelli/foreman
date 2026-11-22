@@ -334,7 +334,7 @@ section > .attachments { margin-top: var(--s3); }
 /* Diff review */
 #diff-host:empty { display: none; }
 .dv > * + *, .dv > .dv-files { margin-top: var(--s3); }
-.dv-bar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; }
+.dv-bar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; position: sticky; top: calc(3.3rem + var(--pin-h, 0px)); z-index: 3; } /* stays in reach while a long diff scrolls */
 .dv-check { display: inline-flex; gap: 0.4rem; align-items: center; margin: 0; font-weight: 500; }
 .dv-count { font-size: 0.88rem; color: var(--wait-ink); background: var(--wait); border: 1px solid var(--wait-line); border-radius: 999px; padding: 0.2rem 0.7rem; }
 .dv-files { list-style: none; margin: 0; padding: var(--s2) var(--s5); background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-lg); font: 0.86rem/1.5 var(--mono); }

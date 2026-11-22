@@ -1420,6 +1420,7 @@ const views = {
       const root = document.getElementById("task"); if (!root) return;
       if (this.error) return patch(root, `<p class="crumb"><a href="/">Home</a></p><p class="inline-error" role="alert">${esc(this.error)}</p>`);
       if (!this.data) return;
+      const keepY = typeof scrollY === "number" ? scrollY : 0; // a repaint must not move a diff the owner is reading
       const { task: t, events, runs } = this.data; remember([t]); document.title = t.id + ": " + t.title + " — Foreman";
       const live = LIVE.has(t.state) ? store.activity.get(t.id) : null;
       const stepLabels = { transition: "Status change", assignee: "Assignee", note: "Build note" };
@@ -1597,6 +1598,7 @@ const views = {
       else if (review) mountDiff(review.querySelector("#merge-diff-host"), { taskId: t.id + ":merge", api, url: `/api/tasks/${encodeURIComponent(t.id)}/merge-diff` });
       this.review = reviewKey === this.reviewKey ? this.review : review;
       this.reviewKey = reviewKey;
+      if ((review || this.diffView) && typeof scrollTo === "function" && scrollY !== keepY) scrollTo(0, keepY);
       if (hasCode && tab === "changes" && !this.diffView) { this.diffView = mountDiff(document.getElementById("diff-host"), { taskId: t.id, api }); this.diffState = t.state; }
       else if (this.diffView && this.diffState !== t.state) { this.diffState = t.state; this.diffView.reload(); }
     },
