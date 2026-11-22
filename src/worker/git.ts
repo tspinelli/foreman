@@ -86,6 +86,26 @@ export async function snapshot(task: Task, signal: AbortSignal): Promise<string>
   }
   return hash.digest('hex');
 }
+export async function reviewFingerprint(task: Task, signal: AbortSignal) {
+  const repo = task.worktree!;
+  const commit = await git(repo, ['rev-parse', 'HEAD'], signal);
+  const tree = await git(repo, ['rev-parse', commit + '^{tree}'], signal);
+  const hash = createHash('sha256').update(task.base! + '\0' + tree + '\0');
+  const result = await runProcess('git', ['diff', '--no-ext-diff', '--binary', task.base!, commit, '--'], {
+    cwd: repo, signal, stdout: chunk => { hash.update(chunk); },
+  });
+  if (result.exit) throw new Error(result.output);
+  const clean = !(await git(repo, ['status', '--porcelain', '--untracked-files=all'], signal));
+  return { commit, clean, hash: hash.digest('hex') };
+}
+
+export async function diffBetween(task: Task, from: string, signal: AbortSignal, to = 'HEAD'): Promise<string> {
+  let output = '';
+  const result = await runProcess('git', ['diff', '--no-ext-diff', from, to, '--'], { cwd: task.worktree!, signal, stdout: chunk => { output += chunk; } });
+  if (result.exit) throw new Error(result.output);
+  return output;
+}
+
 export async function diff(task: Task, signal: AbortSignal): Promise<string> {
   let output = '';
   const result = await runProcess('git', ['diff', task.base!, '--'], { cwd: task.worktree!, signal, stdout: chunk => { output += chunk; } });

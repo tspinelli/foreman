@@ -607,6 +607,16 @@ document.addEventListener("click", async e => {
   catch (error) { button.closest("section").insertAdjacentHTML("beforeend", `<p role="alert">${esc(error.message)}</p>`); }
   finally { button.disabled = false; }
 });
+function gateReviewHtml(gate, reviews) {
+  const latest = reviews?.findLast(record => record.gate === gate.key);
+  const original = latest?.reused_from ? reviews.find(record => record.id === latest.reused_from) : latest;
+  const commit = gate.commit ? `<p class="hint">Reviewed at <code>${esc(gate.commit.slice(0, 8))}</code></p>` : "";
+  if (!["review", "security", "report"].includes(gate.key) || !original?.findings.length) return commit;
+  return `${commit}<ul>${original.findings.map(finding => `<li>${esc(finding.text)}
+    ${finding.correction ? `<span class="hint">${finding.correction.kind === "wrong" ? "Marked wrong" : "Accepted"}</span>` :
+      `<button type="button" class="quiet" data-wrong-finding="${esc(finding.id)}" data-review="${esc(original.id)}" data-keep="finding-${esc(finding.id)}">This finding was wrong</button><span class="inline-error" role="alert"></span>`}</li>`).join("")}</ul>
+    <p class="hint">${gate.key === "report" ? "" : "When you mark a finding wrong, Foreman asks for a fresh review the next time this check runs. "}Foreman may propose a lesson for your approval.</p>`;
+}
 const gateLogHtml = (taskId, g) => `<details id="gatelog-${esc(g.key)}" class="more" data-task="${esc(taskId)}" data-gate-log="${esc(g.log)}"><summary>Show the output</summary><div class="prose"><pre class="log" data-log="gate-${esc(g.key)}"><code>${esc(gateLogs.get(taskId + ":" + g.log) ?? "Loading…")}</code></pre></div></details>`;
 document.addEventListener("toggle", (e) => {
   const d = e.target; if (!d.open || !d.dataset?.gateLog) return;
@@ -674,9 +684,10 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false } = {}) {
   return html;
 }
 
-function agentNote(t) {
+function agentNote(t, reviews) {
   const report = t.state === "decision" ? t.decision.report : t.state === "stuck" && (t.needs_you_reason === "The agent finished without changing anything." || t.needs_you_reason.startsWith("The plan asked for a report")) ? t.agent_note : "";
-  const finding = t.state === "decision" && t.report_finding ? `<p class="hint">Report check: ${esc(t.report_finding)}</p>` : "";
+  const reportReview = ["decision", "done"].includes(t.state) && reviews?.findLast(record => record.gate === "report");
+  const finding = reportReview ? section("Report check", null, gateReviewHtml({ key: "report", commit: reportReview.commit }, reviews)) : t.state === "decision" && t.report_finding ? `<p class="hint">Report check: ${esc(t.report_finding)}</p>` : "";
   const problem = t.state === "plan-ready" && t.plan_problem ? `<p class="hint">The plan needs a correction. ${esc(t.plan_problem.reason)} Read the proposed plan, then approve it or ask for changes.</p>` : "";
   const note = t.research?.note && t.kind !== "research" ? `<p class="hint"><a href="/p/${esc(t.project)}/notes/${encodeURIComponent(t.research.note)}">Read the saved research note</a></p>` : "";
   return problem + finding + reportHtml(report, t.id) + note;
@@ -1504,7 +1515,7 @@ const views = {
           ${t.jira_key ? this.jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(this.jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
           ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && this.jira?.done_status && this.jira.status !== this.jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(this.jira.done_status)}”, but Jira now shows “${esc(this.jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
         </div>
-        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : this.buildDetails?.may_be_fixed ? esc(this.buildDetails.may_be_fixed.reason) : esc(statusSentence(t))}</p>${agentNote(t)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : this.buildDetails?.may_be_fixed ? esc(this.buildDetails.may_be_fixed.reason) : esc(statusSentence(t))}</p>${agentNote(t, this.data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
         ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Red lines show the conflict with both versions. Green lines show the proposed result. Nothing is merged until you choose.</p><div id="merge-diff-host"></div></details>` : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. Updates every few seconds while open.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
@@ -1540,6 +1551,13 @@ const views = {
           onSuggest: (action, text) => { store.drafts.set(t.id, { key: action === "retry" ? "retry-note" : action, text }); this.paint(); scrollTo(0, 0); } });
       } else this.chatView?.repaint();
       const hasCode = !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state);
+      const reviews = this.data.reviews ?? [];
+      const earlierFindings = reviews.filter(record => {
+        if (record.reused_from || !record.findings.length) return false;
+        const latest = reviews.findLast(r => r.gate === record.gate);
+        const shown = t.gates?.some(g => g.key === record.gate) || record.gate === "report" && ["decision", "done"].includes(t.state);
+        return !shown || (latest.reused_from ?? latest.id) !== record.id;
+      });
       const pages = {
         overview: `${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
           ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
@@ -1548,12 +1566,25 @@ const views = {
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
         checks: `${section("Checks", null, t.gates?.length ? (`<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : g.status === "running" ? "info" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
-          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span></li>`).join("")}</ul>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
+          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span><div class="sub">${gateReviewHtml(g, this.data.reviews)}</div></li>`).join("")}</ul>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
         plan: `${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
-        history: history,
+        history: history + (earlierFindings.length ? `<details class="adv" id="earlier-findings"><summary>Earlier review findings</summary>
+          ${earlierFindings.map(r => gateReviewHtml({ key: r.gate, commit: r.commit }, [r])).join("")}</details>` : ""),
         changes: "",
       };
       patch(document.getElementById("task-rest"), pages[tab]);
+      document.querySelectorAll("#task [data-wrong-finding], #task-rest [data-wrong-finding]").forEach(button => {
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            await api(`/api/tasks/${encodeURIComponent(t.id)}/reviews/${encodeURIComponent(button.dataset.review)}/findings/${encodeURIComponent(button.dataset.wrongFinding)}/wrong`, { method: "POST", body: {} });
+            if (this.id === t.id) await this.refresh();
+          } catch (error) {
+            button.disabled = false;
+            button.nextElementSibling.textContent = error.message;
+          }
+        };
+      });
       wireTaskEditor(t, () => this.refresh());
       document.getElementById("diff-host").hidden = tab !== "changes";
       // The diff lives outside the repainted region so comments and scroll survive live updates.

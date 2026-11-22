@@ -59,6 +59,10 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
   const reason = state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.kind === 'batch' ? 'Review the batch plan.' : task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (action === 'resolve-myself' ? `You chose to resolve the conflict yourself. ${copy[action]}${task.worktree ? " Working folder: " + task.worktree : ""}` : note?.trim() || copy.stuck) : '';
   const ownerNote = note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
+  const retryReview = action === 'retry' && task.gates?.some(g => (g.key === 'review' || g.key === 'security') && g.commit && (
+    ['failed', 'pending'].includes(g.status) && task.needs_you_reason.startsWith(g.name + ' still fails, and the fix attempt changed nothing,') ||
+    g.status === 'pending' && task.needs_you_reason.startsWith(g.name + ' still fails after two fix attempts:')
+  ));
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
     ...(action === 'plan-stale' ? { plan_stale: true } : {}),
     ...(action === 'change-plan' ? { plan_stale: undefined } : {}),
@@ -79,7 +83,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
     ...(['answer', 'accept', 'accept-anyway', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
     // A broken project command needs setup and checks again, not another no-op coding run.
-    ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
+    ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || retryReview || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   const eventType = action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? (task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];

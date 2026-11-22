@@ -19,7 +19,7 @@ import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
 import { summary, MorningSummary } from './summary.ts';
-import { projectContext, listSkills, readSkill, improvementStatus } from '../core/context.ts';
+import { projectContext, listSkills, readSkill, improvementStatus, appendLesson } from '../core/context.ts';
 import { listProposals, getProposal, proposalFiles, approveProposals, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
 import { projectChatInfo, projectChatDiff, projectChatTask, endProjectChat } from '../worker/index.ts';
 import { TryManager } from '../worker/try.ts';
@@ -567,8 +567,31 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       await store.orderBacklog(match[1], (await body(req)).order); return send(res, { ok: true });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'GET') {
-      const task = await store.getTask(match[1]); const [events, runs] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id)]);
-      return send(res, { task, events, runs, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      const task = await store.getTask(match[1]); const [events, runs, reviews] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id), store.readReviews(task.id)]);
+      return send(res, { task, events, runs, reviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
+      const [, id, rid, fid] = match;
+      const task = await store.getTask(id);
+      const review = await store.updateReview(id, rid, record => {
+        const finding = record.findings.find(item => item.id === fid);
+        if (record.reused_from || !finding) throw new ForemanError('That original finding was not found.', 404, 'NOT_FOUND');
+        if (finding.correction?.kind === 'accepted') throw new ForemanError('This finding was already accepted.', 409);
+        finding.correction ??= { kind: 'wrong', at: new Date().toISOString(), by: 'owner' };
+      });
+      const finding = review.findings.find(item => item.id === fid)!;
+      await appendLesson(store, task.project, { kind: 'review-overruled', task: id, key: fid, step: review.step, gate: review.gate, model: review.model, effort: review.effort, finding: finding.text });
+      const updated = await store.updateTask(id, async current => {
+        const latest = (await store.readReviews(id)).findLast(record => record.gate === review.gate);
+        const gate = current.gates?.find(item => item.key === review.gate);
+        if (gate?.status === 'failed' && (latest?.id === rid || latest?.reused_from === rid) &&
+            (!gate.commit || gate.commit === latest.commit) && (!gate.content_hash || gate.content_hash === latest.content_hash) && (!gate.context_hash || gate.context_hash === latest.context_hash)) {
+          gate.status = 'pending';
+          gate.detail = 'An owner marked a finding wrong. Try again to rerun this check.';
+        }
+        return current;
+      });
+      return send(res, { task: updated, review });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/actions\/([^/]+)$/)) && method === 'POST') {
       if (!(ownerActions as readonly string[]).includes(match[2])) throw new ForemanError('Choose one of the actions offered for this task.');

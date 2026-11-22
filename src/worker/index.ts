@@ -12,7 +12,7 @@ import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.
 import { prepareTaskContext, prepareSkills, appendLesson } from '../core/context.ts';
 import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
-import { prepareCopy, buildDirectory, PreparationError, inspectPreparation, generatedPairs, generatedReviewNote } from './preparation.ts';
+import { prepareCopy, buildDirectory, PreparationError, inspectPreparation, generatedPairs, generatedInScope, generatedReviewNote } from './preparation.ts';
 import { acquireBuildSlot, markBuildPid } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -22,14 +22,14 @@ import { aborted, stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
-import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ChatMessage, ChatSession, Settings } from '../core/index.ts';
+import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
 import { ceilings, currentReading, probeCodex } from './allowance.ts';
 import { modelCatalog } from '../core/models.ts';
 import { allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
-import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, workdir, snapshot, changedFiles } from './git.ts';
+import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
 import { planFindings, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
@@ -856,11 +856,7 @@ export class Worker {
     }
     if (task.state !== 'checking') return;
     const cwd = await workdir(task.worktree!, project.subdir);
-    if (await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
-      await git(task.worktree!, ['add', '--all'], ctx.controller.signal);
-      await git(task.worktree!, ['commit', '-m', task.title], ctx.controller.signal);
-      await this.#event(ctx.id, 'committed', 'Saved the conversation changes in a local commit.');
-    }
+    await this.#saveRemainingChanges(ctx, task);
     await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
     if (task.worker!.result && !hasCheckSteps(task.worker!.result)) {
       const result = await this.#codingResult(ctx, project, 'code', cwd, '', task.worker!.result);
@@ -1235,9 +1231,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#save(ctx, t => ({ ...t, research: { ...t.research, note } }));
     let finding: string | undefined;
     try {
-      const check = await this.#agent(ctx, project, 'review', cwd);
-      if (!Array.isArray(check?.blocking) || !check.blocking.every((item: unknown) => typeof item === 'string')) throw new Error('Invalid report check.');
-      finding = check.blocking.join('\n');
+      let review: ReviewRecord | undefined;
+      while (!review) review = await this.#runReview(ctx, project, await this.#task(ctx), cwd, 'report', 0);
+      finding = review.findings.map(f => f.text).join('\n');
     } catch (error) {
       if (error instanceof Interrupted || error instanceof Paused || ctx.controller.signal.aborted) throw error;
       finding = 'Foreman could not finish the report check.';
@@ -1368,7 +1364,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const effort = escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : step === 'review' && task.state === 'running' && task.decision
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
-    const receipt: RunReceipt = { context_bytes, escalation, fallback, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
+    const fixGate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
+    const receipt: RunReceipt = { ...(fixGate ? { fix_gate: fixGate.key, fix_round: fixGate.rounds + 1 } : {}), context_bytes, escalation, fallback, effort_requested: effort.requested, effort_source: effort.source, effort_reason: effort.reason, effort_reported: null,
       run: Math.max(0, ...receipts.map(r => r.run)) + 1, agent: rule.agent, model: rule.model, step: continuation ? 'chat' : step === 'fix' ? 'code' : step, ...(continuation ? { chat_step: configuredStep } : {}), started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '', budget_epoch: ctx.epoch };
     await this.store.writeRun(ctx.id, receipt, { prompt, transcript: '' });
     if (escalation) await this.#event(ctx.id, 'escalated', `Retrying on ${rule.model}, ${effort.requested} effort because ${escalation.reason}.`);
@@ -1459,13 +1456,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         codeResult(value, false);
         await this.#task(ctx);
         if (step === 'code' && !continuation && !needsDeviceCheck(value) && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges(value);
-        let merging = false;
-        try { await git(task.worktree!, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], ctx.controller.signal); merging = true; } catch {}
-        if (!merging && await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
-          await git(task.worktree!, ['add', '--all'], ctx.controller.signal);
-          await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`], ctx.controller.signal);
-          await this.#event(ctx.id, 'committed', 'Saved the remaining changes in a local commit.');
-        }
+        await this.#saveRemainingChanges(ctx, task);
       }
     } catch (error) {
       if (turnInterrupt.signal.aborted && !ctx.controller.signal.aborted) throw new Steered(receipt);
@@ -1596,10 +1587,25 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> {
     const task = await this.#task(ctx);
     const pending = task.worker!.pending_fix!;
+    const corrected = async () => {
+      if (pending.kind !== 'review') return false;
+      const records = await this.store.readReviews(task.id);
+      const latest = records.findLast(record => record.gate === pending.gate);
+      const original = latest?.reused_from ? records.find(record => record.id === latest.reused_from) : latest;
+      return original?.findings.some(f => f.correction?.kind === 'wrong');
+    };
+    if (await corrected()) {
+      await this.#save(ctx, current => {
+        delete current.worker!.pending_fix;
+        current.gates!.find(g => g.key === pending.gate)!.status = 'pending';
+        return current;
+      });
+      return;
+    }
     const result = await this.#codingResult(ctx, project, 'fix', cwd, pending.extra);
     await this.#prepareTaskCopy(ctx, project, task);
     const changed = pending.before !== await snapshot(task, ctx.controller.signal);
-    const unchangedReview = !changed && pending.kind === 'review';
+    const unchangedReview = !changed && pending.kind === 'review' && !await corrected();
     const files = await changedFiles(task, project.subdir, ctx.controller.signal);
     await this.#save(ctx, task => {
       const gate = task.gates!.find(g => g.key === pending.gate)!;
@@ -1630,6 +1636,96 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       throw new Interrupted('The review fix changed nothing.');
     }
   }
+  async #saveRemainingChanges(ctx: Context, task: Task) {
+    let merging = false;
+    try { await git(task.worktree!, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], ctx.controller.signal); merging = true; } catch {}
+    if (!merging && await git(task.worktree!, ['status', '--porcelain'], ctx.controller.signal)) {
+      await git(task.worktree!, ['add', '--all'], ctx.controller.signal);
+      await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`], ctx.controller.signal);
+      await this.#event(ctx.id, 'committed', 'Saved the remaining changes in a local commit.');
+    }
+  }
+  async #reviewContextHash(task: Task, prompt: string) {
+    const attachments = await Promise.all(task.attachments.map(async file => digest(await this.store.readAttachment(task.id, file.name))));
+    return digest(JSON.stringify([prompt, attachments]));
+  }
+  async #reviewMaterial(ctx: Context, project: Project, task: Task, step: 'review' | 'security', files: string[]) {
+    // Reviewers must not fight each other: a change made to resolve the other reviewer's finding is in scope.
+    const other = step === 'review' ? 'Security review' : 'Adversarial review';
+    const asked = [...new Set((await this.store.readEvents(ctx.id)).filter(e => e.text.startsWith(`${other} failed`)).map(e => e.text))].slice(-2);
+    const scope = asked.length ? `\n\nThe coder was told to fix these findings from the ${other.toLowerCase()}. Changes that resolve them are in scope; do not report them as unrequested, and do not ask for them to be undone:\n${asked.map(text => `- ${text}`).join('\n')}` : '';
+    const pairs = generatedPairs(project, await inspectPreparation(project, task.worktree!));
+    const generated = generatedReviewNote(pairs, files);
+    const extra = scope + generated + '\n' + (task.managed_write ?? '');
+    const prompt = await promptFor(this.store, project, task, step, extra, await this.#troubleshootDirectories(project));
+    return { extra, generated_paths: generatedInScope(pairs, files), hash: await this.#reviewContextHash(task, prompt) };
+  }
+  async #runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'report' | 'review' | 'security', round: number): Promise<ReviewRecord | undefined> {
+    const step = gate === 'security' ? 'security' : 'review';
+    const materialFor = async (current: Task) => gate === 'report'
+      ? { extra: '', generated_paths: [], hash: await this.#reviewContextHash(current, await promptFor(this.store, project, current, step)) }
+      : this.#reviewMaterial(ctx, project, current, step, await changedFiles(current, project.subdir, ctx.controller.signal));
+    await this.#saveRemainingChanges(ctx, task);
+    const signal = ctx.controller.signal;
+    const stamp = await reviewFingerprint(task, signal);
+    if (!stamp.clean) throw new Error('The worktree changed before review.');
+    const material = await materialFor(task);
+    const contentHash = gate === 'report' ? digest(JSON.stringify([stamp.hash, task.decision])) : stamp.hash;
+    const identity = { commit: stamp.commit, content_hash: contentHash, context_hash: material.hash };
+    const history = (await this.store.readReviews(task.id)).filter(r => r.gate === gate && !r.reused_from);
+    const match = history.findLast(r => r.content_hash === identity.content_hash && r.context_hash === material.hash);
+    const previous = history.at(-1);
+    const wrong = (match ?? previous)?.findings.filter(f => f.correction?.kind === 'wrong') ?? [];
+    const prior = previous?.result === 'failed' && previous.commit !== stamp.commit ? previous : undefined;
+    const reused = match && !wrong.length ? match : undefined;
+    let review;
+    if (reused?.result === 'plan-problem') review = { plan_wrong: { reason: reused.findings[0].text, corrected_plan: reused.notes[0] } };
+    else if (reused) review = { blocking: reused.findings.map(f => f.text), notes: reused.notes };
+    else {
+      let guidance = '';
+      if (wrong.length) guidance += '\nThe owner marked these findings wrong. Cite the exact lines that establish a finding before repeating it:\n' + wrong.map(f => f.text).join('\n');
+      if (prior) guidance += '\nPrevious blocking findings at ' + prior.commit + ':\n' + prior.findings.map((f, i) => (i + 1) + '. ' + f.text).join('\n') +
+        '\nCheck each previous finding, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\nWhat changed since then:\n' + await diffBetween(task, prior.commit, signal, stamp.commit);
+      const extra = gate === 'report' ? '' : 'Diff against the base commit:\n' + await diffBetween(task, task.base!, signal, stamp.commit) + material.extra;
+      try { review = await this.#agent(ctx, project, step, cwd, extra + guidance); }
+      catch (error) { if (error instanceof Recheck && gate !== 'report') return; throw error; }
+    }
+    const after = await reviewFingerprint(task, signal);
+    const latest = await this.#task(ctx);
+    if (!after.clean || after.commit !== stamp.commit || after.hash !== stamp.hash ||
+        (await materialFor(latest)).hash !== material.hash) return;
+    const receipt = reused ?? (await this.store.readRuns(task.id)).findLast(run => run.step === step);
+    if (!receipt) throw new Error('Missing reviewer run receipt.');
+    const record: ReviewRecord = { ...identity, id: randomUUID(), step, gate, round, at: new Date().toISOString(),
+      agent: receipt.agent, model: receipt.model, effort: 'effort' in receipt ? receipt.effort : receipt.effort_reported ?? receipt.effort_requested ?? '',
+      result: 'passed', findings: [], notes: [] };
+    if (review?.plan_wrong) {
+      const problem = review.plan_wrong;
+      if (![problem.reason, problem.corrected_plan].every(item => typeof item === 'string' && item.trim())) throw new Error('The reviewer did not explain the plan problem and its correction.');
+      review = { blocking: [problem.reason], notes: [problem.corrected_plan], plan_wrong: problem };
+    }
+    if (gate === 'report') review = { ...review, notes: review?.notes ?? [] };
+    if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) throw new Error('The reviewer did not return the required review JSON.');
+    record.result = review.plan_wrong ? 'plan-problem' : review.blocking.length ? 'failed' : 'passed';
+    record.notes = review.notes;
+    if (material.generated_paths.length) record.generated_paths = material.generated_paths;
+    record.findings = review.blocking.map((text: string, i: number) => {
+      const original = reused?.findings[i];
+      return { id: record.id + '-' + i, text, ...(original ? { same_as: original.id } : {}) };
+    });
+    if (reused) record.reused_from = reused.id;
+    if (prior && !reused) record.previous_id = prior.id;
+    for (const key of ['resolved', 'withdrawn'] as const) {
+      if (review[key] === undefined) continue;
+      if (!Array.isArray(review[key]) || !review[key].every((n: number) => Number.isInteger(n) && n >= 1 && n <= (prior?.findings.length ?? 0))) throw new Error('Invalid previous finding numbers.');
+      record[key] = [...new Set<number>(review[key])];
+      if (record[key].length !== review[key].length) throw new Error('A previous finding number was repeated.');
+    }
+    if (record.resolved?.some(n => record.withdrawn?.includes(n))) throw new Error('A previous finding cannot be both resolved and withdrawn.');
+    await this.store.appendReview(task.id, record);
+    if (reused) await this.#event(ctx.id, 'review-reused', `Reused the ${gate} from commit ${reused.commit} for identical content and instructions.`, { gate, reused_from: reused.id, commit: reused.commit });
+    return record;
+  }
   async #verify(ctx: Context, project: Project, cwd: string): Promise<void> {
     let task = await this.#task(ctx);
     if (!task.gates) {
@@ -1647,36 +1743,40 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
         await this.#event(ctx.id, 'check-restarted', 'Checking again after your message.');
       }
+      const files = await changedFiles(task, project.subdir, ctx.controller.signal);
+      const additional = requiredGates(project, task, files).filter(required => !task.gates!.some(g => g.key === required.key));
+      if (additional.length) task = await this.#save(ctx, current => ({ ...current, gates: [...current.gates!, ...additional] }));
+      for (const passed of task.gates!.filter(g => g.status === 'passed')) {
+        if (passed.key !== 'review' && passed.key !== 'security') continue;
+        const stamp = await reviewFingerprint(task, ctx.controller.signal);
+        const material = await this.#reviewMaterial(ctx, project, task, passed.key, files);
+        if (!stamp.clean || stamp.commit !== passed.commit || stamp.hash !== passed.content_hash || material.hash !== passed.context_hash) {
+          task = await this.#gateSave(ctx, passed.key, { status: 'pending' });
+        }
+      }
       const gate = task.gates!.find(g => !['passed', 'skipped'].includes(g.status));
       if (!gate) return;
       const model = gate.key === 'review' || gate.key === 'security';
-      const files = await changedFiles(task, project.subdir, ctx.controller.signal);
       const { command, reason } = model ? {} : gateCommand(project, gate, files);
       await this.#gateSave(ctx, gate.key, { status: 'running', ...(command ? { command } : {}) });
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, { gate: gate.key });
       let detail = ''; let failure = ''; let log: string | undefined; let projectProblem = false; let unrelated = false;
       if (model) {
         await this.store.activity(ctx.id, gate.key === 'review' ? 'Looking for bugs and missed requirements.' : 'Checking permissions, data handling and dependencies.', true);
-        // Reviewers must not fight each other: a change made to resolve the other reviewer's finding is in scope.
-        const other = gate.key === 'review' ? 'Security review' : 'Adversarial review';
-        const asked = [...new Set((await this.store.readEvents(ctx.id)).filter(e => e.text.startsWith(`${other} failed`)).map(e => e.text))].slice(-2);
-        const scope = asked.length ? `\n\nThe coder was told to fix these findings from the ${other.toLowerCase()}. Changes that resolve them are in scope; do not report them as unrequested, and do not ask for them to be undone:\n${asked.map(text => `- ${text}`).join('\n')}` : '';
-        const generated = generatedReviewNote(generatedPairs(project, await inspectPreparation(project, task.worktree!)), files);
-        let review;
-        try { review = await this.#agent(ctx, project, gate.key as 'review' | 'security', cwd, `Diff against the base commit:\n${await diff(task, ctx.controller.signal)}${scope}${generated}\n${task.managed_write ?? ''}`); }
-        catch (error) { if (error instanceof Recheck) continue; throw error; }
-        if (review?.plan_wrong) {
-          const problem = review.plan_wrong;
-          if (![problem.reason, problem.corrected_plan].every(item => typeof item === 'string' && item.trim())) throw new Error('The reviewer did not explain the plan problem and its correction.');
+        const record = await this.#runReview(ctx, project, task, cwd, gate.key as 'review' | 'security', gate.rounds);
+        if (!record) continue;
+        await this.#gateSave(ctx, gate.key, { commit: record.commit, content_hash: record.content_hash, context_hash: record.context_hash });
+        if (record.result === 'plan-problem') {
+          const problem = { reason: record.findings[0].text, corrected_plan: record.notes[0] };
           const repeated = Boolean(task.plan_problem);
           await this.#save(ctx, t => ({ ...t, plan_problem: problem, plan: repeated ? problem.corrected_plan : t.plan }));
           await this.#event(ctx.id, 'plan-problem', problem.reason);
           await this.#move(ctx, repeated ? 'plan-wrong' : 'replan');
           throw new Interrupted();
         }
-        if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) throw new Error('The reviewer did not return the required review JSON.');
-        detail = review.blocking.length ? `${review.blocking.length} blocking finding${review.blocking.length === 1 ? '' : 's'}: ${review.blocking.join('; ')}` : ['No blocking findings.', ...review.notes].join(' ');
-        if (review.blocking.length) failure = review.blocking.join('\n');
+        const blocking = record.findings.map(f => f.text);
+        detail = blocking.length ? `${blocking.length} blocking finding${blocking.length === 1 ? '' : 's'}: ${blocking.join('; ')}` : ['No blocking findings.', ...record.notes].join(' ');
+        failure = blocking.join('\n');
       } else if (!command) detail = reason!;
       else {
         await this.#checkSlot(ctx, project, async () => {

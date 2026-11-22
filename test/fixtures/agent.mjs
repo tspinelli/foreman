@@ -69,7 +69,7 @@ if (step === 'research') {
     writeFileSync('.fake-review-started', '1');
     setInterval(() => {}, 1000);
   } else {
-    const blocking = request.includes('blocking-review') && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
+    const blocking = request.includes('blocking-review') && !/owner marked these findings wrong/i.test(prompt) && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
     done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'] });
   }
 } else if (prompt.includes('FOREMAN_MERGE_RESOLVE')) {

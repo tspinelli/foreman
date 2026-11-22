@@ -22,7 +22,7 @@ import { promisify } from 'node:util';
 import { atomicWrite, withLock, safePath, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
-import type { Allowance, Agent, Settings, Project, Task, TaskEvent, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
+import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
 import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, preparationPolicy, required, string } from './validation.ts';
 
 const run = promisify(execFile);
@@ -382,6 +382,13 @@ export class ForemanStore {
         const remaining = task.after?.filter(id => !input.remove_after!.includes(id));
         result.task.after = remaining?.length ? remaining : undefined;
       }
+      if (action === 'accept-anyway') {
+        const reviews = await this.readReviews(id);
+        result.event.data.accepted_findings = (task.gates ?? []).filter(g => g.status === 'failed').flatMap(gate => {
+          const latest = reviews.findLast(r => r.gate === gate.key);
+          return latest?.result === 'failed' ? latest.findings.map(f => f.same_as && latest.reused_from ? f.same_as : f.id) : [];
+        });
+      }
       if (action === 'accept' || action === 'accept-anyway') {
         result.task.build = input.build?.trim() || undefined;
         if (result.task.build) await withLock(join(this.root, 'project-input'), async () => {
@@ -496,6 +503,25 @@ export class ForemanStore {
     await this.#write(join(dir, 'receipt.json'), JSON.stringify(receipt) + '\n');
     if (record) await this.appendUsage({ ...receipt, project: id, task: `chat:${id}` });
     return join(dir, 'transcript.jsonl');
+  }
+  async readReviews(id: string): Promise<ReviewRecord[]> {
+    return jsonLines<ReviewRecord>(await textFile(await this.#insideTask(id, 'reviews.jsonl'), ''));
+  }
+  async appendReview(id: string, record: ReviewRecord): Promise<void> {
+    await withLock(join(this.root, id), async () => {
+      const path = await this.#insideTask(id, 'reviews.jsonl');
+      await this.#write(path, await textFile(path, '') + JSON.stringify(record) + '\n');
+    });
+  }
+  async updateReview(id: string, rid: string, update: (record: ReviewRecord) => void): Promise<ReviewRecord> {
+    return withLock(join(this.root, id), async () => {
+      const records = await this.readReviews(id);
+      const record = records.find(item => item.id === rid);
+      if (!record) throw new ForemanError('This review was not found.', 404);
+      update(record);
+      await this.#write(await this.#insideTask(id, 'reviews.jsonl'), records.map(item => JSON.stringify(item)).join('\n') + '\n');
+      return record;
+    });
   }
   async readEvents(id: string): Promise<TaskEvent[]> {
     const events = jsonLines<TaskEvent>(await textFile(await this.#insideTask(id, 'events.jsonl'), ''));

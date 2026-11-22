@@ -1,6 +1,22 @@
 import { view, store, esc, api, patch, pc, pdot, projectName, wireTuningCards, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks } from "/app.js";
 import { outcomeText, insightsHtml, suggestionKey } from "/insights.js";
 
+function reviewsHtml(report) {
+  const labels = { fixed: "Fixed", overruled: "Overruled", withdrawn: "Withdrawn", foreman: "Foreman-caused", accepted: "Accepted", unresolved: "Unresolved" };
+  const tasks = n => `${n} task${n === 1 ? "" : "s"}`;
+  const metric = (name, value) => `<div><dt>${name}</dt><dd>${value}</dd></div>`;
+  const cost = measure => `${measure.median == null ? "—" : measure.median.toLocaleString(undefined, { maximumFractionDigits: 1 })} (${measure.records} reviews, ${tasks(measure.tasks)})`;
+  const cards = (heading, groups, label) => `<h3>${heading}</h3><div class="stack">${groups.map(g => `<details class="adv card"><summary class="prose">${esc(label(g))} (${tasks(g.tasks)})</summary>
+    ${g.enough ? "" : '<p class="hint">Not enough reviews yet. About ten reviewed tasks are needed before these shares mean much.</p>'}
+    <dl class="totals">${metric("Findings", g.findings + " (" + tasks(g.finding_tasks) + ")")}
+    ${Object.entries(labels).map(([k, name]) => { const o = g.outcomes[k]; return metric(name, `${o.count} · ${Math.round(o.share * 100)}% (${tasks(o.tasks)})`); }).join("")}
+    ${metric("Reused reviews", g.reused.count + " (" + tasks(g.reused.tasks) + ")")}
+    ${metric("Median fix rounds", cost(g.fix_rounds))}${metric("Median fix minutes", cost(g.fix_minutes))}</dl></details>`).join("")}</div>`;
+  return `<section class="sheet"><details class="adv" id="usage-reviews"><summary>Reviews</summary><p class="hint">See what happened to blocking findings and how many fix rounds and minutes each failed review cost. Each percentage is a share of all findings in that group.</p>${report?.by_project.length
+    ? cards("Reviews by project", report.by_project, g => projectName(g.project)) + cards("Reviews by reviewer, model and effort", report.by_model, g => `${g.agent} · ${g.model || "Default model"} · ${g.effort || "Default effort"}`)
+    : '<p class="empty">No reviews recorded yet for this period. They appear here after a task passes through review. Choose a longer period to see earlier reviews.</p>'}</details></section>`;
+}
+
 export const usage = {
     async load() {
       this.project = new URLSearchParams(location.search).get("project") || ""; this.days = 14; this.tuningStates = new Map(); this.appliedSuggestions = new Map();
@@ -35,7 +51,7 @@ export const usage = {
       patch(host, insightsHtml({ ...this.insights, suggestions }, { states: this.tuningStates, allowDismiss: true, projectChip: (s) => !this.project && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" }));
       wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
       const { usage, totals } = this.data;
-      if (!usage.length) return patch(body, `${allowanceSection(this.data)}<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
+      if (!usage.length) return patch(body, `${allowanceSection(this.data)}${reviewsHtml(this.insights.reviews)}<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
       const group = (keyFn) => { const m = new Map(); for (const u of usage) { const k = keyFn(u); const g = m.get(k) || { k, runs: 0, i: 0, c: 0, o: 0 }; g.runs++; g.i += u.tokens?.input || 0; g.c += u.tokens?.cached || 0; g.o += u.tokens?.output || 0; m.set(k, g); } return [...m.values()]; };
       const localDay = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
       const days = group((u) => localDay(u.started)).sort((a, b) => b.k.localeCompare(a.k));
@@ -52,6 +68,7 @@ export const usage = {
         <dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Input</dt><dd>${tokens(cache.input)}</dd></div><div class="tone-good"><dt>Cache-hit ratio</dt><dd>${share}%</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div><div class="tone-info"><dt>Cache read</dt><dd>${tokens(cache.read)}</dd></div><div class="tone-info"><dt>Cache write</dt><dd>${tokens(cache.write)}</dd></div><div class="tone-good"><dt>Tokens saved</dt><dd>${tokens(cache.saved)}</dd></div>${cache.dollars !== null ? `<div class="tone-good"><dt>Est. saving</dt><dd>≈ $${cache.dollars.toFixed(2)}</dd></div>` : ""}</dl>
         <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
         ${allowanceSection(this.data)}
+        ${reviewsHtml(this.insights.reviews)}
         ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
         ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
         ${section("Biggest tasks", null, table("Task", tasks, (g) => { if (g.k.startsWith("source:")) return "Source summary"; if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}

@@ -80,7 +80,7 @@ export class ImprovementRunner {
       const prompt = `FOREMAN_STEP: improve
 Use the plan model to review project context READ ONLY. Smallest change that works: surgical edits, no rewrites or unrelated work. Never push, merge, deploy, install dependencies, read credentials or edit files. Read relevant notes and skills yourself using the paths in the index. Return STRICT JSON only:
 {"notes":[{"file":"existing-or-new.md","content":"full revised note or null to delete"}],"proposals":[{"kind":"rule-add|rule-remove|skill-new|skill-update|skill-remove|skill-promote|agent-update|agent-remove","name":"skill-name or agent filename without .md when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id","other-task-id"],"after":"complete managed rules, SKILL.md or agent file; null for removal/promote"}]}
-Notes may be deduplicated, corrected, merged or removed. Do not copy note bodies into rules. Propose at most FIVE items. A new skill requires the same MULTI-STEP procedure in at least TWO distinct tasks, not a one-off fact. Rules require a repeated REPO-WIDE owner correction in at least two tasks. Prefer no proposal when evidence is weak. Skill descriptions: third person, what it does + when to use + keywords, at most 1024 chars; body: goal, objective steps, default choice, clearly marked gotchas, verification; at most 200 lines. Managed block including markers at most 60 lines. Skill quality problems may be fixed without recurrence. Propose promotion only when a second project needs the same skill. Rejected proposals must never recur. For rules after is the entire revised managed block content, without markers.
+Notes may be deduplicated, corrected, merged or removed. Do not copy note bodies into rules. Propose at most FIVE items. A new skill requires the same MULTI-STEP procedure in at least TWO distinct tasks, not a one-off fact. Rules require a repeated REPO-WIDE owner correction in at least two tasks. Use repeated review-overruled lessons to propose reviewer guidance for owner approval. Prefer no proposal when evidence is weak. Skill descriptions: third person, what it does + when to use + keywords, at most 1024 chars; body: goal, objective steps, default choice, clearly marked gotchas, verification; at most 200 lines. Managed block including markers at most 60 lines. Skill quality problems may be fixed without recurrence. Propose promotion only when a second project needs the same skill. Rejected proposals must never recur. For rules after is the entire revised managed block content, without markers.
 
 ${agentBoundaries}
 
@@ -116,7 +116,7 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
         const existing = skills.find(s => s.name === item.name);
         const qualityFix = item.kind === 'skill-update' && existing?.problems.length;
         if (item.kind.startsWith('rule-')) {
-          if (new Set(evidence.filter(l => ['request-changes', 'change-plan', 'retry'].includes(l.kind)).map(l => l.task)).size < 2) continue;
+          if (new Set(evidence.filter(l => ['request-changes', 'change-plan', 'retry', 'review-overruled'].includes(l.kind)).map(l => l.task)).size < 2) continue;
         } else if (!qualityFix && tasks.size < 2) continue;
         if (item.kind === 'skill-promote') {
           let second = false;

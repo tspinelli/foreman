@@ -5,6 +5,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import type { Gate } from '../src/core/types.ts';
 import { ForemanStore } from '../src/core/index.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
@@ -578,10 +579,49 @@ test('a review fix that changes nothing stops with the fixer explanation', async
   assert.equal(accepted.task.gates!.find(g => g.key === review.key)!.status, 'overridden');
 });
 
+test('retry reuses an unchanged failure until the owner marks the finding wrong', async t => {
+  const f = await fixture(t, 'review-needed blocking-review unchanged-fix');
+  await f.start();
+  const stuck = await f.state('stuck');
+  const [original] = await f.store.readReviews(stuck.id);
+  const gate = stuck.gates.find((g: Gate) => g.key === 'review');
+  assert.equal(gate.commit, original.commit);
+  assert.equal(gate.content_hash, original.content_hash);
+  assert.ok((await f.store.transition(stuck.id, 'retry')).ok);
+  await f.state('stuck');
+  const records = await f.store.readReviews(stuck.id);
+  assert.equal(records.at(-1)?.reused_from, original.id);
+  assert.equal((await f.store.readRuns(stuck.id)).filter(r => r.step === 'review').length, 1);
+  await f.store.updateReview(stuck.id, original.id, record => {
+    record.findings[0].correction = { kind: 'wrong', at: new Date().toISOString(), by: 'owner' };
+  });
+  assert.ok((await f.store.transition(stuck.id, 'retry')).ok);
+  await f.state('ready');
+  const fresh = (await f.store.readReviews(stuck.id)).at(-1)!;
+  assert.equal(fresh.result, 'passed');
+  assert.equal(fresh.reused_from, undefined);
+  assert.equal(fresh.content_hash, original.content_hash);
+  assert.equal((await f.store.readRuns(stuck.id)).filter(r => r.step === 'review').length, 2);
+});
+
 test('blocking review gets a fix, worker checks, and a second review', async t => {
   const f = await fixture(t, 'review-needed blocking-review'); await f.start(); await f.state('ready');
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code', 'review']);
+  const [failed, passed] = await f.store.readReviews(f.task.id);
+  assert.equal(passed.previous_id, failed.id);
+  assert.notEqual(passed.commit, failed.commit);
+  const prompt = (await f.store.readRunFiles(f.task.id, 5)).prompt;
+  assert.ok(prompt.includes(failed.findings[0].text));
+  assert.match(prompt, /What changed since then[\s\S]*\+.*Reviewed edge case/);
   assert.equal((await f.store.readEvents(f.task.id)).filter(e => e.type === 'check-passed').length, 2);
+  // A new untracked binary is committed before rechecking a previously passed gate.
+  await writeFile(join((await f.store.getTask(f.task.id)).worktree!, 'new.bin'), Buffer.from([0, 255]));
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'checking', needs_you: false }));
+  const changed = await f.state('ready');
+  const latest = (await f.store.readReviews(f.task.id)).at(-1)!;
+  assert.equal(latest.reused_from, undefined);
+  assert.notEqual(latest.content_hash, passed.content_hash);
+  assert.equal(changed.gates.find((g: Gate) => g.key === 'review').commit, latest.commit);
 });
 
 test('live stop records the interrupted run; restarting a planning task uses a fresh session', async t => {

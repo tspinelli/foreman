@@ -36,7 +36,18 @@ export interface GatePolicy { types?: string; lint?: string; tests?: string; sen
 export interface Gate {
   key: string; name: string; why: string;
   status: 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'overridden';
+  commit?: string; content_hash?: string; context_hash?: string;
   detail: string; rounds: number; log?: string; command?: string;
+}
+export interface Finding {
+  id: string; text: string; same_as?: string;
+  correction?: { kind: 'wrong' | 'accepted'; at: string; by: 'owner' };
+}
+export interface ReviewRecord {
+  id: string; step: 'review' | 'security'; gate: string; round: number; at: string;
+  agent: string; model: string; effort: string; commit: string; content_hash: string; context_hash: string;
+  result: 'passed' | 'failed' | 'plan-problem'; findings: Finding[]; notes: string[];
+  generated_paths?: string[]; reused_from?: string; previous_id?: string; resolved?: number[]; withdrawn?: number[];
 }
 export interface TryTarget { name: string; full: string; fast?: string; native?: string[] }
 export const mapOn = (project: Project) => project.project_map ?? ['ibird-react', 'db'].includes(project.id);
@@ -146,6 +157,7 @@ export interface AgentUsage {
   modelUsage: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number; costUSD: number }>;
 }
 export interface RunReceipt {
+  fix_gate?: string; fix_round?: number;
   escalation?: { rung: number; reason: string };
   context_bytes?: Record<string, number>;
   fallback?: { reason: 'ceiling' | 'limit'; from: string; percent?: number; ceiling?: number };
