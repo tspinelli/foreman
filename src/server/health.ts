@@ -101,7 +101,7 @@ export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run =
       }
       if (!(agent === 'claude' ? authMethod === 'claude.ai' : /logged in using chatgpt/i.test(login))) throw new Error(login || 'No sign-in status output');
     } catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'Sign in using your subscription and check again.', fix: agent === 'claude' ? 'claude /login' : 'codex login' }; }
-    if (!model) return { ...item, status: 'warn', message: 'Signed in, but Foreman found no light model for this CLI, so it skipped the reply test to avoid using a costly model. Update the CLI and check again.', detail: version };
+    if (!model) return { ...item, status: 'warn', message: 'Signed in. The CLI reported no light or standard model, so Foreman skipped the reply test to avoid using its most costly one.', detail: version };
     if (!await idle()) return { ...item, status: 'warn', message: 'Subscription signed in. Choose Check agent CLIs when the board is idle to test a reply.', detail: version };
     const reply = await run(agent, agent === 'claude' ? ['-p', 'Reply with OK', '--max-turns', '1', '--model', model] : ['exec', '--model', model, '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK'], dir);
     if (!/^OK[.!]?$/i.test(reply.trim())) throw new Error(reply || 'No prompt output');
@@ -150,7 +150,9 @@ export class HealthCheck {
     if (!group || group === 'cli') {
       const catalog = await modelCatalog(this.store);
       for (const agent of ['claude', 'codex'] as const) {
-        const model = retryModels(catalog, agent).find(id => agent === 'claude' ? id === 'haiku' : id.endsWith('-luna'));
+        // The reply test uses the lightest model the CLI actually reports: the light tier when there is one, otherwise the standard tier. Never a frontier model.
+        const ids = retryModels(catalog, agent);
+        const model = (agent === 'claude' ? ['haiku', 'sonnet'] : ['-luna', '-sol']).map(tier => ids.find(id => agent === 'claude' ? id === tier : id.endsWith(tier))).find(Boolean);
         items.push(await cliCheck(agent, this.options.idle, this.options.run, model));
       }
     }
