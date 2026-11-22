@@ -156,11 +156,11 @@ button[hidden], .card[hidden] { display: none; }
 /* Forms */
 label { font-weight: 600; font-size: 0.9rem; display: block; margin-bottom: var(--s1); }
 .hint { font-size: 0.86rem; color: var(--soft); margin-top: var(--s1); }
-input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="search"], input[type="url"], textarea, select, details.multi > summary {
+input[type="text"], input:not([type]), input[type="password"], input[type="number"], input[type="time"], input[type="search"], input[type="url"], textarea, select, details.multi > summary {
   width: 100%; min-width: 0; font: inherit; color: inherit; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-md); padding: 0.6rem 0.75rem; }
 input[type="search"] { -webkit-appearance: none; appearance: none; }
 /* One height for every single-line field, and a drawn arrow so menus match text fields in both themes. */
-input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="search"], input[type="url"], select, details.multi > summary { min-height: 2.95rem; }
+input[type="text"], input:not([type]), input[type="password"], input[type="number"], input[type="time"], input[type="search"], input[type="url"], select, details.multi > summary { min-height: 2.95rem; }
 select, details.multi > summary { -webkit-appearance: none; appearance: none; padding-right: 2.3rem; cursor: pointer; text-overflow: ellipsis;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%238a90a0' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 6 6l4.5-4.5'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 0.85rem center; background-size: 0.7rem; }
