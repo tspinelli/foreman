@@ -7,7 +7,7 @@ import { ForemanError } from './types.ts';
 import { ceilings } from '../worker/allowance.ts';
 import { defaultCeiling, escalationLadder, modelRule, retryModels } from '../worker/config.ts';
 import { modelCatalog } from './models.ts';
-import { object, mergeModelRules } from './validation.ts';
+import { object, mergeCategoryRules, mergeModelRules } from './validation.ts';
 export interface JiraConnection { site: string; email: string; token: string }
 export interface TelegramBot { token: string; bot_username?: string; offset?: number }
 export interface TelegramConnection {
@@ -99,6 +99,7 @@ export async function publicSettings(store: ForemanStore) {
   return { providers: settings.providers ?? {}, retry_models: { codex: retryModels(catalog, 'codex'), claude: retryModels(catalog, 'claude') }, escalation: settings.escalation ?? {}, default_escalation_ceiling: defaultCeiling(catalog),
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
     ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency ?? settings.limits.max_parallel, morning_summary: settings.morning_summary ?? '08:00',
+    model_rules_by_category: settings.model_rules_by_category ?? {},
     model_rules_small: settings.model_rules_small ?? {},
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
 }
@@ -156,6 +157,7 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
       }
       settings.escalation = { off: value.off, ceiling: { claude: value.ceiling.claude, codex: value.ceiling.codex } };
     }
+    if (input.model_rules_by_category !== undefined) settings.model_rules_by_category = mergeCategoryRules(settings.model_rules_by_category, input.model_rules_by_category, await modelCatalog(store, false, true));
     const catalog = await modelCatalog(store);
     for (const key of ['model_rules', 'model_rules_small'] as const) if (input[key] !== undefined) {
       settings[key] = mergeModelRules(key === 'model_rules' ? (await publicSettings(store)).model_rules : settings[key], input[key], catalog);

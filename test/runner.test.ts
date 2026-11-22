@@ -249,6 +249,9 @@ test('coding retries use reported models within each ceiling', () => {
   const catalog = { claude: models(['haiku', 'opus', 'fable']), codex: models(['gpt-6.1-sol']) };
   assert.deepEqual(escalationLadder(settings, {} as Project, 'medium', catalog).map(r => [r.model, r.effort]),
     [['haiku', 'low'], ['haiku', 'medium'], ['haiku', 'high'], ['opus', 'high']]);
+  const project = { model_rules_by_category: { ui: { execute: { agent: 'claude', model: 'opus', effort: 'auto' } } } } as Project;
+  const task = { category: 'ui', size: 'small', title: 'Adjust button spacing' } as Task;
+  assert.deepEqual(escalationLadder(settings, project, task.size, catalog, task)[0], { agent: 'claude', model: 'opus', effort: 'low' });
 });
 
 test('Codex retries raise effort before choosing the newest allowed stronger tier', () => {

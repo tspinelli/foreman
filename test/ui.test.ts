@@ -276,6 +276,7 @@ test('research pages keep the original question, details and attachments visible
   let rendered = '';
   runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n' + source.slice(start, end) + '\n}', {
     t: { kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial', attachments: [{ name: 'context.txt', url: '/attachment' }] },
+    categoryControls: '', trialBadge: '', wireCategory() {},
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
     stateClass: () => '', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => '', actionsHtml: () => '',
     section: (title: string, _count: unknown, body: string) => `${title}:${body}`,

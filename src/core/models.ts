@@ -5,7 +5,11 @@ import type { ForemanStore } from './store.ts';
 import { atomicWrite, textFile, withLock } from './files.ts';
 
 type Agent = 'codex' | 'claude';
-interface Model { id: string; name: string; about: string; isNew: boolean }
+type Effort = import('./types.ts').Effort;
+function efforts(values: unknown[]): Effort[] {
+  return [...new Set(values.filter((v): v is Effort => v === 'low' || v === 'medium' || v === 'high'))];
+}
+interface Model { efforts?: Effort[]; id: string; name: string; about: string; isNew: boolean }
 interface Cache {
   checked: string | null;
   agents: Partial<Record<Agent, Model[]>>;
@@ -31,7 +35,8 @@ function codexModels(output: string): Model[] {
   if (!Array.isArray(rows)) throw new Error('No Codex catalog.');
   return rows.filter(row => row.visibility === 'list').map(row => {
     if (typeof row.slug !== 'string' || !row.slug || typeof row.display_name !== 'string' || typeof row.description !== 'string') throw new Error('Invalid Codex model.');
-    return { id: row.slug, name: row.display_name, about: row.description, isNew: false };
+    const levels = Array.isArray(row.supported_reasoning_levels) ? efforts(row.supported_reasoning_levels.map((level: any) => level?.effort ?? level)) : [];
+    return { ...(levels.length ? { efforts: levels } : {}), id: row.slug, name: row.display_name, about: row.description, isNew: false };
   });
 }
 function claudeModels(output: string): Model[] {
@@ -41,7 +46,9 @@ function claudeModels(output: string): Model[] {
   const examples = aliasHelp.match(/\be\.g\.\s*([\s\S]*?)(?:\)|$)/i)?.[1] ?? '';
   const aliases = [...new Set([...examples.matchAll(/['"]([a-z][a-z0-9_-]*)['"]/g)].map(match => match[1]))];
   if (!aliases.length) throw new Error('No Claude aliases.');
-  return aliases.map(id => ({ id, name: id, about: descriptions[id] ?? 'New Claude model tier.', isNew: false }));
+  const help = output.match(/--effort\b([\s\S]*?)(?=\n\s*-\w|\n\s*--|$)/)?.[1] ?? '';
+  const levels = efforts(help.match(/\b(?:low|medium|high)\b/g) ?? []);
+  return aliases.map(id => ({ ...(levels.length ? { efforts: levels } : {}), id, name: id, about: descriptions[id] ?? 'New Claude model tier.', isNew: false }));
 }
 
 export class Models {
@@ -107,7 +114,7 @@ export class Models {
   }
 }
 
-export type ModelCatalog = Record<Agent, { id: string; name: string; about: string }[]>;
+export type ModelCatalog = Record<Agent, { id: string; name: string; about: string; efforts?: Effort[] }[]>;
 const fallback: ModelCatalog = {
   claude: ['opus', 'sonnet', 'haiku', 'fable'].map(id => ({ id, name: id, about: descriptions[id] })),
   codex: [

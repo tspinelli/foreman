@@ -1,3 +1,4 @@
+import { isCategory } from './task-kinds.ts';
 import { baseHead } from '../worker/git.ts';
 import { PLAN_VERSION } from '../worker/managed-paths.ts';
 import { sharedRules } from './rules.ts';
@@ -9,7 +10,7 @@ import { detectSkillsUsed } from './skill-usage.ts';
 import { randomUUID } from 'node:crypto';
 import { sharedEntries } from './shared.ts';
 import { validateRepo } from './repositories.ts';
-import { object, mergeModelRules, validFileAccess } from './validation.ts';
+import { object, mergeCategoryRules, mergeModelRules, validFileAccess } from './validation.ts';
 import { modelCatalog } from './models.ts';
 import { EventEmitter } from 'node:events';
 import { watch } from 'node:fs';
@@ -122,6 +123,13 @@ export class ForemanStore {
     settingsFile(settings, await modelCatalog(this, true)); for (const p of settings.projects) projectId(p);
     return withLock(join(this.root, 'settings'), async () => { await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n'); return settings; });
   }
+  async writeTuningSettings(patch: Pick<Settings, 'model_rules_by_category' | 'auto_tune'>): Promise<void> {
+    await withLock(join(this.root, 'settings'), async () => {
+      const latest = { ...await this.readSettings(), ...patch };
+      settingsFile(latest, await modelCatalog(this, true));
+      await this.#write(await this.path('foreman.json'), JSON.stringify(latest, null, 2) + '\n');
+    });
+  }
   async listProjects(): Promise<Project[]> {
     const dir = await this.path('projects');
     const ids = (await entries(dir)).filter(entry => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)).map(entry => entry.name).sort();
@@ -149,6 +157,7 @@ export class ForemanStore {
       const candidate: any = { ...previous };
       for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'share_agents', 'try', 'prepare', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
+      if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
       if (input.auto_tune !== undefined) {
         if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
         candidate.auto_tune = input.auto_tune;
@@ -222,7 +231,8 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'] }, prepare?: (task: Task) => Task): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; category?: Task['category']; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'] }, prepare?: (task: Task) => Task): Promise<Task> {
+    if (input.category !== undefined && !isCategory(input.category)) throw new ForemanError('Choose a task category.');
     if (input.kind !== undefined && input.kind !== 'research' && !(input.kind === 'batch' && prepare)) throw new ForemanError('Choose a task kind.');
     required(input.title, 'a title'); string(input.request, 'request');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
@@ -238,6 +248,7 @@ export class ForemanStore {
       let task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
+      if (input.category) { task.category = input.category; task.category_source = 'owner'; }
       task.links = links;
       const after = this.#after(input.after === undefined ? [] : input.after, all, project, id);
       if (after.length) task.after = after;
@@ -280,10 +291,17 @@ export class ForemanStore {
     if (links.length > 20 || links.some(link => !/^https?:\/\//.test(link) || link.length > 2000)) throw new ForemanError('Use at most 20 http(s) links, each up to 2000 characters.');
     return links;
   }
-  async editTask(id: string, input: { title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; overlap_ok?: boolean }): Promise<Task> {
+  async editTask(id: string, input: { category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; overlap_ok?: boolean }): Promise<Task> {
     const all = input.after === undefined ? [] : await this.listTasks();
     let released = false;
     const task = await this.updateTask(id, async task => {
+      if (input.category !== undefined) {
+        if (!isCategory(input.category)) throw new ForemanError('Choose a task category.');
+        if (['done', 'cancelled'].includes(task.state)) throw new ForemanError('This task is finished.', 409);
+        task.category = input.category;
+        task.category_source = 'owner';
+        if (Object.keys(input).length === 1) return task;
+      }
       if (task.backlog && (await this.listTasks(task.project)).some(b => b.kind === 'batch' && !['done', 'cancelled'].includes(b.state) && b.batch!.items.includes(id))) throw new ForemanError('This item is in an open batch. Approve or cancel the batch before changing it.', 409);
       if (input.overlap_ok !== undefined) {
         if (task.state !== 'queued' || input.overlap_ok !== true || Object.keys(input).length !== 1 || !task.overlap) throw new ForemanError('Only a task waiting for overlapping files can start anyway.', 409);

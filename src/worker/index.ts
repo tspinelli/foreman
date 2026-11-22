@@ -1,3 +1,4 @@
+import { plannedCategory, taskCategory, isCategory } from '../core/task-kinds.ts';
 import { laterTasks, undoBase } from './undo.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
@@ -29,7 +30,7 @@ import type { Pause } from './runner.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
 import { modelCatalog } from '../core/models.ts';
 import { weakenedTests } from './test-weakening.ts';
-import { allowedRetry, escalationTrigger, escalationLadder, criticRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
+import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
 import { planFindings, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
@@ -60,6 +61,7 @@ import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary } f
 
 export function validatePlan(value: any) {
   if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review', 'security'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
+  if (value.category !== undefined && !isCategory(value.category)) throw new Error('The planner returned an unknown task category.');
   if (value.gates !== undefined && (!Array.isArray(value.gates) || !value.gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)))) throw new Error('The planner returned an unknown gate.');
   if (value.lockfiles !== undefined && !podfileLockPaths(value.lockfiles)) throw new Error('The planner returned invalid CocoaPods lockfile paths.');
   if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
@@ -387,7 +389,9 @@ export class Worker {
           const project = await this.store.getProject(task.project);
           const step = task.kind === 'research' ? 'research' : task.kind === 'batch' || ['inbox', 'planning'].includes(task.state) ? 'plan' : 'code';
           availability ??= await providerState(this.store, settings, false, tasks);
-          const preferred = { ...modelRule(settings, project, step, task.size), agent: pause.agent };
+          const arm = task.trial_arm;
+          const rule = arm && arm.step === (step === 'research' ? 'plan' : step) ? arm.rule : modelRule(settings, project, step, task.size, taskCategory(task).category);
+          const preferred = { ...rule, agent: pause.agent };
           if (availability.codex.problem === 'ceiling' && !availability.codex.until)
             availability = await routingState(this.store, settings, preferred, true, availability);
           const choice = usableRule(settings, project, step, task.size, preferred, availability, Date.now(), this.#authGraceMs);
@@ -467,7 +471,7 @@ export class Worker {
     const runs = task ? await this.store.readRuns(id) : [];
     const relevant = task ? [...runs].reverse().find(r => ['plan-ready', 'questions'].includes(task.state) ? r.step === 'plan' || r.step === 'chat' && r.chat_step === 'plan' : r.step === 'code' || r.step === 'chat' && r.chat_step === 'code') : undefined;
     const step = task && ['plan-ready', 'questions'].includes(task.state) ? 'plan' : 'code';
-    const preferred = relevant ? { agent: relevant.agent, model: relevant.model } : modelRule(settings, project, step, task?.size);
+    const preferred = relevant ? { agent: relevant.agent, model: relevant.model } : modelRule(settings, project, step, task?.size, task && taskCategory(task).category);
     let session = task ? undefined : await this.store.readChatSession(id);
     const availability = await routingState(this.store, settings, preferred);
     const choice = usableRule(settings, project, step, task?.size, preferred, availability, Date.now(), this.#authGraceMs);
@@ -476,7 +480,7 @@ export class Worker {
       if (message.state !== 'waiting' || message.waiting_reason !== waiting) await this.store.saveChat(scope, id, { ...message, state: 'waiting', waiting_reason: waiting });
       return;
     }
-    const rule = choice.use;
+    const rule = task && choice.why ? fallbackRule(settings, project, step, task.size, preferred, taskCategory(task).category) : choice.use;
     await this.store.saveChat(scope, id, { ...message, state: 'sent', waiting_reason: undefined });
     if (!task && !session) {
       const signalForSetup = AbortSignal.any([signal, AbortSignal.timeout(settings.budget.minutes * 60000)]);
@@ -817,7 +821,7 @@ export class Worker {
       const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
       const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
       task = await this.#move(ctx, 'plan-ready');
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }
@@ -1326,11 +1330,18 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     }
   }
   async #agentTurn(ctx: Context, project: Project, step: 'research' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false): Promise<any> {
-    const task = await this.#task(ctx);
+    let task = await this.#task(ctx);
+    project = await this.store.getProject(project.id);
     const settings = await this.store.readSettings();
     const configuredStep = step === 'critic' ? 'plan' : step === 'fix' ? 'code' : step;
+    const trialStep = configuredStep === 'security' ? 'review' : configuredStep === 'research' ? 'plan' : configuredStep;
+    if (step !== 'critic' && trialStep !== 'review') task = await assignTrialArm(this.store, project, task, trialStep);
+    const category = taskCategory(task).category;
+    const trialRule = step !== 'critic' && task.trial_arm?.step === trialStep ? task.trial_arm.rule : undefined;
     const receipts = await this.store.readRuns(ctx.id);
-    let rule = modelRule(settings, project, configuredStep, task.size);
+    let rule = trialRule ?? modelRule(settings, project, configuredStep, task.size, category);
+    const categoryRules = [project.model_rules_by_category?.[category], settings.model_rules_by_category?.[category]];
+    let categoryRule = categoryRules.some(rules => rules && Object.values(rules).includes(rule));
     const originalExtra = extra;
     let preferred = rule;
     const reviewing = step === 'critic' || step === 'review' || step === 'security';
@@ -1339,10 +1350,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (reviewing) {
       const authorStep = step === 'critic' ? 'plan' : 'code';
       author = authorRun(receipts, authorStep)
-        ?? (step === 'critic' ? modelRule(settings, project, 'plan', task.size) : { agent: task.agent, model: task.model });
+        ?? (step === 'critic' ? modelRule(settings, project, 'plan', task.size, category) : { agent: task.agent, model: task.model });
       const catalog = await modelCatalog(this.store, false, true);
       preferred = availability[rule.agent].problem ? rule : reviewRule(rule, author.agent);
-      const review = step === 'critic' ? criticRule(settings, project, task.size, author, availability, catalog) : reviewRule(rule, author, availability, catalog);
+      const review = step === 'critic' ? criticRule(settings, project, task.size, author, availability, catalog, category) : reviewRule(rule, author, availability, catalog);
       rule = review;
       if (!optional && availability[preferred.agent].problem === 'auth') {
         const signIn = usableRule(settings, project, configuredStep, task.size, preferred, availability, Date.now(), this.#authGraceMs);
@@ -1384,15 +1395,20 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const block = availability[rule.agent];
     if (!('use' in choice)) return this.#waitForProvider(ctx, rule.agent, availability, choice, optional);
     let fallback: RunReceipt['fallback'];
+    const selected = choice.why ? fallbackRule(settings, project, configuredStep, task.size, rule, category) : choice.use;
     const unavailable = choice.why ? rule : reviewing && preferred.agent !== choice.use.agent && availability[preferred.agent].problem ? preferred : undefined;
     if (unavailable) {
       const source = availability[unavailable.agent];
-      if (escalation && catalog && !allowedRetry(settings, catalog, choice.use))
+      if (escalation && catalog && !allowedRetry(settings, catalog, selected))
         await this.#pause(ctx, rule.agent, { kind: 'limit', until: block.until }, 'Waiting for allowance. The alternate model is unavailable or above your retry model limit.');
       fallback = { from: (unavailable.agent + ' ' + unavailable.model).trim(), reason: source.problem!, percent: source.percent, ceiling: source.ceiling };
-      await this.#event(ctx.id, 'allowance-fallback', source.why + ' Running this step with ' + choice.use.agent + ' ' + choice.use.model + '.');
+      const reason = source.problem === 'ceiling'
+        ? `${providerName(unavailable.agent)} is at its ceiling (${source.percent}% used, limit ${source.ceiling}%); using ${selected.model || selected.agent} instead of the recommended ${unavailable.model || unavailable.agent}.`
+        : source.why + ' Running this step with ' + selected.agent + ' ' + selected.model + '.';
+      await this.#event(ctx.id, 'allowance-fallback', reason);
+      categoryRule = categoryRules.some(rules => rules && Object.values(rules).includes(selected));
     }
-    rule = choice.use;
+    rule = selected;
     const independence = !author ? undefined : rule.agent !== author.agent ? 'other-provider'
       : rule.model !== author.model ? 'other-model' : 'fresh-session';
 
@@ -1412,7 +1428,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       prompt += `\nConversation history:\n${(await this.store.readChat('task', ctx.id)).map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
-    const effort = escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : step === 'review' && task.state === 'running' && task.decision
+    const effort = escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : !trialRule && !categoryRule && step === 'review' && task.state === 'running' && task.decision
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
     const fixGate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
@@ -1723,7 +1739,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   async #reviewContextHash(task: Task, prompt: string) {
     const attachments = await Promise.all(task.attachments.map(async file => digest(await this.store.readAttachment(task.id, file.name))));
     const settings = await this.store.readSettings(), project = await this.store.getProject(task.project);
-    const configured = modelRule(settings, project, 'review', task.size);
+    const configured = task.trial_arm?.step === 'review' ? task.trial_arm.rule : modelRule(settings, project, 'review', task.size, taskCategory(task).category);
     const runs = await this.store.readRuns(task.id);
     const author = authorRun(runs, 'code') ?? task;
     const reviewer = reviewRule(configured, author, await providerState(this.store, settings), await modelCatalog(this.store, false, true));
@@ -1752,6 +1768,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const signal = ctx.controller.signal;
     const stamp = await reviewFingerprint(task, signal);
     if (!stamp.clean) throw new Error('The worktree changed before review.');
+    task = await assignTrialArm(this.store, await this.store.getProject(project.id), task, 'review');
     const material = await materialFor(task);
     const contentHash = gate === 'report' ? digest(JSON.stringify([stamp.hash, task.decision])) : stamp.hash;
     const identity = { commit: stamp.commit, content_hash: contentHash, context_hash: material.hash };

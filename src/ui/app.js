@@ -6,7 +6,8 @@ import { mountChat, chatEvent, isOpen, fitText } from "/chat.js";
 import { mountGraph } from "/graph.js";
 import { setupProject, mountSetup, buildStorageHtml, retentionField } from "/setup.js";
 import { buildErrorHtml } from "/build-errors.js";
-import { outcomeText, insightsHtml, suggestionHtml, suggestionKey, changeSentence } from "/insights.js";
+import { outcomeText, suggestionKey } from "/insights.js";
+import { mountKindModels, ruleText } from "/page-models.js";
 import { usage } from "/page-usage.js";
 
 const view = document.getElementById("view");
@@ -1087,7 +1088,7 @@ const views = {
       patch(document.getElementById("home"), `
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
-        ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">In each project's settings, choose “Ask an agent to review these settings” then Apply, or turn on “Apply recommendations automatically”.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
+        ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
         ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
         ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
@@ -1422,6 +1423,23 @@ const views = {
       if (!this.data) return;
       const keepY = typeof scrollY === "number" ? scrollY : 0; // a repaint must not move a diff the owner is reading
       const { task: t, events, runs } = this.data; remember([t]); document.title = t.id + ": " + t.title + " — Foreman";
+      const categoryControls = this.data.category_info ? `<div class="field-row"><label for="task-category">Kind of task</label><select id="task-category" ${["done", "cancelled"].includes(t.state) ? "disabled" : ""}>${Object.entries(this.data.categories || {}).map(([id, label]) => `<option value="${esc(id)}" ${this.data.category_info.category === id ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>${this.data.category_info.source === "guess" ? '<span class="hint">Guessed from the task. Choose a kind to correct it.</span>' : ""}</div><p id="category-status" role="status"></p>` : "";
+      const trialBadge = t.trial_arm ? `<span class="state">Model comparison · ${t.trial_arm.arm ? "Candidate" : "Control"} · ${esc(ruleText(t.trial_arm.rule))}</span>` : "";
+      const wireCategory = () => {
+        if (!this.data.category_info) return;
+        const category = root.querySelector("#task-category");
+        if (category) category.onchange = async () => {
+          category.disabled = true;
+          try {
+            await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { category: category.value } });
+            await this.refresh();
+          } catch (error) {
+            category.disabled = false;
+            category.value = this.data.category_info.category;
+            root.querySelector("#category-status").textContent = error.message;
+          }
+        };
+      };
       const live = LIVE.has(t.state) ? store.activity.get(t.id) : null;
       const stepLabels = { transition: "Status change", assignee: "Assignee", note: "Build note" };
       const log = events.slice(-60).map((e) => {
@@ -1439,14 +1457,14 @@ const views = {
           <ul class="rows"><li><span>Input</span><span>${tokens(cache.input)}</span></li><li><span>Cache read</span><span>${tokens(cache.read)}</span></li><li><span>Cache write</span><span>${tokens(cache.write)}</span></li><li><span>Cache-hit ratio</span><span>${(cache.ratio * 100).toFixed(1)}%</span></li><li><span>Tokens saved</span><span>${tokens(cache.saved)}</span></li>${cache.dollars !== null ? `<li><span>Estimated saving</span><span>≈ $${cache.dollars.toFixed(2)}</span></li>` : ""}</ul>
           <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
           <div class="table-wrap"><table><thead><tr><th>Step</th><th>Agent</th><th>Model</th><th>Effort</th><th class="num">In</th><th class="num">Cached</th><th class="num">Cache write</th><th class="num">Out</th></tr></thead>
-          <tbody>${runs.map((r) => `<tr><td>${esc(r.step === "critic" ? "Plan check" : r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}${r.fallback ? `<br><span class="hint">${esc(fallbackText(r.fallback))}</span>` : ""}</td><td>${r.effort_requested ? `${esc(r.effort_requested)} (${r.effort_source === "escalation" ? "retry" : r.effort_source === "trial" ? "trial" : r.effort_source === "auto" ? "auto" : "you"})` : "Agent default"}<br>Reported: ${esc(r.effort_reported || "unknown")}${r.effort_reason ? `<br><span class="hint">${esc(r.effort_reason)}</span>` : ""}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div><p class="hint">Requested is what Foreman asked for. Reported is what the agent said it used, or unknown if it didn’t say.</p></details>` : ""}`;
+          <tbody>${runs.map((r) => `<tr><td>${esc(r.step === "critic" ? "Plan check" : r.step)}</td><td>${esc(r.agent)}</td><td>${esc(r.model || "default")}${r.fallback ? `<br><span class="hint">${esc(fallbackText(r.fallback, r))}</span>` : ""}</td><td>${r.effort_requested ? `${esc(r.effort_requested)} (${r.effort_source === "escalation" ? "retry" : r.effort_source === "trial" ? "trial" : r.effort_source === "auto" ? "auto" : "you"})` : "Agent default"}<br>Reported: ${esc(r.effort_reported || "unknown")}${r.effort_reason ? `<br><span class="hint">${esc(r.effort_reason)}</span>` : ""}</td><td class="num">${tokens(r.tokens?.input)}</td><td class="num">${tokens(r.tokens?.cached)}</td><td class="num">${tokens(r.tokens?.written)}</td><td class="num">${tokens(r.tokens?.output)}</td></tr>`).join("")}</tbody></table></div><p class="hint">Requested is what Foreman asked for. Reported is what the agent said it used, or unknown if it didn’t say.</p></details>` : ""}`;
       if (t.kind === "batch") {
         const b = t.batch, ready = t.state === "ready";
         if (ready && !this.batchOrder) this.batchOrder = [...b.order];
         const order = b.approved || this.batchOrder || b.order || b.items;
         const child = id => this.children.find(c => c.id === id);
         const title = id => child(id)?.title || id;
-        patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1></div>
+        patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1>${categoryControls}${trialBadge}</div>
           <section class="card stack"><h2>${esc(stateWord(t))}</h2><p class="hint">${ready ? "Untick items to leave them in the backlog. Move kept items into your preferred order, then approve once." : esc(statusSentence(t))}</p>
           <ol class="stack">${order.map((id, i) => {
             const p = b.plans?.find(p => p.task === id);
@@ -1457,6 +1475,7 @@ const views = {
           ${b.notes ? `<details class="adv" id="batch-notes"><summary>Planning notes</summary><div class="prose">${md(b.notes)}</div></details>` : ""}
           ${ready ? '<button class="primary" id="approve-batch">Approve batch</button>' : ""}${actionsHtml(t)}
           ${this.batchError ? `<p class="inline-error" role="alert">${esc(this.batchError)}</p>` : ""}</section>`);
+        wireCategory();
         patch(document.getElementById("task-rest"), history);
         root.querySelectorAll("[data-keep-item]").forEach(c => c.onchange = () => {
           c.checked ? this.batchDrops.delete(c.dataset.keepItem) : this.batchDrops.add(c.dataset.keepItem);
@@ -1476,7 +1495,7 @@ const views = {
       }
       if (t.kind === "research") {
         const r = t.research?.report;
-        patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div></div>
+        patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>${categoryControls}${trialBadge}</div>
           <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${agentNote(t)}${actionsHtml(t)}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
 
           ${section("Your question and details", null, `<div class="prose"><h3>${esc(t.title)}</h3>${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
@@ -1486,6 +1505,7 @@ const views = {
           <section class="card form"><h2>Sources</h2><ul>${r.findings.flatMap(f => f.sources).map(s => `<li>${s.url && /^https?:\/\//.test(s.url) ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a> — accessed ${esc(s.accessed)}` : `<code>${esc(s.path)}</code>`}</li>`).join("")}</ul></section>
           <section class="card form"><h2>Proposed follow-up tasks</h2>${r.proposals.map((p, i) => `<div class="card"><label class="dv-check"><input type="checkbox" data-research-pick="${i}" ${this.researchPicks?.has(i) ? "checked" : ""}> ${esc(p.title)} (${esc(p.size)}, finding ${p.finding})</label><p>${esc(p.request)}</p></div>`).join("")}<div class="actions"><button class="primary" id="research-create">Create the ticked tasks</button></div><p class="inline-error" id="research-error" role="alert" hidden></p></section>` : ""}
           ${(t.research?.created || []).length ? `<section class="card"><h2>Tasks from this research</h2><ul>${t.research.created.map(id => { const child = this.children?.find(c => c.id === id); return `<li><a href="/t/${esc(id)}">${tnum(id)}${esc(child?.title || "Task")}</a> — ${esc(child ? stateWord(child) : "Loading")}</li>`; }).join("")}</ul></section>` : ""}`);
+        wireCategory();
         patch(document.getElementById("task-rest"), history);
         document.getElementById("chat-host").innerHTML = "";
         document.getElementById("diff-host").hidden = true;
@@ -1513,6 +1533,7 @@ const views = {
         <div class="page-head pinned">
           ${trail([`/p/${t.project}`, projectName(t.project)])}
           <h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(this.data.research_title || "Research")}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft" aria-live="polite">${esc(t.jira_key)}${this.jira ? " · In Jira: " + esc(this.jira.status) : this.jiraError ? "" : " · Checking Jira…"}</span>` : ""}</div>
+          ${categoryControls}${trialBadge}
           ${latestRetry ? `<p class="hint">${esc(latestRetry.text)}</p>` : ""}
           ${t.jira_key ? this.jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(this.jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
           ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && this.jira?.done_status && this.jira.status !== this.jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(this.jira.done_status)}”, but Jira now shows “${esc(this.jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
@@ -1528,6 +1549,7 @@ const views = {
         ${t.options?.length ? section("Choose an option", t.options.length, `<div class="stack">${t.options.map((o, i) => `<div class="card"><h3>${esc(o.title)}</h3><p class="soft">${esc(o.size)}</p><div class="prose">${md(o.request)}</div><div class="actions">${o.task ? `Task created: <a href="/t/${esc(o.task)}">${esc(o.task)}</a>` : `<button type="button" data-option-task="${i}">Create a task for this option</button>`}</div></div>`).join("")}</div><p class="inline-error" id="option-error" role="alert" hidden></p>`) : ""}
         ${tabBar}`);
       showUndo(document.getElementById("undo-host"), t);
+      wireCategory();
       const waitButton = document.getElementById("wait-for-task");
       if (waitButton) waitButton.onclick = async () => {
         waitButton.disabled = true;
@@ -2051,7 +2073,7 @@ const views = {
         <section class="card form" id="pf-setup-review"></section>
         ${projectFields(project)}
         <section class="card form"><h2>Project map</h2><label><input id="pf-map" type="checkbox" ${(project.project_map ?? ["ibird-react", "db"].includes(p)) ? "checked" : ""}> Keep a project map</label><div id="project-map"></div></section>
-        <div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="hint">Saves everything above. Models are saved separately below.</p><p class="inline-error" id="pf-err" role="alert" hidden></p></div></form><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section>`;
+        <div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="hint">Saves everything above. Models are saved separately below.</p><p class="inline-error" id="pf-err" role="alert" hidden></p></div></form><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section><section id="kind-models" class="card form"></section>`;
       const mapPanel = document.getElementById("project-map"), mapUrl = `/api/projects/${encodeURIComponent(p)}/map`;
       let enabled = document.getElementById("pf-map").checked;
       this.mapRefresh = async () => {
@@ -2096,8 +2118,9 @@ const views = {
       view.innerHTML = `<div class="page-head"><h1>Settings</h1></div>
         <section class="card form"><h2>Appearance</h2><div>${themeControl()}<p class="hint">System follows your Mac's light or dark mode. Saved as soon as you change it.</p></div></section>
         ${replySettings()}
-        <div id="set" class="stack"><p class="empty">Loading…</p></div>`;
+        <div id="set" class="stack"><p class="empty">Loading…</p></div><section id="kind-models" class="card form"></section>`;
       await this.fetch();
+      this.refreshKinds = await mountKindModels(document.getElementById("kind-models"));
       if (["#health", "#providers"].includes(location.hash)) document.getElementById(location.hash.slice(1))?.scrollIntoView();
     },
     async fetch() {
@@ -2118,7 +2141,7 @@ const views = {
         <section class="card form" id="providers">${providerRows(this.providerInfo)}</section>
         <section><form class="card form" id="work"><h2>How work runs</h2>
           ${["codex", "claude"].map(agent => `<label>Stop using ${agent === "codex" ? "Codex" : "Claude"} above (%)<input id="ceiling-${agent}" type="number" min="1" max="100" step="1" value="${esc(d.ceilings?.[agent] ?? "")}" aria-describedby="ceiling-hint"></label>`).join("")}
-          <p class="hint" id="ceiling-hint">At this percentage Foreman switches task steps to the other agent. Leave a field blank to turn that limit off.</p>
+          <p class="hint" id="ceiling-hint">At this percentage Foreman uses the other agent for eligible steps, even when the recommended model belongs to the agent at its ceiling. Leave a field blank to turn that limit off.</p>
           <div class="short-field"><label for="conc">Tasks at the same time</label><input id="conc" type="number" min="1" max="6" value="${esc(d.concurrency ?? 3)}"></div>
           <p class="hint">These are the defaults for every project. A project's own settings override them.</p>
           ${MODEL_STEPS.map((step) => modelRuleFields(step, step, mr[step])).join("")}
@@ -2191,7 +2214,7 @@ const views = {
         document.getElementById(`mr-${step}-a`).addEventListener("change", update);
         document.getElementById(`mr-${step}-slot`).addEventListener("change", update);
       }
-      document.getElementById("models-refresh")?.addEventListener("click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; this.data = await api("/api/settings"); } catch {} this.paint(); });
+      document.getElementById("models-refresh")?.addEventListener("click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; this.data = await api("/api/settings"); await this.refreshKinds?.(); } catch {} this.paint(); });
       const fail = (id, e) => { const er = document.getElementById(id); er.textContent = e.message; er.hidden = false; };
       const busy = (b, t) => { b.disabled = true; b.textContent = t; };
       document.getElementById("morning-summary").addEventListener("submit", async (e) => {
@@ -2212,7 +2235,7 @@ const views = {
       document.getElementById("work").addEventListener("submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
-        try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, ceilings: Object.fromEntries(["codex", "claude"].map(agent => { const field = document.getElementById("ceiling-" + agent); return [agent, field.value === "" ? null : field.valueAsNumber]; })), concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; }
+        try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, ceilings: Object.fromEntries(["codex", "claude"].map(agent => { const field = document.getElementById("ceiling-" + agent); return [agent, field.value === "" ? null : field.valueAsNumber]; })), concurrency: Number(document.getElementById("conc").value) || 3, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save work settings"; }
       });
       paintTheme();
@@ -2422,8 +2445,8 @@ function routingRows(info) {
     `<li><div><strong>${label[r.step]}</strong><p class="hint">Configured ${esc(modelLabel(r.configured))}. ${r.using ? "Using " + esc(modelLabel(r.using)) : "Waiting for a provider"}${r.why ? " because " + esc(r.why.replace(/[.!]$/, "")) : ""}.</p></div></li>`).join("")}</ul>`).join("")}</details>`;
 }
 
-function fallbackText(fallback) {
-  return fallback.reason === "ceiling" ? `Ceiling fallback from ${fallback.from} (${fallback.percent}% of allowance, limit ${fallback.ceiling}%)` : `${({ limit: "Subscription limit", missing: "CLI missing", off: "Provider turned off", auth: "Sign-in needed", upgrade: "Upgrade check failed" })[fallback.reason] || "Provider unavailable"} · switched from ${fallback.from}`;
+function fallbackText(fallback, run) {
+  return fallback.reason === "ceiling" ? `${fallback.from.startsWith("codex") ? "Codex" : "Claude"} is at its ceiling (${fallback.percent}% used, limit ${fallback.ceiling}%); using ${run.model || run.agent} instead of the recommended ${fallback.from}.` : `${({ limit: "Subscription limit", missing: "CLI missing", off: "Provider turned off", auth: "Sign-in needed", upgrade: "Upgrade check failed" })[fallback.reason] || "Provider unavailable"} · switched from ${fallback.from}`;
 }
 
 function allowanceSection(data) {
@@ -2436,7 +2459,7 @@ function allowanceSection(data) {
       <p class="hint">${reading.resets_at ? "Allowance reset " + esc(new Date(reading.resets_at).toLocaleString()) + ". " : ""}${reading.checked ? "Checked " + esc(new Date(reading.checked).toLocaleString()) + "." : ""} ${esc(reading.executable || "")}</p></div></li>`;
   }).join("");
   const runs = data.usage.filter(r => r.fallback);
-  return section("Allowance", null, `<ul class="rows allowance">${rows}</ul><details class="adv"><summary>Fallback runs (${runs.length})</summary>${runs.length ? runs.map(r => `<p><a href="/t/${esc(r.task)}">${esc(data.titles?.[r.task] || r.task)}</a> · ${esc(r.step === "critic" ? "Plan check" : r.step)} · ${esc(fallbackText(r.fallback))} → ${esc(r.agent)} ${esc(r.model)}</p>`).join("") : '<p class="empty">No steps switched agents in this period. Choose a longer period to see earlier runs.</p>'}</details>`);
+  return section("Allowance", null, `<ul class="rows allowance">${rows}</ul><details class="adv"><summary>Fallback runs (${runs.length})</summary>${runs.length ? runs.map(r => `<p><a href="/t/${esc(r.task)}">${esc(data.titles?.[r.task] || r.task)}</a> · ${esc(r.step === "critic" ? "Plan check" : r.step)} · ${esc(fallbackText(r.fallback, r))}${r.fallback.reason === "ceiling" ? "" : " → " + esc(r.agent) + " " + esc(r.model)}</p>`).join("") : '<p class="empty">No steps switched agents in this period. Choose a longer period to see earlier runs.</p>'}</details>`);
 }
 
 function modelRuleFields(prefix, step, rule, inherited, inheritLabel = "Same as above") {
@@ -2491,40 +2514,42 @@ function wireTuningCards(host, suggestions, states, paint, changed, agent = fals
 }
 
 async function mountProjectTuning(project) {
-  const p = project.id, host = document.getElementById("project-tuning"), states = new Map();
+  const p = project.id, host = document.getElementById("project-tuning");
   const routingUrl = "/api/providers?project=" + encodeURIComponent(p);
-  let data, providerInfo, proposals = [], notes = "", reviewing = false, error = "", saving = false, saved = "", draft;
+  let data, providerInfo, error = "", saving = false, saved = "", draft;
   try {
-    [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl), api("/api/models").then((m) => { for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; }).catch(() => {})]);
+    const catalog = await api("/api/models").catch(() => null);
+    for (const agent of ["claude", "codex"]) if (catalog?.agents?.[agent]?.some(model => model.id)) MODELS[agent] = catalog.agents[agent];
+    [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl)]);
   } catch (e) { host.innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
+  if (!host.isConnected) return;
+  const refreshKinds = await mountKindModels(document.getElementById("kind-models"), p, data, state => {
+    data = state;
+    paint();
+  });
   const globalRule = (step) => data.global?.general?.[step] || data.current.general[step];
   const overrides = () => data.overrides || { general: project.model_rules || {}, small: project.model_rules_small || {} };
   const smallFallback = (step) => readModelRule(`pg-${step}`) || data.global?.small?.[step] || globalRule(step);
   function paint() {
     if (!host.isConnected) return;
+    void refreshKinds?.(data);
     const trialStep = host.querySelector("#trial-step")?.value || "plan";
     const trialEffort = host.querySelector("#trial-effort")?.value || "low";
     const own = draft || overrides();
-    proposals = proposals.filter((s) => states.get(suggestionKey(s))?.appliedId || s.apply.changes.every((c) => { const rule = data.current[c.scope === "small" ? "small" : "general"][c.step]; return rule.agent === c.from.agent && rule.model === c.from.model; }));
     patch(host, `<form class="card form" id="project-models"><h2>Models for this project</h2><p class="hint">These choices override the global ones in Settings for this project only. They are saved on their own with Save models and apply to runs that start afterwards.</p>
       ${MODEL_STEPS.map((step) => modelRuleFields(`pg-${step}`, step, own.general[step], globalRule(step), "Same as global")).join("")}
       ${routingRows(providerInfo)}
       <details class="adv" id="project-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`ps-${step}`, step, own.small[step], own.general[step] || data.global?.small?.[step] || globalRule(step))).join("")}</div></details>
       <div class="actions"><button class="primary" id="project-models-save" ${saving ? "disabled" : ""}>${saving ? "Saving…" : "Save models"}</button><span role="status" class="ok-line">${esc(saved)}</span></div></form>
-      <section class="card form"><h3>Effort trial for small tasks</h3><p class="hint">Choose one step and effort for new small tasks. Planning trials apply when a task is already sized small before its first plan, such as a small follow-up created from research or a small option chosen from a plan. Foreman checks hourly and stops the trial if acceptance falls or fix rounds rise beyond the allowed margin.</p>
+      ${data.trial?.category ? "" : `<section class="card form"><h3>Effort trial for small tasks</h3><p class="hint">Choose one step and effort for new small tasks. Planning trials apply when a task is already sized small before its first plan, such as a small follow-up created from research or a small option chosen from a plan. Foreman checks hourly and stops the trial if acceptance falls or fix rounds rise beyond the allowed margin.</p>
       ${data.trial ? `<strong>${esc(data.trial.step)} · ${esc(data.trial.effort)} effort</strong>
         <ul class="rows"><li>Trial · ${outcomeText(data.trial.evaluation.trial)}</li><li>Normal · ${outcomeText(data.trial.evaluation.normal)}</li></ul>
         <p class="hint">Normal counts comparable small tasks whose first run for this step used the regular setting during the trial.</p>
         <p class="hint">${data.trial.evaluation.verdict === "not-enough" ? "Not enough evidence yet (needs 5 finished tasks each); the current setting stays." : data.trial.evaluation.verdict === "worse" ? "Quality fell outside the margin. Foreman will stop this trial at its next check." : "Quality is within the margin. Keep this effort to use it for small tasks."} Stop trial returns new runs to the normal setting.</p>
         <div class="actions"><button type="button" data-trial="stop">Stop trial</button>${data.trial.evaluation.verdict === "ok" ? '<button type="button" data-trial="keep">Keep this effort</button>' : ""}</div>` :
         `<label for="trial-step">Step to try</label><select id="trial-step"><option value="plan">Planning</option><option value="code">Coding</option><option value="review">Review</option></select>
-        <label for="trial-effort">Effort to try</label><select id="trial-effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select><button type="button" data-trial="start">Start trial</button>`}</section>
-      <div class="card form"><h3>Recommendations</h3><div><button type="button" role="switch" aria-checked="${data.auto}" id="project-auto-tune">Apply recommendations automatically: ${data.auto ? "On" : "Off"}</button><p class="hint">Foreman checks rule recommendations hourly and applies them to this project's models; every change is listed below and can be undone. Agent proposals are only applied when you choose Apply.</p></div>
-      <div class="actions"><button type="button" id="project-models-review" ${reviewing ? "disabled" : ""}>${reviewing ? "Reviewing settings…" : "Ask an agent to review these settings"}</button></div><p class="hint">Save your model choices before asking for a review.</p>
-      ${notes ? `<p class="prose">${esc(notes)}</p>` : ""}${!reviewing && notes && !proposals.length ? '<p class="soft">The agent has no model changes to suggest.</p>' : ""}
-      ${error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : ""}</div>
-      ${proposals.length ? `<div id="project-model-proposals" class="ins-suggestions">${proposals.map((s, i) => suggestionHtml(s, i, states.get(suggestionKey(s)))).join("")}</div>` : ""}
-      <div class="card form"><h3>Changes made</h3>${data.history.length ? `<ul class="rows flat history">${[...data.history].reverse().map((entry) => `<li><div class="meta-line soft"><time datetime="${esc(entry.when)}">${esc(new Date(entry.when).toLocaleString())}</time><span>${entry.by === "auto" ? "Foreman" : "You"}</span></div><div>${entry.trial ? `<p>${esc(entry.title)} ${esc(entry.why)}</p>` : ""}${entry.changes.map((c) => `<p>${esc(changeSentence(c))}</p>`).join("")}</div>${entry.trial ? "" : entry.undone ? `<span class="soft">Undone ${esc(when(entry.undone))}</span>` : `<button type="button" class="quiet" data-history-undo="${esc(entry.id)}">Undo</button>`}</li>`).join("")}</ul>` : '<p class="soft">No recommendations have been applied yet.</p>'}</div>`);
+        <label for="trial-effort">Effort to try</label><select id="trial-effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select><button type="button" data-trial="start">Start trial</button>`}</section>`}
+      ${error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : ""}`);
     for (const step of MODEL_STEPS) {
       wireModelRule(`pg-${step}`, step, () => globalRule(step), "Same as global");
       wireModelRule(`ps-${step}`, step, () => smallFallback(step));
@@ -2538,7 +2563,7 @@ async function mountProjectTuning(project) {
     document.getElementById("project-models").addEventListener("submit", async (e) => {
       e.preventDefault(); const general = Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`pg-${step}`)])), small = Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`ps-${step}`)]));
       draft = { general, small }; saving = true; saved = ""; error = ""; paint();
-      try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { model_rules: general, model_rules_small: small } }); [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl)]); draft = null; proposals = []; notes = ""; states.clear(); saved = "Saved"; }
+      try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { model_rules: general, model_rules_small: small } }); [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl)]); draft = null; saved = "Saved"; }
       catch (e) { error = e.message; }
       finally { saving = false; paint(); }
     });
@@ -2559,29 +2584,11 @@ async function mountProjectTuning(project) {
       } catch (e) { error = e.message; }
       paint();
     }));
-    document.getElementById("project-auto-tune").addEventListener("click", async (e) => {
-      e.target.disabled = true; error = "";
-      try { data = await api(`/api/projects/${encodeURIComponent(p)}/tuning`, { method: "PUT", body: { auto: !data.auto } }); }
-      catch (e) { error = e.message; }
-      paint();
-    });
-    document.getElementById("project-models-review").addEventListener("click", async () => {
-      reviewing = true; error = ""; proposals = []; notes = ""; states.clear(); paint();
-      try { const result = await api(`/api/projects/${encodeURIComponent(p)}/tuning/review`, { method: "POST" }); proposals = result.proposals || []; notes = result.notes || "The review is complete."; states.clear(); }
-      catch (e) { error = e.message; }
-      finally { reviewing = false; paint(); }
-    });
-    host.querySelectorAll("[data-history-undo]").forEach((button) => button.addEventListener("click", async () => {
-      button.disabled = true; error = "";
-      try { const changes = data.history.find((entry) => entry.id === button.dataset.historyUndo)?.changes || []; data = await api(`/api/projects/${encodeURIComponent(p)}/tuning/undo`, { method: "POST", body: { id: button.dataset.historyUndo } }); if (draft) for (const c of changes) { const scope = c.scope === "small" ? "small" : "general"; draft[scope][c.step] = overrides()[scope][c.step] || null; } for (const state of states.values()) if (state.appliedId === button.dataset.historyUndo) { delete state.appliedId; state.undone = true; } }
-      catch (e) { error = e.message; }
-      paint();
-    }));
-    if (proposals.length) wireTuningCards(document.getElementById("project-model-proposals"), proposals, states, paint, async (s, result) => { data = result; if (draft) for (const c of s.apply.changes) { const scope = c.scope === "small" ? "small" : "general"; draft[scope][c.step] = overrides()[scope][c.step] || null; } }, true);
+
   }
   paint();
   return async () => {
-    try { data = await api(`/api/projects/${encodeURIComponent(p)}/tuning`); for (const state of states.values()) if (data.history.some((entry) => entry.id === state.appliedId && entry.undone)) { delete state.appliedId; state.undone = true; } }
+    try { data = await api(`/api/projects/${encodeURIComponent(p)}/tuning`); }
     catch (e) { error = e.message; }
     paint();
   };

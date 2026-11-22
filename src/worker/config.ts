@@ -1,9 +1,16 @@
+import { taskCategory, type Category } from '../core/task-kinds.ts';
 import { circling, stuckReason } from '../core/stuck-reasons.ts';
-import type { ModelCatalog } from '../core/models.ts';
+import type { ForemanStore } from '../core/store.ts';
+import { withLock } from '../core/files.ts';
+import { supportedRule } from '../core/validation.ts';
+import { modelCatalog, type ModelCatalog } from '../core/models.ts';
 import type { Agent, Independence, Effort, Gate, ModelRule, Project, RunReceipt, Settings, Step, Task, TaskEvent } from '../core/index.ts';
 
-export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size']): ModelRule {
-  if (step === 'research') return project.model_rules?.research ?? (Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === 'research') : settings.model_rules.research) ?? modelRule(settings, project, 'plan', size);
+export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size'], category?: Category): ModelRule {
+  const key = step === 'code' || step === 'check' ? 'execute' : step === 'security' ? 'review' : step === 'research' ? 'plan' : step;
+  const override = category && (project.model_rules_by_category?.[category]?.[key] ?? settings.model_rules_by_category?.[category]?.[key]);
+  if (override) return override;
+  if (step === 'research') return project.model_rules?.research ?? (Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === 'research') : settings.model_rules.research) ?? modelRule(settings, project, 'plan', size, category);
   const name = step === 'plan' ? 'plan' : step === 'review' || step === 'security' ? 'review' : 'execute';
   const defaults: ModelRule = name === 'execute' ? { agent: 'codex', model: 'gpt-6.1-sol' } : { agent: 'claude', model: 'opus' };
   const configured = Array.isArray(settings.model_rules) ? settings.model_rules.find(rule => rule.step === (name === 'execute' ? 'code' : name)) : settings.model_rules[name];
@@ -32,17 +39,18 @@ export function reviewRule(rule: ModelRule, ...inputs: [Agent] | [ModelRule, Rev
   return { ...rule, agent: author.agent, model: model ?? author.model, independence: model ? 'other-model' : 'fresh-session' };
 }
 
-export function criticRule(settings: Settings, project: Project, size: Task['size'], planner: ModelRule, state: ReviewProviders, catalog: ModelCatalog): IndependentRule {
-  const configured = modelRule(settings, project, 'plan', size);
+export function criticRule(settings: Settings, project: Project, size: Task['size'], planner: ModelRule, state: ReviewProviders, catalog: ModelCatalog, category?: Category): IndependentRule {
+  const configured = modelRule(settings, project, 'plan', size, category);
   return { ...reviewRule(configured, planner, state, catalog), effort: 'low' };
 }
 
 /** Capacity retries and escalation should use the same alternate model selection. */
-export function fallbackRule(settings: Settings, project: Project, step: Step, size: Task['size'], from: ModelRule) {
+export function fallbackRule(settings: Settings, project: Project, step: Step, size: Task['size'], from: ModelRule, category?: Category) {
   for (const candidate of [step, 'plan', 'review', 'research'] as Step[]) {
     const key = candidate === 'research' || candidate === 'plan' ? candidate : ['security', 'review'].includes(candidate) ? 'review' : 'execute';
     const global = Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === (key === 'execute' ? 'code' : key)) : settings.model_rules[key];
-    const rules = [size === 'small' && project.model_rules_small?.[key], project.model_rules?.[key], size === 'small' && settings.model_rules_small?.[key], global];
+    const categoryKey = key === 'research' ? 'plan' : key;
+    const rules = [category && project.model_rules_by_category?.[category]?.[categoryKey], category && settings.model_rules_by_category?.[category]?.[categoryKey], size === 'small' && project.model_rules_small?.[key], project.model_rules?.[key], size === 'small' && settings.model_rules_small?.[key], global];
     for (const rule of rules) if (rule && rule.agent !== from.agent) return rule;
   }
   return reviewRule(from, from.agent);
@@ -59,7 +67,7 @@ export function escalationTrigger(events: TaskEvent[], gate?: Gate) {
   if (circling(before)) return { index, reason: 'Stuck twice: ' + stuckReason(before.findLast(e => e.type === 'stuck')!.text).label };
 }
 
-function retryTier(agent: ModelRule['agent'], id: string) {
+export function retryTier(agent: ModelRule['agent'], id: string) {
   if (agent === 'claude') return ['haiku', 'sonnet', 'opus', 'fable'].indexOf(id);
   const family = /^gpt-\d+(?:\.\d+)*-(luna|sol|astra)$/.exec(id)?.[1];
   return ['luna', 'sol', 'astra'].indexOf(family ?? '');
@@ -85,7 +93,8 @@ export function allowedRetry(settings: Settings, catalog: ModelCatalog, { agent,
 }
 
 export function escalationLadder(settings: Settings, project: Project, size: Task['size'], catalog: ModelCatalog, task?: Task) {
-  const base = modelRule(settings, project, 'code', size);
+  const category = task && taskCategory(task).category;
+  const base = task?.trial_arm?.step === 'code' ? task.trial_arm.rule : modelRule(settings, project, 'code', size, category);
   const effort = task ? resolveEffort(base, project, task, 'code').requested : base.effort;
   const start = effort === 'low' || effort === 'high' ? effort : 'medium';
   const ladder: (ModelRule & { effort: Effort })[] = [];
@@ -107,7 +116,7 @@ export function escalationLadder(settings: Settings, project: Project, size: Tas
     if (baseTier >= 0 && tier > baseTier && allowedRetry(settings, catalog, { ...base, model })) stronger.set(tier, model);
   }
   for (const model of stronger.values()) add({ ...base, model }, 'high');
-  const alternate = fallbackRule(settings, project, 'code', size, base);
+  const alternate = fallbackRule(settings, project, 'code', size, base, category);
   if (allowedRetry(settings, catalog, alternate)) add(alternate, 'high');
   return ladder;
 }
@@ -137,10 +146,35 @@ export function chooseEffort(project: Project, task: Task, step: Step): { level:
   return { level: 'medium', reason: 'Planning and research use medium effort for small routine tasks.' };
 }
 
+export async function assignTrialArm(store: ForemanStore, project: Project, task: Task, step: 'plan' | 'code' | 'review') {
+  if (task.trial_arm || !project.effort_trial?.arms || project.effort_trial.step !== step) return task;
+  return withLock(store.root + '/project-input', async () => {
+    const trial = (await store.getProject(project.id)).effort_trial;
+    if (!trial?.arms || trial.step !== step || task.created < trial.started) return task;
+    const current = await store.getTask(task.id);
+    if (current.trial_arm || trial.category && trial.category !== taskCategory(current).category) return current;
+    const runs = await store.readRuns(task.id);
+    if (runs.some(run => {
+      const actual = run.chat_step ?? run.step;
+      return (actual === 'research' ? 'plan' : actual === 'security' ? 'review' : actual) === step;
+    })) return current;
+    const catalog = await modelCatalog(store, false, true);
+    if (!trial.arms.every(rule => supportedRule(rule, catalog))) return current;
+    const id = trial.id ?? trial.started;
+    const count = (await store.listTasks(project.id)).filter(t => t.trial_arm?.trial === id).length;
+    const arm = count % 2 as 0 | 1;
+    const assignment = { trial: id, arm, step, rule: trial.arms[arm] };
+    return store.updateTask(task.id, latest => latest.trial_arm || latest.worker?.epoch !== task.worker?.epoch ||
+      trial.category && trial.category !== taskCategory(latest).category ? latest : { ...latest, trial_arm: assignment });
+  });
+}
+
 export function resolveEffort(rule: ModelRule, project: Project, task: Task, step: Step | 'critic', receipts: RunReceipt[] = []) {
   if (step === 'critic') return { requested: 'low', source: 'auto', reason: 'Low effort for the plan check.' } as const;
   const trial = project.effort_trial;
-  if (trial && task.size === 'small' && task.created >= trial.started && trial.step === (step === 'security' ? 'review' : step)) {
+  if (task.trial_arm?.step === (step === 'security' ? 'review' : step === 'research' ? 'plan' : step)) {
+    if (rule.effort !== 'auto') return { requested: rule.effort ?? null, source: 'trial', reason: 'Assigned model trial arm ' + (task.trial_arm.arm + 1) + '.' } as const;
+  } else if (trial?.effort && !trial.arms && task.size === 'small' && task.created >= trial.started && trial.step === (step === 'security' ? 'review' : step)) {
     // A replan must stay in the cohort established by its first planning run.
     const firstPlan = step === 'plan' ? receipts.find(r => r.step === 'plan' || r.step === 'chat' && r.chat_step === 'plan') : undefined;
     if (!firstPlan || firstPlan.effort_source === 'trial' && firstPlan.effort_requested === trial.effort && firstPlan.started >= trial.started)

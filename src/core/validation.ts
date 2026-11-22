@@ -1,3 +1,4 @@
+import { isCategory } from './task-kinds.ts';
 import { parseDecision } from './decision.ts';
 import type { ModelCatalog } from './models.ts';
 import { ForemanError, states } from './types.ts';
@@ -40,12 +41,32 @@ const count = (value: unknown) => typeof value === 'number' && Number.isFinite(v
 const budget = (value: any) => object(value) && count(value.minutes) && count(value.tokens);
 const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
 export const modelRule = (value: any, catalog?: ModelCatalog) => object(value) && agent(value.agent) && typeof value.model === 'string' && (value.effort === undefined || ['auto', 'low', 'medium', 'high'].includes(value.effort)) && (!catalog || catalog[value.agent]?.some(model => model.id === value.model));
+export const supportedRule = (value: any, catalog: ModelCatalog) => modelRule(value, catalog) && Boolean(value.model) &&
+  catalog[value.agent].some(model => model.id === value.model && (value.effort === undefined || value.effort === 'auto' || model.efforts?.includes(value.effort)));
 export const modelRules = (value: any, catalog?: ModelCatalog) => object(value) && Object.entries(value).every(([key, rule]) => ['research', 'plan', 'execute', 'review'].includes(key) && modelRule(rule, catalog));
+const categoryRules = (value: any, catalog?: ModelCatalog) => value === undefined || object(value) &&
+  Object.entries(value).every(([category, rules]) => isCategory(category) && modelRules(rules, catalog));
+export function mergeCategoryRules(previous: any, input: any, catalog: ModelCatalog) {
+  if (!object(input)) throw new ForemanError('Choose category model rules.');
+  const result = { ...previous };
+  for (const [category, patch] of Object.entries(input)) {
+    if (!isCategory(category)) throw new ForemanError('Choose a task category.');
+    if (patch === null) { delete result[category]; continue; }
+    if (!object(patch) || Object.keys(patch).some(step => !['plan', 'execute', 'review'].includes(step)) || Object.values(patch).some(rule => rule !== null && rule !== '' && !supportedRule(rule, catalog)))
+      throw new ForemanError('Choose a reported model and effort, or Auto.');
+    const rules = mergeModelRules(result[category], patch, catalog);
+    if (Object.keys(rules).length) result[category] = rules;
+    else delete result[category];
+  }
+  return result;
+}
 export function settingsFile(value: any, catalog?: ModelCatalog): asserts value is Settings {
+  validFile(value?.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'settings');
   validFile(value?.folders === undefined || Array.isArray(value.folders) && value.folders.every((f: any) => object(f) && typeof f.name === 'string' && strings(f.projects)), 'settings');
   validFile(value?.project_order === undefined || strings(value.project_order), 'settings');
   validFile(value?.morning_summary === undefined || typeof value.morning_summary === 'string' && (value.morning_summary === '' || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.morning_summary)), 'settings');
   validFile(object(value) && strings(value.projects) && (Array.isArray(value.model_rules) ? value.model_rules.every((rule: any) => modelRule(rule, catalog) && steps.includes(rule.step)) : modelRules(value.model_rules, catalog)) && object(value.limits) && Number.isInteger(value.limits.max_parallel) && value.limits.max_parallel > 0 && budget(value.budget) && (value.concurrency === undefined || Number.isInteger(value.concurrency) && value.concurrency > 0), 'settings');
+  validFile(categoryRules(value.model_rules_by_category, catalog), 'category model rules');
   if (value.providers !== undefined) {
     if (!object(value.providers) || !Object.entries(value.providers).every(([key, provider]) => agent(key) && object(provider) && Object.keys(provider).every(k => k === 'off') && (provider.off === undefined || typeof provider.off === 'boolean'))) throw new ForemanError('Choose an on or off setting for each AI provider.');
     if (value.providers.codex?.off && value.providers.claude?.off) throw new ForemanError('Keep at least one AI provider switched on.');
@@ -74,12 +95,15 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
   validFile(value.prepare === undefined || preparationPolicy(value.prepare), 'project preparation');
   validFile(value.last_full_build_ms === undefined || count(value.last_full_build_ms), 'project build duration');
+  validFile(categoryRules(value.model_rules_by_category, catalog), 'category model rules');
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules, catalog), 'project');
   if (value.model_rules_small !== undefined) validFile(modelRules(value.model_rules_small, catalog), 'project');
   validFile(value.keep_local_base === undefined || typeof value.keep_local_base === 'boolean', 'project');
   validFile(value.checks_one_at_a_time === undefined || typeof value.checks_one_at_a_time === 'boolean', 'project');
   const trial = value.effort_trial;
-  validFile(trial === undefined || object(trial) && ['plan', 'code', 'review'].includes(trial.step) && ['low', 'medium', 'high'].includes(trial.effort) && date(trial.started), 'effort trial');
+  validFile(trial === undefined || object(trial) && ['plan', 'code', 'review'].includes(trial.step) && date(trial.started) && (trial.category === undefined || isCategory(trial.category)) &&
+    (trial.id === undefined || typeof trial.id === 'string' && Boolean(trial.id)) &&
+    (trial.arms === undefined ? ['low', 'medium', 'high'].includes(trial.effort) : Array.isArray(trial.arms) && trial.arms.length === 2 && trial.arms.every((rule: any) => modelRule(rule, catalog))), 'effort trial');
   validFile(value.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'project');
   validFile(value.shared_rules === undefined || typeof value.shared_rules === 'string', 'project');
   validFile(value.release_checks === undefined || strings(value.release_checks), 'project release checks');
@@ -91,6 +115,10 @@ export function fileList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(path => typeof path === 'string' && !/[\\\x00-\x1f]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..'));
 }
 export function taskFile(value: any): asserts value is Task {
+  validFile(value.category === undefined || isCategory(value.category), 'task category');
+  validFile(value.category_source === undefined || ['plan', 'owner'].includes(value.category_source), 'category source');
+  const arm = value.trial_arm;
+  validFile(arm === undefined || object(arm) && typeof arm.trial === 'string' && ['plan','code','review'].includes(arm.step) && [0,1].includes(arm.arm) && modelRule(arm.rule), 'trial arm');
   validFile(value.revert_applied === undefined || typeof value.revert_applied === 'boolean', 'applied undo');
   for (const [field, id] of [['reverts', 'task'], ['undone', 'by']]) {
     const link = value[field];
@@ -185,11 +213,12 @@ export function batchPlan(value: any, items: string[]) {
   const complete = (ids: unknown): ids is string[] => Array.isArray(ids) && ids.length === items.length && new Set(ids).size === ids.length && ids.every(id => items.includes(id));
   if (!object(value) || !Array.isArray(value.items) || !complete(value.items.map(p => p?.task)) || !complete(value.order) || value.notes !== undefined && typeof value.notes !== 'string') throw new ForemanError('List every batch item once in the plans and suggested order.');
   const plans = value.items.map(p => {
+    if (p.category !== undefined && !isCategory(p.category)) throw new ForemanError('Choose a valid task category for ' + p.task + '.');
     if (!['small', 'medium', 'large'].includes(p.size) || !Array.isArray(p.steps) || !p.steps.every((s: string) => steps.includes(s)) || !fileList(p.files) || p.files.length > 100 || !Array.isArray(p.after) || !p.after.every((id: string) => items.includes(id) && value.order.indexOf(id) < value.order.indexOf(p.task))) throw new ForemanError('Check the size, steps, files and prerequisite order for ' + p.task + '.');
     required(p.plan_markdown, 'a plan for ' + p.task);
     required(p.done_when, 'completion criteria for ' + p.task);
     const files = p.files.length ? '\n\n## Files expected to change\n\n' + p.files.map((f: string) => '- `' + f + '`').join('\n') : '';
-    return { task: p.task, size: p.size, steps: p.steps, plan: p.plan_markdown + files + '\n\n## Done when\n\n' + p.done_when, files: p.files, after: [...new Set<string>(p.after)] };
+    return { ...(isCategory(p.category) ? { category: p.category } : {}), task: p.task, size: p.size, steps: p.steps, plan: p.plan_markdown + files + '\n\n## Done when\n\n' + p.done_when, files: p.files, after: [...new Set<string>(p.after)] };
   });
   for (const p of plans) {
     for (const earlier of plans) {

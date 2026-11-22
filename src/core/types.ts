@@ -1,3 +1,4 @@
+import type { Category } from './task-kinds.ts';
 export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'landing', 'stuck', 'decision', 'done', 'cancelled'] as const;
 export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
@@ -19,12 +20,14 @@ export interface Allowance {
   source: 'probe' | 'run'; executable?: string; error?: string;
 }
 export interface Settings {
+  auto_tune?: boolean;
   providers?: Partial<Record<Agent, { off?: boolean }>>;
   escalation?: { off?: boolean; ceiling?: Partial<Record<Agent, string>> };
   ceilings?: Partial<Record<Agent, number | null>>;
   projects: string[];
   model_rules: (ModelRule & { step: Step })[] | ModelRules;
   model_rules_small?: ModelRules;
+  model_rules_by_category?: Partial<Record<Category, ModelRules>>;
   limits: { max_parallel: number };
   budget: Budget;
   concurrency?: number;
@@ -78,9 +81,10 @@ export interface Project {
   base?: string; // branch new work starts from; defaults to the repo's default branch
   model_rules?: ModelRules;
   model_rules_small?: ModelRules;
+  model_rules_by_category?: Partial<Record<Category, ModelRules>>;
   plan_critic?: boolean;
   research_web?: boolean; research_budget?: Budget;
-  effort_trial?: { step: 'plan' | 'code' | 'review'; effort: Effort; started: string };
+  effort_trial?: { step: 'plan' | 'code' | 'review'; effort?: Effort; started: string; id?: string; category?: Category; arms?: [ModelRule, ModelRule] };
   auto_tune?: boolean;
 }
 export interface CodeResult { summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
@@ -109,12 +113,14 @@ export interface Task {
   merge_review?: { files: string[]; head: string; incoming: string; index: string; hashes: string[]; with?: string; approved?: boolean };
   backlog?: boolean; rank?: number; links?: string[];
   kind?: 'research' | 'batch';
-  batch?: { items: string[]; plans?: { task: string; size: Task['size']; steps: Step[]; plan: string; files: string[]; after: string[] }[]; order?: string[]; notes?: string; approved?: string[] };
+  batch?: { items: string[]; plans?: { category?: Category; task: string; size: Task['size']; steps: Step[]; plan: string; files: string[]; after: string[] }[]; order?: string[]; notes?: string; approved?: string[] };
   approved_in_batch?: string;
   from_research?: string;
   mismatch?: { project: string; reason: string; handoff?: string };
   research?: { report?: ResearchReport; note?: string; created?: string[]; seen?: boolean; follow_up?: string };
   id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string;
+  category?: Category; category_source?: 'plan' | 'owner';
+  trial_arm?: { trial: string; step: 'plan' | 'code' | 'review'; arm: 0 | 1; rule: ModelRule };
   source: 'direct' | 'jira'; jira_key?: string; size: 'small' | 'medium' | 'large'; steps: Step[];
   agent: Agent; model: string; budget: Budget; created: string; updated: string;
   request: string; plan: string; result: string; owner_notes: string; attachments: Attachment[];

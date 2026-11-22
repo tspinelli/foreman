@@ -104,7 +104,7 @@ export async function listAgents(project: Project, root?: string) {
   }
   return result;
 }
-function enabledNote(project: Project, note: { file: string; content: string }) {
+export function enabledNote(project: Project, note: { file: string; content: string }) {
   if (note.file.startsWith('sources/')) return frontMatter(note.content).header.agents === true;
   return mapOn(project) || !note.file.startsWith('map/');
 }

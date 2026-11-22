@@ -132,7 +132,7 @@ test('insights separates first pass, owner changes, retries and reviews and hand
   assert.equal(data.rework.new_tokens, 300);
   assert.equal(data.tasks[0].retries, 1);
   assert.equal(data.tasks[0].reviews, 3);
-  assert.ok(data.suggestions.some((s: any) => s.title === 'Try a lighter model for small tasks'));
+  assert.ok(!data.suggestions.some((s: any) => s.apply));
   const planSuggestion = data.suggestions.find((s: any) => s.title === 'Stop at the plan for similar work');
   assert.ok(planSuggestion);
   assert.equal(planSuggestion.project, task.project);

@@ -1,3 +1,4 @@
+import { TASK_CATEGORIES, taskCategory, plannedCategory } from '../core/task-kinds.ts';
 import { fileAccess } from '../core/shared.ts';
 import { undoPreview } from '../worker/undo.ts';
 import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
@@ -237,11 +238,11 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       return send(res, await reviewRules(store, input.project));
     }
     let match: RegExpMatchArray | null;
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/tuning(?:\/(apply|undo|review|dismiss|trial))?$/))) {
+    if ((match = path.match(/^\/api(?:\/projects\/([^/]+))?\/tuning(?:\/(apply|undo|review|dismiss|trial|auto))?$/))) {
       const id = match[1], action = match[2];
       if (!action && method === 'GET') return send(res, await tuningState(store, id));
-      if (!action && method === 'PUT') return send(res, await setTuningAuto(store, id, await body(req)));
-      if (method === 'POST' && action === 'trial') { await changeTrial(store, id, await body(req)); return send(res, await tuningState(store, id)); }
+      if ((!action && method === 'PUT') || (action === 'auto' && method === 'POST')) return send(res, await setTuningAuto(store, id, await body(req)));
+      if (method === 'POST' && action === 'trial' && id) { await changeTrial(store, id, await body(req)); return send(res, await tuningState(store, id)); }
       if (method === 'POST' && action === 'apply') return send(res, await applyTuning(store, id, await body(req)));
       if (method === 'POST' && action === 'dismiss') return send(res, await dismissTuning(store, id, await body(req)));
       if (method === 'POST' && action === 'undo') return send(res, await undoTuning(store, id, await body(req)));
@@ -460,7 +461,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
           if (kept[i].approved_in_batch === id) continue;
           await store.updateTask(plan.task, t => {
             if (!unplannedBacklog(t)) throw new ForemanError(`${t.title} is no longer waiting in the backlog.`);
-            return { ...t, size: plan.size, steps: [...new Set<Task['steps'][number]>([...plan.steps, 'code', 'check'])], files: plan.files, plan: plan.plan,
+            return { ...t, ...plannedCategory(t, plan.category), size: plan.size, steps: [...new Set<Task['steps'][number]>([...plan.steps, 'code', 'check'])], files: plan.files, plan: plan.plan,
               after: [...new Set([...(t.after ?? []), ...plan.after.filter(dep => order.includes(dep))])], requested_gates: plan.steps.includes('security') ? ['security'] : t.requested_gates,
               backlog: false, state: 'queued', approved_in_batch: id, rank: i };
           });
@@ -581,7 +582,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'GET') {
       const task = await store.getTask(match[1]); const [events, runs, reviews] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id), store.readReviews(task.id)]);
-      return send(res, { task, events, runs, reviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task, category_info: taskCategory(task), categories: TASK_CATEGORIES, events, runs, reviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;
