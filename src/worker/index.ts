@@ -1,6 +1,7 @@
 import { laterTasks, undoBase } from './undo.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
-import { choicesFromNote, parseDecision } from '../core/decision.ts';
+import { canRetryChecks } from '../core/retry.ts';
+import { processOnlyDecision, choicesFromNote, parseDecision } from '../core/decision.ts';
 import { pushProblem } from './build-errors.ts';
 import { keepLocalBase } from './local-base.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild } from './build-copy.ts';
@@ -608,7 +609,7 @@ export class Worker {
         }
         if (error instanceof NoChanges && (error.value as any)?.wrong_project !== undefined) error = new Error('The agent did not return a project and reason for the project mismatch.');
         const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
-        if (decision) {
+        if (decision && !processOnlyDecision(decision)) {
           await this.#save(ctx, task => ({ ...task, decision, agent_note: decision.report }));
           await this.#move(ctx, 'decide'); return;
         }
@@ -761,7 +762,16 @@ export class Worker {
       task = await this.#save(ctx, t => ({ ...t, kind: 'research' }));
       await this.#research(ctx, project, task); return;
     }
-    if (task.state === 'queued') task = await this.#move(ctx, 'start');
+    if (task.state === 'queued') {
+      if (task.worker?.result) {
+        const queued = (await this.store.readEvents(ctx.id)).findLast(event => event.data.to === 'queued');
+        if (queued?.type === 'retried' && queued.data.note) task = await this.#save(ctx, current => {
+          delete current.worker!.result;
+          return current;
+        });
+      }
+      task = await this.#move(ctx, 'start');
+    }
     if (task.state === 'running') {
       if (!task.worktree || !task.base || !task.branch) {
         const settings = await this.store.readSettings();
@@ -788,19 +798,29 @@ export class Worker {
       const rechecking = Boolean(task.worker!.result);
       if (!task.worker!.result) {
         let result: CodeResult;
-        try {
+        const events = await this.store.readEvents(ctx.id);
+        const queued = events.findLast(event => event.data.to === 'queued')?.type;
+        if (queued === 'retried' && await canRetryChecks(this.store, task, events, ctx.controller.signal)) {
+          await this.#event(ctx.id, 'retry-checks', "The work is already on this task's branch and it stopped for a reason outside the code, so Foreman is checking it without another coding run.");
+          result = { summary: task.result || 'Implemented. Needs a device check.', how_to_test: 'Needs a device check. Use Try it.', learned: [], check_steps: task.check_steps?.length ? task.check_steps : ['Use Try it and check the requested behaviour.'], watch_for: task.watch_for ?? [] };
+        } else try {
           result = await this.#codingResult(ctx, project, 'code', cwd);
         } catch (error) {
           const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges && !(error.value as any)?.wrong_project ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
-          // The owner already retried or answered and the work is on the branch: asking again is a loop. Check what is there.
-          const answered = decision && ['retried', 'decided'].includes((await this.store.readEvents(ctx.id)).findLast(event => event.data?.to === 'queued')?.type ?? '') && await hasChanges(task, ctx.controller.signal);
-          if (decision && !answered) {
-            task = await this.#save(ctx, t => ({ ...t, decision, agent_note: decision.report }));
-            await this.#finishReport(ctx, project, task, cwd); return;
+          const processQuestion = decision && processOnlyDecision(decision);
+          const retry = queued === 'retried', answered = retry || queued === 'decided';
+          if (processQuestion) {
+            await this.#event(ctx.id, 'process-decision', "The agent asked whether to run Foreman's checks. That is Foreman's own next step, so it decided for itself.");
           }
-          if (answered) error = new NoChanges({ summary: decision!.report, how_to_test: '', learned: [], check_steps: task.check_steps, watch_for: task.watch_for });
-          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || !task.plan_problem && !['retried', 'decided'].includes((await this.store.readEvents(ctx.id)).findLast(event => event.data?.to === 'queued')?.type ?? '') || !await hasChanges(task, ctx.controller.signal)) throw error;
-          await this.#event(ctx.id, 'rechecking', 'Nothing new to change; checking the work already on the branch.');
+          if (decision) {
+            if (!processQuestion && !(answered && await hasChanges(task, ctx.controller.signal))) {
+              task = await this.#save(ctx, t => ({ ...t, decision, agent_note: decision.report }));
+              await this.#finishReport(ctx, project, task, cwd); return;
+            }
+            error = new NoChanges({ summary: decision.report, how_to_test: '', learned: [], check_steps: task.check_steps, watch_for: task.watch_for });
+          }
+          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || !processQuestion && !task.plan_problem && !answered || !await hasChanges(task, ctx.controller.signal)) throw error;
+          if (!processQuestion || retry) await this.#event(ctx.id, 'rechecking', 'Nothing new to change; checking the work already on the branch.', retry && !task.plan_problem ? { retry: true } : {});
           result = await this.#codingResult(ctx, project, 'code', cwd, '', codeResult(error.value, false));
         }
         task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });

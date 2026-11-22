@@ -628,10 +628,19 @@ async function sendAnswers(taskId) {
   store.pending.delete(taskId); await refreshAll();
 }
 
-function actionsHtml(t, { showCancelOnly = true } = {}) {
+function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false } = {}) {
   if (t.state === "questions") return questionsHtml(t);
   const list = actionsFor(t).filter((a) => showCancelOnly || t.needs_you);
   if (!list.length) return "";
+  if (mayBeFixed) {
+    const retry = list.find(a => a.key === "retry");
+    if (retry) {
+      for (const action of list) action.primary = action === retry;
+      retry.label = "Try again";
+      list.splice(list.indexOf(retry), 1);
+      list.unshift(retry);
+    }
+  }
   const busy = store.pending.get(t.id);
   const draft = store.drafts.get(t.id);
   const open = draft && list.find((a) => a.key === draft.key);
@@ -1470,7 +1479,7 @@ const views = {
         return;
       }
       const latestRetry = events.findLast(e => e.type === "escalated");
-      const acts = actionsHtml(t);
+      const acts = actionsHtml(t, { mayBeFixed: this.buildDetails?.may_be_fixed });
       // One thing at a time: the summary and the action stay on top, everything else is a tab.
       const failing = (t.gates || []).filter((g) => g.status === "failed").length;
       const tabList = [["overview", "Overview"], ["changes", "Changes"], ["checks", "Checks"], ["plan", "Plan"], ["history", "History"]]
@@ -1486,7 +1495,7 @@ const views = {
           ${t.jira_key ? this.jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(this.jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
           ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && this.jira?.done_status && this.jira.status !== this.jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(this.jira.done_status)}”, but Jira now shows “${esc(this.jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
         </div>
-        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${agentNote(t)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
+        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : this.buildDetails?.may_be_fixed ? esc(this.buildDetails.may_be_fixed.reason) : esc(statusSentence(t))}</p>${agentNote(t)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${["inbox", "queued"].includes(t.state) && t.backlog ? `<button class="primary" data-start-backlog>Start now</button>` : ""}</div>
         ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Red lines show the conflict with both versions. Green lines show the proposed result. Nothing is merged until you choose.</p><div id="merge-diff-host"></div></details>` : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. Updates every few seconds while open.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}

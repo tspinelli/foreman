@@ -13,6 +13,15 @@ export function parseDecision(value: any): Decision {
     choices: value.choices.map(({ label, effect }: Decision['choices'][number]) => ({ label: label.trim(), effect: effect.trim() })) };
 }
 
+export function processOnlyDecision(decision: Decision) {
+  const check = /^(?:run|rerun|re-run|validate|verify)\s+(?:(?:the|configured|foreman(?:['’]s)?|project|automated|all)\s+)*(?:checks|gates)(?: (?:against|on|for) .+)?[.!]?$/i;
+  const skip = /^(?:accept(?: anyway)?|close(?: the task)?|finish|stop here|mark (?:it |the task )?done)(?: without (?:running )?(?:the )?checks)?[.!]?$/i;
+  const completed = /^(?:close using (?:the )?existing .+ validation|accept (?:the )?(?:work|update|changes?) already on (?:the |this )?branch and close the task)\b/i;
+  const checks = ({ label, effect }: Decision['choices'][number]) => check.test(label) || check.test(effect);
+  return decision.choices.some(checks) && decision.choices.every(choice =>
+    checks(choice) || [choice.label, choice.effect].some(text => skip.test(text) || completed.test(text)));
+}
+
 export function choicesFromNote(report?: string): Decision | undefined {
   if (!nonempty(report)) return;
   const choices = [];

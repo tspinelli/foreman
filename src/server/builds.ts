@@ -3,19 +3,47 @@ import { acquireBuildSlot, buildSlotBusy } from '../worker/build-queue.ts';
 import { readFile, writeFile, mkdir, rm, realpath, lstat } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { ForemanError } from '../core/index.ts';
-import type { ForemanStore, Task, Project } from '../core/index.ts';
+import { stuckReason } from '../core/stuck-reasons.ts';
+import { canRetryChecks, ForemanError } from '../core/index.ts';
+import type { ForemanStore, Task, Project, TaskEvent } from '../core/index.ts';
 import { buildProblems, quoteCommand } from '../worker/build-errors.ts';
 import { prepareCopy, buildDirectory, invalidatePreparationStorage } from '../worker/preparation.ts';
 import { findBuilds, stopBuild } from '../worker/command.ts';
 import { runAgent, runProcess } from '../worker/runner.ts';
 import { modelRule, gateCommand, requiredGates } from '../worker/config.ts';
-import { workdir, diff, hasChanges, git, changedFiles, ensureWorktree } from '../worker/git.ts';
+import { baseHead, workdir, diff, hasChanges, git, changedFiles, ensureWorktree } from '../worker/git.ts';
 import type { TryManager } from '../worker/try.ts';
 
 const diagnosing = new Set<string>();
 const read = async (file: string) => readFile(file, 'utf8').catch((error: any) => { if (error.code === 'ENOENT') return ''; throw error; });
 export const oldAgentBuild = (task: Task) => task.state === 'stuck' && /^Build blocked at /i.test(task.needs_you_reason) && /### Build blocked:/.test(task.result) && !task.gates?.some(gate => gate.status === 'failed');
+export async function stuckRecheck(store: ForemanStore, task: Task, project: Project, events: TaskEvent[]) {
+  const stop = events.findLast(event => event.type === 'stuck');
+  if (!task.worktree || typeof stop?.data.head !== 'string') return;
+  const signal = AbortSignal.timeout(5000);
+  const run = (args: string[]) => git(task.worktree!, args, signal);
+  try {
+    let reason = '';
+    const drop: string[] = [];
+    if (await run(['rev-parse', 'HEAD']) !== stop.data.head) {
+      reason = "A commit was added to this task's branch after it stopped.";
+      const file = /This task's ([^\n]+?) does not match its dependencies/.exec(task.preparation?.error ?? '')?.[1];
+      if (file) {
+        const path = join(project.subdir || '.', file);
+        if (await run(['--literal-pathspecs', 'diff', '--name-only', stop.data.head, 'HEAD', '--', path]) &&
+            await run(['--literal-pathspecs', 'ls-tree', 'HEAD', '--', path]) &&
+            !await run(['--literal-pathspecs', 'status', '--porcelain', '--', path])) {
+          reason = file + " was committed on this task's branch after it stopped.";
+          drop.push('accept-lock');
+        }
+      }
+    } else if (stop.data.base_tip && ['merge', 'merge-sensitive', 'after-merge'].includes(stuckReason(stop.text).key) &&
+        await baseHead(project.repo, signal, project.base) !== stop.data.base_tip) {
+      reason = 'The base branch has new work since this stopped.';
+    }
+    if (reason) return { reason, drop, checks_only: await canRetryChecks(store, task, events, signal) };
+  } catch { return; }
+}
 export async function buildDetails(store: ForemanStore, id: string) {
   const task = await store.getTask(id), project = await store.getProject(task.project);
   const folder = dirname(await store.taskFile(id));
@@ -25,7 +53,8 @@ export async function buildDetails(store: ForemanStore, id: string) {
   const tryFailed = !preparationFailed && Boolean(task.trying?.exit) && (!failed || Date.parse(task.trying!.since) > Date.parse((await store.readEvents(id)).findLast(event => event.type === 'gate-started')?.t ?? task.updated));
   const agentBlocked = oldAgentBuild(task) || !failed && task.state === 'stuck' && /^Foreman's check failed at /.test(task.needs_you_reason);
   const source = preparationFailed ? 'preparation' : tryFailed ? 'try' : agentBlocked ? 'agent' : failed ? 'check' : 'none';
-  if (source === 'none') return { source: 'none', legacy: false };
+  const may_be_fixed = task.state === 'stuck' && task.worktree ? await stuckRecheck(store, task, project, await store.readEvents(id)) : undefined;
+  if (source === 'none') return { source: 'none', legacy: false, may_be_fixed };
   if (tryFailed && task.trying?.log) log = await read(join(folder, 'try.log'));
   if (!preparationFailed && !log && failed?.log) log = await store.readRunLog(id, failed.log);
   const preparation = await read(join(folder, 'preparation.log'));
@@ -38,7 +67,13 @@ export async function buildDetails(store: ForemanStore, id: string) {
   const savedDiagnosis = await read(join(folder, 'diagnosis', 'result.json'));
   let diagnosis; try { diagnosis = savedDiagnosis ? JSON.parse(savedDiagnosis) : undefined; } catch {}
   const problems = buildProblems(source === 'preparation' && task.preparation?.error ? task.preparation.error : log, reproduce, source !== 'check' || /^Foreman's check failed at /.test(task.needs_you_reason));
-  return { ...problems, log, preparation, source, command: reproduce, commands: cwd ? `cd ${quoteCommand(cwd)}\nexport FOREMAN_BUILD_DIR=${quoteCommand(buildDir)}\n${reproduce}` : reproduce, legacy: oldAgentBuild(task), leftovers: task.trying?.leftovers ?? [], ...(diagnosis ? { diagnosis } : {}) };
+  for (const diagnosis of problems.diagnoses) {
+    if (may_be_fixed?.drop.some(fix => diagnosis.fixes.includes(fix))) {
+      diagnosis.fixes = diagnosis.fixes.filter(fix => !may_be_fixed.drop.includes(fix));
+      diagnosis.meaning = may_be_fixed.reason;
+    }
+  }
+  return { ...problems, may_be_fixed, log, preparation, source, command: reproduce, commands: cwd ? `cd ${quoteCommand(cwd)}\nexport FOREMAN_BUILD_DIR=${quoteCommand(buildDir)}\n${reproduce}` : reproduce, legacy: oldAgentBuild(task), leftovers: task.trying?.leftovers ?? [], ...(diagnosis ? { diagnosis } : {}) };
 }
 export async function diagnoseBuild(store: ForemanStore, id: string) {
   if (diagnosing.has(id)) throw new ForemanError('A diagnosis is already running for this task.', 409);

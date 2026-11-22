@@ -10,7 +10,7 @@ export function reworkReport(history: History[], since: number, until: number, d
   prior.setDate(prior.getDate() - days);
   const reasons = new Map<string, Reason>(), hours: number[] = [];
   const worst: { id: string; title: string; project: string; stuck: number; top_reason: string }[] = [];
-  let tasks = 0, retries = 0, stuck_events = 0, operator_repairs = 0, operator_recovered = 0;
+  let tasks = 0, retries = 0, empty_retries = 0, process_decisions = 0, stuck_events = 0, operator_repairs = 0, operator_recovered = 0;
   for (const { task, events } of history) {
     const counts = new Map<string, number>();
     let awaitingRecovery = false, recovered = false, active = false, stuck = 0, first = Infinity, done = -Infinity;
@@ -25,6 +25,8 @@ export function reworkReport(history: History[], since: number, until: number, d
           awaitingRecovery = true;
         } else if (e.type === 'stuck' || e.type === 'operator-stopped') awaitingRecovery = false;
         else if (awaitingRecovery && ['ready', 'landing', 'done'].includes(String(e.data.to))) recovered = true;
+        if (e.type === 'process-decision') process_decisions++;
+        if (e.type === 'rechecking' && e.data.retry === true) empty_retries++;
         if (e.type === 'retried') retries++;
         if (e.type === 'done' || e.data.to === 'done') done = Math.max(done, time);
       }
@@ -54,7 +56,7 @@ export function reworkReport(history: History[], since: number, until: number, d
   }
   hours.sort((a, b) => a - b);
   const mid = Math.floor(hours.length / 2);
-  return { tasks, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
+  return { tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
     median_hours_to_done: hours.length ? (hours[mid] + hours[Math.floor((hours.length - 1) / 2)]) / 2 : null,
     fix_rounds_by_gate: Object.fromEntries(gates), worst: worst.sort((a,b) => b.stuck - a.stuck || a.id.localeCompare(b.id)).slice(0, 5) };
 }

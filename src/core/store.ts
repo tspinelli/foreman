@@ -1,3 +1,4 @@
+import { baseHead } from '../worker/git.ts';
 import { PLAN_VERSION } from '../worker/managed-paths.ts';
 import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
@@ -366,6 +367,13 @@ export class ForemanStore {
       }
       const result = transition(task, action, note);
       if (!result.ok) return result;
+      if (action === 'stuck' && task.worktree) {
+        try { result.event.data.head = (await run('git', ['rev-parse', 'HEAD'], { cwd: task.worktree, timeout: 5000 })).stdout.trim(); } catch {}
+        try {
+          const project = await this.getProject(task.project);
+          result.event.data.base_tip = await baseHead(project.repo, AbortSignal.timeout(5000), project.base);
+        } catch {}
+      }
       if (action === 'approve' && task.plan_stale) {
         result.task.plan_version = PLAN_VERSION;
         delete result.task.plan_stale;

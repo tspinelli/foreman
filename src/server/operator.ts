@@ -6,7 +6,7 @@ import { transitionStamp } from '../core/transitions.ts';
 import { git } from '../worker/git.ts';
 import { repairNames } from '../worker/build-errors.ts';
 import type { TryManager } from '../worker/try.ts';
-import { buildDetails, ProjectRepairBusy, repairBuild } from './builds.ts';
+import { buildDetails, ProjectRepairBusy, repairBuild, stuckRecheck } from './builds.ts';
 
 export class StuckOperator {
   timer?: NodeJS.Timeout;
@@ -23,6 +23,7 @@ export class StuckOperator {
 
   start() {
     if (this.timer || process.env.FOREMAN_WORKER === 'off') return;
+    void this.tick().catch(error => console.error('Stuck operator:', error.message));
     this.timer = setInterval(() => { void this.tick().catch(error => console.error('Stuck operator:', error.message)); }, 60000).unref();
   }
 
@@ -43,18 +44,26 @@ export class StuckOperator {
     const { id, needs_you_reason: diagnosis } = task;
     const events = await this.store.readEvents(id);
     const last = events.findLastIndex(e => e.type === 'stuck');
-    if (last < 0 || events[last].text !== diagnosis || events.slice(last + 1).some(e => e.type.startsWith('operator-'))) return;
+    if (last < 0) return;
     const stamp = transitionStamp(events);
-    if (this.skipped.get(id) === stamp) return;
     const { key, label } = stuckReason(diagnosis);
     const record = (type: string, text: string, data = {}) => this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data: { reason: key, ...data } });
-    if (events.some(e => e.type === 'operator-stopped' && e.data.reason === key)) return;
-    const prior = events.find(e => e.type === 'operator-repair' && e.data.reason === key);
-    if (prior) {
-      await record('operator-stopped', `The same problem came back. On ${prior.t}: ${prior.text} Current diagnosis: ${diagnosis}`);
-      return;
-    }
     try {
+      const fixed = await this.store.getProject(task.project).then(project => stuckRecheck(this.store, task, project, events)).catch(() => undefined);
+      const since = events.slice(last + 1);
+      if (fixed) {
+        if (!since.some(e => e.type === 'operator-repair' && e.data.action === 'may-be-fixed')) {
+          await record('operator-repair', `This may be fixed now: ${fixed.reason} Press “Try again”.`, { action: 'may-be-fixed', auto: false });
+        }
+        return;
+      }
+      if (events[last].text !== diagnosis || since.some(e => e.type.startsWith('operator-')) || this.skipped.get(id) === stamp) return;
+      if (events.some(e => e.type === 'operator-stopped' && e.data.reason === key)) return;
+      const prior = events.find(e => e.type === 'operator-repair' && e.data.action !== 'may-be-fixed' && e.data.reason === key);
+      if (prior) {
+        await record('operator-stopped', `The same problem came back. On ${prior.t}: ${prior.text} Current diagnosis: ${diagnosis}`);
+        return;
+      }
       let action = '', button = '', check = false;
       if (task.merge_review && ['merge', 'merge-sensitive'].includes(key)) button = 'Use this resolution';
       else if (key === 'prepare') {

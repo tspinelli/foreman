@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { buildDetails } from '../src/server/builds.ts';
 import { join } from 'node:path';
 import { fixture } from './context-fixture.ts';
 import { StuckOperator } from '../src/server/operator.ts';
@@ -36,3 +38,32 @@ for (const scenario of ['preparation', 'saved result', 'accept-lock', 'landing']
     assert.match(events[0].text, scenario === 'preparation' ? /retry preparation/ : scenario === 'accept-lock' ? /Accept CocoaPods lockfile/ : /Try again/);
   });
 }
+
+test('a committed lockfile replaces the earlier operator repair with Try again', async t => {
+  const { store, root, git } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Repair pods', request: '' });
+  const worktree = join(root, 'copy'), base = git('rev-parse', 'HEAD');
+  git('worktree', 'add', '-qb', 'task-copy', worktree);
+  const error = "This task's Podfile.lock does not match its dependencies";
+  await store.updateTask(task.id, current => ({ ...current, state: 'running', worktree, base, branch: 'task-copy', preparation: { log: 'preparation.log', error } }));
+  assert.ok((await store.transition(task.id, 'stuck', "Couldn't get the project ready: " + error)).ok);
+  const stop = (await store.readEvents(task.id)).findLast(event => event.type === 'stuck');
+  assert.equal(stop?.data.head, base);
+  assert.equal(stop?.data.base_tip, base);
+  const trying = new TryManager(store);
+  t.after(() => trying.close());
+  const operator = new StuckOperator(store, trying);
+  await operator.tick();
+  await writeFile(join(worktree, 'Podfile.lock'), 'updated fixture');
+  git('-C', worktree, 'add', 'Podfile.lock');
+  git('-C', worktree, 'commit', '-qm', 'Update lockfile');
+  const details = await buildDetails(store, task.id);
+  assert.equal(details.may_be_fixed?.checks_only, true);
+  assert.ok(!details.diagnoses?.some(d => d.fixes.includes('accept-lock')));
+  await operator.tick();
+  await operator.tick();
+  const repairs = (await store.readEvents(task.id)).filter(e => e.type === 'operator-repair');
+  assert.equal(repairs.length, 2);
+  assert.match(repairs[0].text, /Accept CocoaPods lockfile/);
+  assert.match(repairs[1].text, /This may be fixed now.*Podfile.lock was committed.*Try again/);
+});

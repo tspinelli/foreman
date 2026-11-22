@@ -1,17 +1,20 @@
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const names = { dependencies: "Install this copy's dependencies again", pods: 'Reinstall CocoaPods here', 'accept-lock': 'Accept CocoaPods lockfile', leftover: 'Stop the leftover build', clear: "Clear this project's build folder", simulator: 'Restart the simulator service', build: 'Build again' };
 export function buildErrorHtml(task, details, busy = false, md = esc) {
-  if (!details || details.source === 'none') return '';
+  if (!details) return '';
+  const fixed = details.may_be_fixed;
+  const hint = fixed ? `<p class="hint"><strong>This may be fixed now.</strong> ${esc(fixed.reason)} ${fixed.checks_only ? 'Press Try again to prepare this copy and run the checks without another coding run.' : 'Press Try again to run this task again.'}</p>` : '';
+  if (details.source === 'none') return hint;
   const build = details.source !== 'check' || details.diagnoses.length > 0;
   const fixes = [...new Set(details.diagnoses.flatMap(d => d.fixes))].filter(f => f !== 'accept-lock' || /Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? ''));
-  if (details.legacy) return `<section class="card form prose" id="build-problem"><h2>What went wrong</h2>
+  if (details.legacy) return `<section class="card form prose" id="build-problem"><h2>What went wrong</h2>${hint}
     <p><strong>The agent tried to build the app itself and could not.</strong> Agents cannot finish a full build: their build tool stops after five minutes and they cannot reach the simulator. Nothing here says your code or this copy is broken.</p>
     <p>Foreman builds the app now and agents no longer try. Finish this task without the agent's build, then use Try it to check it on the device.</p>
     <div class="actions"><button type="button" class="primary" data-build-finish ${busy ? 'disabled' : ''}>Finish without the agent's build</button><button type="button" class="quiet" data-build-diagnose ${busy ? 'disabled' : ''}>${busy ? 'Working…' : 'Ask an agent to diagnose'}</button></div>
     <details class="adv" id="build-full-log"><summary>What the agent reported</summary><pre class="log" tabindex="0" data-build-full-text data-log="build-full"><code>${esc(details.log)}</code></pre></details>
     ${details.actionError ? `<p class="inline-error" role="alert">${esc(details.actionError)}</p>` : ''}
   </section>`;
-  return `<section class="card form prose" id="build-problem"><h2>What went wrong</h2>
+  return `<section class="card form prose" id="build-problem"><h2>What went wrong</h2>${hint}
     <pre class="log"><code>${esc(details.errors.join('\n'))}</code></pre>
     ${build ? `
     ${details.diagnoses.map(d => `<p>${esc(d.meaning)}</p>`).join('')}

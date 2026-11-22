@@ -105,6 +105,8 @@ if (step === 'research') {
       { label: 'Pilot both with owner review', effect: 'Run web alongside iOS, review failures before rework and keep approved flows in notes.' },
       { label: 'Pilot both with automatic fixes', effect: 'Run web alongside iOS, send asserted failures to a fix round and save approved flows in each project.' },
     ] } });
+  } else if (request.includes('process-decision')) {
+    done({ decision: { report: 'The answer is already implemented.', choices: [{ label: 'Validate the existing branch in Foreman', effect: 'Run the configured checks against the terminal update already on the task branch.' }, { label: 'Close using existing terminal validation', effect: 'Accept the update already on the branch and close the task.' }] } });
   } else if (request.includes('report-decision')) {
     done({ decision: { headline: 'A pilot is feasible.', report: 'Both approaches work.', choices: [{ label: 'Pilot', effect: 'Run a pilot' }, { label: 'Implement', effect: 'Build it now' }] } });
   } else if (step === 'fix' && request.includes('unchanged-fix')) {

@@ -294,6 +294,38 @@ test('stuck retry always executes in the same worktree with a fresh session', as
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /try now/);
 });
 
+for (const scenario of ['preparation retry', 'requested changes retry', 'process-decision']) test(scenario + ' checks the committed work', async t => {
+  const f = await fixture(t, scenario, true);
+  const worktree = join(f.root, 'copy'), branch = 'task-copy', base = f.git('rev-parse', 'HEAD');
+  f.git('worktree', 'add', '-qb', branch, worktree);
+  await writeFile(join(worktree, 'answer.js'), scenario === 'requested changes retry' ? 'export const answer = 1;\n' : 'export const answer = 42;\n');
+  f.git('-C', worktree, 'commit', '-qam', 'Implement the answer');
+  await f.store.updateTask(f.task.id, task => ({ ...task, worktree, branch, base }));
+  if (scenario === 'requested changes retry') {
+    await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready' }));
+    assert.ok((await f.store.transition(f.task.id, 'request-changes', 'Correct the answer.')).ok);
+  }
+  if (scenario !== 'process-decision') {
+    await f.store.updateTask(f.task.id, task => ({ ...task, state: 'running' }));
+    assert.ok((await f.store.transition(f.task.id, 'stuck', "Couldn't get the project ready: setup stopped.")).ok);
+    assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
+  }
+  await f.start();
+  const ready = await f.state('ready'), events = await f.store.readEvents(ready.id);
+  if (scenario === 'preparation retry') {
+    assert.equal((await f.store.readRuns(ready.id)).length, 0);
+    assert.deepEqual(ready.check_steps, ['Use Try it and check the requested behaviour.']);
+    assert.ok(events.some(e => e.type === 'retry-checks'));
+  } else if (scenario === 'requested changes retry') {
+    assert.ok((await f.store.readRuns(ready.id)).some(run => run.step === 'code'));
+    assert.ok(!events.some(e => e.type === 'retry-checks'));
+  } else {
+    assert.match(ready.result, /^The answer is already implemented\./);
+    assert.ok(events.some(e => e.type === 'process-decision'));
+    assert.ok(!events.some(e => e.data.to === 'decision'));
+  }
+});
+
 test('stuck retry rechecks existing branch work with fresh gates when the coder makes no changes', async t => {
   const f = await fixture(t, 'Fix answer.js', true); await f.start(); await f.state('ready');
   await f.store.updateTask(f.task.id, task => ({ ...task, state: 'stuck', needs_you: true, needs_you_reason: 'Tests still fails after two fix attempts: x.', gates: task.gates!.map(gate => gate.key === 'tests' ? { ...gate, status: 'failed', rounds: 2 } : gate), worker: undefined }));
