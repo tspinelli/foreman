@@ -195,6 +195,17 @@ test('planning, coding, fixing and research leave preparation and builds to Fore
   }
 });
 
+test('a plan that calls several code steps "staged" is accepted as a code plan', async () => {
+  const { validatePlan } = await import('../src/worker/index.ts');
+  const plan: any = { size: 'medium', steps: ['code', 'check'], plan_markdown: 'Two steps.', done_when: 'It works.', outcome: 'staged', stages: [{ outcome: 'code', what: 'Stage 1' }, { outcome: 'code', what: 'Stage 2' }] };
+  validatePlan(plan);
+  assert.equal(plan.outcome, 'code'); assert.equal(plan.stages, undefined);
+  const three: any = { ...plan, outcome: 'staged', stages: [{ outcome: 'decision', what: 'Report' }, { outcome: 'code', what: 'A' }, { outcome: 'code', what: 'B' }] };
+  validatePlan(three);
+  assert.deepEqual(three.stages.map((stage: any) => stage.outcome), ['decision', 'code']);
+  assert.throws(() => validatePlan({ ...plan, outcome: 'staged', stages: [{ outcome: 'code', what: 'A' }, { outcome: 'decision', what: 'B' }] }), /invalid stages/);
+});
+
 test('code prompts require a decision when files will stay unchanged', async t => {
   const f = await fixture(t);
   const { promptFor } = await import('../src/worker/prompts.ts');

@@ -36,7 +36,7 @@ import { frontMatter, safePath } from '../core/files.ts';
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary } from './prompts.ts';
 
-function validatePlan(value: any) {
+export function validatePlan(value: any) {
   if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review', 'security'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
   if (value.gates !== undefined && (!Array.isArray(value.gates) || !value.gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)))) throw new Error('The planner returned an unknown gate.');
   if (value.lockfiles !== undefined && !podfileLockPaths(value.lockfiles)) throw new Error('The planner returned invalid CocoaPods lockfile paths.');
@@ -44,6 +44,11 @@ function validatePlan(value: any) {
   if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
   if (value.files !== undefined && (!fileList(value.files) || value.files.length > 100)) throw new Error('The planner returned invalid project-relative files.');
   if (!['code', 'decision', 'research', 'staged'].includes(value.outcome)) throw new Error('The planner must choose a task outcome.');
+  // "staged" means only: a report and decision first, then code. A planner that splits code work into several steps means a code plan; its steps are already in the plan text.
+  if (value.outcome === 'staged' && Array.isArray(value.stages) && value.stages.length && value.stages.every((stage: any) => object(stage) && typeof stage.what === 'string' && stage.what.trim())) {
+    if (value.stages.every((stage: any) => stage.outcome === 'code')) { value.outcome = 'code'; delete value.stages; }
+    else if (value.stages.length > 2 && value.stages[0].outcome === 'decision' && value.stages.slice(1).every((stage: any) => stage.outcome === 'code')) value.stages = [value.stages[0], { outcome: 'code', what: value.stages.slice(1).map((stage: any) => stage.what.trim()).join('\n') }];
+  }
   if (value.outcome === 'staged' && !(Array.isArray(value.stages) && value.stages.length === 2 && value.stages.every((stage: any, i: number) => object(stage) && stage.outcome === (i ? 'code' : 'decision') && typeof stage.what === 'string' && stage.what.trim()))) throw new Error('The planner returned invalid stages.');
 }
 
