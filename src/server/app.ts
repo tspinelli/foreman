@@ -17,7 +17,7 @@ import { projectGraph } from './graph.ts';
 import { changeTrial, tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dismissTuning, AutoTuning } from './tuning.ts';
 import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
-import { releasePreflight } from './preflight.ts';
+import { releaseChecks, releasePreflight } from './preflight.ts';
 import { summary, MorningSummary } from './summary.ts';
 import { projectContext, listSkills, readSkill, improvementStatus } from '../core/context.ts';
 import { listProposals, getProposal, proposalFiles, approveProposals, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
@@ -315,12 +315,18 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/notes$/)) && method === 'POST') return send(res, await draftReleaseNotes(store, match[1], (await body(req)).fresh === true || url.searchParams.get('fresh') === '1'));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'GET') return send(res, await releases.view(match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/preflight$/)) && method === 'GET') return send(res, await releasePreflight(store, match[1], url.searchParams.get('refresh') === '1'));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/checks$/)) && method === 'GET') return send(res, await releaseChecks(store, releases, match[1], { trying }));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') {
-      const project = match[1], { notes } = await body(req);
+      const project = match[1], { notes, anyway } = await body(req);
       return await withLock('release-or-undo:' + project, async () => {
         const tasks = await store.listTasks(project);
         if (tasks.some(task => task.reverts && (task.state === 'landing' || task.state === 'done' && !tasks.find(t => t.id === task.reverts!.task)?.undone))) {
           throw new ForemanError('An undo is landing. Start the release after its original task shows Undone.', 409);
+        }
+        const result = await releaseChecks(store, releases, project, { trying });
+        const failures = result.checks.filter(c => c.status === 'fail');
+        if (failures.length || anyway !== true && result.checks.some(c => c.status === 'warn')) {
+          return send(res, { ...result, error: failures.length ? failures.map(c => c.title + ': ' + c.detail).join(' ') : 'Review the warnings before choosing Cut anyway.' }, 409);
         }
         return send(res, { state: await releases.start(project, notes) });
       });

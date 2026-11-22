@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
 import { homedir } from 'node:os';
 import { join, resolve, relative } from 'node:path';
-import { readFile, stat, rm, realpath } from 'node:fs/promises';
+import { readFile, statfs, stat, rm, realpath } from 'node:fs/promises';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { atomicWrite, safePath } from '../core/files.ts';
@@ -14,7 +14,7 @@ import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 import type { Jira } from '../integrations/jira.ts';
 
-export interface ReleaseState { running: boolean; since: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
+export interface ReleaseState { disk_used?: number; running: boolean; since: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
 const signal = () => AbortSignal.timeout(120000);
 export interface MadeFile { name: string; file: string; build: string; at: string }
 /** Cuts one release at a time: runs the project's release command in Foreman's own copy of the base branch. */
@@ -178,7 +178,7 @@ export class ReleaseManager {
       if (task.landed_commit) commits[taskId] = task.landed_commit;
       else if (task.branch) try { commits[taskId] = await git(project.repo, ['rev-parse', '--verify', `refs/heads/${task.branch}^{commit}`], signal()); } catch {}
     }
-    const state: ReleaseState = { running: true, since: new Date().toISOString(), build: '', sent_build: this.#sentBuild(previous)?.toString(), tasks, commits, output: 'Getting a clean copy of ' + project.base + '…' };
+    const state: ReleaseState = { running: true, disk_used: previous?.disk_used, since: new Date().toISOString(), build: '', sent_build: this.#sentBuild(previous)?.toString(), tasks, commits, output: 'Getting a clean copy of ' + project.base + '…' };
     this.#checkStopped();
     await atomicWrite(await this.#file(id), JSON.stringify(state, null, 2)); // reserve durably before running the command
     this.#state.set(id, state);
@@ -204,6 +204,9 @@ export class ReleaseManager {
     state.output = '';
     this.#checkStopped();
     const cwd = await workdir(copy, project.subdir); this.#checkStopped();
+    const available = () => statfs(cwd).then(s => s.bavail * s.bsize).catch(() => undefined);
+    const startBytes = await available();
+    this.#checkStopped();
     const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' });
     this.#pid = child.pid;
     let buffer = '';
@@ -216,6 +219,8 @@ export class ReleaseManager {
     const code = await closed;
     this.#pid = undefined;
     if (code !== 0 || this.#stopped) { state.running = false; state.ok = false; state.result = this.#stopped ? 'You stopped this release.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.'; return; }
+    const endBytes = await available();
+    if (startBytes !== undefined && endBytes !== undefined) state.disk_used = Math.max(0, startBytes - endBytes);
     const built = await buildNumber(copy, 'HEAD', signal());
     state.commit = await git(copy, ['rev-parse', 'HEAD'], signal());
     if (built !== undefined) state.build = String(built);

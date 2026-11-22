@@ -35,7 +35,7 @@ async function api(path, options) {
     throw new Error("Foreman isn't answering. Check that it is running on this Mac.");
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || "That didn't work. Try again."), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(data.error || "That didn't work. Try again."), { status: res.status, checks: data.checks });
   return data;
 }
 
@@ -869,7 +869,7 @@ document.addEventListener("click", async (e) => {
     go(`/p/${v.p}/chat`); return;
   }
   const relStart = e.target.closest("[data-release-start]"), relStop = e.target.closest("[data-release-stop]");
-  if (relStart || relStop) { views.release.act(Boolean(relStop)); return; }
+  if (relStart || relStop) { views.release.act(Boolean(relStop), relStart?.dataset.releaseStart === "anyway"); return; }
   const sync = e.target.closest("[data-sync]");
   if (sync) { sync.disabled = true; sync.textContent = "Updating Jira…"; api(`/api/tasks/${encodeURIComponent(sync.dataset.sync)}/jira/sync`, { method: "POST", body: { build: (sync.dataset.build ?? document.getElementById("jira-build")?.value ?? "").trim() } }).then(() => refreshAll()).catch((ex) => { const er = document.getElementById("jira-sync-err"); if (er) { er.textContent = ex.message; er.hidden = false; } else { views.release.error = ex.message; views.release.refresh(); } sync.disabled = false; sync.textContent = "Try the Jira update again"; }); return; }
   const send = e.target.closest("[data-answer-send]");
@@ -2153,9 +2153,10 @@ const views = {
   release: {
     edits: new Map(),
     async load({ p }) {
-      this.p = p; this.data = null; this.preflight = null; this.notes = null; this.batch = null; this.draft = null; this.draftError = null; this.drafting = null; this.error = null; document.title = "Release — " + projectName(p);
+      this.p = p; this.data = null; this.preflight = null; this.checks = null; this.checking = false; this.notes = null; this.batch = null; this.draft = null; this.draftError = null; this.drafting = null; this.error = null; document.title = "Release — " + projectName(p);
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1><p class="lede">Everything accepted since the last build goes out together.</p></div><div id="rel" class="stack"><p class="empty">Loading…</p></div>`;
       await this.refresh();
+      if (this.p === p && this.data?.command) this.checkRelease();
       this.checkPreflight();
     },
     async writeNotes(fresh) {
@@ -2173,6 +2174,15 @@ const views = {
       } finally {
         if (this.drafting === request) { this.drafting = null; if (current === this) this.paint(); }
       }
+    },
+    async checkRelease() {
+      const p = this.p, request = {};
+      this.checking = request; this.error = null; this.paint();
+      try {
+        const { checks } = await api(`/api/projects/${encodeURIComponent(p)}/release/checks`);
+        if (this.checking === request) this.checks = checks;
+      } catch (e) { if (this.checking === request) { this.error = e.message; this.checks = null; } }
+      finally { if (this.checking === request) { this.checking = false; if (current === this) this.paint(); } }
     },
     async checkPreflight(refresh = false) {
       const p = this.p;
@@ -2201,9 +2211,9 @@ const views = {
       this.paint(); clearTimeout(this.timer);
       if (this.data?.state?.running || this.data?.made?.running) this.timer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
     },
-    async act(stop) {
+    async act(stop, anyway) {
       this.error = null; this.busy = true; this.paint();
-      try { await api(`/api/projects/${encodeURIComponent(this.p)}/release${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : { notes: document.getElementById("rel-notes")?.value || "" } }); } catch (e) { this.error = e.message; }
+      try { await api(`/api/projects/${encodeURIComponent(this.p)}/release${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : { anyway, notes: document.getElementById("rel-notes")?.value || "" } }); } catch (e) { this.error = e.message; if (e.checks) this.checks = e.checks; }
       this.busy = false; await this.refresh();
     },
     paint() {
@@ -2217,6 +2227,8 @@ const views = {
       const list = waiting.length ? `<ul class="rows">${waiting.map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Accept a task to include it in the next build.</p>`;
       const log = s?.output ? `<div class="prose inset-top"><pre class="log" data-log="release"><code>${esc(s.output)}</code></pre></div>` : "";
       const skipped = (s?.skipped || []).map(({ id, reason }) => `<p class="hint"><a href="/t/${esc(id)}">${tnum(id)}</a> was waiting but wasn't included: ${reason === "no-commit" ? "Foreman had no recorded commit for it" : "its commit isn't in the released code yet"}. It stays waiting for the next build.</p>`).join("");
+      const failed = this.checks?.some(c => c.status === "fail"), warned = !failed && this.checks?.some(c => c.status === "warn");
+      const checksCard = `<section class="card form"><h2>Checks before you cut</h2><ul class="rows">${(this.checks || []).map(c => `<li><strong>${esc(c.title)}</strong> <span class="state tone-${{pass:"good",warn:"wait",fail:"bad"}[c.status]}">${{pass:"Pass",warn:"Warning",fail:"Fail"}[c.status]}</span><p>${esc(c.detail)}</p>${c.fix ? `<p class="hint">${esc(c.fix)}</p>` : ""}${c.output ? `<details class="adv"><summary>Command output</summary><pre class="log">${esc(c.output)}</pre></details>` : ""}</li>`).join("")}</ul><p class="hint" role="status">${this.checking ? "Checking release readiness…" : failed ? "Fix the failed checks, then check again." : warned ? "Review the warnings before choosing Cut anyway." : this.checks ? "Ready to cut. Foreman checks again when you start." : "Choose Check again to check release readiness."}</p><button class="quiet" data-release-check ${this.checking || this.busy ? "disabled" : ""}>Check again</button></section>`;
       const unpushed = s?.ok && s.unpushed;
       let body;
       if (s?.running) body = `<div class="card tone-card tone-info"><h2>Release in progress</h2><p><strong>Cutting ${esc(s.build ? "build " + s.build : "the release")}.</strong> ${s.result ? esc(s.result) + ". " : ""}A full build and upload takes a while. You can leave this page.</p><div class="actions"><button data-release-stop ${this.busy ? "disabled" : ""}>Stop</button></div>${log}</div>`;
@@ -2226,7 +2238,7 @@ const views = {
           ${this.drafting ? '<p class="hint" role="status">Writing notes for testers… You can edit the notes meanwhile. Your edits are kept.</p>' : ""}
           ${this.draftError ? `<p class="hint" role="alert">Couldn't write tester notes: ${esc(this.draftError)} ${this.edits.has(this.p) ? "Your edits are kept." : "The box shows the task titles instead."} Edit the notes or press Rewrite to try again.</p>` : ""}</div>` : ""}
           ${this.draft?.left_out.length ? `<details class="adv" id="rel-left-out"><summary>Not mentioned to testers (${this.draft.left_out.length})</summary><p class="hint">These tasks are waiting for the build and have nothing testers would notice.</p><ul class="rows">${this.draft.left_out.map(t => `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><p>${esc(t.why)}</p></li>`).join("")}</ul></details>` : ""}
-          <div class="actions"><button class="primary" data-release-start ${this.busy || unpushed ? "disabled" : ""}>${this.busy ? "Starting…" : "Cut " + esc(build)}</button></div>
+          <div class="actions"><button class="primary" data-release-start="${warned ? "anyway" : ""}" ${this.busy || this.checking || !this.checks || failed || unpushed ? "disabled" : ""}>${this.busy ? "Starting…" : warned ? "Cut anyway" : "Cut " + esc(build)}</button></div>
           ${unpushed ? `<p class="hint">Push build ${esc(s.build)}'s version commit first, so the next build gets a new number and includes newly accepted tasks.</p>` : ""}
           <p class="hint">Runs this project's release command in Foreman's own copy of the code; your checkout isn't touched. When it finishes, each task above is marked with the build, and its Jira ticket gets the done status, the assignee and the build note.</p></div>`;
       const m = this.data.made, names = this.data.exports || [];
@@ -2250,7 +2262,8 @@ const views = {
         ${st.copy ? `<p class="inset-top">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>
           <div class="actions"><button data-kept-copy ${s?.running || m?.running ? "disabled" : ""}>Remove the release copy</button></div>
           <p class="hint">Removing it also deletes the files above. Nothing in your checkout or on Develop changes, and Foreman rebuilds the copy the next time you cut a build, which makes that build slower. The size counts large asset folders in full even though they share disk space with your checkout.</p>` : ""}</div>`);
-      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${preflight}${body}${jira}${share}${kept}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
+      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${checksCard}${preflight}${body}${jira}${share}${kept}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
+      el.querySelector("[data-release-check]").onclick = () => this.checkRelease();
       el.querySelectorAll("[data-preflight-share]").forEach((button) => button.addEventListener("click", async () => {
         const p = this.p, path = button.dataset.preflightShare; this.sharing = true; this.error = null; this.paint();
         try { const { project } = await api(`/api/projects/${encodeURIComponent(p)}`); await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { share: [...new Set([...(project.share || []), path])] } }); await this.checkPreflight(true); }
@@ -2493,6 +2506,7 @@ function projectFields(pr, branches) {
     <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast || "", x.native?.join(", ") || ""].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed | optional native paths, separated by commas. Leave the last field empty to use detected defaults. {port} is filled with a free local port when Try-it starts.</p></div>
     </section><section class="card form"><h2>Releases</h2><p class="hint">Cutting a build from the project's Release page.</p>
     <div><label for="pf-release">Release command</label><input id="pf-release" class="path" type="text" value="${esc(pr.release || "")}" placeholder="cd ios && bundle exec fastlane beta"><p class="hint">Builds and uploads a release. Foreman runs it in its own clean copy of the base branch, pushes the version commit it makes, then updates the Jira tickets that went out. Leave empty to update Jira at Accept instead.</p></div>
+    <div><label for="pf-release-checks">Extra checks before a release</label><textarea id="pf-release-checks" rows="3" placeholder='security find-identity -v -p codesigning | grep -q "Apple Distribution"'>${esc((pr.release_checks || []).join("\n"))}</textarea><p class="hint">Enter one read-only command per line. These run when you open the Release page, check again or cut a release. Exit 0 passes. Any other exit stops the cut. Leave empty to use only the standard checks.</p></div>
     <div><label for="pf-release-style">Style for tester notes</label><textarea id="pf-release-style" rows="2" maxlength="2000" placeholder="Short, friendly, English. Max 10 lines.">${esc(pr.release_style || "")}</textarea><p class="hint">Set the length, tone or language for notes on the Release page. Leave empty for short plain English.</p></div>
     <div><label for="pf-exports">Things to make for a release</label><textarea id="pf-exports" class="code" rows="2" placeholder="a simulator build | just sim-package | dist/sim/app.zip">${esc((pr.exports || []).map((x) => [x.name, x.command, x.file].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button on the Release page: name | command | the file it produces (a path inside the project). If the command prints the file's path as its last line, Foreman uses that.</p></div>
     </section></div></details>
@@ -2670,6 +2684,7 @@ function readProjectFields(prepare) {
     prepare: { generated_from: prepare?.generated_from, ...Object.fromEntries([["packages", "pf-packages"], ["pods", "pf-pods"], ["generated", "pf-generated"]].filter(([, id]) => v(id)).map(([key, id]) => [key, v(id).split(",").map(x => x.trim()).filter(Boolean)])), ...(v("pf-install") ? { install_command: v("pf-install") } : {}), ...(v("pf-pod-command") ? { pod_command: v("pf-pod-command") } : {}), ...(v("pf-build-dir") ? { build_dir: v("pf-build-dir") } : {}) },
     share: v("pf-share").split("\n").map((x) => x.trim()).filter(Boolean),
     release: v("pf-release"),
+    release_checks: v("pf-release-checks").split("\n").map(line => line.trim()).filter(Boolean),
     release_style: v("pf-release-style"),
     ...(document.querySelector('input[name="pf-color"]:checked') ? { color: document.querySelector('input[name="pf-color"]:checked').value } : {}),
     exports: v("pf-exports").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1] && x[2]).map(([name, command, file]) => ({ name, command, file })),

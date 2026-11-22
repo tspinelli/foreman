@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -31,4 +31,40 @@ test('preflight finds mentioned ignored folders, skips generated, unmentioned an
   await store.saveProject({ share: ['Shared.mlpackage', 'Bird model.mlpackage', 'weights'] }, 'ibird-react');
   assert.equal((await json('/api/projects/ibird-react/release/preflight?refresh=1')).data.problems.length, 0);
   assert.equal((await json('/api/projects/unknown/release/preflight')).status, 404);
+});
+
+test('Cut checks the push destination and extra commands before reserving a release, and only overrides warnings', async t => {
+  const { dir, store, json } = await fixture(t);
+  const repo = join(dir, 'repo'), origin = join(dir, 'origin.git'), path = '/api/projects/ibird-react/release';
+  const git = (...args: string[]) => promisify(execFile)('git', args);
+  await git('init', '-b', 'main', repo);
+  await git('-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');
+  await git('clone', '--bare', repo, origin);
+  await git('-C', repo, 'remote', 'add', 'origin', origin);
+  await git('-C', repo, 'remote', 'set-url', '--push', 'origin', join(dir, 'missing.git'));
+  await store.saveProject({ repo, base: 'main', release: 'sh "scripts/missing release.sh"', release_checks: ['echo test-failure; exit 1'] }, 'ibird-react');
+  const refused = await json(path, 'POST', { anyway: true });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.data.checks.find(c => c.id === 'remote').status, 'fail');
+  assert.equal(refused.data.checks.find(c => c.id === 'command').status, 'fail');
+  assert.equal(refused.data.checks.find(c => c.id === 'extra-0').output, 'test-failure');
+  await assert.rejects(access(await store.path('projects', 'ibird-react', 'release.json')), { code: 'ENOENT' });
+
+  await git('-C', repo, 'remote', 'set-url', '--push', 'origin', origin);
+  const release = 'true -archivePath build/App.xcarchive HEAD:refs/heads/main key:dir/file.p8 || foreman-missing-fixture-program > build/log.js';
+  await store.saveProject({ release_checks: [], release }, 'ibird-react');
+  const warning = await json(path, 'POST', {});
+  assert.equal(warning.status, 409);
+  const command = warning.data.checks.find(c => c.id === 'command');
+  assert.equal(command.status, 'warn');
+  for (const argument of ['build/App.xcarchive', 'build/log.js', 'HEAD:refs/heads/main', 'key:dir/file.p8', 'foreman-missing-fixture-program']) {
+    assert.ok(command.detail.includes(argument), argument);
+  }
+  assert.equal((await json(path, 'POST', { anyway: true })).status, 200);
+  for (let i = 0; i < 200; i++) {
+    const { state } = (await json(path)).data;
+    if (!state.running) { assert.equal(state.ok, true, state.result); return; }
+    await new Promise(done => setTimeout(done, 25));
+  }
+  assert.fail('The stub release did not finish.');
 });

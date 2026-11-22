@@ -18,7 +18,7 @@ export async function readHealth(store: ForemanStore): Promise<Result> {
 }
 
 export function classifyGitError(text: string, remote = 'origin'): Pick<Item, 'status' | 'message' | 'fix'> {
-  if (/could not resolve host|repository moved|repository has moved|does not appear to be a git repository/i.test(text))
+  if (/could not resolve host|repository moved|repository has moved|repository .*not found|does not appear to be a git repository/i.test(text))
     return { status: 'fail', message: 'Remote host moved or could not be found. Confirm the new address with the host.', fix: 'git remote -v\ngit remote set-url ' + remote + ' <new-address>' };
   if (/host key verification failed|remote host identification has changed/i.test(text))
     return { status: 'fail', message: 'The SSH host key is untrusted. Verify the fingerprint with the host before replacing the saved key.', fix: 'ssh-keygen -R <host>\nssh -T git@<host>' };
@@ -34,8 +34,21 @@ function detail(output: string) {
     .replace(/(using an API key)\b[^\n]*/gi, '$1').replace(/\bsk-[\w-]+/g, '[redacted]').trim().slice(-2000);
 }
 
-function errorDetail(error: unknown) {
+export function errorDetail(error: unknown) {
   return detail(error instanceof Error ? error.message : String(error));
+}
+
+export async function checkRemote(repo: string, base: string, signal: AbortSignal, remote = 'origin') {
+  const git = (...args: string[]) => promisify(execFile)('git', args, { cwd: repo, signal, env: {
+    ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false',
+    GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes',
+  } }).catch(error => {
+    if (error.name === 'AbortError' && signal.reason?.name === 'TimeoutError') throw new Error('Connection timed out.', { cause: error });
+    throw error;
+  });
+  const fetch = await git('fetch', '--no-tags', '--', remote, 'refs/heads/' + base);
+  const push = await git('push', '--no-verify', '--dry-run', '--porcelain', '--', remote, 'FETCH_HEAD:refs/heads/' + base);
+  return detail(fetch.stderr + push.stderr + push.stdout);
 }
 
 export async function remoteCheck(p: Project): Promise<Item> {
@@ -50,9 +63,8 @@ export async function remoteCheck(p: Project): Promise<Item> {
     if (!base) throw new Error('The remote did not announce a default branch.');
     const configured = (await git('config', '--get', 'branch.' + base + '.remote').catch(() => ({ stdout: '' }))).stdout.trim();
     if (remotes.includes(configured)) remote = configured;
-    const fetch = await git('fetch', '--no-tags', '--', remote, 'refs/heads/' + base);
-    const push = await git('push', '--no-verify', '--dry-run', '--', remote, 'refs/remotes/' + remote + '/' + base + ':refs/heads/' + base);
-    return { ...item, status: 'pass', message: 'Fetch and trial push succeeded for ' + base + '.', detail: detail(fetch.stderr + push.stderr + push.stdout) };
+    const output = await checkRemote(resolve(p.repo, p.subdir || '.'), base, AbortSignal.timeout(30000), remote);
+    return { ...item, status: 'pass', message: 'Fetch and trial push succeeded for ' + base + '.', detail: output };
   } catch (error: any) {
     const output = detail((error.killed ? 'Connection timed out.\n' : '') + (error.stderr || error.message));
     return { ...item, ...classifyGitError(output, /^[\w./-]+$/.test(remote) ? remote : "'" + remote.replaceAll("'", "'\\''") + "'"), detail: output };
@@ -93,7 +105,7 @@ export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run =
   finally { await rm(dir, { recursive: true, force: true }); }
 }
 
-async function freeGB(path: string): Promise<number> {
+export async function freeGB(path: string): Promise<number> {
   try { const s = await statfs(path); return s.bavail * s.bsize / GB; }
   catch (error: any) { if (error.code === 'ENOENT' && dirname(path) !== path) return freeGB(dirname(path)); throw error; }
 }

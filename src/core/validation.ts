@@ -71,6 +71,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(trial === undefined || object(trial) && ['plan', 'code', 'review'].includes(trial.step) && ['low', 'medium', 'high'].includes(trial.effort) && date(trial.started), 'effort trial');
   validFile(value.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'project');
   validFile(value.shared_rules === undefined || typeof value.shared_rules === 'string', 'project');
+  validFile(value.release_checks === undefined || strings(value.release_checks), 'project release checks');
   validFile(value.disabled_skills === undefined || strings(value.disabled_skills), 'project');
   validFile(value.color === undefined || typeof value.color === 'string', 'project');
   validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release_style === undefined || typeof value.release_style === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
