@@ -424,8 +424,9 @@ export class Worker {
     let session = task ? undefined : await this.store.readChatSession(id);
     const chatPause = (await this.store.chatPauses())[rule.agent];
     const pause = (chatPause && chatPause.until > Date.now() ? chatPause : undefined) ?? (await this.store.listTasks()).map(t => t.worker?.pause).find(p => p?.agent === rule.agent && !p.reason && p.until > Date.now()) ?? (session?.pause && session.pause.until > Date.now() ? session.pause : undefined);
-    const capacity = Math.min(3, settings.concurrency ?? settings.limits.max_parallel ?? 3);
-    const waiting = pause ? `${rule.agent === 'claude' ? 'Claude' : 'Codex'} ${pause.kind === 'upgrade' ? 'failed its upgrade check. Open Settings → Claude and Codex updates' : pause.kind === 'auth' ? 'is not signed in; sign in on this Mac' : 'subscription limit reached; waiting for its reset'}.` : this.#active.size >= capacity || this.#chats.size - 1 >= capacity ? 'Waiting while the task slots are busy.' : undefined;
+    // Chat is a conversation, not a job: it never waits for task slots. Only other chats already answering can hold it.
+    const chatsAtOnce = 3;
+    const waiting = pause ? `${rule.agent === 'claude' ? 'Claude' : 'Codex'} ${pause.kind === 'upgrade' ? 'failed its upgrade check. Open Settings → Claude and Codex updates' : pause.kind === 'auth' ? 'is not signed in; sign in on this Mac' : 'subscription limit reached; waiting for its reset'}.` : this.#chats.size - 1 >= chatsAtOnce ? 'Waiting for other chat replies to finish.' : undefined;
     if (waiting) {
       if (message.state !== 'waiting' || message.waiting_reason !== waiting) await this.store.saveChat(scope, id, { ...message, state: 'waiting', waiting_reason: waiting });
       return;
