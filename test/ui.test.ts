@@ -3,6 +3,32 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 
+test('project settings show Jira tickets only when Jira is connected', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function paintProjectConnections(');
+  const end = source.indexOf('// Jira workflow choices', start);
+  const elements = new Map<string, { dataset: Record<string, string>; hidden: boolean; innerHTML: string; addEventListener(): void }>();
+  const getElementById = (id: string) => {
+    if (!elements.has(id)) elements.set(id, { dataset: {}, hidden: false, innerHTML: '', addEventListener() {} });
+    return elements.get(id)!;
+  };
+  let configured = false;
+  const paint = runInNewContext(source.slice(start, end) + '; paintProjectConnections', {
+    document: { getElementById },
+    api: async (path: string) => path.endsWith('/connections')
+      ? { jira: configured ? { configured, site: 'example.atlassian.net', email: 'jira@example.test' } : { configured }, telegram: { configured: false } }
+      : { projects: [] },
+    patch() {},
+    esc: String,
+    projectName: String,
+  });
+  await paint('demo');
+  assert.equal(getElementById('pf-jira-tickets').hidden, true);
+  configured = true;
+  await paint('demo');
+  assert.equal(getElementById('pf-jira-tickets').hidden, false);
+});
+
 test('page modules are imported by the shell and use exported helpers', async () => {
   const ui = new URL('../src/ui/', import.meta.url);
   const shell = await readFile(new URL('app.js', ui), 'utf8');

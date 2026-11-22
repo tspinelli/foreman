@@ -2428,7 +2428,7 @@ async function mountProjectTuning(project) {
       ${notes ? `<p class="prose">${esc(notes)}</p>` : ""}${!reviewing && notes && !proposals.length ? '<p class="soft">The agent has no model changes to suggest.</p>' : ""}
       ${error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : ""}</div>
       ${proposals.length ? `<div id="project-model-proposals" class="ins-suggestions">${proposals.map((s, i) => suggestionHtml(s, i, states.get(suggestionKey(s)))).join("")}</div>` : ""}
-      <div class="card form"><h3>Changes made</h3>${data.history.length ? `<ul class="rows flat">${[...data.history].reverse().map((entry) => `<li><div class="meta-line soft"><time datetime="${esc(entry.when)}">${esc(new Date(entry.when).toLocaleString())}</time><span>${entry.by === "auto" ? "Foreman" : "You"}</span></div>${entry.trial ? `<p>${esc(entry.title)} ${esc(entry.why)}</p>` : ""}${entry.changes.map((c) => `<p>${esc(changeSentence(c))}</p>`).join("")}${entry.trial ? "" : entry.undone ? `<span class="soft">Undone ${esc(when(entry.undone))}</span>` : `<button type="button" class="quiet" data-history-undo="${esc(entry.id)}">Undo</button>`}</li>`).join("")}</ul>` : '<p class="soft">No recommendations have been applied yet.</p>'}</div>`);
+      <div class="card form"><h3>Changes made</h3>${data.history.length ? `<ul class="rows flat history">${[...data.history].reverse().map((entry) => `<li><div class="meta-line soft"><time datetime="${esc(entry.when)}">${esc(new Date(entry.when).toLocaleString())}</time><span>${entry.by === "auto" ? "Foreman" : "You"}</span></div><div>${entry.trial ? `<p>${esc(entry.title)} ${esc(entry.why)}</p>` : ""}${entry.changes.map((c) => `<p>${esc(changeSentence(c))}</p>`).join("")}</div>${entry.trial ? "" : entry.undone ? `<span class="soft">Undone ${esc(when(entry.undone))}</span>` : `<button type="button" class="quiet" data-history-undo="${esc(entry.id)}">Undo</button>`}</li>`).join("")}</ul>` : '<p class="soft">No recommendations have been applied yet.</p>'}</div>`);
     for (const step of MODEL_STEPS) {
       wireModelRule(`pg-${step}`, step, () => globalRule(step), "Same as global");
       wireModelRule(`ps-${step}`, step, () => smallFallback(step));
@@ -2537,8 +2537,8 @@ function projectFields(pr, branches) {
         <p class="hint">An agent looks at the project (read only) and writes the rule. It may ask you a question first. Nothing is kept until you add the rule and save these settings.</p>
         <div id="pf-rule-out"></div></div>` : ""}</div>
     </section>${pr.id ? '<section class="card form"><h2>Jira connection</h2><div id="pf-jira-connection"></div></section>' : ''}
-    <section class="card form"><h2>Jira tickets</h2><p class="hint">Link this project to Jira and choose what Foreman changes on a ticket.</p>
     ${pr.id ? "" : '<p class="hint">After adding this project, connect Jira in Project settings.</p>'}
+    <section class="card form" id="pf-jira-tickets" hidden><h2>Jira tickets</h2><p class="hint">Link this project to Jira and choose what Foreman changes on a ticket.</p>
     <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below; save after adding a key to set them.</p><div id="pf-jira-pick"></div></div>
     <div id="pf-jira-opts"></div>
     </section>${pr.id ? '<section class="card form"><h2>Telegram</h2><p class="hint">Choose a bot and pair this project with a chat.</p><div id="pf-tg-connection"></div></section>' : ''}`;
@@ -2623,6 +2623,8 @@ async function paintProjectConnections(p) {
   };
   const select = (id, label, list) => list.length ? `<div><label for="${id}">${label}</label><div class="field-row"><select id="${id}">${list.map((pr) => `<option value="${esc(pr.id)}">${esc(pr.name)}</option>`).join("")}</select><button type="button" id="${id}-use">${label}</button></div></div>` : "";
   const j = connections.jira, jiraPeers = others.filter((pr) => pr.connections.jira.configured);
+  const tickets = document.getElementById("pf-jira-tickets");
+  if (tickets) tickets.hidden = !j.configured;
   draw(jiraEl, [j, jiraPeers.map((pr) => [pr.id, pr.name])], `<div class="form">
     ${j.configured ? `<p>Connected to <strong>${esc(j.site)}</strong> as ${esc(j.email)}.</p><div class="actions flush"><button type="button" id="j-off">Disconnect Jira</button></div>` : `
       <div class="two"><div><label for="j-site">Site</label><input id="j-site" type="text" placeholder="yourname.atlassian.net" data-keep="j-site"></div><div><label for="j-email">Email</label><input id="j-email" type="text" data-keep="j-email"></div></div>
