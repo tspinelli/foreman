@@ -409,6 +409,11 @@ export class ForemanStore {
     try { return stripVTControlCharacters(await readFile(await this.#insideTask(id, 'runs', ...file.split('/')), 'utf8')).replace(/\r\n?/g, '\n').trimEnd().split('\n').slice(-400).join('\n'); }
     catch (error) { if (missing(error)) throw new ForemanError('That output is no longer on disk.', 404, 'NOT_FOUND'); throw error; }
   }
+  async readRunImage(id: string, file: string): Promise<Buffer> {
+    if (!/^\d+\/snapshots\/[A-Za-z0-9._-]+\.png$/.test(file)) throw new ForemanError('That screenshot could not be found.', 404, 'NOT_FOUND');
+    try { return await readFile(await this.#insideTask(id, 'runs', ...file.split('/'))); }
+    catch (error) { if (missing(error)) throw new ForemanError('That screenshot is no longer on disk.', 404, 'NOT_FOUND'); throw error; }
+  }
   async writeAttachment(id: string, attachment: AttachmentInput, maxBytes = 10 * 1024 * 1024): Promise<Task> {
     const [file] = this.#attachments([attachment], maxBytes);
     return withLock(join(this.root, id), async () => { await this.#write(await this.#insideTask(id, 'attachments', file.name), file.bytes); return this.getTask(id); });

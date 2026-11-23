@@ -647,6 +647,11 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       return send(res, { run: receipt.run, step: receipt.step, total: output.length, lines: output.slice(-300) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/log$/)) && method === 'GET') return send(res, { text: await store.readRunLog(match[1], url.searchParams.get('file') ?? '') });
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/snapshot$/)) && method === 'GET') {
+      const bytes = await store.readRunImage(match[1], url.searchParams.get('file') ?? '');
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': bytes.length, 'Cache-Control': 'no-cache' });
+      return res.end(bytes);
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments$/)) && method === 'POST') return send(res, { task: await store.writeAttachment(match[1], await body(req)) }, 201);
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/attachments\/([^/]+)$/)) && method === 'GET') {
       const bytes = await store.readAttachment(match[1], match[2]);
@@ -715,7 +720,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const allowance = Object.fromEntries((['codex', 'claude'] as const).map(agent => [agent, { ...readings[agent], percent: currentReading(readings[agent])?.percent, ceiling: limits[agent] }]));
       return send(res, { allowance, usage, titles, builds, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
     }
-    const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/merge-diff|\/console|\/watch|\/watched|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
+    const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/merge-diff|\/console|\/snapshot|\/watch|\/watched|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);
   }
   const server = httpServer((req, res) => {

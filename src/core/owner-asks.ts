@@ -8,7 +8,7 @@ export const defaults = {
     prepare: 'adopt-generated', proposals: 'circling', 'no-change': 'circling', push: 'circling',
     'merge-sensitive': 'circling', merge: 'circling', 'landing-git': 'circling',
     'fix-no-change': 'circling', 'fix-rounds': 'circling', 'after-merge': 'circling',
-    budget: 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
+    snapshots: 'circling', budget: 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
   },
 } as const;
 export type AskKind = keyof typeof defaults;

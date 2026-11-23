@@ -68,7 +68,8 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   if (action === 'ready' && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
   if (['resolve-myself', 'use-resolution'].includes(action) && (!task.merge_review || action === 'use-resolution' && task.merge_review.approved)) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
-  if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing) state = 'landing';
+  const landingFix = action === 'retry' && task.needs_you_reason.startsWith('The checks failed after merging newer work:') ? task.landing?.failed_check : undefined;
+  if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing && !landingFix) state = 'landing';
   const now = new Date().toISOString();
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
   const reason = state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.kind === 'batch' ? 'Review the batch plan.' : task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (action === 'resolve-myself' ? `You chose to resolve the conflict yourself. ${copy[action]}${task.worktree ? " Working folder: " + task.worktree : ""}` : note?.trim() || copy.stuck) : '';
@@ -110,12 +111,14 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     ...(['accept', 'accept-anyway'].includes(action) ? { landing: { checks_pending: false } } : {}),
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
     ...(['answer', 'accept', 'accept-anyway', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
+    ...(landingFix ? { landing: undefined, base: landingFix.base, worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0,
+      pending_fix: { kind: 'check' as const, gate: landingFix.gate, extra: landingFix.extra } } } : {}),
     // A broken project command needs setup and checks again, not another no-op coding run.
-    ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || retryReview || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
+    ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || task.needs_you_reason.startsWith("Screenshot update stopped:") || retryReview || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
-  return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { action, from: task.state, to: state, ...(note?.trim() ? { note: note.trim() } : {}) } } };
+  return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith('The checks failed after merging newer work:') ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 
 /** Identifies the last saved state change, independent of worker checkpoint/activity writes. */

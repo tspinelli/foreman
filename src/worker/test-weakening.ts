@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 export type Finding = { key: string; file: string; kind: string; line: string };
 type Row = { file: string; line: string; block: string; hunk: number; added: boolean; fromHeader: boolean };
-const testFile = /(?:^|\/)(?:tests?|__tests__|\w*Tests)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|Tests?\.swift$/i;
+export const testFile = /(?:^|\/)(?:tests?|__tests__|\w*Tests)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|Tests?\.swift$/i;
 const declaration = (line: string) => line.match(/(?:^|\)\s+)\s*(?:await\s+)?(?:it|test|describe)(?:\.(?:skip|only|todo))?\s*\(\s*(['"`])(.+?)\1/)?.[2]
   ?? line.match(/^\s*@Test\b[\s\S]*?\bfunc\s+(\w+)\s*\(/)?.[1]
   ?? line.match(/\bfunc\s+(test\w*)\s*\(/)?.[1] ?? line.match(/^\s*(@Test\b.*)/)?.[1];

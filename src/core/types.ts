@@ -93,12 +93,14 @@ export interface Project {
   effort_trial?: { step: 'plan' | 'code' | 'review'; effort?: Effort; started: string; id?: string; category?: Category; arms?: [ModelRule, ModelRule] };
   auto_tune?: boolean;
 }
-export interface CodeResult { summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
+export interface TestUpdate { file: string; test: string; reason: string }
+export interface Screenshot { key: string; test: string; path: string; before?: string; after: string; current?: string | null; expected: boolean }
+export interface CodeResult { test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
   pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; since?: number; reason?: string };
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
-  pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string; weak_before?: string[] };
+  pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string; weak_before?: string[]; before_commit?: string };
   process?: { pid: number; identity?: string };
 }
 export interface Attachment { name: string; url: string }
@@ -159,6 +161,8 @@ export interface Task {
   device_check?: boolean;
   lockfiles?: string[];
   npm?: { packages: string[]; files?: string[] };
+  test_updates?: (TestUpdate & { key: string })[];
+  snapshot_update?: { gate: string; state: 'started' | 'done' | 'stopped'; at: string; head?: string; commit?: string; compared_at?: string; inspect?: boolean; files?: Screenshot[] };
   test_weakening?: import('../worker/test-weakening.ts').Finding[];
   build_runs?: { at: string; ms: number; ok: boolean }[];
   gates?: Gate[]; requested_gates?: string[];
@@ -167,7 +171,7 @@ export interface Task {
   undone?: { by: string; commit: string };
   landed_commit?: string;
   jira_pending?: { build: string; reason: string };
-  build?: string; landing?: { review_head?: string; checks_pending: boolean };
+  build?: string; landing?: { review_head?: string; checks_pending: boolean; failed_check?: { gate: string; failure: string; extra: string; base: string } };
   worker?: WorkerCheckpoint;
 }
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> & { ask?: import('./owner-asks.ts').OwnerAsk } }

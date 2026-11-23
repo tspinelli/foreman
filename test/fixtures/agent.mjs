@@ -1,5 +1,5 @@
 import './provider-status.mjs';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const args = process.argv.slice(2);
 if (args.includes('--help')) { console.log('  --model <model>  Model alias (e.g. "sonnet", "opus")'); process.exit(0); }
@@ -84,8 +84,12 @@ if (step === 'research') {
   } else {
     const blocking = request.includes('blocking-review') && !/owner marked these findings wrong/i.test(prompt) && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
     const weakening = prompt.match(/(W-[0-9a-f]{6}) [^\n]+: Test skipped or restricted/);
-    if (weakening && request.includes('justify-skip')) done({ blocking: [], notes: [weakening[1] + ' justified: the test was wrong because it assumes the optional service is installed.'] });
-    else done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes: [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'] });
+    const notes = [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'];
+    if (weakening && request.includes('justify-skip')) notes.push(weakening[1] + ' justified: the test was wrong because it assumes the optional service is installed.');
+    if (request.includes('fix-skip') || request.includes('db-0008')) {
+      for (const [, key] of prompt.matchAll(/^([US]\d+) \{/gm)) notes.push(key + ' agreed: the change matches the approved plan.');
+    }
+    done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes });
   }
 } else if (prompt.includes('FOREMAN_MERGE_RESOLVE')) {
   if (!request.includes('merge-markers-left') || prompt.includes('Owner notes:\nresolve-now')) {
@@ -141,9 +145,14 @@ if (step === 'research') {
     done({ summary: 'No changes\n- `src/x.ts`: handles it\n- `test/x.test.ts`: covers it', how_to_test: 'node --test', learned: [] });
   } else {
     if (step === 'code' && request.includes('add-skip') || step === 'fix' && request.includes('fix-skip')) writeFileSync('optional.test.js', "import test from 'node:test';\ntest.skip('optional service', () => {});\n");
+    if (step === 'fix' && request.includes('fix-skip') && !request.includes('omit-reason')) {
+      appendFileSync('optional.test.js', "test('service fallback', () => {});\n");
+    }
+    if (step === 'code' && request.includes('db-0008')) writeFileSync('client/screen.css', '.screen { display: grid; }\n');
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;
     writeFileSync('answer.js', `export const answer = ${answer};\n${step === 'fix' && request.includes('blocking-review') ? '// Reviewed edge case\n' : ''}`);
+    if (step === 'fix' && request.includes('preserve-latest-export')) writeFileSync('answer.js', 'export const answer = 42;\nexport const latest = true;\n');
     if (request.includes('steer-checking') && prompt.includes('The owner says:')) writeFileSync('answer.js', 'export const answer = 42;\nexport const TOKEN_SEPARATOR = ":";\n');
     if (request.includes('build-gate-native')) {
       if (step === 'fix' && !prompt.includes('ios/Foo.m:1: error: broken')) process.exit(1);
@@ -154,6 +163,9 @@ if (step === 'research') {
     if (!request.includes('steer-checking')) try { execFileSync('git', ['commit', '-qm', 'Fix the answer']); } catch {}
     emit(claude ? { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: 'answer.js' } }] } } : { type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'answer.js' }] } });
     if (prompt.includes('The owner says:')) emit({ type: 'item.completed', item: { type: 'agent_message', text: 'I will continue with 42.' } });
-    done({ summary: 'Corrected the answer.', how_to_test: 'Run node --test.', learned: ['The answer fixture uses ES modules.', 'The answer fixture uses ES modules.'] });
+    const updates = step === 'fix' && request.includes('fix-skip') && !request.includes('omit-reason')
+      ? [{ file: 'optional.test.js', test: 'optional service', reason: 'The plan makes the service optional, so the test must allow it to be absent.' },
+        { file: 'optional.test.js', test: 'service fallback', reason: 'The plan adds fallback behaviour when the service is missing.' }] : undefined;
+    done({ summary: 'Corrected the answer.', how_to_test: 'Run node --test.', test_updates: updates, learned: ['The answer fixture uses ES modules.', 'The answer fixture uses ES modules.'] });
   }
 }

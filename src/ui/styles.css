@@ -424,6 +424,10 @@ details.more[open] { padding: 0; display: block; }
 .tabs button[aria-pressed="true"] { color: var(--ink); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, var(--sheet)); }
 .count.bad { --tone: var(--tone-bad); }
 #task-rest:empty { display: none; }
+.snapshot-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--s3); }
+.snapshot-pair figure { min-width: 0; margin: 0; }
+.snapshot-pair img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r-sm); }
+#snapshot-updates li, #test-updates li { overflow-wrap: anywhere; }
 
 /* Advanced fold in settings forms */
 details.adv { box-shadow: none; background: transparent; border: 0; padding: 0; }

@@ -207,17 +207,25 @@ export function requiredGates(project: Project, task: Task, files: string[]): Ga
     if (command.trim() !== full) add(`check-${i}`, `Project check ${i + 1}`, 'This is a project check.');
   });
   if (project.build_gate?.enabled && project.build_gate.command.trim()) add('build', 'Build', 'This project compiles the app when a task changes native files.');
-  if (task.test_weakening?.length || task.size !== 'small' || sensitive || task.steps.includes('review') || task.requested_gates?.includes('review')) add('review', 'Adversarial review', task.test_weakening?.length ? 'This change weakens tests.' : sensitive ? 'Sensitive code changed.' : task.size !== 'small' ? `This is a ${task.size} task.` : 'The planner requested adversarial review.');
+  const updatedTests = task.test_updates?.length || task.snapshot_update?.files?.length;
+  if (task.test_weakening?.length || updatedTests || task.size !== 'small' || sensitive || task.steps.includes('review') || task.requested_gates?.includes('review')) add('review', 'Adversarial review', task.test_weakening?.length ? 'This change weakens tests.' : updatedTests ? 'The reviewer must agree with each updated test and screenshot.' : sensitive ? 'Sensitive code changed.' : task.size !== 'small' ? `This is a ${task.size} task.` : 'The planner requested adversarial review.');
   if (sensitive || task.requested_gates?.includes('security')) add('security', 'Security review', sensitive ? 'Sensitive code changed.' : 'The planner requested security review.');
   return gates;
 }
 
-export function gateScope(template: string) {
-  if (!template.includes('{files}')) return;
+function leadingDirectory(template: string) {
   const match = template.match(/^cd\s+(('[^']*'(?:\\''[^']*')*)|[\w./-]+)\s+&&\s+/);
   if (!match) return;
   const dir = match[2] ? match[1].slice(1, -1).replaceAll("'\\''", "'") : match[1];
   return { dir: dir.replace(/^\.\//, '').replace(/\/$/, '') || '.', tool: template.slice(match[0].length) };
+}
+
+export function gateScope(template: string) {
+  if (template.includes('{files}')) return leadingDirectory(template);
+}
+
+export function commandDir(command: string) {
+  return leadingDirectory(command)?.dir;
 }
 
 export function gateCommand(project: Project, gate: Gate, files: string[]): { command?: string; reason?: string } {

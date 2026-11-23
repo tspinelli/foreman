@@ -3,6 +3,7 @@ import type { TaskEvent } from './types.ts';
 const reasons: [RegExp, string, string][] = [
   [/changed since this proposal|Existing CLAUDE\.md does not reference AGENTS\.md|approved (companion manifest|skill manifest|proposal files)|companion target is not a regular file/i, 'proposals', 'Context proposals failing to apply'],
   [/^(Couldn't get the project ready:|Foreman's check failed at|Build blocked at)/i, 'prepare', 'Build blocked or could not prepare'],
+  [/^Screenshot update stopped/i, 'snapshots', 'Screenshot update could not finish'],
   [/^The agent finished without changing anything/i, 'no-change', 'Agent changed nothing'],
   [/^The push was rejected:/i, 'push', 'Push rejected'],
   [/^Couldn't merge:.*is marked sensitive\b/i, 'merge-sensitive', 'Merge touched a sensitive file and needs your review'],

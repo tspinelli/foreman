@@ -2,14 +2,14 @@ import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, writeFile, readFile, readdir, rm, chmod, mkdir, lstat, symlink } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, readdir, realpath, rm, chmod, mkdir, lstat, symlink } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { StuckOperator } from '../src/server/operator.ts';
 import { TryManager } from '../src/worker/try.ts';
-import type { Gate } from '../src/core/types.ts';
+import type { Gate, Screenshot } from '../src/core/types.ts';
 import { ForemanStore, ownerResponses, type Action } from '../src/core/index.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
@@ -536,9 +536,11 @@ for (const scenario of ['preparation retry', 'requested changes retry', 'process
   }
 });
 
-for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manual justify-skip', 'manual uncommitted justify-skip', 'fix-round fix-skip justify-skip']) {
-  test('weakening requires a named review reason: ' + scenario, async t => {
+for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manual justify-skip', 'manual uncommitted justify-skip', 'fix-round fix-skip justify-skip', 'fix-round fix-skip justify-skip omit-reason']) {
+  test('scenario: weakening requires a named review reason: ' + scenario, async t => {
     const f = await fixture(t, scenario, true);
+    const fix = scenario.startsWith('fix-round');
+    if (fix) await f.store.updateTask(f.task.id, task => ({ ...task, plan: 'Fix the answer and make the service optional in the test environment.' }));
     const manual = scenario.startsWith('manual');
     const uncommitted = scenario.includes('uncommitted');
     const skippedTest = "import test from 'node:test';\ntest.skip('optional service', () => {});\n";
@@ -563,15 +565,30 @@ for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manu
       await f.store.transition(f.task.id, 'retry');
     }
     await f.start();
-    const justified = scenario.includes('justify-skip');
-    const task = await f.state(justified ? 'ready' : 'stuck');
+    const justified = scenario.includes('justify-skip'), missing = scenario.includes('omit-reason');
+    const task = await f.state(justified && !missing ? 'ready' : 'stuck');
     const key = task.test_weakening[0].key;
     const review = (await f.store.readReviews(task.id)).at(-1)!;
     assert.equal(review.gate, 'review');
-    assert.equal(review.result, justified ? 'passed' : 'failed');
+    assert.equal(review.result, justified && !missing ? 'passed' : 'failed');
     assert.ok((justified ? review.notes : review.findings.map(f => f.text)).some(text => text.startsWith(key)));
     const events = await f.store.readEvents(task.id);
-    const fix = scenario.startsWith('fix-round');
+    if (fix) {
+      const [update] = task.test_updates;
+      assert.equal(update.key, 'U1');
+      assert.equal(update.file, 'optional.test.js');
+      assert.ok(review.notes.some(note => note.startsWith('U1 agreed:')));
+      if (missing) {
+        assert.equal(update.reason, '');
+        assert.ok(review.findings.some(finding => /U1.*without a reason.*optional\.test\.js/.test(finding.text)));
+      } else {
+        assert.equal(update.test, 'optional service');
+        assert.match(update.reason, /plan makes the service optional/);
+        const fallback = task.test_updates[1];
+        assert.equal(fallback.test, 'service fallback');
+        assert.ok(review.notes.some(note => note.startsWith(fallback.key + ' agreed:')));
+      }
+    }
     assert.deepEqual(events.filter(e => e.type === 'test-weakening').map(e => e.data),
       [{ keys: [key], round: fix ? { kind: 'check', gate: 'check-0' } : null, source: fix ? 'fix' : manual ? 'manual' : 'code' }]);
     if (uncommitted) assert.deepEqual((await f.store.readRuns(task.id)).map(run => run.step), ['code', 'review']);
@@ -715,6 +732,10 @@ process.exit(1);
   assert.ok(results.every(e => e.text.includes(gate.detail) && !e.text.includes(f.root)));
   assert.equal(f.git('worktree', 'list', '--porcelain').match(/worktree /g)?.length, 2);
   if (regression) {
+    const fix = (await f.store.readRuns(task.id)).find(run => run.fix_gate === 'types');
+    assert.ok(fix, 'Expected a fix round for the types gate');
+    const prompt = (await f.store.readRunFiles(task.id, fix.run)).prompt;
+    assert.match(prompt, /\(a\) Expected changes[\s\S]*\(b\) Possible bugs[\s\S]*TS1003[\s\S]*\(c\) Unrelated[\s\S]*TS1001[\s\S]*TS1002/);
     assert.match(task.needs_you_reason, /Some failures here also fail without this change or passed when re-run; Try again re-runs the checks\./);
     await f.store.transition(task.id, 'retry');
     await f.state('stuck');
@@ -724,6 +745,152 @@ process.exit(1);
     await f.state('ready');
     assert.equal((await f.store.readRuns(task.id)).length, 3);
   }
+});
+
+for (const startupError of ['', 'npm error Missing script: "test:ui"', 'Error [ERR_MODULE_NOT_FOUND]: Cannot find package "@playwright/test"']) test('scenario: a cd client check ' + (startupError ? 'explains an unusable baseline — ' + startupError : 'uses the installed tool to identify an existing failure'), async t => {
+  const f = await fixture(t, 'Fix answer.js', true, 'mkdir -p client/node_modules/.bin && cp client/tool client/node_modules/.bin/tool');
+  await mkdir(join(f.repo, 'client'));
+  await writeFile(join(f.repo, '.gitignore'), '.fake-*\nnode_modules/\n');
+  const before = startupError ? `if grep -q "answer = 0" ../answer.js; then echo '${startupError}'; exit 1; fi\n` : '';
+  await writeFile(join(f.repo, 'client/tool'), '#!/bin/sh\ncat ../answer.js\n' + before + 'echo "FAIL existing client test"\nexit 1\n', { mode: 0o755 });
+  f.git('add', '.'); f.git('commit', '-qm', 'Add client check');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: ['cd client && ./node_modules/.bin/tool'] });
+  await f.start();
+  const ready = await f.state(startupError ? 'stuck' : 'ready'), gate = ready.gates.find((g: Gate) => g.key === 'check-0');
+  if (startupError) {
+    assert.match(gate.detail, /1 problem\. Foreman could not tell which are new/);
+    assert.ok(gate.detail.includes(startupError));
+    const fix = (await f.store.readRuns(ready.id)).find(run => run.fix_gate === 'check-0');
+    assert.ok(fix, 'Expected a fix round for the client check');
+    assert.ok((await f.store.readRunFiles(ready.id, fix.run)).prompt.includes(gate.detail));
+  } else assert.match(gate.detail, /No new problems \(1 were already there/);
+  const runs = join(dirname(await f.store.taskFile(ready.id)), 'runs');
+  assert.match(await readFile(join(runs, gate.log), 'utf8'), /export const answer = 42;/);
+  assert.match(await readFile(join(runs, gate.log.replace('.log', '-base.log')), 'utf8'), /export const answer = 0;/);
+  if (!startupError) assert.ok(!(await f.store.readRuns(ready.id)).some(run => run.fix_gate));
+});
+
+for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'untargeted project']) test('scenario: db-0008 screenshot update, ' + outcome, async t => {
+  const f = await fixture(t, 'db-0008', true);
+  const wrongProject = outcome === 'untargeted project', confirmFails = outcome === 'confirmation fails';
+  const client = join(f.repo, 'client'), spec = 'e2e/layout.spec.ts', snapshots = spec + '-snapshots';
+  const images = ['overview-chromium.png', 'billing-chromium.png'].map(name => snapshots + '/' + name);
+  images.push(snapshots + '/overview-viewport-dark-' + (wrongProject ? 'firefox' : 'chromium') + '-' + process.platform + '.png');
+  const titles = ['overview layout', 'billing layout'];
+  const oldPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const newPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  await mkdir(join(client, snapshots), { recursive: true });
+  for (const path of images) await writeFile(join(client, path), Buffer.from(oldPng, 'base64'));
+  await writeFile(join(client, 'screen.css'), '.screen { display: block; }\n');
+  await writeFile(join(client, spec), '\n'.repeat(7) + titles.map(title => 'test("' + title + '", async () => {});\n').join(''));
+  await writeFile(join(client, 'package.json'), JSON.stringify({ scripts: { 'test:ui': 'node runner.mjs' } }));
+  await writeFile(join(client, 'runner.mjs'), `
+    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    appendFileSync('.fake-invocations', JSON.stringify(args) + '\\n');
+    const images = ${JSON.stringify(images)};
+    const updated = Buffer.from(${JSON.stringify(newPng)}, 'base64');
+    if (args.includes('--update-snapshots')) {
+      for (const image of images) writeFileSync(image, updated);
+    } else if (${outcome === 'full check fails'} && !args.length && images.every(image => readFileSync(image).equals(updated))) {
+      console.log('FAIL another test reached in the full suite');
+      process.exit(1);
+    } else if (readFileSync('screen.css', 'utf8').includes('grid') && (${confirmFails} || images.some(image => !readFileSync(image).equals(updated)))) {
+      const titles = ${JSON.stringify(titles)};
+      for (const [index, title] of titles.entries()) {
+        console.log('  ' + (index + 1) + ') [chromium] › layout.spec.ts:' + (index + 8) + ':1 › ' + title);
+        console.log('    Error: expect(page).toHaveScreenshot(expected) failed');
+        console.log('    200 pixels (ratio 0.01 of all image pixels) are different.');
+        console.log('    Expected: ' + images[index]);
+      }
+      console.log('  ' + titles.length + ' failed');
+      process.exit(1);
+    }
+  `);
+  f.git('add', '.'); f.git('commit', '-qm', 'Add client screenshot fixture');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: ['cd client && npm run test:ui'] });
+  await f.store.updateTask(f.task.id, task => ({ ...task, plan: 'Change the overview to a grid.' }));
+  await f.start();
+  const task = await f.state(outcome === 'passes' ? 'ready' : 'stuck');
+  const calls = async (): Promise<string[][]> => (await readFile(join(task.worktree, 'client/.fake-invocations'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const invoked = await calls();
+  const index = invoked.findIndex(args => args.includes('--update-snapshots'));
+  assert.ok(index >= 1, 'the full check must fail before updating');
+  assert.ok(invoked.slice(0, index).every(args => !args.length));
+  const scoped = invoked[index].filter(arg => arg !== '--update-snapshots');
+  assert.ok(scoped.includes('--project=chromium'));
+  const targets = scoped.filter(arg => !arg.startsWith('--'));
+  const file = join(await realpath(task.worktree), 'client', spec);
+  const lines = targets.map(target => {
+    const filter = /^\/(.+)\/:(\d+)$/.exec(target);
+    assert.ok(filter, 'Playwright needs the test location and line');
+    const matches = new RegExp(filter[1]);
+    assert.ok(matches.test(file));
+    assert.ok(!matches.test(file.replace('e2e/', 'another/')) && !matches.test(file.replace('layout.spec', 'layoutXspec')));
+    return Number(filter[2]);
+  });
+  assert.deepEqual(lines.sort(), [8, 9]);
+  assert.deepEqual(invoked.slice(index + 1), wrongProject ? [] : confirmFails ? [scoped] : [scoped, []]);
+  if (wrongProject) {
+    assert.equal(task.snapshot_update.state, 'stopped');
+    assert.match(task.needs_you_reason, /^Screenshot update stopped:/);
+    assert.ok(!task.snapshot_update.commit);
+    for (const image of images) assert.deepEqual(await readFile(join(task.worktree, 'client', image)), Buffer.from(oldPng, 'base64'));
+  } else if (outcome === 'full check fails') {
+    assert.equal(task.snapshot_update.state, 'stopped');
+    assert.match(task.needs_you_reason, /full check still fails.*another test/);
+  } else if (confirmFails) {
+    assert.equal(task.snapshot_update.state, 'stopped');
+    assert.match(task.needs_you_reason, /^Screenshot update stopped: .*still fail/);
+    assert.ok((await f.store.transition(task.id, 'retry')).ok);
+    const retry = await f.state('stuck');
+    assert.match(retry.needs_you_reason, /^Screenshot update stopped:/);
+    assert.equal(retry.snapshot_update.state, 'stopped');
+    assert.equal((await calls()).filter(args => args.includes('--update-snapshots')).length, 1);
+  } else {
+    const update = task.snapshot_update;
+    assert.equal(update.state, 'done');
+    assert.equal(f.git('-C', task.worktree, 'show', '-s', '--format=%s', update.commit), 'Update screenshots for the intended change');
+    const files = f.git('-C', task.worktree, 'diff-tree', '--no-commit-id', '--name-only', '-r', update.commit).split('\n');
+    assert.deepEqual(files.sort(), images.map(path => 'client/' + path).sort());
+    const evidence: Screenshot[] = update.files;
+    assert.deepEqual(evidence.map(item => item.path).sort(), files);
+    const review = (await f.store.readReviews(task.id)).findLast(record => record.gate === 'review')!;
+    assert.equal(review.result, 'passed');
+    for (const item of evidence) {
+      assert.equal(item.test, titles[images.indexOf(item.path.slice('client/'.length))] ?? spec);
+      assert.equal(item.expected, item.path.endsWith('/overview-chromium.png'));
+      assert.deepEqual(await f.store.readRunImage(task.id, item.before!), Buffer.from(oldPng, 'base64'));
+      assert.deepEqual(await f.store.readRunImage(task.id, item.after), Buffer.from(newPng, 'base64'));
+      assert.match(item.key, /^S\d+$/);
+      assert.ok(review.notes.some(note => note.startsWith(item.key + ' agreed:')));
+    }
+  }
+  assert.ok(!(await f.store.readRuns(task.id)).some(run => run.step === 'fix'));
+});
+
+test('scenario: a missing Playwright text snapshot reaches the sorted fix round', async t => {
+  const f = await fixture(t, 'db-0008 fix-round', true);
+  const client = join(f.repo, 'client'), snapshot = 'label.spec.ts-snapshots/label.txt';
+  await mkdir(client);
+  await writeFile(join(client, 'label.spec.ts'), '// Label test\n');
+  await writeFile(join(client, 'package.json'), JSON.stringify({ scripts: { 'test:ui': 'sh check.sh' } }));
+  await writeFile(join(client, 'check.sh'), `if grep -q 'answer = 42' ../answer.js || test -f '${snapshot}'; then exit 0; fi
+mkdir -p label.spec.ts-snapshots
+echo 'New label' > '${snapshot}'
+echo '  1) [chromium] › label.spec.ts:1:1 › Label text'
+echo "    Error: A snapshot doesn't exist at $PWD/${snapshot}, writing actual."
+echo '  1 failed'
+exit 1\n`);
+  f.git('add', '.'); f.git('commit', '-qm', 'Add missing text snapshot fixture');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: ['cd client && npm run test:ui'] });
+  await f.start();
+  const task = await f.state('ready');
+  const repairs = (await f.store.readRuns(task.id)).filter(run => run.fix_gate === 'check-0');
+  assert.equal(repairs.length, 1);
+  assert.match((await f.store.readRunFiles(task.id, repairs[0].run)).prompt, /\(a\) Expected changes[^\n]*\nlabel\.spec\.ts › Label text\n\(b\)/);
+  assert.ok(!task.snapshot_update);
+  assert.ok(!existsSync(join(task.worktree, 'client', snapshot)));
 });
 
 test('native check diagnostics retain relative paths when run in the build copy', async t => {
@@ -1089,33 +1256,44 @@ test('scenario: retrying an unchanged merge stop warns once and then stays quiet
   assert.ok(stops.every(event => event.text === circle.needs_you_reason && stuckReason(event.text).key !== 'other:foreman is going in circles on this task'));
 });
 
-test('landing conflict gets stuck and retry lands the resolved work without coding again', async t => {
-  const f = await fixture(t, 'Fix answer.js merge-markers-left'); const remote = join(f.root, 'remote.git');
+test('scenario: a confirmed landing regression gets a sorted fix on retry and waits for Accept before pushing', async t => {
+  const f = await fixture(t, 'Fix answer.js merge-markers-left preserve-latest-export'); const remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
   await f.start(); const ready = await f.state('ready');
-  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n'); f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work'); f.git('push', '-q');
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\nexport const latest = true;\n'); f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work'); f.git('push', '-q');
+  const upstream = f.git('rev-parse', 'main');
   await f.store.transition(f.task.id, 'accept'); const stuck = await f.state('stuck');
   assert.equal(stuck.needs_you, true); assert.equal(stuck.needs_you_reason, "Couldn't merge: the latest main changed the same lines in answer.js, and the agent could not resolve it: conflict markers remain in answer.js.");
   const runs = (await f.store.readRuns(f.task.id)).length;
   await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 42;\n');
   execFileSync('git', ['-C', ready.worktree, 'add', 'answer.js']);
   const project = await f.store.getProject('trial');
-  await f.store.writeProject({ ...project, checks: ["if grep -q 42 answer.js; then echo 'The merged check failed'; exit 1; fi"] }); // fails only with this task's change, not on the newer base
+  await f.store.writeProject({ ...project, checks: ["grep -q 'export const latest = true' answer.js || { echo 'The merged check failed'; exit 1; }"] });
   await f.store.transition(f.task.id, 'retry');
   assert.equal((await f.state('stuck')).needs_you_reason, 'The checks failed after merging newer work: The merged check failed.');
-  await f.store.writeProject(project);
+  const stop = (await f.store.readEvents(f.task.id)).findLast(e => e.type === 'stuck')!;
+  assert.equal(stop.data.gate, 'check-0');
+  assert.equal(stop.data.failure, 'The merged check failed');
   const hook = join(remote, 'hooks', 'pre-receive');
   await writeFile(hook, '#!/bin/sh\necho "Remote refused this push" >&2\nexit 1\n'); await chmod(hook, 0o755);
-  await f.store.transition(f.task.id, 'retry');
+  assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
+  const repaired = await f.state('ready');
+  assert.ok(repaired.gates.some((g: Gate) => g.key === 'check-0' && g.status === 'passed'));
+  const repairs = (await f.store.readRuns(f.task.id)).slice(runs);
+  assert.deepEqual(repairs.map(run => run.fix_gate), ['check-0']);
+  const prompt = (await f.store.readRunFiles(f.task.id, repairs[0].run)).prompt;
+  assert.match(prompt, /\(a\) Expected changes[\s\S]*\(b\) Possible bugs[\s\S]*The merged check failed[\s\S]*\(c\) Unrelated/);
+  assert.equal(f.git('--git-dir', remote, 'rev-parse', 'main'), upstream);
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   assert.match((await f.state('stuck')).needs_you_reason, /^The push was rejected: [^\n]*Remote refused this push[^\n]+\.$/);
   assert.ok(!(await f.store.readEvents(f.task.id)).some(event => event.type === 'landing-retry'));
   assert.equal((await buildDetails(f.store, f.task.id)).source, 'none');
   assert.match(await readFile(join(dirname(await f.store.taskFile(f.task.id)), 'landing.log'), 'utf8'), /Remote refused this push/);
   await rm(hook);
   await f.store.transition(f.task.id, 'retry'); await f.state('done');
-  assert.equal((await f.store.readRuns(f.task.id)).length, runs);
-  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:answer.js'], { encoding: 'utf8' }).trim(), 'export const answer = 42;');
+  assert.equal((await f.store.readRuns(f.task.id)).length, runs + 1);
+  assert.equal(f.git('--git-dir', remote, 'show', 'main:answer.js'), 'export const answer = 42;\nexport const latest = true;');
 });
 
 
