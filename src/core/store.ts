@@ -308,13 +308,22 @@ export class ForemanStore {
     if (links.length > 20 || links.some(link => !/^https?:\/\//.test(link) || link.length > 2000)) throw new ForemanError('Use at most 20 http(s) links, each up to 2000 characters.');
     return links;
   }
-  #toBacklog(task: Task, all: Task[]): Task {
+  async assertCanMoveToBacklog(task: Task): Promise<void> {
     if (task.kind === 'batch') throw new ForemanError('A batch cannot be moved to the backlog.', 409);
     if (task.backlog) throw new ForemanError('This task is already in the backlog.', 409);
     if (task.trying?.running) throw new ForemanError('Try it is running for this task. Wait until it finishes.', 409);
+    for (const file of ['release.json', 'export.json']) {
+      const path = await this.path('projects', task.project, file);
+      const running = await readFile(path, 'utf8').then(text => JSON.parse(text)?.running === true).catch(() => false);
+      if (running) throw new ForemanError('A release is running. Wait for it to finish, then try again.', 409);
+    }
     if (task.state === 'checking') throw new ForemanError('It is checking the work. Wait until it is ready, then send it back or cancel it.', 409);
     if (task.state === 'landing') throw new ForemanError("It is merging and pushing, so it can't be moved now.", 409);
     if (!['inbox', 'questions', 'plan-ready', 'queued', 'planning', 'running'].includes(task.state)) throw new ForemanError('Only tasks that have not finished their work can go back to the backlog.', 409);
+  }
+  async #toBacklog(task: Task, all: Task[], stopRunning?: boolean): Promise<Task> {
+    await this.assertCanMoveToBacklog(task);
+    if (stopRunning === false && ['planning', 'running'].includes(task.state)) throw new ForemanError('This task has started. Open its task page to stop it and move it to the backlog.', 409);
     return { ...task, state: ['queued', 'running'].includes(task.state) ? 'queued' : 'inbox',
       backlog: true, rank: Math.max(0, ...all.filter(t => t.project === task.project).map(t => t.rank ?? 0)) + 1,
       worker: undefined, overlap: undefined, overlap_ok: undefined, questions: undefined, needs_you: false, needs_you_reason: '' };
@@ -333,9 +342,8 @@ export class ForemanStore {
       }
       if (task.backlog && (await this.listTasks(task.project)).some(b => b.kind === 'batch' && !['done', 'cancelled'].includes(b.state) && b.batch!.items.includes(id))) throw new ForemanError('This item is in an open batch. Approve or cancel the batch before changing it.', 409);
       if (input.backlog === true && Object.keys(input).length === 1) {
-        if (stop_running === false && ['planning', 'running'].includes(task.state)) throw new ForemanError('This task has started. Open its task page to stop it and move it to the backlog.', 409);
         from = task.state;
-        return this.#toBacklog(task, all);
+        return this.#toBacklog(task, all, stop_running);
       }
       if (input.overlap_ok !== undefined) {
         if (task.state !== 'queued' || input.overlap_ok !== true || Object.keys(input).length !== 1 || !task.overlap) throw new ForemanError('Only a task waiting for overlapping files can start anyway.', 409);

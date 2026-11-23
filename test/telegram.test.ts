@@ -5,7 +5,7 @@ import { fixture } from './server-fixture.ts';
 import { fakeHTTP } from './integration-fixture.ts';
 import { Telegram, telegramActions, reportText } from '../src/integrations/telegram.ts';
 import { Jira } from '../src/integrations/jira.ts';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { readSecrets } from '../src/core/settings.ts';
 
 const routing = async (store: any) => JSON.parse(await readFile(await store.path('telegram-state.json'), 'utf8'));
@@ -87,7 +87,7 @@ test('Telegram pairs once, ignores non-owner, sends needs-you once and applies b
   const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Plan:'))!;
   assert.equal(sent.body.message_thread_id, 77); assert.match(sent.body.text, /Fix scroll/);
   assert.equal(f.calls.filter(c => c.method === 'createForumTopic').length, 1);
-  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Approve plan', 'Change the plan']);
+  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Approve plan', 'Change the plan', 'To backlog']);
   await f.store.activity(task.id, 'Reading a file'); await f.telegram.idle();
   assert.equal(f.calls.filter(c => c.method === 'sendMessage' && c.body.text.includes('Plan:')).length, 1);
   const approval = sent.body.reply_markup.inline_keyboard[0][0].callback_data;
@@ -460,4 +460,77 @@ test('Telegram backlog pages keep their order and refresh the same message', asy
   f.callback('f:' + route.id + ':refresh', message); f.callback('f:' + route.id + ':refresh', message);
   await until(async () => f.calls.filter(c => c.method === 'answerCallbackQuery').length === 6);
   assert.ok(f.calls.filter(c => c.method === 'answerCallbackQuery').every(c => !c.body.text));
+});
+
+test('Telegram moves tasks through cards, lists, commands and confirmed stop proposals', async t => {
+  const f = await telegramFixture(t, true);
+  const project = 'ibird-react';
+  const cases = [
+    ['notification', 'plan-ready', 'to-backlog'], ['ID', 'inbox', 'to-backlog'],
+    ['/running', 'planning', 'stop-0', 'stop-backlog'], ['/needs', 'plan-ready', 'tobacklog-0'],
+    ['/next', 'inbox', 'tobacklog-0'], ['/status', 'inbox', 'tobacklog-0'],
+    ['/backlog_task N', 'inbox'], ['/backlog-task N', 'inbox'],
+    ['/stop N', 'running', 'stop-backlog'], ['/stop', 'planning', 'stop-0', 'stop-backlog'],
+    ['/stop all', 'running', 'stop-all'], ['stop everything on iBird', 'running', 'stop-all'],
+    ['stop ibird N and put it back on the backlog', 'planning', 'stop-backlog'],
+    ['pause the upgrade task', 'running', 'stop-backlog'],
+    ['/stop N', 'running', 'cancel', 'never-mind'], ['/stop N', 'running', 'cancel', 'confirm-cancel'],
+    ['/stop N', 'checking'], ['/backlog_task N', 'release'],
+  ] as const;
+  for (const [command, state, ...buttons] of cases) {
+    const task = await f.store.createTask(project, { title: 'Upgrade', request: 'Upgrade it' });
+    const from = f.calls.length;
+    if (command === 'notification') {
+      await f.store.transition(task.id, 'start-planning');
+      await f.store.transition(task.id, 'plan-ready');
+      await f.telegram.idle();
+    } else {
+      await f.store.updateTask(task.id, saved => ({ ...saved, state: state === 'release' ? 'inbox' : state, needs_you: state === 'plan-ready' }));
+      f.live.active = [task.id];
+      if (command === '/next' || command === '/status') f.live.active = [];
+      if (state === 'release') {
+        const releaseFile = await f.store.path('projects', project, 'release.json');
+        await writeFile(releaseFile, '{"running":true}');
+        f.beforeClose(() => rm(releaseFile, { force: true }));
+      }
+      if (command === '/backlog-task N') await f.store.createTask(project, { title: 'Dependent', request: '', after: [task.id], backlog: true });
+      const text = command.replace('ID', task.id).replace('N', String(Number(task.id.split('-')[1])));
+      f.push(f.message('/backlog_task ' + task.id, {}, 2));
+      f.push(f.message(text, { message_thread_id: command.startsWith('stop ') ? 1 : 77 }));
+    }
+    let body = (await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage'))).body;
+    let messageId: number | undefined;
+    for (const action of buttons) {
+      const button = body.reply_markup.inline_keyboard.flat().find((b: any) => b.callback_data.endsWith(':' + action));
+      assert.ok(button, command + ' should offer ' + action);
+      const route = await until(async () => (await routing(f.store)).messages.find((r: any) => button.callback_data.startsWith('f:' + r.id + ':')));
+      messageId ??= route.message;
+      assert.equal(route.message, messageId);
+      assert.ok(!(await f.store.getTask(task.id)).backlog);
+      const edits = f.calls.length;
+      f.callback(button.callback_data, route.message, 2);
+      f.callback(button.callback_data, route.message);
+      body = (await until(async () => f.calls.slice(edits).find(c => c.method === 'editMessageText' && c.body.message_id === messageId))).body;
+      if (action === 'cancel') assert.match(body.text, /permanently deletes.*branch/);
+    }
+    if (!buttons.length) body = (await until(async () => f.calls.slice(from).find(c => c.method === 'editMessageText'))).body;
+    assert.deepEqual(body.reply_markup.inline_keyboard, []);
+    assert.equal(f.calls.slice(from).filter(c => c.method === 'sendMessage').length, 1);
+    const saved = await f.store.getTask(task.id);
+    if (state === 'checking' || state === 'release') {
+      assert.match(body.text, state === 'checking' ? /It is checking the work/ : /A release is running/);
+      assert.ok(!saved.backlog);
+    } else if (buttons.at(-1) === 'never-mind') {
+      assert.match(body.text, /Nothing was stopped/);
+      assert.equal(saved.state, 'running');
+      await f.store.updateTask(task.id, t => ({ ...t, state: 'done' }));
+    } else if (buttons.at(-1) === 'confirm-cancel') {
+      assert.equal(saved.state, 'cancelled');
+      assert.match(body.text, /cancelled and cleaned up/);
+    } else {
+      assert.equal(saved.backlog, true);
+      assert.equal((await f.store.readEvents(task.id)).at(-1)?.type, 'backlogged');
+      if (command === '/backlog-task N') assert.match(body.text, /was waiting for this/);
+    }
+  }
 });

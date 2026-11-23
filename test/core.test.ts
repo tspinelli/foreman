@@ -140,6 +140,12 @@ test('approved plans can wait in the backlog through a rename until released', a
   assert.equal((await store.readEvents(task.id)).at(-1)?.type, 'released');
   await assert.rejects(store.editTask(task.id, { backlog: false }), { status: 409 });
   const other = await store.createTask(task.project, { title: 'Already waiting', request: '', backlog: true });
+  const beforeRelease = await store.getTask(task.id);
+  const release = await store.path('projects', task.project, 'release.json');
+  await atomicWrite(release, JSON.stringify({ running: true }));
+  await assert.rejects(store.editTask(task.id, { backlog: true }), /A release is running/);
+  assert.deepEqual(await store.getTask(task.id), beforeRelease);
+  await rm(release);
   const moved = await store.editTask(task.id, { backlog: true });
   assert.equal(moved.state, 'queued');
   assert.equal(moved.backlog, true);

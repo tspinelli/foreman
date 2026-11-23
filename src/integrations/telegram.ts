@@ -35,10 +35,11 @@ interface MessageRoute {
   id: string; bot?: string; chat: number; message: number; incoming?: boolean; thread?: number; project: string;
   list?: { kind: Kind; filter: string; page: number }; items?: string[]; versions?: string[]; card?: boolean; target?: string;
   intake?: boolean; rename?: boolean; draft?: Draft; choices?: string[];
+  stopChoice?: boolean; proposalMove?: boolean; stops?: string[]; groupStop?: boolean;
   confirmCancel?: boolean; proposal?: string; task?: string; chatMessage?: string; prefill?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
 }
 interface Routing { messages: MessageRoute[]; notified: Record<string, string> }
-const labels: Record<string, string> = { choose: 'Answered', 'choose-own': 'Answer in my own words', 'stop-here': 'Stop here, nothing more needed', 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel and clean up', import: 'Import' };
+const labels: Record<string, string> = { stop: 'Stop', 'to-backlog': 'To backlog', choose: 'Answered', 'choose-own': 'Answer in my own words', 'stop-here': 'Stop here, nothing more needed', 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel and clean up', import: 'Import' };
 
 export function html(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -84,7 +85,17 @@ function plain(text: string): string {
   return text.replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
+function backlogMove(task: Task) {
+  if (task.backlog || task.kind === 'batch' || task.trying?.running) return;
+  if (['planning', 'running'].includes(task.state)) return 'stop';
+  if (['inbox', 'questions', 'plan-ready', 'queued'].includes(task.state)) return 'to-backlog';
+}
+
 export function telegramActions(task: Task): string[] {
+  const move = backlogMove(task);
+  return [...taskActions(task), ...(move ? [move] : [])];
+}
+function taskActions(task: Task): string[] {
   if (task.kind === 'research' && task.state === 'ready') return ['follow-up', 'finish'];
   if (task.state === 'decision') return [...(task.decision?.choices ?? []).map((_, i) => 'choose-' + i), 'choose-own', 'stop-here', 'cancel'];
   if (task.state === 'questions') return ['answer', 'change-plan', 'cancel'];
@@ -102,6 +113,8 @@ const COMMANDS = [
   { command: 'needs', description: 'Tasks waiting for your answer or approval' },
   { command: 'backlog', description: 'Browse and start saved tasks' },
   { command: 'next', description: 'See the queue and what could start now' },
+  { command: 'stop', description: 'Choose how to stop a task by number, or list running tasks with /stop all' },
+  { command: 'backlog_task', description: 'Move a task to the backlog by number' },
   { command: 'start_task', description: 'Start a backlog task by number' },
   { command: 'tickets', description: 'Open Jira tickets you can start from' },
   { command: 'task', description: 'Turn this conversation into a task' },
@@ -244,9 +257,9 @@ export class Telegram {
       const events = await this.store.readEvents(task.id);
       const index = events.findLastIndex(saved => saved.t === event.t && saved.type === event.type && saved.data.to === event.data.to);
       const previousVersion = transitionStamp(events.slice(0, index));
-      const previous = (await this.#routing()).messages.filter(ref => ref.bot === connection.bot && ref.task === task.id && ref.active && !ref.card && !ref.incoming && ref.state === event.data.from && ref.version === previousVersion);
+      const previous = (await this.#routing()).messages.filter(ref => ref.bot === connection.bot && ref.task === task.id && ref.active && !ref.card && !ref.stopChoice && !ref.incoming && ref.state === event.data.from && ref.version === previousVersion);
       const action = task.kind === 'research' && event.data.from === 'ready' ? event.data.to === 'done' ? 'finish' : 'follow-up' : event.data.to === 'cancelled' ? 'cancel' : event.data.from === 'decision' ? event.data.to === 'done' ? 'stop-here' : 'choose' : event.data.from === 'questions' ? 'answer' : event.data.from === 'plan-ready' ? event.data.to === 'queued' ? 'approve' : 'change-plan' : event.data.from === 'ready' ? event.data.to === 'landing' ? 'accept' : 'request-changes' : event.text.startsWith('Accepted with') ? 'accept-anyway' : event.text.startsWith('Added more') ? 'more-budget' : 'retry';
-      for (const ref of previous) if (!ref.note && telegramActions({ ...task, state: ref.state! }).length) {
+      for (const ref of previous) if (!ref.note && taskActions({ ...task, state: ref.state! }).length) {
         try { await this.#editChoice(connection, ref, task.title, labels[action] ?? event.text); }
         catch { /* Deleted/old messages must not suppress the next needs-you notification. */ }
       }
@@ -431,16 +444,12 @@ export class Telegram {
     }
     if (!message) return;
     const text = message.text || message.caption || '';
-    if (request) {
+    if (request?.kind === 'stop' || request?.kind === 'tobacklog') {
+      if (await this.#stopRequest(connection, message.message_thread_id, request.arg, request.kind === 'stop', !!request.phrase)) return;
+    } else if (request) {
       const thread = message.message_thread_id;
       if (request.kind === 'card' || request.kind === 'start') {
-        const projects = await this.#visible(connection);
-        const tasks = (await this.store.listTasks()).filter(t => projects.some(p => p.id === t.project));
-        const match = /^(?:([a-z0-9]+)-)?0*(\d{1,4})$/.exec(request.arg);
-        const suffix = match && '-' + match[2].padStart(4, '0');
-        let matches = match ? tasks.filter(t => match[1] ? t.id === match[1] + suffix : t.id.endsWith(suffix!)) : [];
-        const local = matches.filter(t => t.project === connection.project);
-        if (!match?.[1] && connection.is_forum && thread && thread === connection.thread && local.length) matches = local;
+        const matches = await this.#resolveTask(connection, thread, request.arg);
         if (matches.length !== 1) await this.#send(connection, matches.length ? 'Send the full task number: ' + matches.map(t => t.id).join(', ') : 'No matching task. Send a task number such as ibird-0042.', thread);
         else if (request.kind === 'start') await this.#startTask(connection, thread, matches[0]);
         else await this.#card(connection, thread, matches[0]);
@@ -519,6 +528,101 @@ export class Telegram {
     }
   }
 
+  async #resolveTask(connection: Connection, thread: number | undefined, arg: string) {
+    const projects = await this.#visible(connection);
+    const tasks = (await this.store.listTasks()).filter(t => projects.some(p => p.id === t.project));
+    const match = /^(?:([a-z0-9]+)-)?0*(\d{1,4})$/.exec(arg.replace(/ ([0-9]+)$/, '-$1'));
+    const suffix = match && '-' + match[2].padStart(4, '0');
+    let matches = match ? tasks.filter(t => match[1] ? t.id === match[1] + suffix : t.id.endsWith(suffix!)) : [];
+    const local = matches.filter(t => t.project === connection.project);
+    if (!match?.[1] && connection.is_forum && thread && thread === connection.thread && local.length) matches = local;
+    return matches;
+  }
+  async #stopRequest(connection: Connection, thread: number | undefined, arg: string, stop: boolean, phrase: boolean) {
+    const topic = connection.is_forum && thread && thread === connection.thread ? connection.project : undefined;
+    const group = /^(?:all|everything)(?: on (.+))?$/.exec(arg);
+    if (stop && (group || !arg)) {
+      if (!group && !topic) {
+        await this.#send(connection, 'Send /stop followed by a task number, or send /stop all.', thread);
+        return true;
+      }
+      const projects = scope(await this.#visible(connection), group?.[1] || '', group ? undefined : topic);
+      const all = await this.store.listTasks();
+      let shown = false;
+      for (const project of projects) {
+        const tasks = all.filter(t => t.project === project.id && backlogMove(t) === 'stop');
+        if (tasks.length) {
+          await this.#stopList(connection, thread, project.name, tasks, !!group);
+          shown = true;
+        }
+      }
+      if (!shown) await this.#send(connection, projects.length ? 'There are no running tasks you can stop here.' : 'No matching project.', thread);
+      return true;
+    }
+    let matches = await this.#resolveTask(connection, thread, arg);
+    if (!matches.length && phrase) {
+      const words = arg.split(/\s+/).filter(w => w !== 'the' && w !== 'task');
+      const projects = scope(await this.#visible(connection), '', topic);
+      matches = (await this.store.listTasks()).filter(t => projects.some(p => p.id === t.project) && backlogMove(t) && words.length && words.every(w => t.title.toLowerCase().includes(w)));
+      if (!matches.length) return false;
+    }
+    if (matches.length !== 1) {
+      if (phrase && matches.length) await this.#stopList(connection, thread, 'Choose a task', matches, false);
+      else await this.#send(connection, matches.length ? 'Send the full task number: ' + matches.map(t => t.id).join(', ') : 'No matching task. Send a task number such as ibird-0042.', thread);
+      return true;
+    }
+    const task = matches[0], move = backlogMove(task);
+    if (move === 'stop' || phrase || stop) {
+      await this.#stopChoice(connection, thread, task, transitionStamp(await this.store.readEvents(task.id)), phrase || move === 'to-backlog');
+    } else {
+      const ref = await this.#display(connection, thread, 'Working…', [], { target: task.project });
+      await this.#moveBack(connection, ref, task, false);
+    }
+    return true;
+  }
+  async #stopList(connection: Connection, thread: number | undefined, title: string, tasks: Task[], groupStop: boolean) {
+    const rows = tasks.map((t, i) => [[(backlogMove(t) === 'stop' ? 'Stop ' : 'Move to backlog ') + t.id, 'stop-' + i]]);
+    if (groupStop) rows.push([['Stop all ' + tasks.length + ' and move to backlog', 'stop-all']]);
+    rows.push([['Never mind', 'never-mind']]);
+    await this.#display(connection, thread, html([title, ...tasks.map(t => t.id + ' ' + t.title.slice(0, 100))].join('\n')), rows,
+      { stops: tasks.map(t => t.id), groupStop, versions: await Promise.all(tasks.map(async t => transitionStamp(await this.store.readEvents(t.id)) + '/' + t.state)) });
+  }
+  async #stopChoice(connection: Connection, thread: number | undefined, task: Task, version: string, proposalMove: boolean, old?: MessageRoute) {
+    try { await this.store.assertCanMoveToBacklog(task); }
+    catch (error) {
+      if (!(error instanceof ForemanError)) throw error;
+      const ref = old ?? await this.#display(connection, thread, 'Working…', [], { target: task.project });
+      await this.#finish(connection, ref, 'Could not move ' + task.id + ': ' + error.message);
+      return;
+    }
+    const move = backlogMove(task);
+    const rows = [[[move === 'stop' ? 'Stop and move to backlog' : 'Move to backlog', move === 'stop' ? 'stop-backlog' : 'to-backlog']]];
+    if (!proposalMove && transition(task, 'cancel').ok) rows.push([['Stop and cancel', 'cancel']]);
+    rows.push([['Never mind', 'never-mind']]);
+    await this.#display(connection, thread, html((move === 'stop' ? 'Stop ' : 'Move to backlog: ') + task.id + ' ' + task.title + '?'), rows,
+      { stopChoice: true, proposalMove, task: task.id, target: task.project, state: task.state, version }, old);
+  }
+  async #moveResult(connection: Connection, task: Task, stop: boolean) {
+    try { await this.store.editTask(task.id, { backlog: true, stop_running: stop }); }
+    catch (error) {
+      if (!(error instanceof ForemanError)) throw error;
+      return 'Could not move ' + task.id + ': ' + error.message;
+    }
+    const visible = await this.#visible(connection);
+    const waiting = (await this.store.listTasks()).filter(t => visible.some(p => p.id === t.project) && t.after?.includes(task.id) && ['inbox', 'plan-ready', 'queued'].includes(t.state));
+    let result = task.id + (stop ? ' stopped and moved to the backlog.' : ' moved to the backlog.');
+    if (task.state === 'planning') result += ' Planning starts again when you start it.';
+    if (task.state === 'running' || task.state === 'queued') result += ' Its plan and the work on its branch are kept.';
+    return [result,
+      ...waiting.map(t => t.id + ' was waiting for this; it now waits for ' + task.id + ', which is in the backlog.')].join('\n');
+  }
+  async #finish(connection: Connection, ref: MessageRoute, text: string) {
+    await this.#display(connection, ref.thread, html(text), [], { active: false }, ref);
+  }
+  async #moveBack(connection: Connection, ref: MessageRoute, task: Task, stop: boolean) {
+    await this.#closeRoute(ref);
+    await this.#finish(connection, ref, await this.#moveResult(connection, task, stop));
+  }
   async #visible(connection: Connection) {
     const [projects, secrets] = await Promise.all([this.store.listProjects(), readSecrets(this.store)]);
     return visibleProjects(projects, secrets, connection.owner_id!);
@@ -532,10 +636,12 @@ export class Telegram {
     let message = old?.message;
     if (old) await this.#call(connection.token, 'editMessageText', { ...body, message_id: message });
     else message = (await this.#call(connection.token, 'sendMessage', { ...body, message_thread_id: thread })).message_id;
+    const route: MessageRoute = { id, message: message!, thread, bot: connection.bot, chat: connection.chat_id!, project: connection.project, active: true, ...fields };
     if (!same) await this.#updateRouting(state => {
       if (old) state.messages = state.messages.filter(r => r.id !== old.id);
-      state.messages.push({ id, message: message!, thread, bot: connection.bot, chat: connection.chat_id!, project: connection.project, active: true, ...fields });
+      state.messages.push(route);
     });
+    return route;
   }
   async #list(connection: Connection, thread: number | undefined, kind: Kind, filter: string, page: number, old?: MessageRoute) {
     const visible = await this.#visible(connection);
@@ -544,9 +650,11 @@ export class Telegram {
     const view = render(kind, board, projects, page, html);
     const rows: string[][][] = [];
     if (kind === 'status') rows.push([['Running','show-running'], ['Needs you','show-needs'], ['Backlog','show-backlog'], ['Next','show-next']]);
-    else view.items.forEach((task, i) => {
+    view.items.forEach((task, i) => {
       const row = [[task.id, 'card-' + i]];
       if (inBacklog(task)) row.push(['Start ' + task.id, 'start-' + i]);
+      const move = backlogMove(task);
+      if (move) row.push([move === 'stop' ? 'Stop ' + task.id : labels[move], (move === 'stop' ? 'stop-' : 'tobacklog-') + i]);
       if (kind === 'needs') for (const action of telegramActions(task).filter(a => ['approve', 'accept', 'answer'].includes(a))) row.push([labels[action], action + '-' + i]);
       rows.push(row);
     });
@@ -555,7 +663,7 @@ export class Telegram {
     if (view.page + 1 < view.pages) navigation.push(['More ›', 'page-' + (view.page + 1)]);
     rows.push(navigation);
     await this.#display(connection, thread, projects.length ? view.text : 'No matching project. Send the command without a project name to see all your tasks.', rows,
-      { list: { kind, filter, page: view.page }, items: view.items.map(t => t.id), versions: kind === 'needs' ? await Promise.all(view.items.map(async t => transitionStamp(await this.store.readEvents(t.id)) + '/' + t.state)) : undefined }, old);
+      { list: { kind, filter, page: view.page }, items: view.items.map(t => t.id), versions: await Promise.all(view.items.map(async t => transitionStamp(await this.store.readEvents(t.id)) + '/' + t.state)) }, old);
   }
   async #startTask(connection: Connection, thread: number | undefined, task: Task) {
     if (!inBacklog(task)) { await this.#send(connection, html(task.id + ' already started: ' + task.state + '.'), thread); return; }
@@ -573,7 +681,6 @@ export class Telegram {
   #cardActions(task: Task) {
     const actions = telegramActions(task);
     if (inBacklog(task)) actions.push('start');
-    else if (task.kind !== 'batch' && !task.trying?.running && ['inbox', 'questions', 'plan-ready', 'queued'].includes(task.state)) actions.push('to-backlog');
     if (!actions.includes('cancel') && transition(task, 'cancel').ok) actions.push('cancel');
     return [...actions, 'refresh'];
   }
@@ -584,7 +691,7 @@ export class Telegram {
     const working = board.working.some(t => t.id === task.id);
     const detail = inBacklog(task) ? 'In backlog · ' + (board.reason(task) || 'ready to start') : task.needs_you_reason || (working ? 'Working now' : board.waiting.some(t => t.id === task.id) ? board.reason(task) || 'about to start' : task.state);
     const text = ['<b>' + html(task.id + ' ' + task.title.slice(0,180)) + '</b>', html(task.state + ' · ' + detail), html((task.questions ?? []).join('\n').slice(0,600)), activity && 'Last activity: ' + html(activity.text.trim().split('\n').at(-1)!.slice(0,380)), 'Open on your Mac: http://127.0.0.1:4317/t/' + task.id].filter(Boolean).join('\n');
-    const names: Record<string,string> = { ...labels, start: 'Start', 'to-backlog': 'Move to backlog', refresh: 'Refresh' };
+    const names: Record<string,string> = { ...labels, start: 'Start', refresh: 'Refresh' };
     const rows = this.#cardActions(task).map(action => [[names[action] ?? task.decision!.choices[Number(action.slice(7))].label, action]]);
     await this.#display(connection, thread, text, rows, { card: true, task: task.id, target: task.project, state: task.state, version: transitionStamp(events) }, old);
   }
@@ -593,9 +700,27 @@ export class Telegram {
     const ref = (await this.#routing()).messages.find(ref => ref.bot === connection.bot && ref.project === connection.project && ref.id === match[1] && ref.chat === callback.message.chat.id && ref.message === callback.message.message_id);
     if (!ref?.active) { await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return; }
     const action = match[2] === 'confirm-cancel' && ref.confirmCancel ? 'cancel' : match[2];
-    if (ref.list) {
+    if ((ref.stops || ref.stopChoice) && action === 'never-mind') {
+      await this.#finish(connection, ref, 'Nothing was stopped.');
+    } else if (ref.stops) {
+      const all = action === 'stop-all' && ref.groupStop;
+      const index = /^stop-(\d+)$/.exec(action);
+      if (!all && (!index || !ref.stops[Number(index[1])])) return;
+      const visible = await this.#visible(connection);
+      const results: string[] = [];
+      for (const [i, id] of ref.stops.entries()) {
+        if (!all && i !== Number(index![1])) continue;
+        const task = await this.store.getTask(id);
+        if (!visible.some(p => p.id === task.project)) continue;
+        const version = transitionStamp(await this.store.readEvents(id));
+        if (ref.versions?.[i] !== version + '/' + task.state || !backlogMove(task)) results.push(id + ': That action is no longer available.');
+        else if (all) results.push(await this.#moveResult(connection, task, true));
+        else await this.#stopChoice(connection, ref.thread, task, version, backlogMove(task) !== 'stop', ref);
+      }
+      if (results.length) await this.#finish(connection, ref, results.join('\n'));
+    } else if (ref.list) {
       const {kind, filter, page} = ref.list;
-      const item = /^(start|card|answer|approve|accept)-(\d+)$/.exec(action);
+      const item = /^(start|card|answer|approve|accept|tobacklog|stop)-(\d+)$/.exec(action);
       if (item) {
         const id = ref.items?.[Number(item[2])];
         if (!id) return;
@@ -604,10 +729,12 @@ export class Telegram {
         if (item[1] === 'card') await this.#card(connection, ref.thread, task);
         else if (item[1] !== 'start') {
           const version = transitionStamp(await this.store.readEvents(task.id));
-          if (ref.versions?.[Number(item[2])] !== version + '/' + task.state || !telegramActions(task).includes(item[1])) {
+          if (ref.versions?.[Number(item[2])] !== version + '/' + task.state || !telegramActions(task).includes(item[1] === 'tobacklog' ? 'to-backlog' : item[1])) {
             await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return;
           }
-          if (item[1] === 'answer') await this.#prompt(connection, ref.thread, html((task.questions ?? []).join('\n')) + '\nReply with your answers.', { target: task.project, task: task.id, state: task.state, version, note: 'answer' });
+          if (item[1] === 'stop') await this.#stopChoice(connection, ref.thread, task, version, false, ref);
+          else if (item[1] === 'tobacklog') await this.#moveBack(connection, ref, task, false);
+          else if (item[1] === 'answer') await this.#prompt(connection, ref.thread, html((task.questions ?? []).join('\n')) + '\nReply with your answers.', { target: task.project, task: task.id, state: task.state, version, note: 'answer' });
           else {
             const result = await this.store.transition(task.id, item[1] as Action, undefined, { state: task.state, event: version });
             if (!result.ok) await this.#send(connection, html(result.error.message), ref.thread);
@@ -642,11 +769,21 @@ export class Telegram {
       await this.#updateRouting(state => { const route = state.messages.find(r => r.id === ref.id)!; route.task = task.id; route.state = task.state; route.active = false; });
     } else if (ref.task) {
       const task = await this.store.getTask(ref.task), version = transitionStamp(await this.store.readEvents(ref.task));
+      let allowed = ref.card ? this.#cardActions(task) : telegramActions(task);
+      if (ref.stopChoice) {
+        const move = backlogMove(task);
+        allowed = move === 'stop' ? ['stop-backlog'] : move ? [move] : [];
+        if (move === 'stop' && !ref.proposalMove && transition(task, 'cancel').ok) allowed.push('cancel');
+        if (ref.confirmCancel) allowed = move === 'stop' ? ['confirm-cancel'] : [];
+      }
       if (ref.card && action === 'refresh') {
         await this.#card(connection, ref.thread, task, ref);
       } else if (ref.intake && action === 'rename') {
         await this.#prompt(connection, ref.thread, 'Reply with the new title.', { task: task.id, rename: true });
-      } else if (ref.intake && ['research', 'change', 'backlog'].includes(action)) {
+      } else if (ref.intake && action === 'backlog') {
+        if (backlogMove(task) === 'stop') await this.#stopChoice(connection, ref.thread, task, version, false, ref);
+        else await this.#moveBack(connection, ref, task, false);
+      } else if (ref.intake && ['research', 'change'].includes(action)) {
         if (!['inbox', 'planning', 'questions', 'plan-ready'].includes(task.state)) await this.#send(connection, 'It has already started. Open its task page to cancel it.', ref.thread);
         else {
           const next = await this.#replace(task, action, version);
@@ -662,20 +799,36 @@ export class Telegram {
         const stopped = await this.store.transition(task.id, 'cancel', undefined, { state: ref.state, event: ref.version });
         await this.#send(connection, stopped.ok ? 'Cancelled ' + html(task.id) + '.' : html(stopped.error.message), ref.thread);
         await this.#closeRoute(ref);
-      } else if (!(ref.intake && action === 'cancel') && (task.state !== ref.state || version !== ref.version || !(ref.card ? this.#cardActions(task) : telegramActions(task)).includes(action))) {
+      } else if (!(ref.intake && action === 'cancel') && (task.state !== ref.state || version !== ref.version || !allowed.includes(ref.stopChoice ? match[2] : action))) {
         await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id, text: 'That action is no longer available.' }); return;
       } else if (action === 'cancel' && match[2] !== 'confirm-cancel') {
-        const id = randomBytes(5).toString('hex');
         const details = task.worktree ? ` its working folder (${task.worktree}) and its branch (${task.branch})` : ' its working folder and branch';
-        const result = await this.#send(connection, `<b>Cancel and clean up this task?</b> Foreman stops all its work, then permanently deletes${html(details)} with any code you haven't accepted. The task's history and usage are kept.`, ref.thread, { reply_markup: { inline_keyboard: [[{ text: 'Confirm cancel and clean up', callback_data: `f:${id}:confirm-cancel` }]] } });
-        await this.#updateRouting(state => state.messages.push({ ...ref, id, message: result.message_id, prefill: undefined, note: undefined, confirmCancel: true, state: task.state, version, parent: ref.id }));
-      } else if (ref.card && (action === 'start' || action === 'to-backlog')) {
-        if (action === 'start') await this.#startTask(connection, ref.thread, task);
-        else try { await this.store.editTask(task.id, { backlog: true, stop_running: false }); }
+        const warning = `<b>Cancel and clean up this task?</b> Foreman stops all its work, then permanently deletes${html(details)} with any code you haven't accepted. The task's history and usage are kept.`;
+        if (ref.stopChoice) {
+          await this.#display(connection, ref.thread, warning, [[['Confirm cancel and clean up', 'confirm-cancel']], [['Never mind', 'never-mind']]],
+            { stopChoice: true, confirmCancel: true, task: task.id, target: task.project, state: task.state, version }, ref);
+        } else {
+          const id = randomBytes(5).toString('hex');
+          const result = await this.#send(connection, warning, ref.thread, { reply_markup: { inline_keyboard: [[{ text: 'Confirm cancel and clean up', callback_data: `f:${id}:confirm-cancel` }]] } });
+          await this.#updateRouting(state => state.messages.push({ ...ref, id, message: result.message_id, prefill: undefined, note: undefined, confirmCancel: true, state: task.state, version, parent: ref.id }));
+        }
+      } else if (ref.stopChoice && action === 'cancel') {
+        try { await this.store.assertCanMoveToBacklog(task); }
         catch (error) {
           if (!(error instanceof ForemanError)) throw error;
-          await this.#send(connection, html(error.message), ref.thread);
+          await this.#finish(connection, ref, error.message);
+          await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id });
+          return;
         }
+        await this.#closeRoute(ref);
+        const result = await this.store.transition(task.id, 'cancel', undefined, { state: ref.state, event: ref.version });
+        await this.#finish(connection, ref, result.ok ? task.id + ' cancelled and cleaned up.' : result.error.message);
+      } else if (action === 'stop') {
+        await this.#stopChoice(connection, ref.thread, task, version, false, ref);
+      } else if (action === 'stop-backlog' || action === 'to-backlog') {
+        await this.#moveBack(connection, ref, task, action === 'stop-backlog');
+      } else if (ref.card && action === 'start') {
+        await this.#startTask(connection, ref.thread, task);
         await this.#card(connection, ref.thread, await this.store.getTask(task.id), ref);
       } else if (ref.prefill) await this.#apply(connection, ref, action as Action, ref.prefill);
       else if (/^choose-\d+$/.test(action)) {
@@ -722,13 +875,13 @@ export class Telegram {
     }
   }
   async #replace(task: Task, action: string, version: string) {
-    const replacement = await this.store.createTask(task.project, { title: task.title, request: task.request, links: task.links, after: task.after, backlog: true, kind: (action === 'backlog' ? task.kind : action) === 'research' ? 'research' : undefined });
+    const replacement = await this.store.createTask(task.project, { title: task.title, request: task.request, links: task.links, after: task.after, backlog: true, kind: action === 'research' ? 'research' : undefined });
     try {
       for (const { name } of task.attachments) await this.store.writeAttachment(replacement.id, { name, base64: (await this.store.readAttachment(task.id, name)).toString('base64') }, 15 * 1024 * 1024);
       const stopped = await this.store.transition(task.id, 'cancel', undefined, { state: task.state, event: version });
       if (!stopped.ok) throw new Error('Task changed.');
     } catch (error) { await this.store.transition(replacement.id, 'cancel'); throw error; }
-    return action === 'backlog' || task.backlog ? replacement : await this.store.editTask(replacement.id, { backlog: false });
+    return task.backlog ? replacement : await this.store.editTask(replacement.id, { backlog: false });
   }
   async #closeRoute(ref: MessageRoute) {
     await this.#updateRouting(state => { const route = state.messages.find(r => r.id === ref.id); if (route) route.active = false; });
@@ -782,8 +935,9 @@ export class Telegram {
   }
   async #confirm(connection: Connection, thread: number | undefined, task: Task) {
     const project = await this.store.getProject(task.project);
+    const move = backlogMove(task);
     await this.#prompt(connection, thread, `<b>Created ${html(task.id)}: ${html(task.title)}</b>\nProject: ${html(project.name)}\nKind: ${task.kind ?? 'change'}${task.backlog ? '\nIn backlog' : ''}\nReply to add to the request.`, { task: task.id, intake: true },
-      [['Rename', 'rename'], task.kind === 'research' ? ['Make it a change', 'change'] : ['Make it research', 'research'], ['Move to backlog', 'backlog'], ['Cancel', 'cancel']]);
+      [['Rename', 'rename'], task.kind === 'research' ? ['Make it a change', 'change'] : ['Make it research', 'research'], ...(move ? [[labels[move], 'backlog']] : []), ['Cancel', 'cancel']]);
   }
   async #photo(connection: Connection, message: any, taskId: string) {
     try {

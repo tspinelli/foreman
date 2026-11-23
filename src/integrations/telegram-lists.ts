@@ -6,10 +6,12 @@ import { modelRule } from '../worker/config.ts';
 export type Live = ReturnType<Worker['live']>;
 export const kinds = ['running', 'needs', 'backlog', 'next', 'status'] as const;
 export type Kind = typeof kinds[number];
-export function parseRequest(input: string): { kind: Kind | 'start' | 'card'; arg: string } | undefined {
+export function parseRequest(input: string): { kind: Kind | 'start' | 'card' | 'stop' | 'tobacklog'; phrase?: boolean; arg: string } | undefined {
   const text = input.trim().toLowerCase().replace(/[?!.]+$/, '').replace(/’/g, "'");
-  const command = /^\/(running|needs|backlog|next|status|start[_-]task)(?:@\w+)?(?:\s+(.+))?$/.exec(text);
-  if (command) return { kind: command[1].startsWith('start') ? 'start' : command[1] as Kind, arg: command[2]?.trim() || '' };
+  const command = /^\/(running|needs|backlog|next|status|stop|backlog[_-]task|start[_-]task)(?:@\w+)?(?:\s+(.+))?$/.exec(text);
+  if (command) return { kind: command[1].startsWith('start') ? 'start' : /^backlog[_-]/.test(command[1]) ? 'tobacklog' : command[1] as Kind | 'stop', arg: command[2]?.trim() || '' };
+  const stop = /^(?:please )?(?:stop|pause) (.+?)(?: and (?:put|move) it back (?:on|in|to) the backlog)?$/.exec(text);
+  if (stop) return { kind: 'stop', arg: stop[1], phrase: true };
   const ref = /^(start\s+)?((?:[a-z0-9]+-)?0*\d{1,4})$/.exec(text);
   if (ref) return { kind: ref[1] ? 'start' : 'card', arg: ref[2] };
   const phrases: Record<string, Kind> = { "what's running": 'running', 'what is running': 'running', 'in progress': 'running', 'what needs me': 'needs', 'waiting on me': 'needs', backlog: 'backlog', 'show the backlog': 'backlog', "what's next": 'next', 'what is next': 'next', 'up next': 'next', status: 'status' };
