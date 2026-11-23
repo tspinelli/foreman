@@ -356,6 +356,7 @@ test('research proposals create ordinary tasks with reports and links in both di
   assert.equal(created.data.tasks.length, 1);
   const child = created.data.tasks[0];
   assert.equal(child.from_research, task.id);
+  assert.equal(child.backlog, true);
   assert.equal(child.kind, undefined);
   assert.equal(child.state, 'inbox');
   assert.match(child.request, /From research: Which answer/);

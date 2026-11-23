@@ -491,7 +491,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         const created: Task[] = [];
         for (const i of new Set<number>(input.indexes)) {
           const p = report.proposals[i];
-          const child = await store.createTask(task.project, { title: p.title, request: `${p.request}\n\nFrom research: ${task.title} (${task.id})`, attachments: [{ name: 'research-report.md', base64: Buffer.from(content).toString('base64') }] }, t => ({ ...t, size: p.size, from_research: id }));
+          const child = await store.createTask(task.project, { title: p.title, request: `${p.request}\n\nFrom research: ${task.title} (${task.id})`, backlog: true, attachments: [{ name: 'research-report.md', base64: Buffer.from(content).toString('base64') }] }, t => ({ ...t, size: p.size, from_research: id }));
           created.push(child);
           await store.updateTask(id, t => ({ ...t, research: { ...t.research, created: [...(t.research?.created ?? []), child.id] } }));
         }
@@ -504,7 +504,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         const task = await store.getTask(id), o = task.options?.[input.index];
         if (!Number.isInteger(input.index) || input.index < 0 || !o) throw new ForemanError('Choose an option from this task.');
         if (o.task) throw new ForemanError('A task has already been created for this option.', 409);
-        const child = await store.createTask(task.project, { title: o.title, request: `${o.request}\n\nChosen option from: ${task.title} (${task.id})`, attachments: [{ name: 'options-source-plan.md', base64: Buffer.from(task.plan).toString('base64') }] }, t => ({ ...t, size: o.size }));
+        const child = await store.createTask(task.project, { title: o.title, request: `${o.request}\n\nChosen option from: ${task.title} (${task.id})`, backlog: true, attachments: [{ name: 'options-source-plan.md', base64: Buffer.from(task.plan).toString('base64') }] }, t => ({ ...t, size: o.size }));
         await store.updateTask(id, t => ({ ...t, options: t.options?.map((option, index) => index === input.index ? { ...option, task: child.id } : option) }));
         return { task: child };
       }));
