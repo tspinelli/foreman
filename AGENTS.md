@@ -14,6 +14,7 @@
 - Support both light and dark themes. Use tokens only, and keep the two dark blocks in `styles.css` identical.
 - Preserve keyboard and screen-reader access: use real buttons and links, `aria-expanded` on toggles, and visible focus.
 <!-- foreman:start -->
+- Put source code in the matching src/<area>/ folder (core, integrations, server, ui, worker), and put standalone TypeScript utilities directly in scripts/. Do not add new top-level source folders unless the task calls for it.
 - Put tests directly in test/ and name them <topic>.test.ts. Do not add subdirectories for tests.
 - Name shared test helpers test/<kind>-fixture.ts, and reuse an existing fixture (context, http, integration, process, server) before adding a new one.
 - Put non-TypeScript test assets in test/fixtures/.
