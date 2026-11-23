@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
+import { imagePreview } from '../src/ui/chat.js';
+
+test('image previews retain the original source and are labeled buttons', () => {
+  const html = imagePreview('/api/image?file=a&version=2', 'Before "home".png');
+  assert.match(html, /^<button type="button" class="image-preview" data-image-preview /);
+  assert.match(html, /title="View at original size"/);
+  assert.match(html, /aria-label="View Before &quot;home&quot;\.png at original size"/);
+  assert.match(html, /src="\/api\/image\?file=a&amp;version=2"/);
+});
 
 test('project settings show Jira tickets only when Jira is connected', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
@@ -593,7 +602,7 @@ test('chat accepts clipboard image items when the files list is empty', async ()
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(prevented, true);
-  assert.match(host.innerHTML, /class="thumb"><img src="data:image\/png;base64,aGk=" alt="image\.png">/);
+  assert.match(host.innerHTML, /class="thumb"><button\b[^>]*\bdata-image-preview\b[^>]*><img\b[^>]* src="data:image\/png;base64,aGk=" alt="image\.png"><\/button>/);
   assert.match(host.innerHTML, /class="thumb-remove" data-remove="0"\s+aria-label="Remove image\.png">×/);
   for (const click of listeners.get('click')!) {
     await click({ target: { closest: (selector: string) => selector === '[data-remove]' ? { dataset: { remove: '0' } } : null } });

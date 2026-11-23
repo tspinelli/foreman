@@ -6,6 +6,10 @@ const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", m
 const SUGGEST = { "change-plan": "Change the plan with this", "request-changes": "Request these changes", retry: "Try again with this note" };
 const mounted = new Set();
 
+export function imagePreview(url, name) {
+  return `<button type="button" class="image-preview" data-image-preview title="View at original size" aria-label="View ${esc(name)} at original size"><img loading="lazy" src="${esc(url)}" alt="${esc(name)}"></button>`;
+}
+
 export function fitText(t) {
   t.style.height = 'auto';
   t.style.height = `${t.scrollHeight + t.offsetHeight - t.clientHeight}px`;
@@ -98,7 +102,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
       <div class="chat-body">
         ${list.length ? `<ol class="chat-log">${list.map((m) => `<li tabindex="-1" data-reply="${esc(m.id)}" class="${m.role === "you" ? "me" : "agent"}${fresh === m.id ? " fresh" : ""}"><div class="who"><span>${m.role === "you" ? "You" : "Agent"}</span><time>${esc(clock(m.t))}</time></div>
           <div class="prose">${m.role === "agent" && md ? md(m.text) : `<p>${esc(m.text)}</p>`}</div>
-          ${m.attachments?.length ? `<div class="attachments">${m.attachments.map(a => `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>`).join('')}</div>` : ''}
+          ${m.attachments?.length ? `<div class="attachments">${m.attachments.map(a => imagePreview(a.url, a.name)).join('')}</div>` : ''}
           ${(m.suggestions || []).map((s, i) => suggestionCard(s, m, i)).join('')}
           <div class="actions compact"><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="research">Research this</button>${scope === 'task' ? `<button type="button" class="quiet" data-message="${esc(m.id)}" data-work="amend">Add to this task</button>` : ''}</div>
           ${m.state === "failed" ? `<p class="inline-error">This message didn't go through.</p>` : ""}
@@ -108,7 +112,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
         <form class="chat-form"><label class="soft" for="chat-${esc(scope)}-text">${esc(typeof hint === "function" ? hint() : hint)}</label>
           <textarea id="chat-${esc(scope)}-text" rows="2" ${state.sending ? "disabled" : ""}>${esc(state.draft)}</textarea>
           <p><button type="button" class="quiet" data-attach ${state.sending ? 'disabled' : ''}>Attach an image</button><input type="file" accept="image/*" multiple hidden ${state.sending ? 'disabled' : ''}> or paste or drop one here</p>
-          <div class="files">${state.files.map((f, i) => `<span class="thumb"><img src="${esc(f.preview)}" alt="${esc(f.label)}"> <button type="button" class="thumb-remove" data-remove="${i}" ${state.sending ? 'disabled' : ''} aria-label="Remove ${esc(f.label)}">×</button></span>`).join('')}</div>
+          <div class="files">${state.files.map((f, i) => `<span class="thumb">${imagePreview(f.preview, f.label)} <button type="button" class="thumb-remove" data-remove="${i}" ${state.sending ? 'disabled' : ''} aria-label="Remove ${esc(f.label)}">×</button></span>`).join('')}</div>
           <div class="actions compact"><button class="primary" ${state.sending ? "disabled" : ""}>${state.sending ? "Sending…" : "Send"}</button><span class="hint">⌘ Return to send</span></div>
           ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}</form>
       </div></section>`, paint);

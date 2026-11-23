@@ -2,7 +2,7 @@
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
 import { mountDiff, commentsNote, clearComments } from "/diff.js";
-import { mountChat, chatEvent, isOpen, fitText } from "/chat.js";
+import { mountChat, chatEvent, isOpen, fitText, imagePreview } from "/chat.js";
 import { mountGraph } from "/graph.js";
 import { setupProject, mountSetup, buildStorageHtml, retentionField } from "/setup.js";
 import { buildErrorHtml } from "/build-errors.js";
@@ -952,7 +952,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false } = {}) {
       ${open.oneLine ? `<input type="text" class="path short-field" id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" value="${esc(draft.text)}" ${busy ? "disabled" : ""}>`
         : `<textarea id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" rows="3" ${busy ? "disabled" : ""}>${esc(draft.text)}</textarea>
           <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.</p>
-          <div class="files">${(draft.files || []).map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? `<img src="${esc(f.preview)}" alt="${esc(f.label)}">` : esc(f.label)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</div>`}</div>
+          <div class="files">${(draft.files || []).map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? imagePreview(f.preview, f.label) : esc(f.label)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</div>`}</div>
       <div class="actions">
         <button class="primary" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
@@ -1600,7 +1600,7 @@ const views = {
         }
       } catch {}
       const showFiles = () => {
-        filesEl.innerHTML = this.files.map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? `<img src="${esc(f.preview)}" alt="${esc(f.name)}">` : esc(f.name)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-remove-file="${i}" aria-label="Remove ${esc(f.name)}">×</button></span>`).join("");
+        filesEl.innerHTML = this.files.map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? imagePreview(f.preview, f.name) : esc(f.name)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-remove-file="${i}" aria-label="Remove ${esc(f.name)}">×</button></span>`).join("");
         form.querySelector("#c-files-hint").hidden = !this.files.length;
       };
       filesEl.addEventListener("click", (e) => {
@@ -1840,7 +1840,7 @@ const views = {
       if (!this.data) return;
       const keepY = typeof scrollY === "number" ? scrollY : 0; // a repaint must not move a diff the owner is reading
       const { task: t, events, runs } = this.data; remember([t]); document.title = t.id + ": " + t.title + " — Foreman";
-      const categoryControls = this.data.category_info ? `<div class="field-row"><label for="task-category">Kind of task</label><select id="task-category" ${["done", "cancelled"].includes(t.state) ? "disabled" : ""}>${Object.entries(this.data.categories || {}).map(([id, label]) => `<option value="${esc(id)}" ${this.data.category_info.category === id ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>${this.data.category_info.source === "guess" ? '<span class="hint">Guessed from the task. Choose a kind to correct it.</span>' : ""}</div><p id="category-status" role="status"></p>` : "";
+      const categoryControls = this.data.category_info ? `<div class="meta-line task-category"><label for="task-category">Kind of task</label><select id="task-category" ${this.data.category_info.source === "guess" ? 'aria-describedby="category-hint"' : ""} ${["done", "cancelled"].includes(t.state) ? "disabled" : ""}>${Object.entries(this.data.categories || {}).map(([id, label]) => `<option value="${esc(id)}" ${this.data.category_info.category === id ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>${this.data.category_info.source === "guess" ? '<span class="hint" id="category-hint">Guessed from the task. Choose a kind to correct it.</span>' : ""}</div><p id="category-status" role="status"></p>` : "";
       const trialBadge = t.trial_arm ? `<span class="state">Model comparison · ${t.trial_arm.arm ? "Candidate" : "Control"} · ${esc(ruleText(t.trial_arm.rule))}</span>` : "";
       const wireCategory = () => {
         if (!this.data.category_info) return;
@@ -1918,7 +1918,7 @@ const views = {
 
           ${section("Your question and details", null, `<div class="prose"><h3>${esc(t.title)}</h3>${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${taskLinks(t)}${taskEditor(t)}
-          ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp)$/i.test(a.name) ? `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>` : `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
+          ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
           ${r ? `<div class="card prose">${r.flags.map(x => `<p class="inline-error" role="alert">${esc(x)}</p>`).join("")}${md((t.result || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").replace(/^## Sources\r?\n[\s\S]*?(?=^## |$(?![\s\S]))/gm, "")).replaceAll('rel="noopener"', 'rel="noopener noreferrer"')}</div>
           <section class="card form"><h2>Sources</h2><ul>${r.findings.flatMap(f => f.sources).map(s => `<li>${s.url && /^https?:\/\//.test(s.url) ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a> — accessed ${esc(s.accessed)}` : `<code>${esc(s.path)}</code>`}</li>`).join("")}</ul></section>
           <section class="card form"><h2>Proposed follow-up tasks</h2>${r.proposals.map((p, i) => `<div class="card"><label class="dv-check"><input type="checkbox" data-research-pick="${i}" ${this.researchPicks?.has(i) ? "checked" : ""}> ${esc(p.title)} (${esc(p.size)}, finding ${p.finding})</label><p>${esc(p.request)}</p></div>`).join("")}<div class="actions"><button class="primary" id="research-create">Create the ticked tasks</button></div><p class="inline-error" id="research-error" role="alert" hidden></p></section>` : ""}
@@ -1950,7 +1950,7 @@ const views = {
       const tab = tabList.some(([k]) => k === this.tab) ? this.tab : "overview";
       const screenshots = t.snapshot_update?.files || [];
       const testUpdates = t.test_updates || [];
-      const imageUrl = file => esc(`/api/tasks/${encodeURIComponent(t.id)}/snapshot?file=${encodeURIComponent(file)}`);
+      const imageUrl = file => `/api/tasks/${encodeURIComponent(t.id)}/snapshot?file=${encodeURIComponent(file)}`;
       const counts = [
         screenshots.length && `${screenshots.length} screenshot${screenshots.length === 1 ? "" : "s"}`,
         testUpdates.length && `${testUpdates.length} test${testUpdates.length === 1 ? "" : "s"}`,
@@ -1961,8 +1961,7 @@ const views = {
       patch(root, `
         <div class="page-head pinned">
           ${trail([`/p/${t.project}`, projectName(t.project)])}
-          <h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(this.data.research_title || "Research")}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft" aria-live="polite">${esc(t.jira_key)}${this.jira ? " · In Jira: " + esc(this.jira.status) : this.jiraError ? "" : " · Checking Jira…"}</span>` : ""}</div>
-          ${!t.kind ? `<span class="chip">${t.lane === "fast" ? "Quick change" : "Full process"}</span>` : ""}
+          <h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(this.data.research_title || "Research")}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft" aria-live="polite">${esc(t.jira_key)}${this.jira ? " · In Jira: " + esc(this.jira.status) : this.jiraError ? "" : " · Checking Jira…"}</span>` : ""}${!t.kind ? `<span class="chip">${t.lane === "fast" ? "Quick change" : "Full process · Plan first, then code and check"}</span>` : ""}</div>
           ${t.lane_exit ? `<p class="hint">Left the quick lane: ${esc(t.lane_exit)}.</p>` : ""}
           ${t.screenshots_missing ? `<p class="hint">${esc(t.screenshots_missing)} Attach before.png and after.png or choose to approve without them.</p>` : ""}
           ${categoryControls}${trialBadge}
@@ -2033,7 +2032,7 @@ const views = {
         overview: `${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
           ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${taskLinks(t)}${taskEditor(t)}
-          ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp)$/i.test(a.name) ? `<a href="${esc(a.url)}" target="_blank"><img src="${esc(a.url)}" alt="${esc(a.name)}"></a>` : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
+          ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
         checks: `${section("Checks", null, t.gates?.length ? (`<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : g.status === "running" ? "info" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
@@ -2050,7 +2049,7 @@ const views = {
             <ul class="rows">${[...screenshots].sort((a, b) => Number(a.expected) - Number(b.expected)).map(shot => {
               return `<li><div class="sub"><strong class="t">${esc(shot.key)} · ${esc(shot.test)}</strong>${shot.expected ? "" : " · <strong>Changed but not expected</strong>"}<br><code>${esc(shot.path)}</code></div>
                 <div class="snapshot-pair sub">${[["Before", shot.before], [shot.current === undefined ? "After" : "After later edits", shot.current === undefined ? shot.after : shot.current]].map(([label, file]) =>
-                  `<figure><figcaption>${label}</figcaption>${file ? `<img loading="lazy" src="${imageUrl(file)}" alt="${label} screenshot for ${esc(shot.test)}">` : label === "Before" ? "<p>No previous screenshot</p>" : "<p>The task removed this screenshot.</p>"}</figure>`).join("")}</div></li>`;
+                  `<figure><figcaption>${label}</figcaption>${file ? imagePreview(imageUrl(file), `${label} screenshot for ${shot.test}`) : label === "Before" ? "<p>No previous screenshot</p>" : "<p>The task removed this screenshot.</p>"}</figure>`).join("")}</div></li>`;
             }).join("")}</ul></details></section>` : ""}
           ${testUpdates.length ? `<section class="card"><details class="adv" id="test-updates" open><summary>Tests this change updated</summary>
             <ul class="rows">${testUpdates.map(update => `<li><div class="sub"><strong class="t">${esc(update.key)} · ${esc(update.test)}</strong><br><code>${esc(update.file)}</code></div><p class="sub">${esc(update.reason?.trim() || "No reason given")}</p></li>`).join("")}</ul></details></section>` : ""}`.trim(),
@@ -3187,7 +3186,7 @@ function ticketView(project, d) {
   if (d.error) return `<p class="inline-error">${esc(d.error)}</p>`;
   return `<div class="prose">${md(d.body) || `<p class="soft">The ticket has no description.</p>`}
     ${d.comments?.length ? `<h3>Comments</h3>${d.comments.map((c) => `<p><strong>${esc(c.author)}</strong> <span class="soft">${esc(when(c.t))}</span></p>${md(c.body)}`).join("")}` : ""}</div>
-    ${d.images?.length ? `<div class="attachments">${d.images.map((i) => { const u = `/api/projects/${encodeURIComponent(project)}/jira/images/${encodeURIComponent(i.id)}`; return `<a href="${u}" target="_blank"><img src="${u}" alt="${esc(i.name)}" loading="lazy"></a>`; }).join("")}</div>` : ""}`;
+    ${d.images?.length ? `<div class="attachments">${d.images.map((i) => { const u = `/api/projects/${encodeURIComponent(project)}/jira/images/${encodeURIComponent(i.id)}`; return imagePreview(u, i.name); }).join("")}</div>` : ""}`;
 }
 
 // "Get help writing a rule": a short back-and-forth with a read-only agent; the result lands in the Rules box.
@@ -3537,6 +3536,28 @@ function showStaleNotice() {
 addEventListener("unhandledrejection", showStale);
 addEventListener("error", showStale);
 document.addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
+document.addEventListener("click", (e) => {
+  const trigger = e.target.closest("[data-image-preview]");
+  if (!trigger) return;
+  const preview = trigger.querySelector("img");
+  const dialog = document.createElement("dialog");
+  dialog.className = "image-viewer";
+  dialog.setAttribute("aria-label", preview.alt);
+  dialog.innerHTML = `<form method="dialog"><button autofocus>Close image</button></form>
+    <p class="hint" id="image-size-hint">Shown at original size. Scroll to see any part that does not fit.</p>
+    <div class="image-scroll" tabindex="0" role="region" aria-label="Original-size image" aria-describedby="image-size-hint"></div>
+    <p class="hint" role="status"></p>`;
+  const image = document.createElement("img");
+  image.alt = preview.alt;
+  image.addEventListener("error", () => {
+    dialog.querySelector("[role=status]").textContent = "This image could not be opened. Close the viewer and try again.";
+  });
+  image.src = preview.src;
+  dialog.querySelector(".image-scroll").append(image);
+  dialog.addEventListener("close", () => { dialog.remove(); trigger.focus(); });
+  document.body.append(dialog);
+  dialog.showModal();
+});
 document.addEventListener("click", (e) => {
   const after = document.querySelector("#c-after[open]");
   if (after && !after.contains(e.target)) after.open = false;
