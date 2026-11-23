@@ -1572,12 +1572,13 @@ Conflicted files: ${files.join(', ')}
 The task's intent is in Request, Approved plan and Previous result above.
 Incoming commit titles:
 ${titles}
-Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else. ${sensitive ? 'Do NOT stage; leave the result in the working files.' : 'Stage only the conflicted files with git add -- <files>.'} Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anything forced, or touch other files.`);
+Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else. Do NOT stage or run git add; ${sensitive ? 'leave the result in the working files.' : 'leave the result in the working files and Foreman stages them itself.'} Do NOT run merge --abort, reset, rebase, checkout/restore, commit, push or anything forced, or touch other files.`);
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof Paused || error instanceof Interrupted) throw error;
+      // Foreman stages the files itself, so a sandbox report only matters if the files are still unresolved.
       if (error instanceof SandboxBlocked) blocked = error;
-      why = `the agent stopped: ${firstLine(error)}`;
+      else why = `the agent stopped: ${firstLine(error)}`;
     }
     if (!why && (!await merging() || await run(['rev-parse', 'HEAD']) !== head)) why = 'the agent committed or aborted the merge';
     if (!why && !sensitive) for (const file of files) {
