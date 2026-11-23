@@ -87,6 +87,8 @@ test('cancel buttons resolve to a runnable action', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Try it:')) + '; actionsFor', { buildBox: () => ({}) });
   assert.deepEqual(Array.from(actionsFor({ state: 'done' }), (action: { key: string }) => action.key), ['reopen']);
+  assert.equal(actionsFor({ state: 'done', unlanded: 2 })[0].key, 'land');
+  assert.ok(actionsFor({ state: 'decision', branch: 'task', decision: { choices: [] } }).some((action: { key: string }) => action.key === 'finish-unlanded'));
   assert.deepEqual(Array.from(actionsFor({ state: 'decision', decision: { choices: [{ label: 'A', effect: 'Pilot' }, { label: 'B', effect: 'Build' }] } }), (a: { key: string }) => a.key), ['choose-0', 'choose-1', 'choose-own', 'stop-here', 'cancel']);
   for (const task of [{ state: 'done', kind: 'research' }, { state: 'cancelled' }, { state: 'inbox' }, { state: 'ready' }]) {
     assert.equal(actionsFor(task).some((action: { key: string }) => action.key === 'reopen'), false);

@@ -1,10 +1,12 @@
 import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
+import { isCodeTask } from './decision.ts';
 import { randomUUID } from 'node:crypto';
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'wait-for': { planning: 'inbox', running: 'queued' },
   'plan-stale': { queued: 'plan-ready' }, replan: { checking: 'planning' }, 'plan-wrong': { checking: 'plan-ready' },
   decide: { running: 'decision', checking: 'decision' }, choose: { decision: 'queued' }, 'stop-here': { decision: 'done' },
+  'finish-unlanded': { decision: 'done' }, land: { done: 'queued' }, 'nothing-to-land': { running: 'done' },
   research: { inbox: 'running', queued: 'running' }, 'report-ready': { running: 'ready' }, 'follow-up': { ready: 'running' }, finish: { ready: 'done' },
   'start-planning': { inbox: 'planning', queued: 'planning' }, 'plan-ready': { planning: 'plan-ready' },
   ask: { planning: 'questions' }, answer: { questions: 'planning' },
@@ -17,6 +19,7 @@ const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
 const eventTypes: Record<Action, string> = {
   'wait-for': 'waiting', 'plan-stale': 'plan-stale', replan: 'replan', 'plan-wrong': 'plan-wrong',
   decide: 'decision-needed', choose: 'decided', 'stop-here': 'done',
+  'finish-unlanded': 'done', land: 'queued', 'nothing-to-land': 'done',
   research: 'research-started', 'report-ready': 'report-ready', 'follow-up': 'research-started', finish: 'done',
   ask: 'questions', answer: 'plan-started', 'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved', 'approve-later': 'approved',
   'change-plan': 'plan-started', start: 'run-started', check: 'check-started', ready: 'ready',
@@ -27,6 +30,9 @@ const copy: Record<Action, string> = {
   'wait-for': 'Waiting for the tasks it depends on to land.',
   'plan-stale': 'Foreman changed how tasks run after this plan was approved.', replan: 'Planning again to correct an impossible plan.', 'plan-wrong': 'The corrected plan needs your approval.',
   decide: 'Needs your decision.', choose: 'Queued the task with your decision.', 'stop-here': 'Finished with the report as the result.',
+  'finish-unlanded': "Finished without landing the code. The changed files stay on the task's branch.",
+  land: 'Checking the code that was never landed. It comes back ready for you to accept, and accepting lands it.',
+  'nothing-to-land': 'Nothing was left to land, so the task finished with the report as the result.',
   research: 'Started researching the question.', 'report-ready': 'The research report is ready.', 'follow-up': 'Researching your follow-up.', finish: 'Marked the research done.',
   ask: 'Foreman has questions before it can plan this.', answer: 'Saved your answers and resumed planning.',
   'start-planning': 'Started planning the task.', 'plan-ready': 'The plan is ready for you to approve.',
@@ -46,9 +52,12 @@ const copy: Record<Action, string> = {
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
 export function transition(task: Task, action: Action, note?: string): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
-  if (task.kind && ['decide', 'choose', 'stop-here', 'accept', 'accept-anyway', 'request-changes', 'approve', 'approve-later', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || !task.kind && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
+  if (task.kind && ['decide', 'choose', 'stop-here', 'finish-unlanded', 'land', 'nothing-to-land', 'accept', 'accept-anyway', 'request-changes', 'approve', 'approve-later', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || !task.kind && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
   if (task.kind === 'batch' && (action === 'follow-up' || action === 'finish' && !task.batch?.approved?.length)) state = undefined;
   if (action === 'choose' && !note?.trim() || action === 'decide' && !task.decision) state = undefined;
+  const checkBeforeStopping = action === 'stop-here' && state === 'done' && isCodeTask(task) && (task.branch || task.worktree);
+  if (checkBeforeStopping) state = 'queued';
+  if (action === 'finish-unlanded' && !(isCodeTask(task) && task.branch) || action === 'land' && (!task.unlanded || task.reverts) || action === 'nothing-to-land' && !task.stopping) state = undefined;
   if (action === 'wait-for' && !task.after?.length) state = undefined;
   if (state === 'planning' && task.after?.length && ['answer', 'change-plan', 'start-planning'].includes(action)) state = 'inbox';
   if ((action === 'start' || action === 'research') && task.after?.length) state = undefined;
@@ -68,6 +77,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     ['failed', 'pending'].includes(g.status) && task.needs_you_reason.startsWith(g.name + ' still fails, and the fix attempt changed nothing,') ||
     g.status === 'pending' && task.needs_you_reason.startsWith(g.name + ' still fails after two fix attempts:')
   ));
+  const report = [task.decision?.headline, task.decision?.report].filter(Boolean).join('\n\n');
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
     ...(action === 'wait-for' && task.state === 'planning' ? { plan: '' } : {}),
     ...(action === 'plan-ready' ? { replan: undefined } : {}),
@@ -75,8 +85,19 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     ...(action === 'change-plan' ? { plan_stale: undefined } : {}),
     ...(['replan', 'plan-wrong'].includes(action) ? { gates: undefined, worker: undefined, auto_plan: action === 'replan' } : {}),
     ...(action === 'plan-ready' && task.plan_problem ? { auto_plan: undefined } : {}),
-    ...(action === 'choose' ? { outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${note!.trim()}`, worker: undefined, decision: undefined } : {}),
-    ...(action === 'stop-here' ? { result: [task.decision?.headline, task.decision?.report].filter(Boolean).join('\n\n') } : {}),
+    ...(action === 'choose' ? { outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${note!.trim()}`, worker: undefined, decision: undefined, unlanded: undefined, stopping: undefined } : {}),
+    ...(action === 'stop-here' ? { result: report } : {}),
+    ...(action === 'finish-unlanded' ? { result: report + `\n\nThe code was not landed: the changed files stay on branch \`${task.branch}\`.` } : {}),
+    ...(action === 'nothing-to-land' ? { stopping: undefined, unlanded: undefined } : {}),
+    ...(checkBeforeStopping || action === 'land' ? {
+      decision: undefined, gates: undefined, landing: undefined, stopping: checkBeforeStopping ? true : undefined,
+      base: action === 'land' && task.landed_commit ? task.landed_commit : task.base,
+      worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: {
+        summary: checkBeforeStopping ? report : report || task.result || 'Checking the remaining changes.',
+        how_to_test: 'Needs a device check. Use Try it.', learned: [],
+        check_steps: task.check_steps?.length ? task.check_steps : ['Use Try it and check the requested behaviour.'], watch_for: task.watch_for ?? [],
+      } },
+    } : {}),
     ...(action === 'use-resolution' ? { merge_review: { ...task.merge_review!, approved: true }, worker: undefined } : {}),
     ...(['retry', 'more-budget'].includes(action) && task.merge_review ? { merge_review: { ...task.merge_review, approved: false } } : {}),
     ...(action === 'resolve-myself' ? { merge_review: undefined } : {}),
@@ -92,8 +113,8 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     // A broken project command needs setup and checks again, not another no-op coding run.
     ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || retryReview || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
-  const eventType = action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
-  const text = task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
+  const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
+  const text = checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
   return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { action, from: task.state, to: state, ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 

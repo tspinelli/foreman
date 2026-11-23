@@ -71,6 +71,29 @@ export async function hasChanges(task: Task, signal: AbortSignal): Promise<boole
   const status = await git(task.worktree!, ['status', '--porcelain'], signal);
   return head !== task.base || Boolean(status);
 }
+export async function unlandedFiles(repo: string, base: string, task: Task, signal: AbortSignal): Promise<number> {
+  const files = new Set<string>();
+  if (task.branch) {
+    const ref = 'refs/heads/' + task.branch;
+    const tip = await git(repo, ['show-ref', '--verify', '--hash', ref], signal).catch(error => {
+      signal.throwIfAborted();
+      if (String(error).includes('not a valid ref')) return '';
+      throw error;
+    });
+    if (tip && Number(await git(repo, ['rev-list', '--count', base + '..' + tip], signal)) > 0) {
+      const diff = ['diff', '--no-renames', '--name-only', '-z'];
+      const changed = new Set((await git(repo, [...diff, base + '...' + tip, '--'], signal)).split('\0').filter(Boolean));
+      for (const file of (await git(repo, [...diff, base, tip, '--'], signal)).split('\0')) {
+        if (changed.has(file)) files.add(file);
+      }
+    }
+  }
+  if (task.worktree && await stat(task.worktree).catch(error => { if (error.code !== 'ENOENT') throw error; })) {
+    const status = await git(task.worktree, ['--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'], signal);
+    for (const entry of status.split('\0')) if (entry) files.add(entry.slice(3));
+  }
+  return files.size;
+}
 /** Snapshot current work, so an old diff cannot make a no-op retry look successful. */
 export async function snapshot(task: Task, signal: AbortSignal): Promise<string> {
   const hash = createHash('sha256');

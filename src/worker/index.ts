@@ -5,7 +5,7 @@ import { plannedCategory, taskCategory, isCategory } from '../core/task-kinds.ts
 import { laterTasks, undoBase } from './undo.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
-import { processOnlyDecision, choicesFromNote, parseDecision } from '../core/decision.ts';
+import { alreadyDoneDecision, isCodeTask, processOnlyDecision, choicesFromNote, parseDecision } from '../core/decision.ts';
 import { buildProblems, pushProblem } from './build-errors.ts';
 import { keepLocalBase } from './local-base.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeChange, nativeFingerprint, nativeBuilds } from './build-copy.ts';
@@ -39,7 +39,7 @@ import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, nodeC
 import { weakenedTests } from './test-weakening.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, fullSuite, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
-import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
+import { baseHead, resolveBase, ensureWorktree, git, hasChanges, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
@@ -297,6 +297,7 @@ export class Worker {
   #nextSample = 0;
   #taskWaits = new Map<string, { since: number; reason?: string; untrack: () => void }>();
   #cleaned = new Set<string>();
+  #unlandedChecked = new Map<string, Task['state']>();
   #cleanup?: Promise<unknown>;
   #recovering = new Set<string>();
   #orphanStops = new Map<number, number>();
@@ -371,8 +372,28 @@ export class Worker {
         freed[task.project] = (freed[task.project] ?? 0) + entries.reduce((sum, entry) => sum + entry.bytes, 0);
       };
       let finishedTasks = false;
-      for (const task of tasks) {
+      for (let task of tasks) {
         if (this.#closed) break;
+        if (!['done', 'cancelled'].includes(task.state)) this.#cleaned.delete(task.id);
+        if (task.state !== 'done' && task.state !== 'decision') this.#unlandedChecked.delete(task.id);
+        else if (isCodeTask(task) && task.branch && !task.reverts && !waiting.has(task.id) && !this.#active.has(task.id) && this.#unlandedChecked.get(task.id) !== task.state) {
+          this.#unlandedChecked.set(task.id, task.state);
+          try {
+            const project = await this.store.getProject(task.project), signal = AbortSignal.timeout(20000);
+            const base = task.landed_commit ?? await baseHead(project.repo, signal, project.base);
+            const count = await unlandedFiles(project.repo, base, task, signal);
+            if (count !== (task.unlanded ?? 0)) {
+              const newlyFound = !task.unlanded;
+              const state = task.state;
+              task = await this.store.updateTask(task.id, current => current.state === state ? { ...current, unlanded: count || undefined } : current);
+              if (task.state !== state) continue;
+              if (newlyFound && count && state === 'done') await this.#event(task.id, 'code-not-landed', `Code not landed: ${count} changed files are still on branch ${task.branch} or in the task copy. Use Land it now to check and land them.`);
+            }
+          } catch (error) {
+            if (task.state === 'done') this.#cleaned.add(task.id);
+            this.store.changes.emit('warning', `Could not check ${task.id} for unlanded code: ${firstLine(error)}`);
+          }
+        }
         if (task.state === 'done' && task.reverts && task.landed_commit && !tasks.find(t => t.id === task.reverts!.task)?.undone) {
           const undone = { by: task.id, commit: task.landed_commit };
           await this.store.updateTask(task.reverts.task, original => ({ ...original, undone, jira_pending: undefined }));
@@ -425,7 +446,7 @@ export class Worker {
             await this.#event(task.id, 'cleanup-failed', `Could not finish cleaning up the ${part}. ${folderRemoved ? `Folder ${task.worktree} was removed. ` : task.worktree ? `Kept folder ${task.worktree}. ` : ''}${task.branch ? `Kept branch ${task.branch}. ` : ''} History and usage are kept. ${firstLine(error)}.`);
           }
         }
-        if (task.state === 'done' && !waiting.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
+        if (task.state === 'done' && !task.unlanded && !waiting.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           this.#cleaned.add(task.id); finishedTasks = true;
           try {
             const project = await this.store.getProject(task.project);
@@ -820,6 +841,13 @@ export class Worker {
   }
   async #move(ctx: Context, action: Action, note?: string, prepareReport?: () => Promise<void>): Promise<Task> {
     const lock = { epoch: ctx.epoch };
+    if (action === 'decide') {
+      const task = await this.#task(ctx);
+      if (isCodeTask(task) && task.worktree) {
+        const count = (await changedFiles(task, '', ctx.controller.signal)).length;
+        await this.#save(ctx, current => ({ ...current, unlanded: count || undefined }));
+      }
+    }
     const result = askActions.includes(action as AskKind)
       ? await this.#ask(await this.store.getTask(ctx.id), action as AskKind, note ?? '', lock, {}, prepareReport)
       : await this.store.transition(ctx.id, action, note, lock);
@@ -954,7 +982,7 @@ export class Worker {
     }
     if (task.state === 'inbox') task = await this.#move(ctx, 'start-planning');
     // A task that got stuck before it had a plan plans again when retried.
-    if (task.state === 'queued' && (!task.plan.trim() || task.replan)) task = await this.#move(ctx, 'start-planning');
+    if (task.state === 'queued' && !task.worker?.result && (!task.plan.trim() || task.replan)) task = await this.#move(ctx, 'start-planning');
     if (task.state === 'planning') {
       // Plan against the same clean worktree the coder will use, never the owner's own checkout
       // (which can hold uncommitted work the task branch won't have).
@@ -1035,7 +1063,7 @@ export class Worker {
     }
     if (task.state === 'queued' && task.plan_version !== PLAN_VERSION) {
       // Only a plan the change really affects stops for the owner: one that has not run yet and names a Foreman-owned folder or a report/research note as its output.
-      if (!task.gates?.length && /\.foreman\b|\b(?:report|research) note\b/i.test(task.plan ?? '')) { await this.#move(ctx, 'plan-stale'); return; }
+      if (!task.worker?.result && !task.gates?.length && /\.foreman\b|\b(?:report|research) note\b/i.test(task.plan ?? '')) { await this.#move(ctx, 'plan-stale'); return; }
       task = await this.#save(ctx, t => ({ ...t, plan_version: PLAN_VERSION }));
     }
     if (task.state === 'queued' && task.outcome === 'research') {
@@ -1061,6 +1089,14 @@ export class Worker {
       }
       try {
         await ensureWorktree(project, task, ctx.controller.signal);
+        if (task.stopping) {
+          const base = task.landed_commit ?? await baseHead(project.repo, ctx.controller.signal, project.base);
+          if (!await unlandedFiles(project.repo, base, task, ctx.controller.signal)) {
+            await this.#move(ctx, 'nothing-to-land');
+            return;
+          }
+          task = await this.#save(ctx, current => ({ ...current, stopping: undefined }));
+        }
         if (!task.worker?.result) task = await this.#freshStart(ctx, project, task);
         const cwd = await workdir(task.worktree!, project.subdir);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
@@ -1089,12 +1125,18 @@ export class Worker {
         } catch (error) {
           const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges && !(error.value as any)?.wrong_project ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
           const processQuestion = decision && processOnlyDecision(decision);
+          const finished = decision && !processQuestion && isCodeTask(task) && alreadyDoneDecision(decision) && await hasChanges(task, ctx.controller.signal);
           const retry = queued === 'retried', answered = retry || queued === 'decided';
           if (processQuestion) {
             await this.#event(ctx.id, 'process-decision', "The agent asked whether to run Foreman's checks. That is Foreman's own next step, so it decided for itself.");
           }
           if (decision) {
-            if (!processQuestion) {
+            if (finished) {
+              await this.#saveRemainingChanges(ctx, task);
+              const ideas = decision.choices.map(choice => choice.label + ' — ' + choice.effect).join('; ');
+              await this.#event(ctx.id, 'scope-ideas', 'The agent says the work is already done, so Foreman is checking it instead of asking you. Optional ideas for a separate task: ' + ideas);
+              if (task.decision) task = await this.#save(ctx, current => ({ ...current, decision: undefined }));
+            } else if (!processQuestion) {
               task = await this.#save(ctx, t => ({ ...t, decision }));
               // The report review commits remaining changes, so commit them first and the ask records the copy the owner sees.
               await this.#saveRemainingChanges(ctx, task);
@@ -1103,13 +1145,14 @@ export class Worker {
             }
             error = new NoChanges({ summary: decision.report, how_to_test: '', learned: [], check_steps: task.check_steps, watch_for: task.watch_for });
           }
-          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || !processQuestion && !task.plan_problem && !answered || !await hasChanges(task, ctx.controller.signal)) throw error;
+          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || !processQuestion && !finished && !task.plan_problem && !answered || !await hasChanges(task, ctx.controller.signal)) throw error;
           if (!processQuestion || retry) await this.#event(ctx.id, 'rechecking', 'Nothing new to change; checking the work already on the branch.', retry && !task.plan_problem ? { retry: true } : {});
           result = await this.#codingResult(ctx, project, 'code', cwd, '', codeResult(error.value, false));
         }
         task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
       }
       if (!rechecking) await this.#prepareTaskCopy(ctx, project, task);
+      if (!task.gates && rechecking) await this.#saveRemainingChanges(ctx, task);
       const files = await changedFiles(task, project.subdir, ctx.controller.signal);
       await this.#save(ctx, task => ({ ...task, gates: rechecking && task.gates ? task.gates : requiredGates(project, task, files) }));
       task = await this.#move(ctx, 'check');

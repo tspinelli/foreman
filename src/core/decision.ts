@@ -1,6 +1,7 @@
 import type { Task } from './types.ts';
 
 type Decision = NonNullable<Task['decision']>;
+export const isCodeTask = (task: Task) => !task.kind && (task.outcome ?? 'code') === 'code';
 const nonempty = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 
 export function parseDecision(value: any): Decision {
@@ -11,6 +12,12 @@ export function parseDecision(value: any): Decision {
   }
   return { report: value.report.trim(), ...(value.headline ? { headline: value.headline.trim() } : {}),
     choices: value.choices.map(({ label, effect }: Decision['choices'][number]) => ({ label: label.trim(), effect: effect.trim() })) };
+}
+
+export function alreadyDoneDecision(decision: Decision) {
+  const finished = /(?<!not )(?<!n['’]t )\balready (?:present|in place|implemented|done|on (?:the |this )?(?:task )?branch|in (?:the |this )?task copy)\b|\bno (?:further|more) (?:edits?|changes?) (?:(?:are|were) )?(?:needed|required)\b/i;
+  const firstSentence = decision.report.split(/(?<=[.!?])\s+|\n\s*\n/, 1)[0].replace(/\s+/g, ' ');
+  return [decision.headline, firstSentence].some(text => text && !text.includes('?') && finished.test(text));
 }
 
 export function processOnlyDecision(decision: Decision) {

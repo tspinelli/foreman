@@ -81,6 +81,13 @@ test('sweep keeps Ready copies and their Xcode folders, even with zero-day reten
   assert.equal(await present(task.worktree!), true); assert.equal(await present(folder), true);
 });
 
+test('expired Done copy keeps dirty work before the worker measures it', async t => {
+  const f = await fixture(t), task = await f.copy('done', 3);
+  await writeFile(join(task.worktree!, 'new-file'), 'unlanded');
+  await sweep(f.store);
+  assert.equal(await readFile(join(task.worktree!, 'new-file'), 'utf8'), 'unlanded');
+});
+
 test('cleanup refuses copy and DerivedData symlink escapes', async t => {
   const f = await fixture(t), task = await f.copy();
   const outside = join(f.root, 'outside'); await mkdir(outside); await writeFile(join(outside, 'keep'), 'keep');

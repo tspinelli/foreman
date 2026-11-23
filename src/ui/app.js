@@ -108,9 +108,10 @@ const STATE_WORDS = {
   running: "Working", checking: "Checking the work", ready: "Ready for you", landing: "Merging and pushing", decision: "Needs your decision", questions: "Has questions for you", stuck: "Stuck", done: "Done", cancelled: "Cancelled",
 };
 const LIVE = new Set(["planning", "running", "checking", "landing"]);
-const stateWord = (t) => (t.kind === "batch" && { running: "Planning the batch", ready: "Batch plan ready" }[t.state]) || (t.kind === "research" ? { running: "Researching", ready: "Report ready" }[t.state] : "") || STATE_WORDS[t.state] || t.state;
-const stateClass = (t) => (LIVE.has(t.state) ? "live tone-info" : t.state === "stuck" ? "bad tone-bad" : t.needs_you ? "wait tone-wait" : t.state === "done" ? "tone-good" : "tone-quiet");
+const stateWord = (t) => t.state === "done" && t.unlanded ? "Done · Code not landed" : (t.kind === "batch" && { running: "Planning the batch", ready: "Batch plan ready" }[t.state]) || (t.kind === "research" ? { running: "Researching", ready: "Report ready" }[t.state] : "") || STATE_WORDS[t.state] || t.state;
+const stateClass = (t) => (LIVE.has(t.state) ? "live tone-info" : t.state === "stuck" ? "bad tone-bad" : t.needs_you || t.state === "done" && t.unlanded ? "wait tone-wait" : t.state === "done" ? "tone-good" : "tone-quiet");
 function statusSentence(t) {
+  if (t.state === "done" && t.unlanded) return `Code not landed: ${t.unlanded} changed ${t.unlanded === 1 ? "file remains" : "files remain"} on branch ${t.branch} or in the task copy. Land it now checks the changes and gets them ready to accept.`;
   const waits = backlogWaits(t);
   if (waits.length) return waits.map(id => `Waits for ${id}, which is in the backlog.`).join(" ");
   if (t.state === "queued" && t.overlap) {
@@ -513,12 +514,14 @@ for (const event of ["focusout", "selectionchange", "pointerleave", "toggle"]) {
 
 // ---------- actions the owner can take ----------
 function actionsFor(t) {
+  const codeDecision = t.state === "decision" && !t.kind && (t.outcome ?? "code") === "code" && (t.branch || t.worktree);
   if (t.kind === "batch" && t.state === "ready") return [{ key: "cancel", action: "cancel", label: "Cancel batch", busy: "Cancelling…", quiet: true }];
   if (t.kind === "batch" && t.state === "done") return [];
   if (t.state === "decision") return [
     ...t.decision.choices.map(({ label, effect }, i) => ({ key: "choose-" + i, action: "choose", label, effect, answer: label + " — " + effect, busy: "Queuing…" })),
     { key: "choose-own", action: "choose", label: "Answer in my own words", note: "What should happen next?", send: "Continue with my answer", busy: "Queuing…" },
-    { key: "stop-here", action: "stop-here", label: "Stop here, nothing more needed", busy: "Finishing…" },
+    { key: "stop-here", action: "stop-here", label: codeDecision ? "Stop here and get the code ready to land" : "Stop here, nothing more needed", busy: "Finishing…", effect: codeDecision && "Nothing more is coded. Foreman checks the changes and brings them back ready for you to accept. If nothing is left to land, the task finishes." },
+    ...(codeDecision && t.branch ? [{ key: "finish-unlanded", action: "finish-unlanded", quiet: true, label: `Finish without landing the code (${t.unlanded === 1 ? "1 changed file stays" : t.unlanded ? t.unlanded + " files changed stay" : "the changed files stay"} on the branch)`, busy: "Finishing…" }] : []),
     { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
   ];
   if (t.kind === "research" && t.state === "ready") return [
@@ -557,7 +560,10 @@ function actionsFor(t) {
     list.push({ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true });
     return list;
   }
-  if (t.state === "done") return t.kind === "research" ? [] : [{ key: "reopen", action: "reopen", label: "Report a problem", busy: "Creating…", note: "What is wrong now?", send: "Create a fix task" }];
+  if (t.state === "done") return t.kind === "research" ? [] : [
+    ...(t.unlanded && !t.kind && !t.reverts ? [{ key: "land", action: "land", label: "Land it now", busy: "Queuing…", primary: true, hint: "Runs the normal checks on the remaining code. It then comes back ready for you to accept. Accepting lands it." }] : []),
+    { key: "reopen", action: "reopen", label: "Report a problem", busy: "Creating…", note: "What is wrong now?", send: "Create a fix task" },
+  ];
   if (t.state === "cancelled") return [];
   return [{ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true }];
 }
@@ -1017,6 +1023,7 @@ async function act(taskId, key) {
   if (!t) return;
   const a = actionsFor(t).find((x) => x.key === key);
   if (!a) return;
+  if (key === "finish-unlanded" && !confirm(`Finish without landing the code? ${t.unlanded ? t.unlanded + (t.unlanded === 1 ? " changed file stays" : " changed files stay") : "The changed files stay"} on branch ${t.branch} without being merged into the base. You can land them later from this task with Land it now.`)) return;
   if (key === "cancel" && !confirm(`Cancel and clean up this task? Foreman stops all its work, then permanently deletes its working folder${t.worktree ? ` (${t.worktree}) and its branch (${t.branch})` : " and its branch"} with any code you haven't accepted. The task's history and usage are kept.`)) return;
   const draft = store.drafts.get(taskId);
   if (a.note && (!draft || draft.key !== key)) {

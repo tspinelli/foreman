@@ -16,14 +16,14 @@ test('state table permits exactly the contracted actions and always permits retr
   const edges: Record<string, Record<string, string>> = {
     inbox: { 'start-planning': 'planning' }, planning: { 'plan-ready': 'plan-ready', ask: 'questions' }, questions: { answer: 'planning', 'change-plan': 'planning' },
     'plan-ready': { approve: 'queued', 'approve-later': 'queued', 'change-plan': 'planning' }, queued: { start: 'running', 'start-planning': 'planning' },
-    running: { check: 'checking', decide: 'decision' }, checking: { ready: 'ready', decide: 'decision' }, decision: { choose: 'queued', 'stop-here': 'done' },
+    running: { check: 'checking', decide: 'decision', 'nothing-to-land': 'done' }, checking: { ready: 'ready', decide: 'decision' }, decision: { choose: 'queued', 'stop-here': 'queued', 'finish-unlanded': 'done' },
     ready: { accept: 'landing', 'request-changes': 'queued' },
-    landing: { landed: 'done' }, stuck: { retry: 'queued', 'more-budget': 'queued' }, done: {}, cancelled: {},
+    landing: { landed: 'done' }, stuck: { retry: 'queued', 'more-budget': 'queued' }, done: { land: 'queued' }, cancelled: {},
   };
-  const actions: Action[] = ['decide', 'choose', 'stop-here', 'start-planning', 'ask', 'answer', 'plan-ready', 'queue', 'approve', 'approve-later', 'change-plan', 'start',
+  const actions: Action[] = ['decide', 'choose', 'stop-here', 'finish-unlanded', 'nothing-to-land', 'land', 'start-planning', 'ask', 'answer', 'plan-ready', 'queue', 'approve', 'approve-later', 'change-plan', 'start',
     'check', 'ready', 'landed', 'accept', 'request-changes', 'retry', 'more-budget', 'stuck', 'cancel'];
   for (const state of states) for (const action of actions) {
-    const task = { ...fixture, state, decision: { report: 'Report', choices: [{ label: 'Pilot', effect: 'Run a pilot' }, { label: 'Build', effect: 'Implement it' }] } } as Task;
+    const task = { ...fixture, state, branch: 'foreman/ibird-0001', stopping: true, unlanded: 1, decision: { report: 'Report', choices: [{ label: 'Pilot', effect: 'Run a pilot' }, { label: 'Build', effect: 'Implement it' }] } } as Task;
     const result = transition(task, action, 'Please try again.');
     const expected = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : edges[state][action];
     assert.equal(result.ok, Boolean(expected), `${state}: ${action}`);
@@ -38,6 +38,16 @@ test('state table permits exactly the contracted actions and always permits retr
       assert.match(result.error.message, /\.$/);
     }
   }
+  const decided = { ...fixture, state: 'decision' } as Task;
+  for (const task of [decided, { ...decided, outcome: 'research' as const, branch: 'research' }]) {
+    const stop = transition(task, 'stop-here');
+    assert.ok(stop.ok); assert.equal(stop.task.state, 'done');
+  }
+  const stopping = transition({ ...decided, worktree: '/copy' }, 'stop-here');
+  assert.ok(stopping.ok); assert.equal(stopping.task.stopping, true);
+  assert.equal(transition({ ...decided, state: 'done' }, 'land').ok, false);
+  const land = transition({ ...decided, state: 'done', unlanded: 1, landed_commit: 'prior' }, 'land');
+  assert.ok(land.ok); assert.equal(land.task.base, 'prior'); assert.equal(land.task.landed_commit, 'prior');
   const small = transition({ ...fixture, state: 'planning', size: 'small' } as Task, 'plan-ready');
   assert.ok(small.ok); if (small.ok) assert.equal(small.task.state, 'queued');
   const queue = transition({ ...fixture, state: 'planning', size: 'small' } as Task, 'queue');

@@ -127,6 +127,8 @@ export function taskFile(value: any): asserts value is Task {
   const arm = value.trial_arm;
   validFile(arm === undefined || object(arm) && typeof arm.trial === 'string' && ['plan','code','review'].includes(arm.step) && [0,1].includes(arm.arm) && modelRule(arm.rule), 'trial arm');
   validFile(value.revert_applied === undefined || typeof value.revert_applied === 'boolean', 'applied undo');
+  validFile(value.unlanded === undefined || Number.isSafeInteger(value.unlanded) && value.unlanded > 0, 'unlanded file count');
+  validFile(value.stopping === undefined || value.stopping === true, 'checking before finishing');
   for (const [field, id] of [['reverts', 'task'], ['undone', 'by']]) {
     const link = value[field];
     validFile(link === undefined || object(link) && typeof link[id] === 'string' && typeof link.commit === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(link.commit), field);

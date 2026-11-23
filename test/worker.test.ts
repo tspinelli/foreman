@@ -17,6 +17,7 @@ import { mergeReviewDiff, taskDiff } from '../src/server/diff.ts';
 import { pushProblem } from '../src/worker/build-errors.ts';
 import { PLAN_VERSION, claimedWritePaths } from '../src/worker/managed-paths.ts';
 import { Worker, expectedMinutes, overlapHold, problemLines } from '../src/worker/index.ts';
+import { unlandedFiles } from '../src/worker/git.ts';
 import { readMachine, setMachineReader } from '../src/worker/machine.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
 import { buildDetails } from '../src/server/builds.ts';
@@ -425,6 +426,44 @@ test('an impossible plan replans once before returning to the owner', async t =>
   assert.equal((await f.store.readRuns(task.id)).filter(run => run.step === 'code').length, 2);
 });
 
+test('scenario: db-0008 an already-done reply on a task with changes goes to checks', async t => {
+  const f = await fixture(t, 'already-present', true);
+  const branch = 'foreman/' + f.task.id, worktree = join(f.root, 'worktrees', 'trial', f.task.id);
+  f.git('worktree', 'add', '-b', branch, worktree);
+  const task = await f.store.updateTask(f.task.id, task => ({ ...task, branch, worktree, base: f.git('rev-parse', 'main') }));
+  const count = () => unlandedFiles(f.repo, 'main', task, AbortSignal.timeout(5000));
+  await writeFile(join(worktree, 'answer.js'), 'export const answer = 42;\n');
+  assert.equal(await count(), 1);
+  f.git('-C', worktree, 'commit', '-qam', 'Already implemented');
+  assert.equal(await count(), 1);
+  await f.start(); await f.state('ready');
+  const events = await f.store.readEvents(task.id);
+  assert.equal(events.some(event => event.type === 'decision-needed'), false);
+  assert.deepEqual(events.filter(event => event.type === 'scope-ideas').map(event => event.text.includes('Use words — Spell out the answer.')), [true]);
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 42;\n');
+  f.git('commit', '-qam', 'Same result on main');
+  assert.equal(await count(), 0);
+});
+
+for (const action of ['stop-here', 'finish-unlanded'] as const) test('scenario: db-0008 ' + (action === 'stop-here' ? 'stop here on a code decision with changes goes to checks' : 'a task finished without landing can go back to checks'), async t => {
+  const f = await fixture(t, 'unlanded-decision', true);
+  await f.start();
+  const waiting = await f.state('decision');
+  const codeRuns = async () => (await f.store.readRuns(waiting.id)).filter(run => run.step === 'code').length;
+  const before = await codeRuns();
+  assert.equal(waiting.unlanded, 1);
+  const stop = await f.store.transition(waiting.id, action);
+  assert.ok(stop.ok);
+  if (action === 'finish-unlanded') {
+    assert.equal(stop.task.state, 'done'); assert.equal(stop.task.unlanded, 1);
+    const land = await f.store.transition(waiting.id, 'land');
+    assert.ok(land.ok); assert.equal(land.task.state, 'queued');
+  } else assert.equal(stop.task.state, 'queued');
+  const ready = await f.state('ready');
+  assert.ok(ready.gates.some((g: Gate) => g.status === 'passed'));
+  assert.equal(await codeRuns(), before);
+});
+
 for (const request of ['report-decision', 'report-options']) test(request + ' waits for the owner', async t => {
   const f = await fixture(t, request, true);
   await f.start();
@@ -443,9 +482,10 @@ for (const request of ['report-decision', 'report-options']) test(request + ' wa
   assert.equal(transition(repeated, 'choose', 'Build it now').ok, true);
   const stop = await f.store.transition(waiting.id, 'stop-here');
   assert.ok(stop.ok);
-  assert.equal(stop.task.state, 'done');
+  assert.equal(stop.task.state, 'queued');
   assert.equal(stop.task.needs_you, false);
-  assert.ok(stop.task.result.includes(waiting.decision.report));
+  assert.ok((await f.state('done')).result.includes(waiting.decision.report));
+  assert.ok((await f.store.readEvents(waiting.id)).some(e => e.data.action === 'nothing-to-land'));
 });
 
 test('stuck retry always executes in the same worktree with a fresh session', async t => {

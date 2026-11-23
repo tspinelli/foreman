@@ -8,7 +8,8 @@ import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm } fr
 import { atomicWrite, withLock } from '../core/files.ts';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Project, Settings, Task } from '../core/index.ts';
-import { git } from './git.ts';
+import { baseHead, git, unlandedFiles } from './git.ts';
+import { isCodeTask } from '../core/decision.ts';
 import { findBuilds, stopCommand } from './command.ts';
 
 const exec = promisify(execFile), day = 86400000;
@@ -102,7 +103,7 @@ async function erase(root: string, path: string, eligible?: () => Promise<boolea
   if (!await insideRoot(root, path)) throw new Error('Cleanup path changed');
   await rm(path, { recursive: true, force: true }); return { path, bytes };
 }
-const finished = (task: Task) => ['done', 'cancelled'].includes(task.state) && !task.worker?.process && !task.trying?.running;
+const finished = (task: Task) => (task.state === 'cancelled' || task.state === 'done' && !task.unlanded) && !task.worker?.process && !task.trying?.running;
 async function finishedAt(store: ForemanStore, task: Task) {
   const event = (await store.readEvents(task.id)).findLast(e => e.data.to === 'done' || e.data.to === 'cancelled');
   return Date.parse(event?.t ?? task.updated);
@@ -169,7 +170,13 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
     if (options.taskId && basename(copy) !== options.taskId && !(options.branch?.startsWith('foreman/chat-') && basename(copy) === options.branch.slice('foreman/'.length) + '-task')) throw new Error('The folder does not belong to this task.');
     if (options.taskId && options.expiredBefore !== undefined) {
       const task = await store.getTask(options.taskId);
-      if (!['done', 'cancelled'].includes(task.state) || task.worker?.process || task.trying?.running || task.worktree !== copy || await finishedAt(store, task) >= options.expiredBefore) return { removed: [], branchRemoved: false };
+      if (!finished(task) || task.worktree !== copy || await finishedAt(store, task) >= options.expiredBefore) return { removed: [], branchRemoved: false };
+      // Retention can run before the worker discovers an old Done task, even with the worker off.
+      if (task.state === 'done' && isCodeTask(task) && task.branch && !task.reverts) {
+        const signal = AbortSignal.timeout(20000);
+        const base = task.landed_commit ?? await baseHead(project.repo, signal, (await store.getProject(project.id)).base);
+        if (await unlandedFiles(project.repo, base, task, signal)) return { removed: [], branchRemoved: false };
+      }
     }
     // A removed project still has a git common directory recorded in its surviving copy.
     if (!project.repo && await exists(copy)) {
@@ -376,7 +383,7 @@ async function inventory(store: ForemanStore, id: string, project?: Project): Pr
       }
       if (task) {
         item.name += ' · ' + task.state;
-        item.why = task.state === 'ready' ? 'Ready to try' : 'Active';
+        item.why = task.state === 'done' && task.unlanded ? 'Kept until the code is landed' : task.state === 'ready' ? 'Ready to try' : 'Active';
         if (finished(task)) {
           const at = await finishedAt(store, task), expired = at < cutoff;
           item.name += ' · finished ' + Math.floor((Date.now() - at) / day) + ' days ago';

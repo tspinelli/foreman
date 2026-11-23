@@ -128,6 +128,9 @@ if (step === 'research') {
   } else if (request.includes('ibird-0038') && !prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
     const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
     done({ decision: { headline: 'Cannot run the package manager.', report: manifest.dependencies?.expo ? 'The manifest has the requested version.' : 'The package manager cannot run here, so the manifest is not updated.', choices: [{ label: 'Check', effect: 'Check the branch.' }, { label: 'Stop', effect: 'Keep the report.' }] } });
+  } else if (request.includes('already-present') || request.includes('unlanded-decision')) {
+    writeFileSync('answer.js', 'export const answer = 42;\n');
+    done({ decision: { headline: request.includes('already-present') ? 'All approved changes are already present in the task copy; no further edits were needed.' : 'Which wording should the page use?', report: 'The answer screen shows 42.', choices: [{ label: 'Use a number', effect: 'Show 42.' }, { label: 'Use words', effect: 'Spell out the answer.' }] } });
   } else if (request.includes('report-decision')) {
     done({ decision: { headline: 'A pilot is feasible.', report: 'Both approaches work.', choices: [{ label: 'Pilot', effect: 'Run a pilot' }, { label: 'Implement', effect: 'Build it now' }] } });
   } else if (step === 'fix' && request.includes('unchanged-fix')) {
