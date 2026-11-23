@@ -46,6 +46,15 @@ test('cause matching can be disabled without losing error lines', () => {
   assert.deepEqual(buildProblems(`missing CocoaPods\nCocoaPods changed tracked files in this task's copy: ios/Podfile.lock.`).diagnoses.map(cause => cause.id), ['podfile-lock']);
 });
 
+test('a CocoaPods resolver conflict drops only the reinstall diagnosis for missing Pods', () => {
+  const snapshot = 'missing CocoaPods\nCocoaPods could not find compatible versions for pod "PostHog":\n  In snapshot (Podfile.lock):\n    PostHog (= 3.92.7)';
+  for (const output of [snapshot, ...['incompatible ranges', 'deployment target', 'CDN outage', 'conflict could not be verified', 'lockfile pin'].map(kind => 'missing CocoaPods\nCocoaPods ' + kind)]) {
+    assert.deepEqual(buildProblems(output).diagnoses.flatMap(cause => cause.fixes), ['build']);
+  }
+  const missing = "cannot find 'NativeBridge' in scope node_modules/example/ios/Bridge.swift";
+  assert.ok(buildProblems(missing).diagnoses.some(cause => cause.id === 'pods-not-installed' && cause.fixes.includes('pods')));
+});
+
 test('build errors keep the first evidence and diagnose pods, locks, nested clients and unknown failures', () => {
   for (const [line, cause] of [
     ["ios/App.xcodeproj:12: error: Unable to open base configuration reference file 'Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig'", 'pods'],

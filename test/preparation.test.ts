@@ -269,3 +269,20 @@ test('preparation rejects manifest symlinks and tracked output folders before wr
   await assert.rejects(prepareCopy(f.store, { ...f.project, prepare: { generated: ['.gitignore'] } }, first, { force: 'pods' }), /tracked project files/);
   assert.equal(await readFile(join(first, '.gitignore'), 'utf8'), 'node_modules/\nPods/\nbuild/\n');
 });
+
+test('CocoaPods retries a spec server outage and keeps gem warnings only in the full log', async t => {
+  const f = await fixture(t);
+  await mkdir(join(f.repo, 'ios'));
+  await writeFile(join(f.repo, 'ios/Podfile'), '# Fixture');
+  await writeFile(join(f.repo, 'ios/Podfile.lock'), 'PODS: []');
+  const tree = await f.tree('cdn');
+  await f.store.writeProject(f.project);
+  const task = await f.store.createTask(f.project.id, { title: 'Retry CocoaPods', request: 'Check CDN retry' });
+  const calls = join(f.root, 'pod-cdn-calls');
+  const project = { ...f.project, prepare: { pod_command: `echo call >> '${calls}'; echo 'Ignoring ffi because its extensions are not built.' >&2; echo 'CDN: trunk Repo update failed' >&2; exit 1` } };
+  await assert.rejects(prepareCopy(f.store, project, tree, { taskId: task.id, podRetryMs: 0 }), { message: /^CocoaPods CDN outage:/ });
+  assert.equal((await readFile(calls, 'utf8')).trim().split('\n').length, 4);
+  const prepared = (await f.store.getTask(task.id)).preparation!;
+  assert.doesNotMatch(prepared.error!, /Ignoring ffi/);
+  assert.match(await readFile(prepared.log, 'utf8'), /Ignoring ffi because its extensions are not built/);
+});

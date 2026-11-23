@@ -66,6 +66,7 @@ if (step === 'research') {
   if (request.includes('wrong-project-plan')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
   if (request.includes('questions-needed') && !prompt.includes('Answer: 42')) { done({ questions: ['Which answer should it return?', 'Should the existing check pass?'] }); process.exit(0); }
   if (request.includes('auth-plan')) { emit({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {}, session_id: 'signed-out' }); process.exit(1); }
+  if (request.includes('ibird-0039')) { done({ outcome: 'code', size: 'medium', files: ['package.json'], steps: ['code', 'check'], plan_markdown: 'Upgrade the PostHog package.', done_when: 'The dependency check passes.' }); process.exit(0); }
   if (request.includes('ibird-0038')) { done({ outcome: 'code', size: 'medium', files: ['package.json'], steps: ['code', 'check'], plan_markdown: 'Bump Expo in package.json.', done_when: 'The dependency bump passes checks.' }); process.exit(0); }
   if (request.includes('foreman-0134')) { done({ outcome: 'decision', size: 'small', steps: [], plan_markdown: 'Return the pilot report.', done_when: 'The owner has four pilot choices.' }); process.exit(0); }
   done({ outcome: 'code', ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}), ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
@@ -116,6 +117,9 @@ if (step === 'research') {
     ] } });
   } else if (request.includes('process-decision')) {
     done({ decision: { report: 'The answer is already implemented.', choices: [{ label: 'Validate the existing branch in Foreman', effect: 'Run the configured checks against the terminal update already on the task branch.' }, { label: 'Close using existing terminal validation', effect: 'Accept the update already on the branch and close the task.' }] } });
+  } else if (request.includes('ibird-0039')) {
+    writeFileSync('package.json', JSON.stringify({ type: 'module', dependencies: { 'posthog-react-native': '2.13.3' } }) + '\n');
+    done({ summary: 'Upgraded the PostHog package.', how_to_test: 'Check the dependency version.', check_steps: ['Open the task diff and check PostHog.'], watch_for: [], learned: [] });
   } else if (request.includes('ibird-0038') && !prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
     const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
     done({ decision: { headline: 'Cannot run the package manager.', report: manifest.dependencies?.expo ? 'The manifest has the requested version.' : 'The package manager cannot run here, so the manifest is not updated.', choices: [{ label: 'Check', effect: 'Check the branch.' }, { label: 'Stop', effect: 'Keep the report.' }] } });

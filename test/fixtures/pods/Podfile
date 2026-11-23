@@ -1,0 +1,2 @@
+platform :ios, '15.1'
+pod 'posthog-react-native', :path => '../node_modules/posthog-react-native'

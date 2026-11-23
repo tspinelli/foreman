@@ -1,6 +1,8 @@
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { defaultGeneratedPairs, packageLocks } from '../core/repositories.ts';
 import { prunePrepared } from './cleanup.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { missingLocalSpecs, podChanges, podConflict, podTable, podsToMove, readPodFacts, validPod, withoutGemNoise } from './pods.ts';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, rename, chmod, utimes } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
@@ -12,7 +14,7 @@ import { runProcess, subscriptionEnvironment } from './runner.ts';
 
 export interface PreparationInfo { packages: string[]; pods: string[]; generated: string[]; locks?: string[]; key?: string; log?: string; redone?: string[] }
 export class PreparationError extends ForemanError {
-  constructor(message: string) { super(message, 409, 'PREPARATION_REQUIRED'); }
+  constructor(message: string) { super(withoutGemNoise(message), 409, 'PREPARATION_REQUIRED'); }
 }
 const exists = (path: string) => lstat(path).then(() => true, () => false);
 import { isManaged } from './managed-paths.ts';
@@ -149,7 +151,7 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 /** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
 export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
   kind?: 'try-owner' | 'landing-check' | 'task-check' | 'prepare';
-  onSlotWait?: (waiting: boolean) => void; onWait?: (reason: string, holder?: string) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
+  podRetryMs?: number; onSlotWait?: (waiting: boolean) => void; onWait?: (reason: string, holder?: string) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
 } = {}): Promise<PreparationInfo> {
   const redone: string[] = [];
   const signal = options.signal ?? new AbortController().signal;
@@ -180,7 +182,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
     const result = await runProcess('/bin/sh', ['-c', command], { cwd, signal, slot: options.slot ?? release, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
     await outputWrites;
     if (signal.aborted) throw signal.reason;
-    if (result.exit) throw new PreparationError(result.output.trim() || `Preparation exited with status ${result.exit}.`);
+    if (result.exit) throw new PreparationError(withoutGemNoise(result.output).trim() || `Preparation exited with status ${result.exit}.`);
   };
   let release: BuildRelease | undefined;
   const needsSlot = () => !options.slotHeld && !release && Boolean(project.setup || artifacts.length || info.locks?.length);
@@ -191,6 +193,17 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       const pairs = generatedPairs(project, info);
       const changed = options.base ? (await git(root, ['diff', '--name-only', '--relative', '--no-renames', '-z', options.base, '--', '.'], signal)).split('\0').filter(Boolean) : [];
       const affected = generatedFromChanges(pairs, changed);
+      const podPackage = (folder: string) => {
+        let nearest = folder;
+        while (nearest !== '.' && !info.packages.includes(nearest)) nearest = dirname(nearest);
+        return nearest;
+      };
+      for (const folder of info.pods) {
+        const pkg = podPackage(folder);
+        const sources = [join(folder, 'Podfile'), join(folder, 'Podfile.lock')];
+        if (info.packages.includes(pkg)) sources.push(join(pkg, 'package.json'), join(pkg, 'package-lock.json'));
+        if (sources.some(file => changed.includes(file))) affected.add(join(folder, 'Podfile.lock'));
+      }
       const hashesFile = state.replace(/\.json$/, '.lockfiles.json');
       const hashes = JSON.parse(await readFile(hashesFile, 'utf8').catch((error) => { if (error.code === 'ENOENT') return '{}'; throw error; }));
       for (const lock of info.locks ?? []) {
@@ -291,23 +304,66 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
             }
             redone.push(`pods in ${folder}`);
             await log(`Installing CocoaPods in ${folder}.`);
-            let installed = false;
-            try { await shell(project.prepare?.pod_command ?? 'pod install', podRoot); installed = true; }
-            catch (error) {
-              // Podfile.lock pins each pod. When upgraded packages need a newer pod, pod install refuses; the fix is to update only the pods it names.
-              let failure: unknown = error; const updated = new Set<string>();
-              const update = (project.prepare as { pod_update_command?: string } | undefined)?.pod_update_command ?? 'pod update';
-              while (failure instanceof PreparationError && updated.size < 8) {
-                const pod = /could not find compatible versions for pod "([\w+.\/-]+)":\s+In snapshot \(Podfile\.lock\)/.exec(failure.message)?.[1];
-                if (!pod || updated.has(pod)) break;
-                updated.add(pod);
-                await log(`Podfile.lock pins ${pod} to a version the upgraded packages no longer accept. Updating only ${pod}.`);
-                try {
-                  try { await shell(`${update} '${pod}' --no-repo-update`, podRoot); } catch { await shell(`${update} '${pod}'`, podRoot); }
-                  installed = true; failure = undefined;
-                } catch (next) { failure = next; }
+            const packageRoot = await inside(root, podPackage(folder));
+            const facts = await readPodFacts(podRoot, packageRoot);
+            const lockPath = join(folder, 'Podfile.lock');
+            const names = affected.has(lockPath) || changed.includes(join(podPackage(folder), 'package.json')) ? podsToMove(facts.model) : [];
+            if (names.length) affected.add(lockPath);
+            const update = (project.prepare as { pod_update_command?: string } | undefined)?.pod_update_command ?? 'pod update';
+            const explain = (error: PreparationError) => podConflict(error.message, facts);
+            const withRepo = async (command: string) => {
+              for (let attempt = 0; ; attempt++) {
+                try { await shell(command, podRoot); return; }
+                catch (error) {
+                  if (!(error instanceof PreparationError) || explain(error)?.kind !== 'cdn' || attempt === 2) throw error;
+                  await log('The CocoaPods spec server could not be reached. Retrying.');
+                  await delay(options.podRetryMs ?? 5000, undefined, { signal });
+                }
               }
-              if (!installed) throw failure;
+            };
+            const updatePods = async (pods: string[]) => {
+              const command = update + ' ' + pods.map(quote).join(' ');
+              try { await shell(command + ' --no-repo-update', podRoot); }
+              catch (error) {
+                if (!(error instanceof PreparationError)) throw error;
+                const kind = explain(error)?.kind;
+                if (!missingLocalSpecs.test(error.message) && !['cdn', 'pinned'].includes(kind ?? '')) throw error;
+                await withRepo(command);
+              }
+            };
+            let installed = false;
+            try {
+              if (names.length) {
+                await log('Updating only ' + names.join(', ') + '. Current requirements: ' + facts.model
+                  .filter(pod => names.includes(pod.name.split('/')[0]) && pod.version)
+                  .map(pod => `${pod.name} locked at ${pod.version}, ${pod.requiredBy.map(r => `${r.owner} requires ${r.range}`).join(', ')}`).join('; '));
+                await updatePods(names);
+              } else {
+                const install = project.prepare?.pod_command ?? 'pod install';
+                try { await shell(install, podRoot); }
+                catch (error) {
+                  if (!(error instanceof PreparationError) || !(missingLocalSpecs.test(error.message) || explain(error)?.kind === 'cdn')) throw error;
+                  await withRepo(/\bpod install$/.test(install.trim()) ? install + ' --repo-update' : install);
+                }
+              }
+              installed = true;
+            } catch (error) {
+              let failure: unknown = error;
+              const updated = new Set(names);
+              while (failure instanceof PreparationError && updated.size < 8) {
+                const kind = explain(failure)?.kind;
+                if (kind === 'deployment' || kind === 'ranges' || kind === 'cdn') break;
+                const pod = /could not find compatible versions for pod "([\w+.\/-]+)":\s+In snapshot \(Podfile\.lock\)/i.exec(failure.message)?.[1]?.split('/')[0];
+                if (!pod || !validPod(pod) || updated.has(pod)) break;
+                updated.add(pod);
+                await log(`CocoaPods reported a lockfile conflict for ${pod}. Updating only ${[...updated].join(', ')}.`);
+                try { await updatePods([...updated]); installed = true; break; }
+                catch (next) { failure = next; }
+              }
+              if (!installed) {
+                const problem = failure instanceof PreparationError && explain(failure);
+                throw problem ? new PreparationError(problem.message) : failure;
+              }
             }
             finally {
               for (const [file, snapshot] of snapshots) {
@@ -347,8 +403,12 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
             if (mismatches.length) throw new PreparationError(mismatches.join('\n'));
             const authorization = options.acceptPodfileLock ? "at the owner's request" : 'as the approved plan allows';
             const automatic = !options.acceptPodfileLock && [...accepted.keys()].every(path => affected.has(path));
-            if (automatic) await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', `Update ${[...accepted.keys()].join(', ')} from pod install`, '-m', 'Foreman regenerated this file because the task changed its dependencies.', '--', ...accepted.keys()], signal);
-            else await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', 'Accept CocoaPods Podfile.lock rewritten by pod install', '-m', `Foreman kept the lockfile pod install wrote during preparation, ${authorization}.`, '--', ...accepted.keys()], signal);
+            const tables = await Promise.all([...accepted].map(async ([path, before]) => {
+              const changes = podChanges(before.toString(), await readFile(await inside(root, path), 'utf8'));
+              return changes.length ? ['-m', podTable(changes.map(change => ({ ...change, path })))] : [];
+            }));
+            if (automatic) await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', `Update ${[...accepted.keys()].join(', ')} from pod install`, '-m', 'Foreman regenerated this file because the task changed its dependencies.', ...tables.flat(), '--', ...accepted.keys()], signal);
+            else await git(root, ['--literal-pathspecs', 'commit', '--only', '-m', 'Accept CocoaPods Podfile.lock rewritten by pod install', '-m', `Foreman kept the lockfile pod install wrote during preparation, ${authorization}.`, ...tables.flat(), '--', ...accepted.keys()], signal);
           }
         } catch (error) {
           for (const [path, bytes] of accepted) await writeFile(await inside(root, path), bytes);
@@ -373,6 +433,13 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       }
       const remaining = await missingFiles(root, info);
       if (remaining.length) throw new PreparationError(remaining.join('\n'));
+      if (info.pods.length && options.taskId) {
+        const facts = await Promise.all(info.pods.map(async folder => {
+          const { digest, model, unknown } = await readPodFacts(await inside(root, folder), await inside(root, podPackage(folder)));
+          return { path: join(folder, 'Podfile.lock'), digest, model, unknown };
+        }));
+        await atomicWrite(join(dirname(logFile), 'pod-facts.json'), JSON.stringify(facts));
+      }
       if (!ready) {
         const staging = join(cacheRoot, `${key}.tmp`);
         await rm(staging, { recursive: true, force: true }); await mkdir(staging, { recursive: true });
@@ -401,7 +468,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       } finally { options.onSlotWait?.(false); }
     }
   } catch (error: any) {
-    if (error instanceof PreparationError && !/^(?:npm|pnpm|yarn) could not update /.test(error.message) && !error.message.startsWith("This task's ")) {
+    if (error instanceof PreparationError && !/^CocoaPods (?:incompatible ranges|deployment target|CDN outage|lockfile pin|conflict could not be verified)/.test(error.message) && !/^(?:npm|pnpm|yarn) could not update /.test(error.message) && !error.message.startsWith("This task's ")) {
       const missing = await missingFiles(root, info).catch(() => []);
       if (missing.length) error.message = missing.join('\n') + '\n' + error.message;
     }

@@ -356,6 +356,8 @@ section > .attachments { margin-top: var(--s3); }
 .dv-toggle { border: 0; background: transparent; padding: 0.2rem 0; border-radius: var(--r-sm); text-align: left; font-weight: 600; overflow-wrap: anywhere; }
 .dv-toggle code { font: 600 0.86rem/1.4 var(--mono); color: var(--accent); }
 .dv-scroll { overflow-x: auto; }
+.dv [data-pod-changes] table { table-layout: fixed; }
+.dv [data-pod-changes] :is(th, td) { padding: var(--s1); overflow-wrap: anywhere; }
 .dv table { border-collapse: collapse; width: 100%; font: 0.8rem/1.6 var(--mono); }
 .dv td { border: 0; padding: 0; vertical-align: top; white-space: pre; }
 .dv td.ln { width: 1%; text-align: right; color: var(--soft); user-select: none; background: color-mix(in srgb, var(--ink) 3%, transparent); }

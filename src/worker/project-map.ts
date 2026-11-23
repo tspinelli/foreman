@@ -4,18 +4,19 @@ import { withheldPaths, agentsMayRead } from '../core/secrets.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, normalize } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { atomicWrite, frontMatter, markdown, missing, safePath, textFile, withLock } from '../core/files.ts';
 import { managedRules } from '../core/context.ts';
 import { propose } from '../core/proposals.ts';
 import { sharedEntries } from '../core/shared.ts';
 import type { ForemanStore } from '../core/store.ts';
-import { ForemanError, mapOn, type Project } from '../core/types.ts';
+import { ForemanError, mapOn, type Project, type Task } from '../core/types.ts';
 import { temporaryCopy, removeCopy } from './cleanup.ts';
 import { oneShotRule } from './providers.ts';
 import { baseHead, git, workdir } from './git.ts';
 import { runAgent } from './runner.ts';
+import { lockDigest, parseLock, parsePodfile, podLine, podModel, type PodRow } from './pods.ts';
 
 const titles = { layout: 'Layout', assets: 'Assets', database: 'Database', 'how-to-work': 'How to work here' };
 type Name = keyof typeof titles;
@@ -24,6 +25,10 @@ const safeMapPath = (path: string) => !path.split('/').some(p => /^(?:\.git|node
 const database = (path: string) => /\.(db|sqlite3?)$/i.test(path);
 const asset = (path: string) => /(?:^|\/)assets\/|\.(png|jpe?g|webp|svg|gif|avif|mp3|wav|mp4|ttf|otf)$/i.test(path);
 const tests = (path: string) => /(?:^|\/)(?:__tests__|tests?|spec)\/|\.(test|spec)\./i.test(path);
+const treePrefix = (subdir: string) => {
+  const path = normalize(subdir || '.').replace(/\/$/, '');
+  return path === '.' ? '' : path + '/';
+};
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 async function inspectDatabase(source: string, root: string, path: string) {
@@ -156,6 +161,76 @@ async function collector(project: Project, tree: string, signal: AbortSignal) {
   };
 }
 
+async function nativeNote(store: ForemanStore, project: Project, commit: string, approved: boolean, signal: AbortSignal, task?: Task) {
+  const dest = await store.path('projects', project.id, ...(approved ? ['notes', 'map'] : ['map', 'draft']), 'native.md');
+  const prefix = treePrefix(project.subdir);
+  const cwd = task?.worktree ?? project.repo;
+  const run = (args: string[]) => git(cwd, args, signal);
+  const entries = new Map<string, string>();
+  for (const record of (await run(['ls-tree', '-r', '-z', commit])).split('\0')) {
+    const m = /^100\d+ blob ([a-f0-9]+)\t([\s\S]+)$/.exec(record);
+    if (!m || !m[2].startsWith(prefix)) continue;
+    const name = m[2].slice(prefix.length);
+    if (/^(?:Podfile(?:\.lock)?|package-lock\.json)$/.test(basename(name)) && safeMapPath(name) && agentsMayRead(project, name)) entries.set(name, m[1]);
+  }
+  const files = [...entries.keys()].filter(name => basename(name) === 'Podfile');
+  if (!files.length) {
+    await rm(dest, { force: true });
+    return undefined;
+  }
+  type Saved = { path: string; digest: string; model: PodRow[]; unknown?: boolean };
+  const saved: Saved[] = [];
+  const tasks = await store.listTasks(project.id);
+  for (const candidate of [...new Map([...(task ? [task] : []), ...tasks].map(candidate => [candidate.id, candidate])).values()]) {
+    if (!candidate.preparation?.log) continue;
+    try {
+      const facts = JSON.parse(await textFile(join(dirname(await store.taskFile(candidate.id)), 'pod-facts.json'), '[]'));
+      if (Array.isArray(facts)) saved.push(...facts);
+    } catch { /* Missing or obsolete cached facts can be rebuilt from Git. */ }
+  }
+  const lines: string[] = [], identities: unknown[] = [];
+  for (const file of files) {
+    const lockPath = join(dirname(file), 'Podfile.lock');
+    lines.push('## ' + file);
+    if (!entries.has(lockPath)) {
+      lines.push('Podfile found, no Podfile.lock committed yet. Pod versions are not fixed.');
+      continue;
+    }
+    const lock = await run(['show', '-z', `${commit}:${prefix}${lockPath}`]);
+    const cached = saved.find(row => row.path === lockPath && row.digest === lockDigest(lock) && Array.isArray(row.model));
+    const podfile = parsePodfile(await run(['show', '-z', `${commit}:${prefix}${file}`]));
+    if (!cached) lines.push('Installed package podspec ranges were unavailable. This note uses the Podfile and lockfile records.');
+    if (cached?.unknown ?? podfile.unknown) lines.push('Some Podfile requirements use runtime expressions and could not be read.');
+    lines.push((cached?.model ?? podModel({ lock: parseLock(lock), podfile })).map(pod => '- ' + podLine(pod).replace(/[\r\n]/g, ' ')).join('\n'));
+    identities.push(cached?.model);
+  }
+  const sources = [...entries.keys()];
+  const fingerprint = hash([[...entries], identities]);
+  const previous = await textFile(dest, '');
+  const previousHeader = previous ? frontMatter(previous).header : undefined;
+  if (previousHeader?.fingerprint === fingerprint) return previousHeader;
+  const header = { description: 'Native dependencies', sources, fingerprint, commit, refreshed: new Date().toISOString() };
+  await atomicWrite(dest, markdown(header, '# Native dependencies\n\n' + lines.join('\n\n') + '\n'));
+  return header;
+}
+
+export async function refreshNativeNote(store: ForemanStore, project: Project, task: Task) {
+  if (!mapOn(project) || !task.landed_commit || !task.worktree || !task.base) return;
+  const path = await statePath(store, project);
+  await withLock(path, async () => {
+    const state = await readState(path);
+    if (!state.approved) return;
+    const signal = AbortSignal.timeout(20000);
+    const from = await git(task.worktree!, ['merge-base', task.base!, task.landed_commit!], signal);
+    const files = (await git(task.worktree!, ['diff', '--name-only', '-z', from, task.landed_commit!, '--'], signal)).split('\0');
+    const prefix = treePrefix(project.subdir);
+    if (!files.some(name => name.startsWith(prefix) && /^(?:Podfile(?:\.lock)?|package-lock\.json)$/.test(basename(name)))) return;
+    const note = await nativeNote(store, project, task.landed_commit!, true, signal, task);
+    if (note) state.notes.native = note; else delete state.notes.native;
+    await saveState(store, path, state);
+  });
+}
+
 const active = new Set<string>();
 const statePath = (store: ForemanStore, p: Project) => store.path('projects', p.id, 'map.json');
 async function readState(path: string) {
@@ -177,7 +252,7 @@ export async function mapState(store: ForemanStore, p: Project) {
   const path = await statePath(store, p), state = await readState(path);
   if (state.status === 'running' && !active.has(path)) { state.status = state.approved ? 'approved' : 'none'; state.error = 'Mapping was interrupted. Map the project again.'; }
   const drafts: Record<string, string> = {};
-  if (state.status === 'review') for (const name of names) drafts[name] = frontMatter(await textFile(await store.path('projects', p.id, 'map', 'draft', name + '.md'))).body;
+  if (state.status === 'review') for (const name of [...names, ...(state.notes.native?.fingerprint ? ['native'] : [])]) drafts[name] = frontMatter(await textFile(await store.path('projects', p.id, 'map', 'draft', name + '.md'))).body;
   return { ...state, drafts };
 }
 
@@ -222,7 +297,11 @@ async function refresh(store: ForemanStore, project: Project, path: string, stat
         state.notes[name] = header;
       } catch (e) { state.notes[name] = { ...state.notes[name], error: (e as Error).message }; }
     }
-    state.status = state.approved ? 'approved' : names.every(n => state.notes[n]?.fingerprint && !state.notes[n].error) ? 'review' : 'none';
+    try {
+      const native = await nativeNote(store, project, state.commit, state.approved, signal);
+      if (native) state.notes.native = native; else delete state.notes.native;
+    } catch (e) { state.notes.native = { ...state.notes.native, error: (e as Error).message }; }
+    state.status = state.approved ? 'approved' : names.every(n => state.notes[n]?.fingerprint && !state.notes[n].error) && !state.notes.native?.error ? 'review' : 'none';
   } finally {
     try { await removeCopy(store, project, { worktree: tree, force: true }); }
     finally { if (workspace) await rm(workspace, { recursive: true, force: true }); }

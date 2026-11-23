@@ -2344,7 +2344,7 @@ const views = {
       this.mapRefresh = async () => {
         try {
           const state = await api(mapUrl);
-          const titles = { layout: "Layout", assets: "Assets", database: "Database", "how-to-work": "How to work here" };
+          const titles = { layout: "Layout", assets: "Assets", database: "Database", "how-to-work": "How to work here", native: "Native dependencies" };
           patch(mapPanel, `<button type="button" data-map="" ${!enabled || state.status === "running" ? "disabled" : ""}>${state.status === "running" ? "Mapping…" : "Map this project"}</button>
             <p class="hint">${!enabled ? "Tick Keep a project map and save to turn mapping on."
               : state.status === "running" ? "Mapping is running in the background. You can leave this page. Come back here to review the map when it finishes."

@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { ForemanError } from '../core/index.ts';
+import { gitPodChanges, type PodChange } from '../worker/pods.ts';
 
 const run = promisify(execFile);
 function resultField(task: Task, label: string): string | undefined {
@@ -11,7 +12,7 @@ function resultField(task: Task, label: string): string | undefined {
 }
 
 /** Read-only git calls; never creates a branch/worktree or runs project setup. */
-export async function taskDiff(store: ForemanStore, task: Task, opts: { full?: boolean; since?: string } = {}): Promise<{ diff: string; head?: string }> {
+export async function taskDiff(store: ForemanStore, task: Task, opts: { full?: boolean; since?: string } = {}): Promise<{ diff: string; head?: string; pods?: PodChange[] }> {
   const worktree = task.worktree || resultField(task, '(?:Worktree|Worktree path)');
   const recordedBranch = task.branch || resultField(task, 'Branch');
   if (!recordedBranch && !worktree) return { diff: '' };
@@ -28,14 +29,17 @@ export async function taskDiff(store: ForemanStore, task: Task, opts: { full?: b
     catch { continue; }
     foundBranch = true;
     try {
-      await run('git', ['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`], options);
+      const baseCommit = (await run('git', ['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`], options)).stdout.trim();
       // `since` narrows the diff to what changed after a commit the owner already looked at.
-      let range = `${base}...${branch}`;
+      let range = `${baseCommit}...${head}`;
       if (opts.since && /^[0-9a-f]{7,40}$/.test(opts.since)) {
-        try { await run('git', ['merge-base', '--is-ancestor', opts.since, branch], options); range = `${opts.since}..${branch}`; } catch {}
+        try { await run('git', ['merge-base', '--is-ancestor', opts.since, head], options); range = `${opts.since}..${head}`; } catch {}
       }
       const { stdout } = await run('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-color', ...(opts.full ? ['-U100000'] : []), range, '--'], options);
-      return { diff: stdout, head };
+      const read = async (args: string[]) => (await run('git', args, options)).stdout;
+      const from = range.includes('...') ? (await read(['merge-base', baseCommit, head])).trim() : range.split('..')[0];
+      const pods = await gitPodChanges(read, from, head);
+      return { diff: stdout, head, ...(pods.length ? { pods } : {}) };
     } catch { /* A removed worktree can still have a readable branch in the project repository. */ }
   }
   if (foundBranch) throw new ForemanError('The task diff could not be read from its branch and base.', 500, 'DIFF_FAILED');

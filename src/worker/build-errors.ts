@@ -7,7 +7,11 @@ export const repairNames: Record<string, string> = {
 };
 const causes = [
   { id: 'podfile-lock', pattern: /Podfile\.lock does not match its dependencies|CocoaPods changed tracked files[^\n]*\bPodfile\.lock\b/i, meaning: "This task's Podfile.lock does not match its dependencies. Foreman keeps tracked files as they were before preparation. Use Accept CocoaPods lockfile to commit the lockfile pod install writes.", fixes: ['accept-lock', 'build'] },
-  { id: 'pod-pinned', pattern: /could not find compatible versions for pod/i, meaning: "An upgraded package needs a newer version of a CocoaPods pod than Podfile.lock allows. Foreman updates that pod by name during preparation; if this still shows, the pod could not be updated (see the full log for the pod's name and the reason).", fixes: ['build'] },
+  { id: 'pod-ranges', pattern: /CocoaPods incompatible ranges/i, meaning: 'Two packages need incompatible versions of the same pod. Choose package versions with overlapping requirements.', fixes: ['build'] },
+  { id: 'pod-deployment', pattern: /CocoaPods deployment target/i, meaning: 'A pod needs a higher iOS deployment target. Decide whether to raise the target or use a compatible dependency version.', fixes: ['build'] },
+  { id: 'pod-cdn', pattern: /CocoaPods CDN outage/i, meaning: 'The CocoaPods spec server could not be reached. Try again later.', fixes: ['build'] },
+  { id: 'pod-unclear', pattern: /CocoaPods conflict could not be verified|could not find compatible versions for pod(?![^]*In snapshot \(Podfile\.lock\))/i, meaning: 'The available metadata could not establish why CocoaPods could not resolve the dependencies. Open the full log to see what it reported.', fixes: ['build'] },
+  { id: 'pod-pinned', pattern: /CocoaPods lockfile pin|could not find compatible versions for pod[^]*In snapshot \(Podfile\.lock\)/i, meaning: 'Foreman retries an incompatible lockfile pin by updating the named pod. See the full log for the resolver output.', fixes: ['build'] },
   { id: 'pods', pattern: /Unable to open base configuration|Pods.*(?:not found|missing)|missing CocoaPods|CocoaPods.*(?:missing|not installed)|Manifest.lock/i, meaning: "This task's copy is missing CocoaPods files, or they do not match its lockfile.", fixes: ['pods', 'build'] },
   { id: 'codegen', pattern: /(?:codegen|generated.*(?:ios|native)).*(?:missing|not found|does not exist)|Build input file cannot be found.*(?:generated|codegen)/i, meaning: "Generated native files are missing from this task's copy. Preparing CocoaPods generates them.", fixes: ['pods', 'build'] },
   { id: 'pods-not-installed', pattern: /cannot find '[^']+' in scope[\s\S]{0,400}node_modules\/[^\n]*\/ios\/|node_modules\/[^\n]*\/ios\/[^\n]*\n?[^\n]*(?:no such module|file not found)/i, meaning: "A package's native code did not compile in this task's copy. That usually means CocoaPods was copied in instead of installed here, so files that installing generates inside the packages are missing.", fixes: ['pods', 'build'] },
@@ -46,7 +50,7 @@ export function buildProblems(output: string, command = '', matchCauses = true) 
   const errors = [...new Set([...marked, ...lines.filter(line => real.test(line) && !/^(?:error|fatal error|build failed):?$/i.test(line) && !/^└─/.test(line) && !noise.test(line))])].slice(0, 12);
   if (!errors.length) errors.push(...lines.slice(-12));
   const diagnoses = matchCauses ? causes.filter(cause => cause.pattern.test(output)).map(({ id, meaning, fixes }) => ({ id, meaning, fixes })) : [];
-  if (diagnoses[0]?.id === 'podfile-lock') return { errors, diagnoses: diagnoses.filter(cause => cause.id !== 'pods') };
+  if (diagnoses.some(cause => ['podfile-lock', 'pod-pinned', 'pod-ranges', 'pod-deployment', 'pod-cdn', 'pod-unclear'].includes(cause.id))) return { errors, diagnoses: diagnoses.filter(cause => cause.id !== 'pods') };
   if (matchCauses && !diagnoses.length) diagnoses.push({ id: 'unknown', meaning: 'Foreman does not recognize this error yet. The log and commands below show what failed.', fixes: ['build'] });
   return { errors, diagnoses };
 }

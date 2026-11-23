@@ -135,7 +135,7 @@ export function mountDiff(host, { taskId, api, url, before, after, name = "Chang
       try { seen = JSON.parse(localStorage.getItem(seenKey) || "{}") || {}; } catch {}
       const q = state.since && seen.prev ? `&since=${seen.prev}` : "";
       const d = await api(`${url || `/api/tasks/${encodeURIComponent(taskId)}/diff`}?full=1${q}`);
-      state.files = parse(d.diff || ""); state.head = d.head || null; state.error = null;
+      state.files = parse(d.diff || ""); state.pods = d.pods || []; state.head = d.head || null; state.error = null;
       if (d.head && seen.cur !== d.head) {
         seen = { prev: seen.cur || null, cur: d.head };
         try { localStorage.setItem(seenKey, JSON.stringify(seen)); } catch {}
@@ -192,8 +192,13 @@ export function mountDiff(host, { taskId, api, url, before, after, name = "Chang
     shown = narrow?.matches ? "unified" : state.view;
     const visibleChanges = files.some((f, i) => !state.closed.has(i) && (f.add || f.del));
     const keepY = scrollY;
+    const podsOpen = host.querySelector("details[data-pod-changes]")?.open;
+    const pods = state.pods?.length ? `<details class="adv" data-pod-changes ${podsOpen ? "open" : ""}>
+      <summary>Pods that changed</summary><p class="hint">These are the locked CocoaPods versions in the selected diff. A change with no reason found needs a closer look.</p>
+      <table class="rows prose"><thead><tr><th scope="col">Pod</th><th scope="col">Old version</th><th scope="col">New version</th><th scope="col">Why it changed</th></tr></thead>
+      <tbody>${state.pods.map(p => `<tr><th scope="row">${esc(p.pod)}${p.path ? `<div class="hint">${esc(p.path)}</div>` : ""}</th><td>${esc(p.from ?? "Added")}</td><td>${esc(p.to ?? "Removed")}</td><td>${esc(p.why ?? "No reason found")}</td></tr>`).join("")}</tbody></table></details>` : "";
     host.innerHTML = `<section class="dv">${supplied ? "" : `<div class="sec-head"><h2>Code changes</h2><span class="n">${files.length} file${files.length === 1 ? "" : "s"}, +${add} −${del}</span></div>`}
-      <div class="dv-bar card"><div class="theme" role="group" aria-label="Layout"><button type="button" data-view="unified" aria-pressed="${state.view === "unified"}">Unified</button><button type="button" data-view="split" aria-pressed="${state.view === "split"}">Side by side</button></div>
+      ${pods}<div class="dv-bar card"><div class="theme" role="group" aria-label="Layout"><button type="button" data-view="unified" aria-pressed="${state.view === "unified"}">Unified</button><button type="button" data-view="split" aria-pressed="${state.view === "split"}">Side by side</button></div>
         ${state.prev || state.since ? `<label class="dv-check"><input type="checkbox" data-since ${state.since ? "checked" : ""}> Only what changed since I last looked</label>` : ""}
         <button type="button" class="quiet" data-step="-1" ${visibleChanges ? "" : "disabled"}>Previous change</button>
         <button type="button" class="quiet" data-step="1" ${visibleChanges ? "" : "disabled"}>Next change</button>

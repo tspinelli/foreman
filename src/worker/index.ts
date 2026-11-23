@@ -17,6 +17,8 @@ import { prepareTaskContext, prepareSkills, appendLesson } from '../core/context
 import { withheldPaths } from '../core/secrets.ts';
 import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
+import { gitPodChanges, podLine, podReport, podsToMove, readPodFacts } from './pods.ts';
+import { refreshNativeNote } from './project-map.ts';
 import { prepareCopy, buildDirectory, PreparationError, inspectPreparation, generatedPairs, generatedInScope, generatedReviewNote } from './preparation.ts';
 import { MachineStillBusy, busyReason, maxMachineWait, observeCheck, overloaded, readMachine, retryBusyCheck, sample, trackLight } from './machine.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
@@ -180,6 +182,29 @@ export function cannotRun(output: string): boolean {
   return /database is locked|leftover build|CoreSimulatorService|No space left on device|ENOTCACHED|(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output).replace(/^\s*(?:✔|ok \d).*$/gm, ''));
 }
 const hasCheckSteps = (value: any) => Array.isArray(value?.check_steps) && value.check_steps.length > 0 && value.check_steps.every((step: any) => typeof step === 'string' && step.trim()) && Array.isArray(value.watch_for) && value.watch_for.every((step: any) => typeof step === 'string' && step.trim());
+async function taskPodReport(task: Task, signal: AbortSignal) {
+  if (!task.worktree || !task.base) return '';
+  const run = (args: string[]) => git(task.worktree!, args, signal);
+  const from = await run(['merge-base', task.base, 'HEAD']);
+  const head = await run(['rev-parse', 'HEAD']);
+  return podReport(await gitPodChanges(run, from, head));
+}
+async function planPodSection(project: Project, tree: string, cwd: string, files: string[]) {
+  if (!files.some(path => ['Podfile', 'package.json', 'package-lock.json'].includes(basename(path)))) return '';
+  const info = await inspectPreparation(project, tree);
+  const sections: string[] = [];
+  for (const folder of info.pods) {
+    let pkg = folder;
+    while (pkg !== '.' && !info.packages.includes(pkg)) pkg = dirname(pkg);
+    if (![join(folder, 'Podfile'), join(pkg, 'package.json'), join(pkg, 'package-lock.json')].some(path => files.includes(path))) continue;
+    const { model, unknown } = await readPodFacts(join(cwd, folder), join(cwd, pkg));
+    const moves = podsToMove(model);
+    sections.push(`### ${join(folder, 'Podfile.lock')}\n\n` + model.map(pod => '- ' + podLine(pod)).join('\n') +
+      '\n\nLikely to move: ' + (moves.join(', ') || 'none identified from current metadata') + '.' +
+      (unknown ? ' Some Podfile requirements could not be read.' : ''));
+  }
+  return sections.length ? '\n\n## Native dependencies\n\nThese are provisional. Actual old and new versions appear in the result and diff after Foreman prepares the copy.\n\n' + sections.join('\n\n') : '';
+}
 const ownerChecks = (result: CodeResult) => `How to check it:\n${result.check_steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}\n\nAlso watch for:\n${result.watch_for.length ? result.watch_for.map(step => `- ${step}`).join('\n') : 'No nearby behaviour identified.'}`;
 const codeResult = (value: any, requireSteps = true): CodeResult => {
   if (!value || typeof value.summary !== 'string' || !value.summary.trim() || typeof value.how_to_test !== 'string' || !Array.isArray(value.learned) || !value.learned.every((s: unknown) => typeof s === 'string')) throw new Error('The agent did not return the required result JSON.');
@@ -893,12 +918,13 @@ export class Worker {
       const fileSection = files?.length ? '\n\n## Files expected to change\n\n' + files.map(file => `- \`${file}\``).join('\n') : '';
       const lockfiles: string[] = value.lockfiles ?? [];
       const lockSection = lockfiles.length ? '\n\n## Lockfiles\n\n' + lockfiles.map(path => `- \`${path}\``).join('\n') : '';
+      const podSection = await planPodSection(project, task.worktree!, cwd, files ?? []).catch(() => '');
       const npmItems = value.npm ? [...value.npm.packages, ...(value.npm.files ?? [])] : [];
       const npmSection = npmItems.length ? '\n\n## npm metadata\n\n' + npmItems.map(id => `- \`${id}\``).join('\n') : '';
       const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
       const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${podSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
       task = await this.#move(ctx, 'plan-ready');
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }
@@ -999,7 +1025,8 @@ export class Worker {
     const result = task.worker!.result;
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
     const outcomes = gateOutcomes(task);
-    await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
+    const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
+    await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     await this.#learnings(project.id, result.learned);
     await this.#task(ctx);
     await this.#move(ctx, 'ready');
@@ -1201,7 +1228,8 @@ export class Worker {
         }
       } catch { /* Recording plan accuracy cannot block a landing. */ }
       const landed = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
-      await this.#save(ctx, task => ({ ...task, landed_commit: landed }));
+      task = await this.#save(ctx, task => ({ ...task, landed_commit: landed }));
+      await refreshNativeNote(this.store, project, task).catch(error => this.store.changes.emit('warning', `Could not refresh Native dependencies for ${project.name}: ${firstLine(error)}`));
       await this.#move(ctx, 'landed');
     } catch (error) {
       if (signal.aborted) throw signal.reason;
@@ -1857,7 +1885,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.#save(ctx, task => ({ ...task, decision, agent_note: decision.report }));
         await this.#move(ctx, 'decide');
       } else {
-        await this.#save(ctx, task => ({ ...task, agent_note: result.summary.trim(), result: `${result.summary}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
+        const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
+        await this.#save(ctx, task => ({ ...task, agent_note: result.summary.trim(), result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
         await this.#move(ctx, 'stuck', `${gate.name} still fails, and the fix attempt changed nothing, so Foreman stopped instead of reviewing the same work again: ${firstLine(gate.detail)}. The agent's explanation is shown below; reply with what it needs, then Try again.`);
       }
       throw new Interrupted('The review fix changed nothing.');
@@ -1891,7 +1920,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const weakening = step === 'review' && task.test_weakening?.length
       ? '\nForeman found these test or check weakenings. For each id, either list it in blocking or add a note starting "<id> justified: the test was wrong because …".\n' +
         task.test_weakening.map(f => f.key + ' ' + f.file + ': ' + f.kind + ' — ' + f.line).join('\n') : '';
-    const extra = scope + weakening + generated + '\n' + (task.managed_write ?? '');
+    const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
+    const podReview = pods && '\n\nKeep unexplained pod moves visible for the owner. A missing explanation alone does not make a generated lockfile change out of scope.';
+    const extra = scope + weakening + generated + pods + podReview + '\n' + (task.managed_write ?? '');
     const prompt = await promptFor(this.store, project, task, step, extra, await this.#troubleshootDirectories(project));
     return { extra, generated_paths: generatedInScope(pairs, files), hash: await this.#reviewContextHash(task, prompt) };
   }
@@ -2118,7 +2149,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (!failure) continue;
       if (projectProblem || gate.rounds >= 2) {
         const result = (await this.#task(ctx)).worker!.result!;
-        await this.#save(ctx, task => ({ ...task, result: `${result.summary}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
+        const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
+        await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
         await this.#move(ctx, 'stuck', projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
         throw new Interrupted('A required gate still fails.');
       }

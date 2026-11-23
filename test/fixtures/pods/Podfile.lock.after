@@ -1,0 +1,9 @@
+PODS:
+  - PostHog (3.98.1)
+  - posthog-react-native (2.13.3):
+    - PostHog (~> 3.98.1)
+DEPENDENCIES:
+  - posthog-react-native (from `../node_modules/posthog-react-native`)
+EXTERNAL SOURCES:
+  posthog-react-native:
+    :path: ../node_modules/posthog-react-native

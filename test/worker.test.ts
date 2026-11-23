@@ -13,7 +13,7 @@ import type { Gate } from '../src/core/types.ts';
 import { ForemanStore, ownerResponses, type Action } from '../src/core/index.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
 import { transition } from '../src/core/transitions.ts';
-import { mergeReviewDiff } from '../src/server/diff.ts';
+import { mergeReviewDiff, taskDiff } from '../src/server/diff.ts';
 import { pushProblem } from '../src/worker/build-errors.ts';
 import { PLAN_VERSION, claimedWritePaths } from '../src/worker/managed-paths.ts';
 import { Worker, overlapHold, problemLines } from '../src/worker/index.ts';
@@ -133,6 +133,61 @@ test('an answered decision with uncommitted work is saved before the ask and the
   const asks = (await f.store.readEvents(f.task.id)).filter(event => event.data.ask?.kind === 'decide');
   assert.equal(asks[0].data.ask.copy.dirty, false);
   assert.ok(asks.some(event => event.type === 'ask-default' && event.data.ask.default === 'checks'));
+});
+
+test('scenario: ibird-0039 npm upgrade pins a pod out of range', async t => {
+  const f = await fixture(t, 'ibird-0039');
+  const fixtures = join(import.meta.dirname, 'fixtures', 'pods');
+  const ios = join(f.repo, 'ios'), bin = join(f.root, 'bin');
+  await mkdir(ios); await mkdir(bin);
+  await writeFile(join(f.repo, '.gitignore'), '.fake-*\nPods/\nnode_modules/\n');
+  await writeFile(join(f.repo, 'package-lock.json'), '{}\n');
+  await writeFile(join(ios, 'Podfile'), await readFile(join(fixtures, 'Podfile')));
+  await writeFile(join(ios, 'Podfile.lock'), await readFile(join(fixtures, 'Podfile.lock.before')));
+  await writeFile(join(ios, 'project.pbxproj'), 'original\n');
+  f.git('add', '.'); f.git('commit', '-qm', 'Fixture locks');
+  const originalPath = process.env.PATH;
+  process.env.PATH = bin + ':' + originalPath;
+  t.after(() => { process.env.PATH = originalPath; });
+  await writeFile(join(bin, 'npm'), `#!/bin/sh
+echo '{"changed":true}' > package-lock.json
+`, { mode: 0o755 });
+  const calls = join(f.root, 'pod-calls');
+  await writeFile(join(bin, 'pod'), `#!/bin/sh
+printf '%s\n' "$*" >> '${calls}'
+mkdir -p Pods
+case "$*" in
+  "install")
+    if test -f ../node_modules/posthog-react-native/posthog-react-native.podspec && grep -q 3.92.7 Podfile.lock; then
+      printf '[!] CocoaPods could not find compatible versions for pod "PostHog":\n  In snapshot (Podfile.lock):\n    PostHog (= 3.92.7)\n' >&2
+      exit 1
+    fi ;;
+  "update PostHog --no-repo-update")
+    cp '${join(fixtures, 'Podfile.lock.after')}' Podfile.lock
+    printf churn > project.pbxproj ;;
+  *) exit 2 ;;
+esac
+cp Podfile.lock Pods/Manifest.lock
+`, { mode: 0o755 });
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: ['cmp ios/Podfile.lock ios/Pods/Manifest.lock'], prepare: {
+    install_command: `mkdir -p node_modules; if grep -q 2.13.3 package.json; then mkdir -p node_modules/posthog-react-native; cp '${join(fixtures, 'posthog-react-native.podspec')}' node_modules/posthog-react-native/; fi`,
+  } });
+  await f.start();
+  const planned = await f.state('plan-ready');
+  assert.match(planned.plan, /Native dependencies[\s\S]*PostHog 3\.92\.7/);
+  await f.store.transition(f.task.id, 'approve');
+  const ready = await f.state('ready');
+  assert.equal(await ownerCount(f), 1);
+  assert.deepEqual((await readFile(calls, 'utf8')).trim().split('\n'), ['install', 'update PostHog --no-repo-update']);
+  assert.match(f.git('-C', ready.worktree, 'show', 'HEAD:ios/Podfile.lock'), /PostHog \(3\.98\.1\)/);
+  assert.equal(await readFile(join(ready.worktree, 'ios/project.pbxproj'), 'utf8'), 'original\n');
+  const change = /PostHog \(ios\) \| 3\.92\.7 \| 3\.98\.1 \| posthog-react-native .* requires ~> 3\.98\.1/;
+  assert.match(ready.result, change);
+  assert.match(f.git('-C', ready.worktree, 'show', '-s', '--format=%B', 'HEAD'), change);
+  const since = f.git('-C', ready.worktree, 'rev-parse', 'HEAD^');
+  const diff = await taskDiff(f.store, ready, { since });
+  assert.equal(diff.pods?.find(pod => pod.pod === 'PostHog')?.from, '3.92.7');
+  assert.doesNotMatch(diff.diff, /diff --git a\/package\.json/);
 });
 
 test('scenario: the owner finishes the work in a terminal and retries once', async t => {
