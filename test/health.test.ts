@@ -46,11 +46,15 @@ test('CLI checks distinguish subscription replies, deferred prompts, login and m
   const idle = async () => true;
   for (const agent of ['claude', 'codex'] as const) {
     const login = agent === 'claude' ? '{"authMethod":"claude.ai"}' : 'Logged in using ChatGPT';
-    const replies = ['1.2.3', login, 'OK', '1.2.3', login, '1.2.3', 'signed out', '1.2.3', login, 'Rate limit reached'];
+    const ok = agent === 'claude' ? 'OK.\n\nExtra commentary.' : 'OK';
+    const failure = 'Rate limit reached\nExpected reply: OK';
+    const replies = ['1.2.3', login, ok, '1.2.3', login, '1.2.3', 'signed out', '1.2.3', login, failure];
     const model = agent === 'claude' ? 'haiku' : 'gpt-6-luna';
     const calls: string[][] = [];
     const run = async (_agent: string, args: string[]) => { calls.push(args); const next = replies.shift(); if (!next) throw new Error('missing'); return next; };
-    assert.equal((await cliCheck(agent, idle, run, model)).status, 'pass');
+    const passed = await cliCheck(agent, idle, run, model);
+    assert.equal(passed.status, 'pass');
+    assert.equal(passed.detail, '1.2.3\n' + ok);
     const flag = calls[2].indexOf('--model');
     assert.ok(flag >= 0);
     assert.equal(calls[2][flag + 1], model);
@@ -61,7 +65,7 @@ test('CLI checks distinguish subscription replies, deferred prompts, login and m
     assert.equal(signedOut.detail, 'signed out');
     const wrongReply = await cliCheck(agent, idle, run, model);
     assert.equal(wrongReply.status, 'fail');
-    assert.equal(wrongReply.detail, 'Rate limit reached');
+    assert.equal(wrongReply.detail, failure);
     const missing = await cliCheck(agent, idle, run, model);
     assert.equal(missing.fix, 'type -a ' + agent);
     assert.equal(missing.detail, 'missing');
