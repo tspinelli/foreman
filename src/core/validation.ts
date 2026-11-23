@@ -101,6 +101,7 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules, catalog), 'project');
   if (value.model_rules_small !== undefined) validFile(modelRules(value.model_rules_small, catalog), 'project');
   validFile(value.keep_local_base === undefined || typeof value.keep_local_base === 'boolean', 'project');
+  validFile(value.overlap_hold === undefined || ['strict', 'balanced', 'off'].includes(value.overlap_hold), 'project');
   validFile(value.checks_one_at_a_time === undefined || typeof value.checks_one_at_a_time === 'boolean', 'project');
   const trial = value.effort_trial;
   validFile(trial === undefined || object(trial) && ['plan', 'code', 'review'].includes(trial.step) && date(trial.started) && (trial.category === undefined || isCategory(trial.category)) &&
@@ -112,6 +113,10 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(value.disabled_skills === undefined || strings(value.disabled_skills), 'project');
   validFile(value.color === undefined || typeof value.color === 'string', 'project');
   validFile((value.last_build === undefined || typeof value.last_build === 'string') && (value.release_style === undefined || typeof value.release_style === 'string') && (value.release === undefined || typeof value.release === 'string') && (value.exports === undefined || Array.isArray(value.exports) && value.exports.every((item: any) => object(item) && ['name', 'command', 'file'].every(key => typeof item[key] === 'string' && item[key].trim()))), 'project');
+}
+export function plannedAreas(value: unknown, files?: string[]) {
+  return value === undefined || object(value) && Object.entries(value).every(([path, areas]) =>
+    files?.includes(path) && Array.isArray(areas) && areas.length <= 20 && areas.every(a => typeof a === 'string' && a.trim() && a.length <= 160));
 }
 export function fileList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(path => typeof path === 'string' && !/[\\\x00-\x1f]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..'));
@@ -131,7 +136,12 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.files === undefined || fileList(value.files) && value.files.length <= 100, 'planned files');
   const prior = value.replan;
   validFile(prior === undefined || object(prior) && ['small', 'medium', 'large'].includes(prior.size) && (prior.outcome === undefined || ['code', 'decision', 'research', 'staged'].includes(prior.outcome)) && (prior.files === undefined || fileList(prior.files)) && typeof prior.plan === 'string' && (prior.same_scope === undefined || typeof prior.same_scope === 'boolean'), 'previous plan');
-  validFile(value.overlap === undefined || object(value.overlap) && typeof value.overlap.task === 'string' && fileList(value.overlap.files), 'overlap');
+  validFile(plannedAreas(value.areas, value.files), 'planned areas');
+  validFile(value.overlap_ran === undefined || strings(value.overlap_ran), 'parallel tasks');
+  validFile(value.overlap === undefined || object(value.overlap) && typeof value.overlap.task === 'string' && fileList(value.overlap.files)
+    && (value.overlap.why === undefined || typeof value.overlap.why === 'string')
+    && (value.overlap.since === undefined || Number.isFinite(Date.parse(value.overlap.since)))
+    && (value.overlap.expected_minutes === undefined || Number.isInteger(value.overlap.expected_minutes) && value.overlap.expected_minutes > 0), 'overlap');
   validFile(value.overlap_ok === undefined || typeof value.overlap_ok === 'boolean', 'overlap override');
   validFile(value.merge_with === undefined || typeof value.merge_with === 'string', 'conflicting landing');
   const review = value.merge_review;
@@ -220,15 +230,11 @@ export function batchPlan(value: any, items: string[]) {
   const plans = value.items.map(p => {
     if (p.category !== undefined && !isCategory(p.category)) throw new ForemanError('Choose a valid task category for ' + p.task + '.');
     if (!['small', 'medium', 'large'].includes(p.size) || !Array.isArray(p.steps) || !p.steps.every((s: string) => steps.includes(s)) || !fileList(p.files) || p.files.length > 100 || !Array.isArray(p.after) || !p.after.every((id: string) => items.includes(id) && value.order.indexOf(id) < value.order.indexOf(p.task))) throw new ForemanError('Check the size, steps, files and prerequisite order for ' + p.task + '.');
+    if (!plannedAreas(p.areas, p.files)) throw new ForemanError('Check the planned file areas for ' + p.task + '.');
     required(p.plan_markdown, 'a plan for ' + p.task);
     required(p.done_when, 'completion criteria for ' + p.task);
     const files = p.files.length ? '\n\n## Files expected to change\n\n' + p.files.map((f: string) => '- `' + f + '`').join('\n') : '';
-    return { ...(isCategory(p.category) ? { category: p.category } : {}), task: p.task, size: p.size, steps: p.steps, plan: p.plan_markdown + files + '\n\n## Done when\n\n' + p.done_when, files: p.files, after: [...new Set<string>(p.after)] };
+    return { ...(isCategory(p.category) ? { category: p.category } : {}), task: p.task, size: p.size, steps: p.steps, plan: p.plan_markdown + files + '\n\n## Done when\n\n' + p.done_when, files: p.files, areas: p.areas, after: [...new Set<string>(p.after)] };
   });
-  for (const p of plans) {
-    for (const earlier of plans) {
-      if (value.order.indexOf(earlier.task) < value.order.indexOf(p.task) && earlier.files.some((f: string) => p.files.includes(f)) && !p.after.includes(earlier.task)) p.after.push(earlier.task);
-    }
-  }
   return { plans, order: value.order, notes: value.notes };
 }

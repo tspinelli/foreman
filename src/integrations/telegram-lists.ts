@@ -57,7 +57,7 @@ export async function collect(store: ForemanStore, projects: Project[], live?: L
     const dependency = dependencyFor(t);
     if (dependency && (backlog || t.state === 'queued' && (t.plan.trim() || t.kind === 'research'))) return 'waits for ' + dependency;
     if (backlog && tasks.some(b => b.kind === 'batch' && !['done', 'cancelled'].includes(b.state) && b.batch?.items.includes(t.id))) return 'in an open batch';
-    const hold = overlapHold(t, scheduled);
+    const hold = overlapHold(t, scheduled, projects.find(p => p.id === t.project));
     if (hold) return 'waiting for ' + hold.task + ' (same files)';
     if (!live || live.closed) return 'worker is off on the Mac';
     if (!free) return 'all ' + capacity + ' task slots busy';

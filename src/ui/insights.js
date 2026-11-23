@@ -47,6 +47,7 @@ function reworkHtml(r) {
   const gates = Object.entries(r.fix_rounds_by_gate);
   return `<section class="card"><details class="adv" id="usage-stuck"><summary>Rework: where tasks got stuck</summary>
     <p>${number(r.stuck_tasks)} of ${number(r.tasks)} tasks got stuck at least once (${number(r.stuck_events)} stuck events, ${number(r.retries)} retries).</p>
+    ${r.overlap ? `<p class="hint">Tasks held for shared files: ${number(r.overlap.held_tasks)} (${number(r.overlap.held_minutes)} minutes). Ran alongside a task changing the same files: ${number(r.overlap.parallel_tasks)}, with ${number(r.overlap.parallel_conflicts)} merge conflicts, ${number(r.overlap.parallel_resolved)} resolved automatically. Other merge conflicts: ${number(r.overlap.other_conflicts)}.</p>` : ''}
     <p>${number(r.empty_retries)} retries ran the coding agent again with nothing to change, and ${number(r.process_decisions)} agent decisions were only about running Foreman's checks.</p>
     <p class="hint">Tasks count once if they had activity in the selected period. Each stop and each retry counts separately.</p>
     ${r.operator_repairs ? `<p>Automatic repair attempts: ${number(r.operator_repairs)}. Tasks recovered without you: ${number(r.operator_recovered)}.</p><p class="hint">A task counts once when it reaches ready, landing or done after an automatic repair in this period, before it gets stuck again.</p>` : '<p class="empty">No automatic repairs in this period. Select a longer period to see earlier repairs.</p>'}

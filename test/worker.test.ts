@@ -16,7 +16,7 @@ import { transition } from '../src/core/transitions.ts';
 import { mergeReviewDiff, taskDiff } from '../src/server/diff.ts';
 import { pushProblem } from '../src/worker/build-errors.ts';
 import { PLAN_VERSION, claimedWritePaths } from '../src/worker/managed-paths.ts';
-import { Worker, overlapHold, problemLines } from '../src/worker/index.ts';
+import { Worker, expectedMinutes, overlapHold, problemLines } from '../src/worker/index.ts';
 import { readMachine, setMachineReader } from '../src/worker/machine.ts';
 import { requiredGates, gateCommand } from '../src/worker/config.ts';
 import { buildDetails } from '../src/server/builds.ts';
@@ -1034,8 +1034,39 @@ test('planned files hold only overlapping work in the same project', async t => 
   const f = await fixture(t);
   const task = { ...f.task, state: 'queued' as const, files: ['answer.js'] };
   const other = { ...task, id: 'trial-0099', state: 'running' as const };
-  assert.deepEqual(overlapHold(task, [other]), { task: other.id, files: task.files });
-  for (const candidate of [{ ...task, files: ['other.js'] }, { ...task, files: undefined }, { ...task, overlap_ok: true }, { ...task, project: 'other' }]) assert.equal(overlapHold(candidate, [other]), undefined);
+  const project = await f.store.getProject('trial');
+  const strict = { ...project, overlap_hold: 'strict' as const };
+  assert.ok(overlapHold(task, [other], strict));
+  assert.ok(overlapHold(task, [other], { ...project, gates: { sensitive: ['answer'] } }));
+  assert.ok(overlapHold({ ...task, size: 'large' }, [{ ...other, size: 'large' }], project));
+  const planned = { ...task, areas: { 'answer.js': ['render'] } };
+  assert.ok(overlapHold(planned, [{ ...other, areas: { 'answer.js': [' Render '] } }], project));
+  assert.equal(overlapHold(planned, [{ ...other, areas: { 'answer.js': ['save'] } }], project), undefined);
+  assert.equal(overlapHold(task, [other], project), undefined);
+  assert.ok(overlapHold(task, [{ ...other, state: 'landing' }], project));
+  assert.equal(overlapHold(task, [{ ...other, state: 'landing' }], { ...project, overlap_hold: 'off' }), undefined);
+  for (const state of ['ready', 'queued', 'stuck'] as const) assert.equal(overlapHold({ ...task, overlap: { task: other.id, files: task.files } }, [{ ...other, state }], strict), undefined);
+  assert.equal(overlapHold(task, [{ ...other, worker: { epoch: 'a', spent_ms: 0, tokens: 0, pause: { agent: 'codex', kind: 'limit', until: 100 } } }], strict, 99), undefined);
+  for (const candidate of [{ ...task, files: ['other.js'] }, { ...task, files: undefined }, { ...task, overlap_ok: true }, { ...task, project: 'other' }]) assert.equal(overlapHold(candidate, [other], strict), undefined);
+  const start = new Date(0).toISOString();
+  const running = { runs: [{ step: 'code' as const, started: start, ended: null }], events: [] };
+  assert.equal(expectedMinutes(other, running, [], 60000), 14);
+  const history = [1, 7, 20].map(minutes => ({ events: [], runs: [{ step: 'code' as const, started: start, ended: new Date(minutes * 60000).toISOString() }] }));
+  assert.equal(expectedMinutes(other, running, history, 60000), 19);
+});
+
+test('scenario: a ready task releases a queued task even in strict mode', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await f.store.saveProject({ overlap_hold: 'strict' }, 'trial');
+  await f.store.updateTask(f.task.id, task => ({ ...task, files: ['answer.js'] }));
+  await f.start();
+  await f.state('ready');
+  const next = await f.store.createTask('trial', { title: 'Second change', request: 'Fix answer.js', backlog: true });
+  await f.store.updateTask(next.id, task => ({ ...task, backlog: false, state: 'queued', plan: f.task.plan, plan_version: PLAN_VERSION, files: ['answer.js'], overlap: { task: f.task.id, files: ['answer.js'] } }));
+  await until(async () => (await f.store.readEvents(next.id)).some(e => e.data.to === 'running'));
+  const events = await f.store.readEvents(next.id);
+  assert.ok(events.some(e => e.type === 'overlap-clear'));
+  assert.ok(!events.some(e => e.type === 'overlap-wait'));
 });
 
 for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive']) test(`landing conflict: ${scenario}`, async t => {

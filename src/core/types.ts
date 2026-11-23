@@ -68,6 +68,7 @@ export interface Project {
   id: string; name: string; repo: string; subdir: string; setup: string; checks: string[];
   jira?: { site?: string; project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string; also?: { project: string; start_status?: string; done_status?: string; done_assignee?: string; done_assignee_name?: string }[] }; // also: further Jira projects, each with its own workflow choices agent: Agent; rules: string;
   keep_local_base?: boolean; // fast-forward the owner's local base after pushes; absent = on
+  overlap_hold?: 'strict' | 'balanced' | 'off';
   checks_one_at_a_time?: boolean; // serialize this project’s check suites
   gates?: GatePolicy;
   share?: string[]; share_agents?: Record<string, boolean>; try?: TryTarget[];
@@ -111,13 +112,15 @@ export interface ResearchReport {
 export interface Task {
   escalation?: { rung: number; trigger: number; history: { at: string; reason: string; rule: ModelRule }[] };
   files?: string[];
-  overlap?: { task: string; files: string[] };
+  areas?: Record<string, string[]>;
+  overlap_ran?: string[];
+  overlap?: { task: string; files: string[]; why?: string; since?: string; expected_minutes?: number };
   overlap_ok?: boolean;
   merge_with?: string;
   merge_review?: { files: string[]; head: string; incoming: string; index: string; hashes: string[]; with?: string; approved?: boolean };
   backlog?: boolean; rank?: number; links?: string[];
   kind?: 'research' | 'batch';
-  batch?: { items: string[]; plans?: { category?: Category; task: string; size: Task['size']; steps: Step[]; plan: string; files: string[]; after: string[] }[]; order?: string[]; notes?: string; approved?: string[] };
+  batch?: { items: string[]; plans?: { category?: Category; task: string; size: Task['size']; steps: Step[]; plan: string; files: string[]; areas?: Task['areas']; after: string[] }[]; order?: string[]; notes?: string; approved?: string[] };
   approved_in_batch?: string;
   from_research?: string;
   mismatch?: { project: string; reason: string; handoff?: string };

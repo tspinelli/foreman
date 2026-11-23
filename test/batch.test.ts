@@ -11,6 +11,8 @@ test('batch planning requires every item and prerequisites first', () => {
   const ids = ['a', 'b'], value = answer(ids);
   assert.throws(() => batchPlan({ ...value, items: value.items.slice(1) }, ids));
   assert.throws(() => batchPlan({ ...value, order: ['b', 'a'] }, ids));
+  value.items[1].after = [];
+  assert.deepEqual(batchPlan(value, ids).plans[1].after, []);
 });
 
 test('batch approval queues kept items together and leaves dropped work in the backlog', async t => {

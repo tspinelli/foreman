@@ -30,7 +30,7 @@ import { aborted, stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
-import type { Action, Agent, CodeResult, Project, RunReceipt, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
+import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
@@ -39,7 +39,7 @@ import { weakenedTests } from './test-weakening.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
-import { planFindings, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
+import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
 class MissingProvider extends Error {}
@@ -77,6 +77,7 @@ export function validatePlan(value: any) {
   if (value.npm !== undefined && !npmSpec(value.npm)) throw new Error('The planner returned invalid npm versions or tarball paths.');
   if (value.options !== undefined && (!Array.isArray(value.options) || !value.options.every((o: any) => object(o) && ['title', 'request'].every(key => typeof o[key] === 'string' && o[key].trim()) && ['small', 'medium', 'large'].includes(o.size) && o.task === undefined))) throw new Error('The planner returned invalid options.');
   if (value.files !== undefined && (!fileList(value.files) || value.files.length > 100)) throw new Error('The planner returned invalid project-relative files.');
+  if (!plannedAreas(value.areas, value.files)) throw new Error('The planner returned invalid file areas.');
   if (!['code', 'decision', 'research', 'staged'].includes(value.outcome)) throw new Error('The planner must choose a task outcome.');
   // "staged" means only: a report and decision first, then code. A planner that splits code work into several steps means a code plan; its steps are already in the plan text.
   if (value.outcome === 'staged' && Array.isArray(value.stages) && value.stages.length && value.stages.every((stage: any) => object(stage) && typeof stage.what === 'string' && stage.what.trim())) {
@@ -86,15 +87,63 @@ export function validatePlan(value: any) {
   if (value.outcome === 'staged' && !(Array.isArray(value.stages) && value.stages.length === 2 && value.stages.every((stage: any, i: number) => object(stage) && stage.outcome === (i ? 'code' : 'decision') && typeof stage.what === 'string' && stage.what.trim()))) throw new Error('The planner returned invalid stages.');
 }
 
-export function overlapHold(task: Task, tasks: Task[]): Task['overlap'] {
-  if (task.state !== 'queued' || task.overlap_ok || !task.files?.length) return;
+function sharedFiles(task: Task, other: Task, now: number) {
+  if (task.state !== 'queued' || other.id === task.id || other.project !== task.project ||
+      !['running', 'checking', 'landing'].includes(other.state) || (other.worker?.pause?.until ?? 0) > now) return [];
+  return task.files?.filter(file => other.files?.includes(file)) ?? [];
+}
+
+export function overlapShared(task: Task, tasks: Task[], now = Date.now()) {
+  return tasks.filter(other => sharedFiles(task, other, now).length).map(other => other.id);
+}
+
+export function overlapHold(task: Task, tasks: Task[], project?: Project, now = Date.now()): Task['overlap'] {
+  if (task.state !== 'queued' || !task.files?.length || task.overlap_ok || project?.overlap_hold === 'off') return;
   for (const other of tasks) {
-    if (other.id === task.id || other.project !== task.project) continue;
-    // Keep an existing hold while the owner reviews the first task for landing.
-    if (!['running', 'checking', 'landing'].includes(other.state) && !(other.state === 'ready' && task.overlap?.task === other.id)) continue;
-    const files = task.files.filter(file => other.files?.includes(file));
-    if (files.length) return { task: other.id, files };
+    const files = sharedFiles(task, other, now);
+    if (!files.length) continue;
+    let why;
+    if (other.state === 'landing') why = 'the other task is landing';
+    else if (project?.overlap_hold === 'strict') why = 'this project waits for any shared file';
+    else if (project && files.some(file => sensitivePath(project, file))) why = 'a shared file is sensitive';
+    else if (task.size === 'large' && other.size === 'large') why = 'both tasks are large';
+    else if (files.some(file => Array.isArray(task.areas?.[file]) && Array.isArray(other.areas?.[file]) &&
+      task.areas[file].some(area => other.areas![file].some(name => name.trim().toLowerCase() === area.trim().toLowerCase())))) why = 'both plans change the same area';
+    if (why) return { task: other.id, files, why };
   }
+}
+
+// Typical minutes measured Nov 22, used until a step has three local samples.
+const typicalMinutes = { plan: 2, code: 2, check: 6, review: 3, landing: 3.5 };
+type TimingHistory = { runs: Pick<RunReceipt, 'step' | 'started' | 'ended'>[]; events: TaskEvent[] };
+export function expectedMinutes(blocker: Task, current: TimingHistory, history: TimingHistory[], now = Date.now()) {
+  const typical = { ...typicalMinutes };
+  const steps = Object.keys(typical) as (keyof typeof typical)[];
+  for (const step of steps) {
+    const samples: number[] = [];
+    for (const { runs, events } of history) {
+      if (step === 'landing' || step === 'check') {
+        const state = step === 'check' ? 'checking' : 'landing';
+        let entered;
+        for (const e of events) {
+          const reviewStarted = step === 'check' && e.type === 'gate-started' && ['review', 'security'].includes(String(e.data.gate));
+          if ((e.data.from === state || reviewStarted) && entered !== undefined) {
+            samples.push((Date.parse(e.t) - entered) / 60000);
+            entered = undefined;
+          }
+          if (e.data.to === state) entered = Date.parse(e.t);
+        }
+      } else for (const r of runs) if (r.step === step && r.ended) samples.push((Date.parse(r.ended) - Date.parse(r.started)) / 60000);
+    }
+    samples.sort((a, b) => a - b);
+    if (samples.length >= 3) typical[step] = (samples[Math.floor((samples.length - 1) / 2)] + samples[Math.floor(samples.length / 2)]) / 2;
+  }
+  const open = current.runs.findLast(r => !r.ended);
+  const step = blocker.state === 'landing' ? 'landing' : blocker.state === 'checking' ? 'check' :
+    open?.step === 'security' ? 'review' : steps.find(s => s === open?.step) ?? 'plan';
+  const start = blocker.state === 'running' && open ? open.started : current.events.findLast(e => e.data.to === blocker.state)?.t;
+  const elapsed = start ? Math.max(0, (now - Date.parse(start)) / 60000) : 0;
+  return Math.ceil(steps.slice(steps.indexOf(step) + 1).reduce((sum, s) => sum + typical[s], Math.max(1, typical[step] - elapsed)));
 }
 
 const digest = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
@@ -420,15 +469,27 @@ export class Worker {
           }
           continue;
         }
-        const hold = overlapHold(task, scheduled);
+        const project = task.state === 'queued' && task.files?.length ? await this.store.getProject(task.project) : undefined;
+        const hold = overlapHold(task, scheduled, project);
         if (hold) {
-          if (JSON.stringify(task.overlap) !== JSON.stringify(hold)) {
-            await this.store.updateTask(task.id, current => current.overlap_ok ? current : { ...current, overlap: hold });
-            await this.#event(task.id, 'overlap-wait', `Waiting for ${hold.task}: both change ${hold.files.join(', ')}.`);
+          if (task.overlap?.task !== hold.task || task.overlap.why !== hold.why || JSON.stringify(task.overlap.files) !== JSON.stringify(hold.files)) {
+            const blocker = scheduled.find(other => other.id === hold.task)!;
+            const recent = tasks.filter(other => other.project === task.project && other.state === 'done')
+              .sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 20);
+            const [current, ...history] = await Promise.all([blocker, ...recent].map(async other => ({
+              runs: await this.store.readRuns(other.id), events: await this.store.readEvents(other.id),
+            })));
+            hold.expected_minutes = expectedMinutes(blocker, current, history);
+            hold.since = new Date().toISOString();
+            const saved = await this.store.updateTask(task.id, current => current.overlap_ok || current.backlog || current.state !== 'queued' ? current : { ...current, overlap: hold });
+            if (saved.overlap?.since === hold.since) await this.#event(task.id, 'overlap-wait', `Waiting for ${hold.task}: ${hold.why}. About ${hold.expected_minutes} more minutes.`);
           }
           continue;
         }
-        if (task.overlap) await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
+        if (task.overlap) {
+          await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
+          await this.#event(task.id, 'overlap-clear', 'The shared files no longer require a wait.');
+        }
         if (Date.now() < this.#nextStart) { eligible.add(task.id); continue; }
         const pause = task.worker?.pause;
         if (pause && pause.until > Date.now()) {
@@ -462,8 +523,8 @@ export class Worker {
         held?.untrack();
         this.#taskWaits.delete(task.id);
         if (held) await this.store.activity(task.id, 'Starting this task.', true);
-        await this.#launch(task, busy ? 0 : undefined);
-        if (task.state === 'queued') scheduled.unshift({ ...task, state: 'running' });
+        await this.#launch(task, busy ? 0 : undefined, overlapShared(task, scheduled));
+        if (task.state === 'queued' && this.#active.has(task.id)) scheduled.unshift({ ...task, state: 'running' });
         this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
       }
       for (const [id, held] of this.#taskWaits) if (!eligible.has(id)) { held.untrack(); this.#taskWaits.delete(id); }
@@ -760,7 +821,7 @@ export class Worker {
     if (!result.ok) throw new Interrupted(result.error.message);
     return result.task;
   }
-  async #launch(task: Task, admitWaitMs?: number): Promise<void> {
+  async #launch(task: Task, admitWaitMs?: number, parallel: string[] = []): Promise<void> {
     const current = await this.store.updateTask(task.id, latest => {
       if (latest.state !== task.state || (latest.backlog || latest.after?.length) && ['inbox', 'queued'].includes(latest.state) || !activeStates.includes(latest.state)) throw new Interrupted('Task changed before starting.');
       latest.worker ??= { epoch: randomUUID(), spent_ms: 0, tokens: 0 };
@@ -768,6 +829,10 @@ export class Worker {
     });
     const checkpoint = current.worker!;
     if (this.#closed) return;
+    if (parallel.length) {
+      await this.store.updateTask(task.id, latest => ({ ...latest, overlap_ran: [...new Set([...(latest.overlap_ran ?? []), ...parallel])] }));
+      await this.#event(task.id, 'overlap-parallel', 'Started alongside ' + parallel.join(', ') + ' with shared files.');
+    }
     const ctx: Context = { id: task.id, admitWaitMs, epoch: checkpoint.epoch, controller: new AbortController(), started: Date.now(), spent: checkpoint.spent_ms, tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
     this.#active.set(task.id, ctx);
     ctx.promise = this.#flow(ctx).catch(async error => {
@@ -958,7 +1023,7 @@ export class Worker {
       const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
       const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${podSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${podSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
       if (changes.length) await this.#event(ctx.id, 'plan-changed', 'Please review the new plan: ' + changes.join('; '));
       task = await this.#move(ctx, 'plan-ready');
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;

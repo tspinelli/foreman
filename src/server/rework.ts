@@ -11,6 +11,7 @@ export function reworkReport(history: History[], since: number, until: number, d
   const reasons = new Map<string, Reason>(), hours: number[] = [];
   const worst: { id: string; title: string; project: string; stuck: number; top_reason: string }[] = [];
   const weakening = { hits: 0, tasks: 0, in_fix_rounds: 0, manual: 0 };
+  const overlap = { held_tasks: 0, held_minutes: 0, parallel_tasks: 0, parallel_conflicts: 0, parallel_resolved: 0, other_conflicts: 0 };
   let tasks = 0, retries = 0, empty_retries = 0, process_decisions = 0, stuck_events = 0, operator_repairs = 0, operator_recovered = 0;
   const reviews_by_independence = { 'other-provider': 0, 'other-model': 0, 'fresh-session': 0 };
   for (const { task, events, runs } of history) {
@@ -19,6 +20,15 @@ export function reworkReport(history: History[], since: number, until: number, d
       const step = run.step === 'chat' ? run.chat_step : run.step;
       if (run.exit === 0 && run.independence && (step === 'review' || step === 'security') && time >= since && time <= until) reviews_by_independence[run.independence]++;
     }
+    let holdStart: number | undefined, held = false, parallel = false, countedParallel = false;
+    function finishHold(end: number) {
+      if (holdStart === undefined) return;
+      if (end >= since) {
+        held = true;
+        overlap.held_minutes += (end - Math.max(since, holdStart)) / 60000;
+      }
+      holdStart = undefined;
+    }
     let flagged = false;
     const counts = new Map<string, number>();
     let awaitingRecovery = false, recovered = false, active = false, stuck = 0, first = Infinity, done = -Infinity;
@@ -26,7 +36,22 @@ export function reworkReport(history: History[], since: number, until: number, d
       const time = Date.parse(e.t);
       if (time > until) continue;
       const current = time >= since;
+      if (e.type === 'overlap-wait') holdStart ??= time;
+      else if (e.type === 'overlap-clear' || e.type === 'backlogged' || e.data.to && e.data.to !== e.data.from || e.type === 'edited' && e.text.includes('Start anyway')) finishHold(time);
+      if (e.type === 'overlap-parallel') {
+        parallel = true;
+        if (current && !countedParallel) overlap.parallel_tasks++;
+        countedParallel ||= current;
+      }
       if (current) {
+        // Owner-approved sensitive resolutions already counted at the merge-sensitive stop.
+        const resolved = e.type === 'landing-resolved' && !e.text.startsWith('Staged the approved resolution');
+        if (resolved || e.type === 'stuck' && ['merge', 'merge-sensitive'].includes(stuckReason(e.text).key)) {
+          if (parallel) {
+            overlap.parallel_conflicts++;
+            if (resolved) overlap.parallel_resolved++;
+          } else overlap.other_conflicts++;
+        }
         active = true;
         if (e.type === 'test-weakening' && Array.isArray(e.data.keys) && e.data.keys.length) {
           weakening.hits += e.data.keys.length;
@@ -68,6 +93,8 @@ export function reworkReport(history: History[], since: number, until: number, d
         counts.set(key, (counts.get(key) ?? 0) + 1);
       } else row.previous = (row.previous ?? 0) + 1;
     }
+    finishHold(until);
+    if (held) overlap.held_tasks++;
     if (recovered) operator_recovered++;
     if (active) tasks++;
     if (done >= first) hours.push((done - first) / 3600000);
@@ -82,7 +109,8 @@ export function reworkReport(history: History[], since: number, until: number, d
   }
   hours.sort((a, b) => a - b);
   const mid = Math.floor(hours.length / 2);
-  return { reviews_by_independence, test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
+  overlap.held_minutes = Math.round(overlap.held_minutes);
+  return { overlap, reviews_by_independence, test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
     median_hours_to_done: hours.length ? (hours[mid] + hours[Math.floor((hours.length - 1) / 2)]) / 2 : null,
     fix_rounds_by_gate: Object.fromEntries(gates), worst: worst.sort((a,b) => b.stuck - a.stuck || a.id.localeCompare(b.id)).slice(0, 5) };
 }

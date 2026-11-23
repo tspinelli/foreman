@@ -46,3 +46,14 @@ test('rework compares local periods and drafts one open backlog fix per recurrin
   await proposeStuckFixes(store, 'trial', new Date(+now + 3600000));
   assert.equal((await store.listTasks('trial')).length, 4);
 });
+
+test('rework counts time held within the period and separates parallel conflicts', async t => {
+  const { store } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Overlap', request: '' });
+  const event = (minute: number, type: string, text = '') => ({ t: new Date(minute * 60000).toISOString(), type, text, data: {} });
+  const merge = "Couldn't merge: the latest main changed the same lines";
+  const events = [event(0, 'overlap-wait'), event(4, 'edited', 'The owner chose Start anyway.'), event(5, 'stuck', merge),
+    event(6, 'overlap-parallel'), event(7, 'landing-resolved'), event(8, 'stuck', merge), event(9, 'overlap-wait')];
+  assert.deepEqual(reworkReport([{ task, events }], 60000, 11 * 60000, 1, new Map()).overlap,
+    { held_tasks: 1, held_minutes: 5, parallel_tasks: 1, parallel_conflicts: 2, parallel_resolved: 1, other_conflicts: 1 });
+});
