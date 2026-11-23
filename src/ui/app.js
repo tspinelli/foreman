@@ -274,6 +274,13 @@ function showUndo(host, task) {
 
 const queued = new Map(), pending = new Map();
 let frame, userTurn = false, turnTimer, above, aboveTarget;
+// Live repaints wait until the owner stops scrolling. A page that changes under a scroll in progress reads as a jump, and Safari drops the scroll's momentum.
+let scrolledAt = 0, scrollBegan = 0;
+if (typeof addEventListener === "function") for (const type of ["scroll", "wheel", "touchmove"]) {
+  addEventListener(type, () => { const now = Date.now(); if (now - scrolledAt > 250) scrollBegan = now; scrolledAt = now; }, { passive: true, capture: true });
+}
+// Milliseconds left to wait, or 0. A scroll that never pauses stops holding updates back after 8 seconds.
+const scrollWait = () => { const now = Date.now(); return now - scrollBegan > 8000 ? 0 : Math.max(0, 250 - (now - scrolledAt)); };
 for (const event of ["click", "input", "change", "keydown", "submit"]) {
   document.addEventListener(event, e => {
     // Events the page dispatches itself (e.g. the project page's "change") are not the owner acting.
@@ -287,7 +294,9 @@ for (const event of ["click", "input", "change", "keydown", "submit"]) {
 function queuePaint(key, paint) {
   queued.set(key, paint);
   if (frame) return;
-  frame = requestAnimationFrame(() => {
+  const flush = () => {
+    const wait = scrollWait();
+    if (wait) { frame = setTimeout(() => { frame = requestAnimationFrame(flush); }, wait); return; }
     frame = null;
     const paints = [...queued.values()];
     queued.clear();
@@ -296,7 +305,8 @@ function queuePaint(key, paint) {
     userTurn = false;
     try { holdAnchor(() => paints.forEach(run => run())); }
     finally { userTurn = previousTurn; }
-  });
+  };
+  frame = requestAnimationFrame(flush);
 }
 
 function showAbove(target) {
@@ -3585,7 +3595,11 @@ async function refreshAll() {
     } while (again);
   } finally { refreshing = false; }
 }
-function refreshSoon() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshAll, 120); }
+function refreshSoon() {
+  clearTimeout(refreshTimer);
+  const run = () => { const wait = scrollWait(); if (wait) refreshTimer = setTimeout(run, wait); else refreshAll(); };
+  refreshTimer = setTimeout(run, 120);
+}
 
 function connect() {
   const es = new EventSource("/api/stream");

@@ -396,6 +396,22 @@ test('live paint bursts coalesce and navigation discards the previous page work'
   assert.match(source, /async function render\(\) \{\s*queued.clear\(\)/);
 });
 
+test('live paints wait until scrolling stops', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const frames: Function[] = [], timers: Function[] = [], scroll: Function[] = [];
+  const { queuePaint } = runInNewContext(source.slice(source.indexOf('const queued ='), source.indexOf('function showAbove')) + '\n({ queuePaint })', {
+    document: { addEventListener() {} }, holdAnchor: (write: Function) => write(),
+    addEventListener: (type: string, fn: Function) => { if (type === 'scroll') scroll.push(fn); },
+    requestAnimationFrame: (fn: Function) => frames.push(fn), setTimeout: (fn: Function) => timers.push(fn),
+  });
+  const paints: string[] = [];
+  scroll[0]();
+  queuePaint('board', () => paints.push('painted'));
+  frames.pop()!();
+  assert.deepEqual(paints, [], 'nothing moves while the page is scrolling');
+  assert.equal(timers.length, 1);
+});
+
 test('scroll anchoring uses a surviving reading position and leaves the page top alone', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   let offset = 0;
