@@ -35,6 +35,33 @@ test('remote check uses the base branch and preserves a useful git error', async
   assert.match(message(await summary(store), 'today'), /Health: 1 failure — Trial remote/);
 });
 
+test('saving a passing health result refreshes the board without a task change', async t => {
+  const { store, json, fetch, base, beforeClose } = await serverFixture(t, () => ({ workerEnabled: false }));
+  const path = await store.path('health.json');
+  const item = { id: 'remote-ibird-react', group: 'remote', title: 'Project remote', message: 'Saved result' };
+  const save = (status: string) => writeFile(path, JSON.stringify({ checked_at: new Date().toISOString(), items: [{ ...item, status }] }));
+  await save('fail');
+  assert.equal((await json('/api/overview')).data.health.failing, 1);
+
+  const abort = new AbortController();
+  beforeClose(() => abort.abort());
+  const timeout = setTimeout(() => abort.abort(), 5000);
+  try {
+    const stream = await fetch(base + '/api/stream', { signal: abort.signal });
+    const reader = stream.body!.getReader();
+    await save('pass');
+    store.changes.emit('change', { path });
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (!buffer.includes('event: overview\n')) {
+      const chunk = await reader.read();
+      assert.ok(!chunk.done);
+      buffer += decoder.decode(chunk.value, { stream: true });
+    }
+    assert.equal((await json('/api/overview')).data.health.failing, 0);
+  } finally { clearTimeout(timeout); abort.abort(); }
+});
+
 test('remote errors distinguish host, trust, access and network problems', () => {
   assert.match(classifyGitError('Could not resolve hostname').message, /host moved/);
   assert.match(classifyGitError('Host key verification failed').fix!, /ssh-keygen/);

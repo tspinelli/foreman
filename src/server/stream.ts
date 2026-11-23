@@ -35,7 +35,7 @@ export class LiveStream {
     if (this.#closed) return;
     if (change?.chat) { this.#broadcast('chat', change.chat); return; }
     if (change?.activity) { this.#broadcast('activity', change.activity); return; }
-    if (change?.path && /\/(?:(?:map|self-update|foreman)\.json|project\.md)$/.test(change.path)) this.#counts = '';
+    if (change?.path && /\/(?:(?:map|self-update|foreman|health)\.json|project\.md)$/.test(change.path)) this.#counts = '';
     this.#pending = true;
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => { void this.#refresh(); }, 20);
