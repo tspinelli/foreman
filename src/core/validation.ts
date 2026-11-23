@@ -87,7 +87,11 @@ export function validFileAccess(value: unknown) {
 }
 
 export const buildGatePolicy = (build: any) => object(build) && typeof build.enabled === 'boolean' && typeof build.command === 'string' && (!build.enabled || Boolean(build.command.trim()));
+export const fastLanePolicy = (v: unknown) => object(v) && Object.keys(v).every(key => ['off', 'lines', 'files'].includes(key)) && (v.off === undefined || typeof v.off === 'boolean')
+  && ['lines', 'files'].every(key => v[key] === undefined || Number.isSafeInteger(v[key]) && v[key] > 0);
+
 export function projectFile(value: any, catalog?: ModelCatalog): asserts value is Project {
+  validFile(value.fast_lane === undefined || fastLanePolicy(value.fast_lane), 'quick change settings');
   validFile(value.keep_release_cache === undefined || typeof value.keep_release_cache === 'boolean', 'release cache retention');
   validFile(value.keep_finished_days === undefined || Number.isInteger(value.keep_finished_days) && value.keep_finished_days >= 0 && value.keep_finished_days <= 30, 'finished copy retention');
   validFile(value.project_map === undefined || typeof value.project_map === 'boolean', 'project map setting');
@@ -126,6 +130,11 @@ export function fileList(value: unknown): value is string[] {
 }
 export const safeBranch = (name: unknown): name is string => typeof name === 'string' && /^[\w./-]+$/.test(name) && !name.includes('..') && !name.startsWith('-');
 export function taskFile(value: any): asserts value is Task {
+  validFile(value.lane === undefined || ['fast', 'full'].includes(value.lane), 'task lane');
+  validFile(value.lane_source === undefined || ['owner', 'auto'].includes(value.lane_source), 'task lane choice');
+  validFile(value.lane_exit === undefined || typeof value.lane_exit === 'string', 'task lane reason');
+  validFile(value.screenshots_missing === undefined || typeof value.screenshots_missing === 'string', 'screenshot reason');
+  validFile(value.started_at === undefined || date(value.started_at), 'task start time');
   validFile(value.from_branch === undefined || safeBranch(value.from_branch), 'source branch');
   const copied = value.from_branch_copied;
   validFile(copied === undefined || object(copied) && safeBranch(copied.branch) && typeof copied.head === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(copied.head) && Number.isSafeInteger(copied.commits) && copied.commits >= 0, 'copied branch');

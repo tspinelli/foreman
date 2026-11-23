@@ -25,7 +25,7 @@ import { atomicWrite, withLock, safePath, component, textFile, missing, json, js
 import { transition, transitionStamp } from './transitions.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
-import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, required, string } from './validation.ts';
+import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, fastLanePolicy, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, required, string } from './validation.ts';
 
 const run = promisify(execFile);
 const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, concurrency: 3, heavy_at_once: 1, budget: { minutes: 45, tokens: 2000000 } };
@@ -179,13 +179,14 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'overlap_hold', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'share_agents', 'try', 'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'overlap_hold', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'share_agents', 'try', 'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days', 'fast_lane']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
       if (input.auto_tune !== undefined) {
         if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
         candidate.auto_tune = input.auto_tune;
       }
+      if (candidate.fast_lane !== undefined && !fastLanePolicy(candidate.fast_lane)) throw new ForemanError('Choose positive whole numbers for the quick change limits.');
       if (candidate.keep_finished_days !== undefined && (!Number.isInteger(candidate.keep_finished_days) || candidate.keep_finished_days < 0 || candidate.keep_finished_days > 30)) throw new ForemanError('Keep finished copies must be a whole number from 0 to 30 days.');
       required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
       for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
@@ -259,7 +260,8 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; from_branch?: string; category?: Task['category']; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'] }, prepare?: (task: Task) => Task): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; lane?: Task['lane']; from_branch?: string; category?: Task['category']; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'] }, prepare?: (task: Task) => Task): Promise<Task> {
+    if (input.lane !== undefined && !['fast', 'full'].includes(input.lane)) throw new ForemanError('Choose Quick change or Full process.');
     if (input.category !== undefined && !isCategory(input.category)) throw new ForemanError('Choose a task category.');
     if (input.kind !== undefined && input.kind !== 'research' && !(input.kind === 'batch' && prepare)) throw new ForemanError('Choose a task kind.');
     required(input.title, 'a title'); string(input.request, 'request');
@@ -295,6 +297,17 @@ export class ForemanStore {
         task.landing = { checks_pending: true };
       }
       if (prepare) task = prepare(task);
+      // Prepared children and chat hand-offs already have their own plan or workflow.
+      if (!prepare && !task.kind && !task.reverts && !proposalId && !task.jira_key && task.source === 'direct') {
+        if (input.lane === 'fast' && p.fast_lane?.off) throw new ForemanError('Quick changes are turned off in Project settings. Choose Full process.');
+        task.lane = input.lane ?? (p.fast_lane?.off ? 'full' : 'fast');
+        task.lane_source = input.lane ? 'owner' : 'auto';
+        if (task.lane === 'fast') {
+          task.size = 'small';
+          task.steps = ['code', 'check'];
+          task.plan = 'Quick change: no separate plan. Make the smallest change the request asks for; ask with a decision if it is unclear.';
+        }
+      }
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
       return withLock(join(this.root, id), async () => {
         for (const attachment of attachments) await this.#write(await this.path(relative(this.root, dir), 'attachments', attachment.name), attachment.bytes);
@@ -457,6 +470,11 @@ export class ForemanStore {
       }
       const result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note);
       if (!result.ok) return result;
+      if (task.screenshots_missing && action === 'choose' && result.task.state === 'ready' && note?.startsWith('Use attached screenshots')) {
+        for (const name of ['before.png', 'after.png']) {
+          if (!(await this.readAttachment(id, name)).length) throw new ForemanError('One of the screenshots is empty. Attach both images again.');
+        }
+      }
       if (action === 'stuck' && task.worktree) {
         try { result.event.data.head = (await run('git', ['rev-parse', 'HEAD'], { cwd: task.worktree, timeout: 5000 })).stdout.trim(); } catch {}
         try {
@@ -493,7 +511,7 @@ export class ForemanStore {
       }
       await guard?.beforeSave?.(task);
       await this.#appendEvent(id, result.event);
-      if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
+      if (note?.trim() && !['stuck', 'screenshots-missing', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
       await this.#saveTask(await this.taskFile(id), result.task);
       const saved = await this.getTask(id);
       this.changes.emit('transition', saved, result.event);

@@ -73,7 +73,7 @@ import type { LoginItemOptions } from './login-item.ts';
 import type { Worker } from '../worker/index.ts';
 
 function unplannedBacklog(task: Task) {
-  return task.backlog && !task.declined && !task.kind && !task.plan.trim() && ['inbox', 'queued'].includes(task.state);
+  return task.backlog && !task.declined && !task.kind && (!task.plan.trim() || task.lane === 'fast' && !task.started_at) && ['inbox', 'queued'].includes(task.state);
 }
 
 export function uiVersion(dir: string): string {
@@ -425,7 +425,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
       const infer = (input.title == null || typeof input.title === 'string' && !input.title.trim()) && typeof input.request === 'string' && input.request.trim();
-      const task = await store.createTask(match[1], { title: infer ? fallbackTitle(input.request) : input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links, after: input.after, from_branch: input.from_branch });
+      const task = await store.createTask(match[1], { title: infer ? fallbackTitle(input.request) : input.title, request: input.request ?? '', attachments: input.attachments, lane: input.lane, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links, after: input.after, from_branch: input.from_branch });
       if (infer) void retitleLater(store, task, intake(store, task.project, task.request));
       return send(res, { task }, 201);
     }
@@ -482,7 +482,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
             if (!unplannedBacklog(t)) throw new ForemanError(`${t.title} is no longer waiting in the backlog.`);
             return { ...t, ...plannedCategory(t, plan.category), size: plan.size, steps: [...new Set<Task['steps'][number]>([...plan.steps, 'code', 'check'])], files: plan.files, areas: plan.areas, plan: plan.plan,
               after: [...new Set([...(t.after ?? []), ...plan.after.filter(dep => order.includes(dep))])], requested_gates: plan.steps.includes('security') ? ['security'] : t.requested_gates,
-              backlog: false, state: 'queued', approved_in_batch: id, rank: i };
+              backlog: false, ...(t.lane === 'fast' ? { lane: 'full' as const, lane_source: 'auto' as const } : {}), state: 'queued', approved_in_batch: id, rank: i };
           });
           await store.appendEvent(plan.task, { type: 'approved', t: new Date().toISOString(), text: `Plan approved in batch ${id}`, data: { from: kept[i].state, to: 'queued' } });
         }

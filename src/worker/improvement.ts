@@ -4,7 +4,7 @@ import { withheldPaths } from '../core/secrets.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { sharedRules, agentBoundaries } from '../core/rules.ts';
 import { fileURLToPath } from 'node:url';
-import { proposeStuckFixes } from '../server/rework.ts';
+import { proposeStuckFixes, proposeLaneTightening } from '../server/rework.ts';
 import { mkdir, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -38,6 +38,7 @@ export class ImprovementRunner {
       for (const project of projects) {
         if (await realpath(project.repo).catch(() => undefined) === root) {
           await proposeStuckFixes(this.store, project.id);
+          await proposeLaneTightening(this.store, project.id);
           break;
         }
       }

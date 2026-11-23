@@ -39,9 +39,10 @@ import { modelCatalog } from '../core/models.ts';
 import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, nodeCommand, testDetails, type TestRun } from './related-tests.ts';
 import { sortFailures, updateCommands, expectedByPlan, uiFile } from './snapshots.ts';
 import { testFile, weakenedTests } from './test-weakening.ts';
-import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, fullSuite, commandDir, gateCommand, gateScope, sensitivePath } from './config.ts';
+import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, fullSuite, commandDir, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
-import { baseHead, resolveBase, ensureWorktree, copyBranch, git, hasChanges, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
+import { captureTaskPage, screenshotPage } from './screenshot.ts';
+import { baseHead, resolveBase, ensureWorktree, copyBranch, git, hasChanges, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
@@ -329,7 +330,7 @@ const codeResult = (value: any, requireSteps = true): CodeResult => {
   if (requireSteps && !hasCheckSteps(value)) throw new Error('The agent did not supply steps for checking the app.');
   const updates = Array.isArray(value.test_updates) ? value.test_updates.filter((u: any) =>
     u && [u.file, u.test, u.reason].every(field => typeof field === 'string')) : undefined;
-  return { ...(updates?.length ? { test_updates: updates } : {}), summary: value.summary, how_to_test: value.how_to_test, learned: value.learned, check_steps: value.check_steps, watch_for: value.watch_for };
+  return { ...(typeof value.screenshot_path === 'string' ? { screenshot_path: value.screenshot_path } : {}), ...(updates?.length ? { test_updates: updates } : {}), summary: value.summary, how_to_test: value.how_to_test, learned: value.learned, check_steps: value.check_steps, watch_for: value.watch_for };
 };
 
 /** The server owns this worker and store. No HTTP request waits on its work. */
@@ -365,8 +366,15 @@ export class Worker {
   #orphanStops = new Map<number, number>();
   #waiting = new Set<string>();
   #authGraceMs: number;
+  #capturePage: typeof captureTaskPage;
   releasing?: () => unknown;
-  constructor(store: ForemanStore, options: { authGraceMs?: number; releasing?: () => unknown } = {}) { this.releasing = options.releasing; this.#authGraceMs = options.authGraceMs ?? 5 * 60000; this.store = store; this.#improvements = new ImprovementRunner(store); }
+  constructor(store: ForemanStore, options: { authGraceMs?: number; releasing?: () => unknown; capturePage?: typeof captureTaskPage } = {}) {
+    this.#capturePage = options.capturePage ?? captureTaskPage;
+    this.releasing = options.releasing;
+    this.#authGraceMs = options.authGraceMs ?? 5 * 60000;
+    this.store = store;
+    this.#improvements = new ImprovementRunner(store);
+  }
   async pauseWhenIdle(): Promise<boolean> {
     this.#paused = true;
     while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
@@ -548,12 +556,12 @@ export class Worker {
             await this.store.updateTask(task.id, current => {
               const remaining = current.after?.filter(id => !landed.includes(id));
               current.after = remaining?.length ? remaining : undefined;
-              if (!current.after && current.state === 'queued' && !current.kind && current.plan.trim()) {
+              if (!current.after && current.state === 'queued' && current.lane !== 'fast' && !current.kind && current.plan.trim()) {
                 current.replan ??= { outcome: current.outcome, size: current.size, files: current.files, plan: current.plan };
               }
               return current;
             });
-            for (const id of landed) await this.#event(task.id, 'dependency-landed', `${id} landed.${landed.length === task.after.length && task.plan.trim() && !task.kind ? " Foreman is planning this again on the latest code." : ""}`);
+            for (const id of landed) await this.#event(task.id, 'dependency-landed', `${id} landed.${landed.length === task.after.length && task.plan.trim() && !task.kind && task.lane !== 'fast' ? " Foreman is planning this again on the latest code." : ""}`);
           }
           continue;
         }
@@ -582,7 +590,7 @@ export class Worker {
         const pause = task.worker?.pause;
         if (pause && pause.until > Date.now()) {
           const project = await this.store.getProject(task.project);
-          const step = task.kind === 'research' ? 'research' : task.kind === 'batch' || ['inbox', 'planning'].includes(task.state) ? 'plan' : 'code';
+          const step = task.kind === 'research' ? 'research' : task.kind === 'batch' || task.state === 'planning' || task.state === 'inbox' && task.lane !== 'fast' ? 'plan' : 'code';
           availability ??= await providerState(this.store, settings, false, tasks);
           const arm = task.trial_arm;
           const rule = arm && arm.step === (step === 'research' ? 'plan' : step) ? arm.rule : modelRule(settings, project, step, task.size, taskCategory(task).category);
@@ -1095,7 +1103,7 @@ export class Worker {
       await this.#save(ctx, task => { delete task.worker!.pause; return task; });
       await this.#event(ctx.id, 'limit-resumed', 'Resuming the task with a fresh agent session.');
     }
-    if (task.state === 'inbox') task = await this.#move(ctx, 'start-planning');
+    if (task.state === 'inbox') task = await this.#move(ctx, task.lane === 'fast' ? 'quick' : 'start-planning');
     // A task that got stuck before it had a plan plans again when retried.
     if (task.state === 'queued' && !task.worker?.result && (!task.plan.trim() || task.replan)) task = await this.#move(ctx, 'start-planning');
     if (task.state === 'planning') {
@@ -1273,6 +1281,8 @@ export class Worker {
       }
       if (!rechecking) await this.#prepareTaskCopy(ctx, project, task);
       if (!task.gates && rechecking) await this.#saveRemainingChanges(ctx, task);
+      if (task.lane === 'fast') task = await this.#recordWeakening(ctx, task, changeSource);
+      task = await this.#checkLane(ctx, project, task);
       const files = await changedFiles(task, project.subdir, ctx.controller.signal);
       await this.#save(ctx, task => {
         if (rechecking && task.gates) return task;
@@ -1306,7 +1316,27 @@ export class Worker {
     const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
     await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     await this.#learnings(project.id, result.learned);
-    await this.#task(ctx);
+    task = await this.#task(ctx);
+    const target = task.lane === 'fast' && project.try?.find(t => t.full.includes('{port}'));
+    if (target) {
+      const page = screenshotPage(await changedFiles(task, '', ctx.controller.signal), result.screenshot_path);
+      if (page) {
+        const error = await this.#capturePage(this.store, project, task, target.full, page, ctx.controller.signal).catch(() => 'Foreman could not prepare or clean up the screenshot session.');
+        ctx.controller.signal.throwIfAborted();
+        if (error) {
+          const reason = 'Could not capture ' + page + '. ' + error;
+          await this.#save(ctx, t => ({ ...t, screenshots_missing: reason, decision: {
+            headline: 'Screenshots need your attention.', report: reason, choices: [
+              { label: 'Use attached screenshots', effect: 'Attach before.png and after.png, then mark this task Ready.' },
+              { label: 'Approve without screenshots', effect: 'Mark this task Ready with the checks already completed.' },
+            ],
+          } }));
+          await this.#move(ctx, 'screenshots-missing', reason);
+          return;
+        }
+        await this.#event(ctx.id, 'screenshots-attached', 'Attached before.png and after.png for ' + page + '.');
+      }
+    }
     await this.#move(ctx, 'ready');
   }
   async #prepareRevert(ctx: Context, project: Project, task: Task) {
@@ -2421,6 +2451,14 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (reused) await this.#event(ctx.id, 'review-reused', `Reused the ${gate} from commit ${reused.commit} for identical content and instructions.`, { gate, reused_from: reused.id, commit: reused.commit });
     return record;
   }
+  async #checkLane(ctx: Context, project: Project, task: Task) {
+    if (task.lane !== 'fast') return task;
+    const reason = fastLaneExit(project, task, await diffStats(task, project.subdir, ctx.controller.signal));
+    if (!reason) return task;
+    const updated = await this.#save(ctx, t => ({ ...t, lane: 'full', lane_exit: reason }));
+    await this.#event(ctx.id, 'lane-changed', 'Left the quick lane: ' + reason + '. It gets the full checks from here.');
+    return updated;
+  }
   async #recordWeakening(ctx: Context, task: Task, source: string, pending = task.worker?.pending_fix) {
     const findings = weakenedTests(await diff(task, ctx.controller.signal));
     if (findings.length) {
@@ -2457,6 +2495,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.#event(ctx.id, 'check-restarted', 'Checking again after your message.');
       }
       const files = await changedFiles(task, project.subdir, ctx.controller.signal);
+      task = await this.#checkLane(ctx, project, task);
       const additional = requiredGates(project, task, files).filter(required => !task.gates!.some(g => g.key === required.key));
       if (additional.length) task = await this.#save(ctx, current => ({ ...current, gates: [...current.gates!, ...additional] }));
       for (const passed of task.gates!.filter(g => g.status === 'passed')) {

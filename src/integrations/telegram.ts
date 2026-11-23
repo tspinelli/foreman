@@ -1,5 +1,5 @@
 import { collect, inBacklog, kinds, parseRequest, render, scope, visibleProjects, type Kind, type Live } from './telegram-lists.ts';
-import { fallbackTitle, guessKind, inferIntake, parseBacklog, retitleLater } from '../worker/intake.ts';
+import { fallbackTitle, guessKind, inferIntake, parseLane, retitleLater } from '../worker/intake.ts';
 import { decideProposal, getProposal, listProposals } from '../core/proposals.ts';
 import type { Proposal } from '../core/proposals.ts';
 import { projectChatTask } from '../worker/index.ts';
@@ -16,6 +16,7 @@ import type { Transport } from './http.ts';
 
 type Connection = TelegramConnection & TelegramBot & { project: string };
 interface Draft {
+  lane?: Task['lane'];
   text: string; backlog: boolean; research: boolean; title: string; questions: string[];
   source: number; links: string[]; photo?: any[]; document?: any; mediaReplies?: { message_id: number; photo?: any[]; document?: any }[];
 }
@@ -107,7 +108,7 @@ function taskActions(task: Task): string[] {
 /** The commands Telegram shows when the owner types "/" (registered with each bot when its polling starts). */
 const COMMANDS = [
   { command: 'research', description: 'Research a question: /research question' },
-  { command: 'new', description: 'Describe a task. Foreman writes the title. Use backlog: or later to save it.' },
+  { command: 'new', description: 'Describe a task. Use quick: or full: to choose the process, or backlog: to save it.' },
   { command: 'status', description: 'What is running and what is waiting for you' },
   { command: 'running', description: 'Working tasks and tasks waiting to start' },
   { command: 'needs', description: 'Tasks waiting for your answer or approval' },
@@ -894,13 +895,13 @@ export class Telegram {
     return id;
   }
   async #intake(candidates: Connection[], message: any, args: string, research: boolean) {
-    const { text, backlog } = parseBacklog(args);
+    const { text, backlog, lane } = parseLane(args);
     if (!text.trim()) throw new ForemanError('Describe the task after the command.');
     const projects = (await this.store.listProjects()).filter(p => candidates.some(c => c.project === p.id)).map(({ id, name }) => ({ id, name }));
     const inference = this.#infer(this.store, candidates[0].project, text, projects);
     const timeout = new AbortController();
     const result = await Promise.race([inference.catch(() => null), delay(20000, null, { signal: timeout.signal })]).finally(() => timeout.abort());
-    const draft: Draft = { text, backlog, research: research || guessKind(text) === 'research', title: result?.title || fallbackTitle(text), questions: result?.questions ?? [],
+    const draft: Draft = { text, backlog, lane, research: research || !lane && guessKind(text) === 'research', title: result?.title || fallbackTitle(text), questions: result?.questions ?? [],
       source: message.message_id, photo: message.photo, document: message.document, links: messageLinks(message) };
     const connection = candidates.length === 1 ? candidates[0] : candidates.find(c => c.project === result?.project);
     if (!connection) {
@@ -926,7 +927,7 @@ export class Telegram {
       await this.#prompt(connection, thread, draft.questions.map((q, i) => (i + 1) + '. ' + html(q)).join('\n') + '\nReply with your answers and I’ll create the task.', { draft });
       return;
     }
-    const task = await this.store.createTask(connection.project, { title: draft.title, request: draft.text, backlog: draft.backlog, links: draft.links, kind: draft.research ? 'research' : undefined });
+    const task = await this.store.createTask(connection.project, { title: draft.title, request: draft.text, backlog: draft.backlog, lane: draft.lane, links: draft.links, kind: draft.research ? 'research' : undefined });
     if (draft.photo?.length || draft.document) await this.#photo(connection, { ...draft, message_id: draft.source }, task.id);
     for (const media of draft.mediaReplies ?? []) await this.#photo(connection, media, task.id);
     await this.#confirm(connection, thread, task);

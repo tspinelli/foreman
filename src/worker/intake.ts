@@ -21,6 +21,14 @@ export function parseBacklog(text: string) {
   return { text: text.slice(prefix?.[0].length ?? 0), backlog: Boolean(prefix) };
 }
 
+export function parseLane(input: string) {
+  const first = parseBacklog(input);
+  const prefix = first.text.match(/^(quick|full):[ \t]?/i);
+  const lane: Task['lane'] = prefix ? prefix[1].toLowerCase() === 'quick' ? 'fast' : 'full' : undefined;
+  const rest = parseBacklog(first.text.slice(prefix?.[0].length ?? 0));
+  return { text: rest.text, backlog: first.backlog || rest.backlog, lane };
+}
+
 export async function inferIntake(store: ForemanStore, projectId: string, text: string, projects: { id: string; name: string }[] = []) {
   const settings = await store.readSettings(), project = await store.getProject(projectId);
   const rule = await oneShotRule(store, settings, project, 'plan', 'small');

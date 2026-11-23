@@ -68,7 +68,7 @@ test('atomic writes and task locks preserve concurrent file updates', async t =>
   assert.equal((await store.getProject('ibird-react')).base, 'Develop');
   const request = '## Request\nA quoted heading.\n\n## Plan \t\nStill request text.\n\n\\## Result\nAlso quoted.';
   const tasks = await Promise.all(Array.from({ length: 8 }, (_, i) => store.createTask('ibird-react', {
-    title: `Fix scrolling ${i}`, request,
+    title: `Fix scrolling ${i}`, request, lane: 'full',
   })));
   assert.equal(new Set(tasks.map(task => task.id)).size, 8);
   assert.equal(tasks[0].id, 'ibird-0001');

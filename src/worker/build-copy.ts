@@ -14,7 +14,7 @@ export const dependencySections = ['dependencies', 'devDependencies', 'optionalD
 export const nativeMatch = (file: string, pattern: string) => pattern.endsWith('/') ? file.startsWith(pattern) || file.includes('/' + pattern) : matchesGlob(file, pattern) || matchesGlob(basename(file), pattern) || file.includes(pattern);
 const nativeLocks = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', 'Podfile.lock', 'Package.resolved'];
 export const buildGatePatterns = [...nativeDefaults, ...nativeLocks, '*.xcworkspace/', '*.xcodeproj/', '*.swift', '*.m', '*.mm', '*.h', '*.c', '*.cpp', '*.xib', '*.storyboard', '*.xcconfig', '*.plist', '*.xcassets/'];
-const isNative = (file: string, patterns?: string[]) => (patterns ?? nativeDefaults).some(pattern => pattern.includes('*.') && pattern.endsWith('/') ? file.split('/').slice(0, -1).some(part => matchesGlob(part, pattern.slice(0, -1))) : nativeMatch(file, pattern));
+export const isNative = (file: string, patterns?: string[]) => (patterns ?? nativeDefaults).some(pattern => pattern.includes('*.') && pattern.endsWith('/') ? file.split('/').slice(0, -1).some(part => matchesGlob(part, pattern.slice(0, -1))) : nativeMatch(file, pattern));
 export async function nativeChange(project: Project, task: Task, cwd: string, patterns: string[] | undefined, signal: AbortSignal) {
   const files = await changedFiles(task, project.subdir, signal);
   files.push(...(await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], signal)).split('\0').filter(Boolean));

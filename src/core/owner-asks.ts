@@ -3,7 +3,7 @@ import type { Action, Task, TaskEvent } from './types.ts';
 import { normalise, normaliseReason, stuckReason } from './stuck-reasons.ts';
 
 export const defaults = {
-  ask: 're-plan-with-answers', decide: 'checks', 'plan-ready': 'queue',
+  'screenshots-missing': 'circling', ask: 're-plan-with-answers', decide: 'checks', 'plan-ready': 'queue',
   'plan-stale': 'replan', 'plan-wrong': 'circling', stuck: {
     prepare: 'adopt-generated', proposals: 'circling', 'no-change': 'circling', push: 'circling',
     'merge-sensitive': 'circling', merge: 'circling', 'landing-git': 'circling',
@@ -26,6 +26,7 @@ export function makeAsk(kind: AskKind, task: Task, note: string, copy: Copy): Ow
       reason = (task.questions ?? []).join('\n');
       key = JSON.stringify((task.questions ?? []).map(normalise).sort());
       break;
+    case 'screenshots-missing':
     case 'decide':
       reason = task.decision!.headline ?? task.decision!.report;
       // A decision is its headline, its question (the report) and its choices, so two decisions that share a headline never match.

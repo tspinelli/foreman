@@ -1,3 +1,5 @@
+import { posix } from 'node:path';
+import { buildGatePatterns, isNative } from './build-copy.ts';
 import { taskCategory, type Category } from '../core/task-kinds.ts';
 import { circling, stuckReason } from '../core/stuck-reasons.ts';
 import type { ForemanStore } from '../core/store.ts';
@@ -188,6 +190,31 @@ export function resolveEffort(rule: ModelRule, project: Project, task: Task, ste
   return { requested: null, source: 'default', reason: 'No effort set. The agent uses its own default.' } as const;
 }
 
+export const testPath = (path: string) => /(?:^|\/)(?:test|__tests__)\//i.test(path) || /\.(?:test|spec)\./i.test(posix.basename(path));
+
+export function fastLaneExit(project: Project, task: Task, stats: import('./git.ts').DiffStats): string | undefined {
+  if (!stats.ok) return 'Foreman could not measure the change';
+  if (stats.files.some(f => f.binary)) return 'A binary file changed';
+  const paths = stats.files.flatMap(f => f.old_path ? [f.old_path, f.path] : [f.path]);
+  for (const path of paths) {
+    const repoPath = posix.join(project.subdir || '.', path);
+    if (sensitivePath(project, path) || sensitivePath(project, repoPath)) return 'A sensitive file changed: ' + path;
+    const name = path.split('/').at(-1)!;
+    if (/lock/i.test(name) || /^(?:package\.json|npm-shrinkwrap\.json|Podfile|Gemfile|build\.gradle(?:\.kts)?|Cargo\.toml|pyproject\.toml|requirements(?:[.-].*)?|Pipfile|setup\.(?:py|cfg)|Package\.(?:swift|resolved)|go\.(?:mod|sum)|pom\.xml|composer\.json)$/i.test(name)) return 'A dependency file changed: ' + path;
+    if (project.build_gate?.enabled && isNative(repoPath, buildGatePatterns)) return 'A native build input changed: ' + path;
+    if (/(?:^|\/)(?:ios|android|[^/]+\.(?:xcodeproj|xcworkspace)|\.github\/workflows|\.circleci)(?:\/|$)/i.test(repoPath) || /^(?:.*\.(?:entitlements|xcconfig|pbxproj)|CMakeLists\.txt|(?:settings|build)\.gradle(?:\.kts)?|gradle\.properties|Info\.plist|app\.json|eas\.json|tsconfig(?:.*\.json)?|.*\.config\..*|Makefile|Dockerfile(?:\..*)?|\.gitlab-ci\.yml|azure-pipelines\.ya?ml|Jenkinsfile)$/i.test(name)) return 'Native or build configuration changed: ' + path;
+    if (/release|migrat/i.test(repoPath)) return 'Release or migration code changed: ' + path;
+  }
+  if (task.test_weakening?.length) return 'The change weakens tests';
+  if (task.test_updates?.length || task.snapshot_update?.files?.length) return 'The reviewer must agree with each updated test and screenshot';
+  const newFile = stats.files.find(f => ['A', 'R'].includes(f.status) && !testPath(f.path));
+  if (newFile) return 'A new non-test file was added: ' + newFile.path;
+  const lines = stats.files.reduce((sum, f) => sum + f.added + f.removed, 0);
+  const lineLimit = project.fast_lane?.lines ?? 40, fileLimit = project.fast_lane?.files ?? 3;
+  if (lines > lineLimit) return `${lines} changed lines exceed the limit of ${lineLimit}`;
+  if (stats.files.length > fileLimit) return `${stats.files.length} changed files exceed the limit of ${fileLimit}`;
+}
+
 export function fullSuite(project: Project) {
   const template = project.gates?.tests?.trim();
   if (!template?.includes('{files}')) return;
@@ -196,19 +223,20 @@ export function fullSuite(project: Project) {
 
 /** The worker owns policy; planner additions can only make it stricter. */
 export function requiredGates(project: Project, task: Task, files: string[]): Gate[] {
-  const sensitive = files.some(file => sensitivePath(project, file));
+  const sensitive = files.some(file => sensitivePath(project, file) || task.lane_exit && sensitivePath(project, posix.join(project.subdir || '.', file)));
   const gates: Gate[] = [];
   const add = (key: string, name: string, why: string) => gates.push({ key, name, why, status: 'pending', detail: '', rounds: 0 });
   for (const [key, name] of [['types', 'Type check'], ['lint', 'Lint check'], ['tests', 'Related tests']]) {
     if (key === 'tests' || project.gates?.[key] || task.requested_gates?.includes(key)) add(key, name, `This project requires ${key === 'tests' ? 'related tests' : key === 'types' ? 'type checks' : 'lint checks'} for every code task.`);
   }
+  if (task.lane === 'fast') return gates.map(g => ({ ...g, why: 'Quick change: ' + g.why }));
   const full = fullSuite(project);
   project.checks.forEach((command, i) => {
     if (command.trim() !== full) add(`check-${i}`, `Project check ${i + 1}`, 'This is a project check.');
   });
   if (project.build_gate?.enabled && project.build_gate.command.trim()) add('build', 'Build', 'This project compiles the app when a task changes native files.');
   const updatedTests = task.test_updates?.length || task.snapshot_update?.files?.length;
-  if (task.test_weakening?.length || updatedTests || task.size !== 'small' || sensitive || task.steps.includes('review') || task.requested_gates?.includes('review')) add('review', 'Adversarial review', task.test_weakening?.length ? 'This change weakens tests.' : updatedTests ? 'The reviewer must agree with each updated test and screenshot.' : sensitive ? 'Sensitive code changed.' : task.size !== 'small' ? `This is a ${task.size} task.` : 'The planner requested adversarial review.');
+  if (task.lane_exit || task.test_weakening?.length || updatedTests || task.size !== 'small' || sensitive || task.steps.includes('review') || task.requested_gates?.includes('review')) add('review', 'Adversarial review', task.lane_exit ?? (task.test_weakening?.length ? 'This change weakens tests.' : updatedTests ? 'The reviewer must agree with each updated test and screenshot.' : sensitive ? 'Sensitive code changed.' : task.size !== 'small' ? `This is a ${task.size} task.` : 'The planner requested adversarial review.'));
   if (sensitive || task.requested_gates?.includes('security')) add('security', 'Security review', sensitive ? 'Sensitive code changed.' : 'The planner requested security review.');
   return gates;
 }

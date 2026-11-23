@@ -48,8 +48,10 @@ function reworkHtml(r) {
   if (!r) return '';
   const rows = items => `<ul class="rows">${items.map(item => `<li>${item}</li>`).join('')}</ul>`;
   const gates = Object.entries(r.fix_rounds_by_gate);
+  const quick = r.fast_lane, minutes = n => n == null ? "pending" : Number(n.toFixed(1)) + " min";
   return `<section class="card"><details class="adv" id="usage-stuck"><summary>Rework: where tasks got stuck</summary>
     <p>${number(r.stuck_tasks)} of ${number(r.tasks)} tasks got stuck at least once (${number(r.stuck_events)} stuck events, ${number(r.retries)} retries).</p>
+    ${quick ? `<p>${number(quick.tasks)} quick changes first reached Ready in this period. Median time from coding to Ready: ${minutes(quick.median_start_to_ready_minutes)}. Median queue time: ${minutes(quick.median_queue_minutes)}. ${number(quick.reopened)} reopened and ${number(quick.undone)} were undone. ${number(quick.left)} left the quick lane in this period. ${quick.other_reopen_rate == null ? "The full-process comparison is pending." : share(quick.other_reopen_rate) + " of full-process tasks were reopened or undone."}</p>` : ""}
     ${r.overlap ? `<p class="hint">Tasks held for shared files: ${number(r.overlap.held_tasks)} (${number(r.overlap.held_minutes)} minutes). Ran alongside a task changing the same files: ${number(r.overlap.parallel_tasks)}, with ${number(r.overlap.parallel_conflicts)} merge conflicts, ${number(r.overlap.parallel_resolved)} resolved automatically. Other merge conflicts: ${number(r.overlap.other_conflicts)}.</p>` : ''}
     <p>${number(r.empty_retries)} retries ran the coding agent again with nothing to change, and ${number(r.process_decisions)} agent decisions were only about running Foreman's checks.</p>
     <p class="hint">Tasks count once if they had activity in the selected period. Each stop and each retry counts separately.</p>

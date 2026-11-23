@@ -5,6 +5,55 @@ import type { RunReceipt, Task, TaskEvent } from '../core/types.ts';
 type History = { task: Task; events: TaskEvent[]; runs?: RunReceipt[] };
 type Reason = { key: string; label: string; count: number; previous: number | null; example: string };
 type Evidence = { id: string; count: number; total: number };
+function median(values: number[]) {
+  if (!values.length) return null;
+  values.sort((a, b) => a - b);
+  return (values[Math.floor(values.length / 2)] + values[Math.floor((values.length - 1) / 2)]) / 2;
+}
+
+// Compare tasks by their lane at first Ready. A later request for changes can move a quick task to full.
+function quickOutcomes(history: History[], since: number, until: number) {
+  const durations: number[] = [], queues: number[] = [];
+  const fixes = new Map<string, number>();
+  for (const { task } of history) {
+    const created = Date.parse(task.created);
+    if (task.title.startsWith('Fix again: ') && created <= until) {
+      const key = task.project + '/' + task.title.slice('Fix again: '.length);
+      fixes.set(key, Math.max(created, fixes.get(key) ?? 0));
+    }
+  }
+  let tasks = 0, left = 0, reopened = 0, undone = 0, affected = 0, others = 0, otherAffected = 0;
+  for (const { task, events } of history) {
+    if (task.kind || task.reverts || task.proposal_id) continue;
+    const exit = events.find(e => e.type === 'lane-changed');
+    const exited = exit ? Date.parse(exit.t) : Infinity;
+    if (exit && exited >= since && exited <= until) left++;
+    const ready = events.find(e => e.data.to === 'ready' || e.type === 'ready');
+    if (!ready) continue;
+    const at = Date.parse(ready.t);
+    if (at < since || at > until) continue;
+    const again = events.some(e => e.type === 'queued' && e.data.from === 'ready' && Date.parse(e.t) <= until)
+      || (fixes.get(task.project + '/' + task.title) ?? -Infinity) > at;
+    const undo = events.find(e => e.type === 'undone');
+    const reverted = Boolean(task.undone && (!undo || Date.parse(undo.t) <= until));
+    if (task.lane !== 'fast' && !(exit && exited > at)) {
+      others++;
+      if (again || reverted) otherAffected++;
+      continue;
+    }
+    tasks++;
+    if (again) reopened++;
+    if (reverted) undone++;
+    if (again || reverted) affected++;
+    const start = Date.parse(task.started_at ?? events.find(e => e.data.to === 'running' || e.type === 'run-started')?.t ?? '');
+    const created = Date.parse(task.created);
+    if (start <= at) durations.push((at - start) / 60000);
+    if (created <= start && start <= at) queues.push((start - created) / 60000);
+  }
+  return { tasks, left, reopened, undone, affected, other_reopen_rate: others ? otherAffected / others : null,
+    median_start_to_ready_minutes: median(durations), median_queue_minutes: median(queues) };
+}
+
 export function reworkReport(history: History[], since: number, until: number, days: number, gates: Map<string, number>, evidence?: Map<string, Evidence[]>) {
   const prior = new Date(since);
   prior.setDate(prior.getDate() - days);
@@ -110,7 +159,8 @@ export function reworkReport(history: History[], since: number, until: number, d
   hours.sort((a, b) => a - b);
   const mid = Math.floor(hours.length / 2);
   overlap.held_minutes = Math.round(overlap.held_minutes);
-  return { overlap, reviews_by_independence, test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
+  const { affected, ...fast_lane } = quickOutcomes(history, since, until);
+  return { fast_lane, overlap, reviews_by_independence, test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
     median_hours_to_done: hours.length ? (hours[mid] + hours[Math.floor((hours.length - 1) / 2)]) / 2 : null,
     fix_rounds_by_gate: Object.fromEntries(gates), worst: worst.sort((a,b) => b.stuck - a.stuck || a.id.localeCompare(b.id)).slice(0, 5) };
 }
@@ -143,5 +193,24 @@ export async function proposeStuckFixes(store: ForemanStore, self: string, now =
     const request = `Cause\n${reason.label}. Recorded example: ${reason.example}\n\nEvidence\n${reason.count} events in the last seven local days, compared with ${reason.previous} in the preceding seven.\n${links.join('\n')}\n\nSmallest fix\n${hints[reason.key] ?? 'Trace the repeated failure in the linked tasks.'} Confirm the cause and propose the smallest systemic fix.`;
     await store.createTask(self, { title, request, backlog: true });
     coveredTitles.add(title.toLowerCase());
+  }
+}
+
+export async function proposeLaneTightening(store: ForemanStore, self: string, now = new Date()) {
+  const tasks = await store.listTasks();
+  const start = +now - 7 * 86400000;
+  const coveredTitles = new Set(tasks.filter(t => t.project === self &&
+    (!['done', 'cancelled'].includes(t.state) || Date.parse(t.created) >= start)).map(t => t.title));
+  for (const project of await store.listProjects()) {
+    const title = 'Tighten quick-change limits for ' + project.id;
+    const members = tasks.filter(t => t.project === project.id);
+    if (project.fast_lane?.off || coveredTitles.has(title) || !members.some(t => t.lane === 'fast' || t.lane_exit)) continue;
+    const history = await Promise.all(members.map(async task => ({ task, events: await store.readEvents(task.id) })));
+    const r = quickOutcomes(history, start, +now);
+    if (r.tasks < 5 || r.affected < 2 || r.other_reopen_rate === null || r.affected / r.tasks < r.other_reopen_rate + 0.15) continue;
+    const lines = Math.max(1, Math.floor((project.fast_lane?.lines ?? 40) / 2));
+    const files = Math.max(1, (project.fast_lane?.files ?? 3) - 1);
+    const request = `Among tasks first ready in the last seven days, ${r.affected} of ${r.tasks} quick changes were reopened or undone, compared with ${Math.round(r.other_reopen_rate * 100)}% of full-process tasks. Review the outcomes for ${project.name} and consider limits of ${lines} changed lines and ${files} files.`;
+    await store.createTask(self, { title, request, backlog: true, lane: 'full' });
   }
 }

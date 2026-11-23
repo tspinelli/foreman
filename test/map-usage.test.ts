@@ -42,7 +42,7 @@ test('mapping expense is separate from task medians and ten tasks are required p
   const usage = { project: 'demo', run: 1, agent: 'codex' as const, model: '', step: 'code' as const, exit: 0, commits: [], session_id: '',
     started: '2026-01-01T12:00:00Z', ended: '2026-01-01T12:01:00Z', exploration: { reads: 2, searches: 1 }, map_notes_opened: [], tokens: { input: 10, cached: 0, output: 0 } };
   for (let i = 0; i < 19; i++) {
-    const task = await store.createTask('demo', { title: 'Example', request: '' });
+    const task = await store.createTask('demo', { title: 'Example', request: '', lane: 'full' });
     const day = i < 9 ? '01' : '03';
     await store.appendUsage({ ...usage, task: task.id, started: `2026-01-${day}T12:00:00Z`, ended: `2026-01-${day}T12:01:00Z` });
   }

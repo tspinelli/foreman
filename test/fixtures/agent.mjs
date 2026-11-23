@@ -126,6 +126,16 @@ if (step === 'research') {
 } else if (prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
   done({});
 } else {
+  if (step === 'code' && request.startsWith('Quick fixture ')) {
+    const scenario = request.slice('Quick fixture '.length).trim();
+    if (scenario === 'ui') writeFileSync('page-example.js', 'export const label = "After";\n');
+    else {
+      const file = scenario === 'manifest' ? 'package.json' : scenario === 'untracked' ? 'new.txt' : 'page.css';
+      writeFileSync(file, scenario === 'manifest' ? '{"name":"updated"}\n' : 'main { display: block; }\n'.repeat(scenario === 'large' ? 41 : 1));
+    }
+    done({ summary: 'Updated the fixture.', screenshot_path: scenario === 'ui' ? undefined : '/example', how_to_test: 'Open the example.', learned: [] });
+    process.exit(0);
+  }
   if (step === 'code' && request.includes('wrong-project-code')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
   if (step === 'code' && request.includes('build-blocked')) {
     if (request.includes('build-blocked-changed')) writeFileSync('answer.js', 'export const answer = 42;\n');

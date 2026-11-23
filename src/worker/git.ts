@@ -173,3 +173,54 @@ export async function changedFiles(task: Task, subdir: string, signal: AbortSign
   const files = await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', task.base!, '--'], signal);
   return files.split('\0').filter(Boolean).map(file => relative(subdir || '.', file));
 }
+
+export type DiffStats = { ok: boolean; files: { path: string; old_path?: string; status: string; added: number; removed: number; binary: boolean }[] };
+
+export async function diffStats(task: Task, subdir: string, signal: AbortSignal): Promise<DiffStats> {
+  try {
+    const tree = task.worktree!, base = task.base!;
+    if (!tree || !base) throw new Error();
+    const records = async (args: string[]) => {
+      const raw = await git(tree, args, signal);
+      if (raw.includes('\uFFFD') || raw && !raw.endsWith('\0')) throw new Error();
+      return raw ? raw.slice(0, -1).split('\0') : [];
+    };
+    const [names, counts, others] = await Promise.all([
+      records(['diff', '--name-status', '-z', '-M', base, '--']),
+      records(['diff', '--numstat', '-z', '-M', base, '--']),
+      records(['ls-files', '--others', '--exclude-standard', '-z']),
+    ]);
+    const files: DiffStats['files'] = [];
+    let i = 0, j = 0;
+    const local = (path: string) => relative(subdir || '.', path);
+    while (i < names.length) {
+      const status = names[i++];
+      if (!/^(?:[AMD]|R\d+)$/.test(status)) throw new Error();
+      const old = status.startsWith('R') ? names[i++] : undefined;
+      const path = names[i++];
+      const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(counts[j++] ?? '');
+      if (!path || !match || (match[1] === '-') !== (match[2] === '-')) throw new Error();
+      if (old ? match[3] || counts[j++] !== old || counts[j++] !== path : match[3] !== path) throw new Error();
+      const binary = match[1] === '-';
+      files.push({ path: local(path), ...(old ? { old_path: local(old) } : {}), status: status[0], binary,
+        added: binary ? 0 : Number(match[1]), removed: binary ? 0 : Number(match[2]) });
+    }
+    if (j !== counts.length) throw new Error();
+    for (const path of others) {
+      const file = join(tree, path);
+      if (!path || !(await lstat(file)).isFile()) throw new Error();
+      let added = 0, last = 10, binary = false;
+      for await (const chunk of createReadStream(file, { signal })) {
+        const bytes = chunk as Buffer;
+        if (bytes.includes(0)) { binary = true; break; }
+        for (const byte of bytes) if (byte === 10) added++;
+        last = bytes[bytes.length - 1];
+      }
+      files.push({ path: local(path), status: 'A', added: added + Number(last !== 10), removed: 0, binary });
+    }
+    return { ok: true, files };
+  } catch {
+    signal.throwIfAborted();
+    return { ok: false, files: [] };
+  }
+}

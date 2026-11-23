@@ -114,7 +114,7 @@ test('cancel buttons resolve to a runnable action', async () => {
 test('task kind updates the composer wording without clearing the owner question', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const listeners = new Map<string, () => void>();
-  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-go', 'c-file', 'c-after', 'c-after-list'].map(id => [id, { value: '', textContent: '', placeholder: '', addEventListener() {} }]));
+  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list'].map(id => [id, { value: '', textContent: '', placeholder: '', hidden: false, addEventListener() {} }]));
   const titleLabel = { textContent: 'Title' };
   let kind = 'change';
   const form = {
@@ -134,10 +134,12 @@ test('task kind updates the composer wording without clearing the owner question
   kind = 'research'; listeners.get(kind)!();
   assert.equal(titleLabel.textContent, 'Question');
   assert.equal(fields['c-go'].textContent, 'Start research');
+  assert.equal(fields['c-lane-field'].hidden, true);
   assert.match(fields['c-kind-hint'].textContent, /never changes code/);
   kind = 'change'; listeners.get(kind)!();
   assert.equal(titleLabel.textContent, 'Title');
   assert.equal(fields['c-go'].textContent, 'Add task');
+  assert.equal(fields['c-lane-field'].hidden, false);
   assert.equal(fields['c-title'].value, 'Which library version should we use?');
 });
 

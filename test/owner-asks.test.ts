@@ -9,7 +9,7 @@ import { ownerActions, states, type Task, type TaskEvent } from '../src/core/typ
 test('every transition that asks for owner attention has a named default', () => {
   const seen = new Set<string>();
   for (const action of actions) for (const state of states) for (const decision of [undefined, { headline: 'Choose', report: 'Outcome', choices: [] }]) {
-    const task = { state, decision, size: 'medium', needs_you_reason: '', budget: { minutes: 1, tokens: 1 } } as Task;
+    const task = { state, decision, lane: 'fast', size: 'medium', needs_you_reason: '', budget: { minutes: 1, tokens: 1 } } as Task;
     const result = transition(task, action, 'Owner note');
     if (!result.ok || !result.task.needs_you || result.task.state === 'ready' || ownerResponses.includes(action)) continue;
     assert.ok(defaults[action as AskKind], action);
