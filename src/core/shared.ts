@@ -39,7 +39,7 @@ export async function fileAccess(project: Project) {
   const paths = new Set([...tracked, ...Object.keys(project.share_agents ?? {})]);
   for (const entry of await sharedEntries(project)) {
     paths.add(entry.path);
-    for (const file of entry.files) paths.add(file);
+    for (const file of entry.files) if (looksSecret(file)) paths.add(file);
   }
   return [...paths].sort().map(path => ({ path, readable: agentsMayRead(project, path) }));
 }

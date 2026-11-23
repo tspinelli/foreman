@@ -1,3 +1,4 @@
+import { looksSecret } from './secrets.ts';
 import { isCategory } from './task-kinds.ts';
 import { baseHead } from '../worker/git.ts';
 import { PLAN_VERSION } from '../worker/managed-paths.ts';
@@ -196,6 +197,8 @@ export class ForemanStore {
       if (candidate.checks_one_at_a_time !== undefined && typeof candidate.checks_one_at_a_time !== 'boolean') throw new ForemanError('Choose whether to run checks one at a time.');
       if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Enter gate commands as text and test files as project-relative paths.');
       if (candidate.share_agents !== undefined && !validFileAccess(candidate.share_agents)) throw new ForemanError('Choose an access setting for each project file.');
+      // Only a refusal, or a grant for a secret-looking file, changes what agents may read. Storing every file made project.md megabytes long.
+      if (candidate.share_agents) candidate.share_agents = Object.fromEntries(Object.entries(candidate.share_agents as Record<string, boolean>).filter(([path, allow]) => !allow || looksSecret(path)));
       if (candidate.share !== undefined && (!Array.isArray(candidate.share) || candidate.share.some((path: any) => typeof path !== 'string'))) throw new ForemanError('Shared paths must be a list of paths.');
       if (candidate.try !== undefined && !tryTargets(candidate.try)) throw new ForemanError('Each Try-it target needs a unique name and a full command.');
       if (candidate.build_gate !== undefined && !buildGatePolicy(candidate.build_gate)) throw new ForemanError('Enter a simulator compile command or turn the Build gate off.');
