@@ -138,7 +138,7 @@ export async function cliCheck(agent: Agent, idle: () => Promise<boolean>, run =
     if (!await idle()) return { ...item, status: 'pass', message: 'Signed in with your subscription. The reply test runs when the board is idle.', detail: version };
     const reply = await run(agent, agent === 'claude' ? ['-p', 'Reply with OK', '--max-turns', '1', '--model', model] : ['exec', '--model', model, '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply with OK'], dir);
     const firstLine = reply.trim().split(/\r?\n/, 1)[0].trim();
-    if (!/^OK[.!]?$/i.test(firstLine)) throw new Error(reply || 'No prompt output');
+    if (!/^\W*OK\b/i.test(firstLine)) throw new Error(reply || 'No prompt output');
     return { ...item, status: 'pass', message: 'Signed in with a subscription and answered the test prompt.', detail: version + '\n' + detail(reply) };
   } catch (error) { return { ...item, detail: errorDetail(error), status: 'fail', message: 'The subscription prompt did not return OK. Try the CLI and check again.' }; }
   finally { await rm(dir, { recursive: true, force: true }); }
