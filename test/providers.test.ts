@@ -68,7 +68,8 @@ for (const scenario of ['only Claude', 'only Codex', 'Codex signed out', 'Claude
       if (auth) {
         await worker.stop();
         await rm(signedOut);
-        task = await store.createTask('trial', { title: 'After sign-in', request: 'review-needed' });
+        // Review a different patch while the signed-out task's branch is still open.
+        task = await store.createTask('trial', { title: 'After sign-in', request: 'Quick fixture review-needed' });
         await worker.start();
         await waitFor('ready');
         assert.equal((await store.readRuns(task.id)).find(r => r.step === 'code')?.agent, 'codex');

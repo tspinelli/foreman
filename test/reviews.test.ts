@@ -61,6 +61,11 @@ test('finding outcomes use numbered reviewer evidence and exclude reused reviews
   assert.equal(group.findings, 2);
   assert.equal(group.tasks, 1);
   assert.equal(group.outcomes.fixed.share, 0.5);
+  // Findings the arbiter ruled wrong count apart from the owner's overrulings.
+  const arbiter = { ...first, findings: [{ id: '3', text: 'Third', correction: { kind: 'wrong' as const, at, by: 'arbiter' as const } }] };
+  const [arbitrated] = reviewReport(reviewSamples(task, [arbiter], [], [], -Infinity, Infinity)).by_model;
+  assert.equal(arbitrated.outcomes['arbiter-overruled'].count, 1);
+  assert.equal(arbitrated.outcomes.overruled.count, 0);
   assert.deepEqual(group.reused, { count: 1, tasks: 1 });
   assert.equal(group.fix_rounds.records, 2);
   assert.equal(group.enough, false);

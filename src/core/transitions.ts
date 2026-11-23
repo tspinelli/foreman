@@ -1,3 +1,5 @@
+import { stuckReason } from './stuck-reasons.ts';
+import { arbitrationChoice } from './arbitration.ts';
 import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
 import { isCodeTask } from './decision.ts';
 import { randomUUID } from 'node:crypto';
@@ -89,12 +91,14 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const scopedChoice = (reviewGate === 'review' || reviewGate === 'security') && (input.block_only === 'P1' || waive.length > 0);
   if (scopedChoice) note = `For the ${reviewGate === 'review' ? 'adversarial' : 'security'} review only: ${note!.trim()}`;
   const ownerNote = note?.trim() && !['stuck', 'screenshots-missing', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
+  const retryRange = action === 'retry' && ['absorbed-work', 'fork-point'].includes(stuckReason(task.needs_you_reason).key);
   const retryReview = action === 'retry' && task.gates?.some(g => (g.key === 'review' || g.key === 'security') && g.commit && (
     ['failed', 'pending'].includes(g.status) && task.needs_you_reason.startsWith(g.name + ' still fails, and the fix attempt changed nothing,') ||
     g.status === 'pending' && task.needs_you_reason.startsWith(g.name + ' still fails after two fix attempts:')
   ));
   const report = [task.decision?.headline, task.decision?.report].filter(Boolean).join('\n\n');
   const choice = action === 'choose' ? note!.trim() : action === 'retry' && !ownerNote ? task.retry_choice : undefined;
+  const resumeArbitration = action === 'choose' && Object.values(task.arbitration ?? {}).some(entry => entry.phase === 'decision') && arbitrationChoice(choice) >= 0;
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
     ...(action === 'start-planning' && task.lane === 'fast' ? { lane: 'full' as const, size: 'medium' as const, steps: ['plan', 'code', 'check'] as Task['steps'] } : {}),
     ...(action === 'wait-for' && task.state === 'planning' ? { plan: '' } : {}),
@@ -111,7 +115,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
       } },
     } : {}),
     ...(action === 'choose' && state === 'ready' ? { decision: undefined, screenshots_missing: undefined, unlanded: undefined, stopping: undefined } : {}),
-    ...(choice && state !== 'ready' ? { screenshots_missing: undefined, unlanded: undefined, stopping: undefined, outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${choice}`, worker: undefined, decision: undefined } : {}),
+    ...(choice && state !== 'ready' ? { screenshots_missing: undefined, unlanded: undefined, stopping: undefined, outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${choice}`, worker: resumeArbitration && task.worker?.result ? { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } : undefined, decision: undefined } : {}),
     ...(task.retry_choice && state !== 'stuck' ? { retry_choice: undefined } : {}),
     ...(action === 'stop-here' ? { result: report } : {}),
     ...(action === 'finish-unlanded' ? { result: report + `\n\nThe code was not landed: the changed files stay on branch \`${task.branch}\`.` } : {}),
@@ -142,7 +146,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(landingFix ? { landing: undefined, base: landingFix.base, worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0,
       pending_fix: { kind: 'check' as const, gate: landingFix.gate, extra: landingFix.extra } } } : {}),
     // A broken project command needs setup and checks again, not another no-op coding run.
-    ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || task.needs_you_reason.startsWith("Screenshot update stopped:") || retryReview || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
+    ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || task.needs_you_reason.startsWith("Screenshot update stopped:") || retryReview || retryRange || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = action === 'screenshots-missing' ? note || copy[action] : action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];

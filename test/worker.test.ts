@@ -1199,6 +1199,118 @@ test('a subscription pause in the review fix resumes that fix before re-review',
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code', 'code', 'review']);
 });
 
+test('scenario: imported task work stops the gate before a reviewer runs', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  f.git('switch', '-qc', 'foreman/other-task');
+  await writeFile(join(f.repo, 'other.txt'), 'Another task');
+  f.git('add', 'other.txt'); f.git('commit', '-qm', 'Other task work');
+  f.git('branch', 'foreman/' + f.task.id); f.git('switch', '-q', 'main');
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));
+  await f.start();
+  const task = await f.state('stuck');
+  assert.equal(stuckReason(task.needs_you_reason).key, 'absorbed-work');
+  assert.equal((await f.store.readReviews(task.id)).length, 0);
+  const runs = await f.store.readRuns(task.id);
+  assert.ok(!runs.some(r => r.step === 'review' || r.step === 'security'));
+  f.git('merge', '--ff-only', 'foreman/other-task');
+  assert.ok((await f.store.transition(task.id, 'retry')).ok);
+  await f.state('ready');
+  assert.equal((await f.store.readRuns(task.id)).filter(r => r.step === 'code').length, runs.filter(r => r.step === 'code').length);
+});
+
+test('scenario: an observed Try it replay is saved as an owner check at Ready', async t => {
+  const f = await fixture(t, 'review-needed owner-only-rule');
+  await f.start();
+  const task = await f.state('ready');
+  const step = 'Needs a device check: Watch the Try it replay.';
+  assert.equal(task.check_steps.filter((text: string) => text === step).length, 1);
+  assert.ok(task.result.includes(step));
+  const review = (await f.store.readReviews(task.id)).at(-1)!;
+  assert.equal(review.result, 'passed');
+  assert.ok(review.notes.includes(step));
+});
+
+async function arbitrationFixture(t: any, request: string, security = false) {
+  const f = await fixture(t, request, true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: security ? ['review', 'security'] : ['review'] }));
+  const settings = await f.store.readSettings();
+  await f.store.writeSettings({ ...settings, escalation: { off: true }, model_rules: {
+    plan: { agent: 'claude', model: 'sonnet' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' },
+  } });
+  return f;
+}
+
+test('scenario: review and security each get one read-only arbiter and a scoped fix', async t => {
+  const f = await arbitrationFixture(t, 'arbiter-scoped', true);
+  await f.start();
+  const ready = await f.state('ready');
+  const reviews = await f.store.readReviews(ready.id);
+  const runs = await f.store.readRuns(ready.id);
+  assert.equal(runs.filter(r => r.step === 'arbiter').length, 2);
+  for (const key of ['review', 'security']) {
+    const entry = ready.arbitration[key];
+    const original = reviews.find(r => r.id === entry.review_id)!;
+    assert.equal(entry.phase, 'accepted');
+    assert.equal(entry.distinct, true);
+    assert.deepEqual([entry.agent, entry.model], ['claude', 'sonnet']);
+    assert.deepEqual([original.agent, original.model], ['claude', 'opus']);
+    assert.ok(runs.some(r => r.step === 'code' && r.agent === 'codex' && r.model === 'gpt-6.1-sol'));
+    assert.equal(original.findings[2].correction?.by, 'arbiter');
+    assert.equal(reviews.find(r => r.id === entry.scoped_review_id)?.result, 'passed');
+    const children = (await f.store.listTasks()).filter(t => t.backlog && t.title === key + ' polish' && t.links?.includes(ready.id));
+    assert.equal(children.length, 1);
+    assert.equal(entry.created[original.findings[1].id], children[0].id);
+  }
+});
+
+for (const accept of [true, false]) test('scenario: a failed scoped round offers one decision — ' + (accept ? 'accept with follow-ups' : 'extra fix'), async t => {
+  const f = await arbitrationFixture(t, 'arbiter-fails');
+  await f.start();
+  const task = await f.state('decision');
+  assert.equal(task.decision.headline, "The review still fails after the arbiter's scoped round");
+  for (const section of ['Must fix now', 'Deferred', 'Foreman or plan problems', 'Ruled wrong', 'Still open']) assert.ok(task.decision.report.includes(section));
+  assert.match(task.decision.report, /Already handled by the base/);
+  assert.match(task.decision.report, /\[trial-\d{4}\]\(\/t\/trial-\d{4}\)/);
+  const before = await f.store.readReviews(task.id);
+  const choice = task.decision.choices[accept ? 1 : 0];
+  assert.ok((await f.store.transition(task.id, 'choose', choice.label + ' — ' + choice.effect)).ok);
+  const finished = await f.state(accept ? 'ready' : 'stuck');
+  const after = await f.store.readReviews(task.id);
+  if (accept) {
+    assert.equal(after.length, before.length);
+    assert.equal(after.at(-1)?.findings[0].correction?.kind, 'accepted');
+    assert.equal((await f.store.listTasks()).filter(t => t.links?.includes(task.id) && t.backlog).length, 2);
+  } else {
+    assert.equal(stuckReason(finished.needs_you_reason).key, 'arbiter-final');
+    assert.ok(finished.result.includes('Still open'));
+  }
+  assert.equal((await f.store.readRuns(task.id)).filter(r => r.step === 'arbiter').length, 1);
+  assert.equal((await f.store.readEvents(task.id)).filter(e => e.type === 'decision-needed').length, 1);
+});
+
+test('scenario: a restart resumes saved rulings and reuses a linked follow-up', async t => {
+  const f = await arbitrationFixture(t, 'arbiter-scoped');
+  const worker = await f.start();
+  let stopping: Promise<void> | undefined;
+  f.store.changes.on('change', (change: { event?: { type: string } }) => {
+    if (change.event?.type === 'arbiter' && !stopping) stopping = worker.stop();
+  });
+  await until(() => Promise.resolve(!!stopping));
+  await stopping;
+  const task = await f.store.getTask(f.task.id);
+  const entry = task.arbitration!.review!;
+  assert.equal(entry.phase, 'ruled');
+  const ruling = entry.rulings.find(r => r.kind === 'follow-up')!;
+  // Recreate a stop between writing the child and recording its ID in the parent.
+  const child = await f.store.createTask(task.project, { title: ruling.title!, backlog: true, links: [task.id],
+    request: ruling.request + '\n\nFollow-up from [' + task.id + '](/t/' + task.id + '): ' + ruling.text });
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.arbitration.review.created[ruling.id], child.id);
+  assert.equal((await f.store.listTasks()).filter(t => t.links?.includes(task.id)).length, 1);
+  assert.equal((await f.store.readRuns(task.id)).filter(r => r.step === 'arbiter').length, 1);
+});
+
 test('two equally sized failed review rounds ask for a decision with every finding', async t => {
   const f = await fixture(t, 'review-needed blocking-review stalled-review');
   await f.start();

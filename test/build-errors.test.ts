@@ -101,7 +101,8 @@ test('legacy recovery protects the checkout and check repair reruns the current 
   git(repo, 'config', 'user.name', 'Test'); git(repo, 'config', 'user.email', 'test@localhost');
   await writeFile(join(repo, 'answer.js'), 'base'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'Base');
   const project = await store.getProject('ibird-react');
-  await store.writeProject({ ...project, repo, setup: '', checks: [], gates: {}, try: [{ name: 'web', full: 'printf server' }] });
+  // changedFiles now starts at the fork point with project.base, not the saved task.base.
+  await store.writeProject({ ...project, repo, base: 'main', setup: '', checks: [], gates: {}, try: [{ name: 'web', full: 'printf server' }] });
   const base = git(repo, 'rev-parse', 'HEAD');
   const task = await store.createTask(project.id, { title: 'Legacy build', request: 'Answer' });
   const tree = join(dir, 'tree'), branch = `foreman/${task.id}`;

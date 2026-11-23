@@ -3,7 +3,7 @@ import { view, store, esc, api, patch, pc, pdot, projectName, wireTuningCards, a
 import { outcomeText, insightsHtml, suggestionKey } from "/insights.js";
 
 function reviewsHtml(report) {
-  const labels = { fixed: "Fixed", overruled: "Overruled", withdrawn: "Withdrawn", foreman: "Foreman-caused", accepted: "Accepted", unresolved: "Unresolved" };
+  const labels = { fixed: "Fixed", overruled: "Overruled", "arbiter-overruled": "Overruled by arbiter", withdrawn: "Withdrawn", foreman: "Foreman-caused", accepted: "Accepted", unresolved: "Unresolved" };
   const tasks = n => `${n} task${n === 1 ? "" : "s"}`;
   const metric = (name, value) => `<div><dt>${name}</dt><dd>${value}</dd></div>`;
   const cost = measure => `${measure.median == null ? "—" : measure.median.toLocaleString(undefined, { maximumFractionDigits: 1 })} (${measure.records} reviews, ${tasks(measure.tasks)})`;

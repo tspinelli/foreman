@@ -23,8 +23,8 @@ export async function promptContext(store: ForemanStore, project: Project, root:
 
 const dependencyInstruction = 'Never plan, build or write a report around a missing Foreman task. Include "depends_on":["task id"] in your JSON and Foreman will add the tasks to Starts after.';
 
-export async function promptFor(store: ForemanStore, project: Project, task: Task, step: 'research' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', extra = '', extraRead: string[] = [], sizes?: Record<string, number>, independence?: Independence): Promise<string> {
-  const reviewInstructions = `Return {"blocking":[{"priority":"P1|P2|P3","file":"path:line","text":"description","previous":1,"preexisting":false}],"notes":[]}. Use the same item shape for notes. On the first review report every blocker at once. P1 breaks something or loses owner data. P2 is a real defect with limited effect. P3 is an improvement and goes in notes. Check base behaviour with git show ${task.base}:path before calling a regression. If already present and not worsened, set preexisting and put it in notes. On later rounds block only on an open finding (include its 1-based previous number), a new defect on changed lines, or a P1 anywhere. Omit previous for new findings.`;
+export async function promptFor(store: ForemanStore, project: Project, task: Task, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', extra = '', extraRead: string[] = [], sizes?: Record<string, number>, independence?: Independence): Promise<string> {
+  const reviewInstructions = `Return {"blocking":[{"priority":"P1|P2|P3","file":"path:line","text":"description","previous":1,"preexisting":false}],"notes":[],"owner_checks":[]}. Some rules or plan items can only be met by the owner: seeing Try it, a device check, a release, or an approval. No agent step can satisfy them. Never list them as blocking or as a plan problem. Return them as optional owner_checks, one plain instruction per string. Use the same item shape for notes. On the first review report every blocker at once. P1 breaks something or loses owner data. P2 is a real defect with limited effect. P3 is an improvement and goes in notes. Check base behaviour with git show ${task.base}:path before calling a regression. If already present and not worsened, set preexisting and put it in notes. On later rounds block only on an open finding (include its 1-based previous number), a new defect on changed lines, or a P1 anywhere. Omit previous for new findings. Withdraw previous findings that concern only changes inherited from the base.`;
   const copied = task.from_branch_copied;
   const boundaries = `Never cherry-pick, rebase, merge or read the history or log of other branches. Your sandbox cannot do this, and Foreman does it itself.
 If your sandbox or permissions stop you (no git history, no network, a denied path, a CLI that will not start), return only {"sandbox_blocked":{"what":"operation you could not perform","why":"reason"}}. Never turn a sandbox limit into a decision.${copied ? `\nForeman copied ${copied.commits} commits from branch ${copied.branch} onto this task's branch before you started.` : ''}`;
@@ -51,6 +51,23 @@ ${boundaries}\n${agentBuildBoundary}`;
   const local = task.worktree && step !== 'research' ? join(task.worktree, '.foreman', 'context') : undefined;
   const { rulePrefix, index, bytes } = await promptContext(store, project, task.worktree ?? project.repo, local ? join(local, 'notes') : undefined);
   if (sizes) Object.assign(sizes, step === 'review' && task.decision && task.state === 'running' ? contextSizes('', [], '') : bytes);
+  if (step === 'arbiter') return `FOREMAN_STEP: arbiter
+Review read only. Judge each numbered open finding against the request, owner notes, approved plan, all review rounds and the current diff. Return strict JSON {"rulings":[{"finding":1,"kind":"must-fix|follow-up|foreman|wrong","fix":"smallest fix","title":"backlog title","request":"backlog request","reason":"why"}]}. Rule exactly once on each numbered finding. Give a reason for every ruling, a fix for must-fix, and a title and request for follow-up or Foreman/plan problems. Owner-only checks cannot block.
+${rulePrefix}
+
+Request:
+${task.request}
+
+Owner notes:
+${task.owner_notes}
+
+Approved plan:
+${task.plan}
+
+${extra}
+
+${boundaries}
+${agentBuildBoundary}`;
   if (step === 'review' || step === 'security') {
     const attachmentRoot = local ?? dirname(await store.taskFile(task.id));
     const attachments = task.attachments.map(file => join(attachmentRoot, 'attachments', file.name));

@@ -159,6 +159,7 @@ function md(src) {
   const inline = (s) => esc(s)
     .replace(/`([^`]+)`/g, (_, c) => (/^[\w@.()\[\]\/-]+\.[a-z]{1,5}(:\d+(-\d+)?)?$/i.test(c) || /^[\w@.()\[\]-]+(\/[\w@.()\[\]-]+)+\/?(:\d+(-\d+)?)?$/.test(c) ? `<code class="file">${c}</code>` : `<code>${c}</code>`))
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\[([a-z0-9]+-\d{4})\]\(\/t\/\1\)/g, '<a href="/t/$1">$1</a>')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)<>"\x27]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   const out = [];
   const lines = src.replace(/\r/g, "").split("\n");
@@ -986,7 +987,7 @@ function reportHtml(report, id) {
   return `<div class="prose report-preview">${md(lines.slice(0, 25).join("\n"))}</div><details class="adv" id="report-${esc(id)}"><summary>Show the whole report</summary><div class="prose">${md(report)}</div></details>`;
 }
 function taskLinks(t) {
-  return (t.after?.length ? `<p>Starts after: ${esc(t.after.join(", "))}</p>` : "") + (t.links || []).map(link => `<p><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a></p>`).join("");
+  return (t.after?.length ? `<p>Starts after: ${esc(t.after.join(", "))}</p>` : "") + (t.links || []).map(link => `<p><a href="${/^[a-z0-9]+-\d{4}$/.test(link) ? "/t/" + esc(link) : esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a></p>`).join("");
 }
 function taskEditor(t) {
   const full = t.state === "inbox";
@@ -996,7 +997,7 @@ function taskEditor(t) {
     <p class="hint">Edit the title and choose Save to rename this task.</p>
     ${suggest ? '<div id="short-title"><p class="hint">This title is long. You can review a shorter version before saving.</p><button type="button" class="quiet" data-suggest>Suggest a shorter title</button><p aria-live="polite" hidden></p><button type="button" class="quiet" data-use hidden>Use this title</button><button type="button" class="quiet" data-keep-title hidden>Keep current</button></div>' : ""}
     ${full ? `<label for="edit-request">Details</label><textarea id="edit-request" data-keep="edit-request" rows="4">${esc(t.request)}</textarea>
-    <label for="edit-links">Links</label><textarea id="edit-links" data-keep="edit-links" rows="3">${esc((t.links || []).join("\n"))}</textarea><p class="hint">One http(s) website per line, up to 20.</p>` : ""}
+    <label for="edit-links">Links</label><textarea id="edit-links" data-keep="edit-links" rows="3">${esc((t.links || []).join("\n"))}</textarea><p class="hint">One website link or task ID per line, up to 20.</p>` : ""}
     ${t.screenshots_missing ? '<p class="hint">Select before.png and after.png, save them, then choose Use attached screenshots.</p>' : ""}
     ${full || t.screenshots_missing ? `<label for="edit-images">Add images</label><input id="edit-images" data-keep="edit-images" type="file" accept="image/*" multiple>` : ""}
     <button class="primary">Save</button><p class="inline-error" role="alert" id="edit-error"></p>
@@ -1544,7 +1545,7 @@ const views = {
               <select id="c-from" aria-describedby="c-from-hint"><option value="">None</option></select>
               <p class="hint" id="c-from-hint">Foreman copies that branch's commits into this task before the agent starts. If they clash, or the branch has merge commits, the task stops and says why.</p>
               <p class="empty" id="c-from-empty" hidden>No other branches in this project.</p></div>
-            <div><label for="c-links">Links</label><textarea id="c-links" rows="2"></textarea><p class="hint">One http(s) website per line, up to 20.</p></div>
+            <div><label for="c-links">Links</label><textarea id="c-links" rows="2"></textarea><p class="hint">One website link or task ID per line, up to 20.</p></div>
           </details>
           <div class="files" id="c-files"></div>
           <p class="hint" id="c-files-hint" hidden>These files will be attached to the task. Press × to remove one.</p>

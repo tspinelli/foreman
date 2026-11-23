@@ -1,4 +1,4 @@
-import { git } from '../worker/git.ts';
+import { git, forkPoint } from '../worker/git.ts';
 import type { ForemanStore } from './store.ts';
 import { stuckReason } from './stuck-reasons.ts';
 import type { Task, TaskEvent } from './types.ts';
@@ -18,11 +18,13 @@ export function checkOnlyStop(task: Task, events: TaskEvent[]) {
 }
 
 export async function canRetryChecks(store: ForemanStore, task: Task, events: TaskEvent[], signal: AbortSignal) {
-  if (!task.base || !task.worktree || !checkOnlyStop(task, events)) return false;
+  if (!task.worktree || !checkOnlyStop(task, events)) return false;
   // Imported commits alone do not mean the agent finished the request before setup failed.
   if (task.from_branch_copied && !(await store.readRuns(task.id)).some(run => run.step === 'code' && run.exit === 0)) return false;
   const chat = await store.readChat('task', task.id);
   if (chat.some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) return false;
-  return !await git(task.worktree, ['status', '--porcelain'], signal) &&
-    Boolean(await git(task.worktree, ['diff', '--name-only', task.base, 'HEAD', '--'], signal));
+  if (await git(task.worktree, ['status', '--porcelain'], signal)) return false;
+  const { base } = await store.getProject(task.project);
+  const fork = await forkPoint(task.worktree, 'HEAD', base, signal);
+  return Boolean(await git(task.worktree, ['diff', '--name-only', fork, 'HEAD', '--'], signal));
 }

@@ -106,6 +106,10 @@ test('selected rules share a task and merge onto current rules while conflicting
   const { propose, approveProposals, applyProposalFile } = await import('../src/core/proposals.ts');
   const rule = (after: string, kind: 'rule-add' | 'rule-remove' = 'rule-add') => propose(f.store, 'trial', { kind, title: after || 'Remove rule', why: 'Owner edit.', after });
   const first = await rule('First rule.'), second = await rule('Second rule.');
+  // Rules only the owner can satisfy are flagged as owner checks.
+  const replay = await rule('A Try it replay must be observed before acceptance.');
+  assert.match(replay.why, /owner check under "how to check it"/);
+  assert.equal(first.why, 'Owner edit.');
   const batch = await approveProposals(f.store, 'trial', [first.id, second.id]);
   assert.deepEqual(batch.left_open, []);
   const task = await f.store.getTask(batch.proposals[0].task!);

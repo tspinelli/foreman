@@ -2,13 +2,15 @@ import { mkdir, realpath, stat, lstat, readlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { agentsMayRead } from '../core/secrets.ts';
+import { changedLines } from '../core/review-rounds.ts';
 import type { Project, Task } from '../core/index.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
 export async function git(repo: string, args: string[], signal: AbortSignal, timeout = 20000, input?: string): Promise<string> {
   let stdout = '';
   let pushOutput = '';
-  const fullOutput = args.includes('-z') || args.includes('--cherry-pick') || args[0] === 'for-each-ref';
+  const fullOutput = args.includes('-z') || args[0] === 'rev-list' || args[0] === 'for-each-ref';
   const combined = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   const result = await runProcess('git', ['-C', repo, ...args], { cwd: repo, signal: combined, input, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false' }, stderr: chunk => { if (args[0] === 'push') pushOutput += chunk; }, stdout: chunk => { if (args[0] === 'push') pushOutput += chunk; stdout = fullOutput ? stdout + chunk : (stdout + chunk).slice(-262144); } });
   if (result.exit) throw new Error([pushOutput.trim() || result.output.trim(), combined.aborted ? String(combined.reason) : ''].filter(Boolean).join('\n') || `git ${args[0]} failed`);
@@ -34,6 +36,104 @@ export async function buildNumber(repo: string, ref: string, signal: AbortSignal
 
 export async function baseHead(repo: string, signal: AbortSignal, preferred = ''): Promise<string> {
   return (await resolveBase(repo, signal, preferred)).commit;
+}
+
+export class TaskRangeError extends Error {}
+
+/** Find the best ancestor shared with either current tip of the configured base. */
+async function reviewRange(repo: string, preferred: string | undefined, signal: AbortSignal, head = 'HEAD') {
+  const run = (args: string[]) => git(repo, args, signal);
+  let name = preferred || '';
+  const problem = (why: string) => new TaskRangeError(`Foreman can't tell where this task's work starts on ${name || 'the project base'}. ${why} Check that the configured base exists and the task branch has the intended history, then choose Try again.`);
+  try {
+    if (!name) name = (await resolveBase(repo, signal, '', true)).name;
+    const local = 'refs/heads/' + name, remote = 'refs/remotes/origin/' + name;
+    const refs = await run(['for-each-ref', '--format=%(refname) %(objectname)', local, remote]);
+    const tips = refs.split('\n').flatMap(line => {
+      const [ref, sha] = line.split(' ');
+      return ref === local || ref === remote ? [sha] : [];
+    });
+    if (!tips.length) throw problem(`Neither ${name} nor origin/${name} exists in this repository.`);
+    const bases = await run(['merge-base', '--all', head, ...tips]);
+    if (bases.includes('\n')) throw problem('The branch and base have multiple possible fork points.');
+    if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bases)) return { fork: bases, tips, name };
+    throw problem('The branch and base have no common ancestor.');
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof TaskRangeError) throw error;
+    if (!name) throw problem('Foreman could not find the default base branch.');
+    if (error instanceof Error && error.message === 'git merge-base failed') throw problem('The branch and base have no common ancestor.');
+    throw problem('Git could not read the branch or base history.');
+  }
+}
+
+export async function forkPoint(cwd: string, head: string, baseName: string | undefined, signal: AbortSignal) {
+  return (await reviewRange(cwd, baseName, signal, head)).fork;
+}
+
+/** Stream each range through Git so binary patches and large histories stay out of JS memory. */
+async function patchIds(repo: string, revisions: string[], signal: AbortSignal) {
+  const script = 'git log --format="commit %H" --no-merges --patch --binary --no-renames --no-ext-diff --no-textconv --no-color "$@" -- | git patch-id --stable';
+  let output = '';
+  const result = await runProcess('/bin/bash', ['-o', 'pipefail', '-c', script, 'patch-ids', ...revisions], {
+    cwd: repo, signal, stdout: chunk => { output += chunk; },
+  });
+  if (result.exit) throw new Error(result.output);
+  return output.trim().split('\n').filter(Boolean).map(line => line.split(' '));
+}
+
+export async function checkAbsorbedWork(task: Task, range: Awaited<ReturnType<typeof reviewRange>>, head: string, signal: AbortSignal) {
+  if (range.fork === head) return;
+  const repo = task.worktree!;
+  const run = (args: string[]) => git(repo, args, signal);
+  const candidates = new Set((await run(['rev-list', head, '^' + range.fork])).split('\n'));
+  const copied = task.from_branch_copied;
+  // The receipt identifies the approved patches even if another branch also carries them.
+  let taskPatches: string[][] | undefined;
+  if (copied?.commits) {
+    const approved = new Set((await patchIds(repo, ['--max-count=' + copied.commits, copied.head], signal)).map(([id]) => id));
+    taskPatches = await patchIds(repo, [range.fork + '..' + head], signal);
+    for (const [id, sha] of taskPatches) if (approved.has(id)) candidates.delete(sha);
+  }
+  const fail = async (source: string, sha: string, onBase = false) => {
+    const subject = await run(['show', '-s', '--format=%s', sha]);
+    const reason = onBase ? `The same patch is already on the current base ${range.name}.` : `That commit or its patch comes from another task and is outside the current base ${range.name}.`;
+    const action = onBase ? 'Remove the duplicate commit' : `Remove the imported work from this task or land it on ${range.name} first`;
+    throw new TaskRangeError(`This task's branch also contains work from ${source}: ${sha.slice(0, 12)} ${subject}. ${reason} A reviewer would judge that work as part of this task. ${action}, then choose Try again.`);
+  };
+  const sources = new Map<string, string[]>();
+  const refs = await run(['for-each-ref', '--format=%(refname:strip=2) %(objectname)', ...range.tips.map(tip => '--no-merged=' + tip), 'refs/heads/foreman/']);
+  for (const line of refs.split('\n').filter(Boolean)) {
+    const [branch, tip] = line.split(' ');
+    if (branch === task.branch || branch === range.name || branch === copied?.branch) continue;
+    const revisions = [tip, ...range.tips.map(base => '^' + base)];
+    const commits = (await run(['rev-list', ...revisions])).split('\n');
+    // A second task may have started on top of us. Its shared SHAs are not evidence of an import.
+    if (!commits.includes(head)) {
+      const shared = commits.find(sha => candidates.has(sha));
+      if (shared) await fail(branch, shared);
+    } else revisions.push('^' + head);
+    sources.set(branch, revisions);
+  }
+  for (const tip of range.tips) {
+    if (tip !== range.fork) sources.set(tip, [range.fork + '..' + tip]);
+  }
+  if (!sources.size) return;
+  const patches = new Map<string, string[]>();
+  for (const [id, sha] of taskPatches ?? await patchIds(repo, [range.fork + '..' + head], signal)) {
+    if (!candidates.has(sha)) continue;
+    const matches = patches.get(id) ?? [];
+    matches.push(sha); patches.set(id, matches);
+  }
+  for (const [source, revisions] of sources) {
+    for (const [id, sha] of await patchIds(repo, revisions, signal)) {
+      const candidate = patches.get(id)?.find(other => other !== sha);
+      if (candidate) {
+        const onBase = range.tips.includes(source);
+        await fail(onBase ? range.name : source, candidate, onBase);
+      }
+    }
+  }
 }
 export async function copyBranch(task: Task, branch: string, signal: AbortSignal) {
   const tree = task.worktree!;
@@ -99,10 +199,14 @@ export async function ensureWorktree(project: Project, task: Task, signal: Abort
   try { await git(project.repo, ['show-ref', '--verify', `refs/heads/${task.branch}`], signal); branchExists = true; } catch {}
   await git(project.repo, ['worktree', 'add', ...(branchExists ? [path, task.branch!] : ['-b', task.branch!, path, task.base!])], signal);
 }
-export async function hasChanges(task: Task, signal: AbortSignal): Promise<boolean> {
+export async function hasChanges(task: Task, signal: AbortSignal, base = task.base): Promise<boolean> {
   const head = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
   const status = await git(task.worktree!, ['status', '--porcelain'], signal);
-  return head !== task.base || Boolean(status);
+  return head !== base || Boolean(status);
+}
+export async function taskHasChanges(task: Task, project: Project, signal: AbortSignal): Promise<boolean> {
+  const fork = await forkPoint(task.worktree!, 'HEAD', project.base, signal);
+  return hasChanges(task, signal, fork);
 }
 export async function unlandedFiles(repo: string, base: string, task: Task, signal: AbortSignal): Promise<number> {
   const files = new Set<string>();
@@ -142,43 +246,89 @@ export async function snapshot(task: Task, signal: AbortSignal): Promise<string>
   }
   return hash.digest('hex');
 }
-export async function reviewFingerprint(task: Task, signal: AbortSignal) {
+export async function reviewFingerprint(task: Task, baseName: string | undefined, signal: AbortSignal) {
   const repo = task.worktree!;
   const commit = await git(repo, ['rev-parse', 'HEAD'], signal);
+  const range = await reviewRange(repo, baseName, signal, commit);
   const tree = await git(repo, ['rev-parse', commit + '^{tree}'], signal);
-  const hash = createHash('sha256').update(task.base! + '\0' + tree + '\0');
-  const result = await runProcess('git', ['diff', '--no-ext-diff', '--binary', task.base!, commit, '--'], {
+  const hash = createHash('sha256').update(range.fork + '\0' + tree + '\0');
+  const result = await runProcess('git', ['diff', '--no-ext-diff', '--binary', range.fork, commit, '--'], {
     cwd: repo, signal, stdout: chunk => { hash.update(chunk); },
   });
   if (result.exit) throw new Error(result.output);
   const clean = !(await git(repo, ['status', '--porcelain', '--untracked-files=all'], signal));
-  return { commit, clean, hash: hash.digest('hex') };
+  return { ...range, commit, clean, hash: hash.digest('hex') };
 }
 
-export async function diffBetween(task: Task, from: string, signal: AbortSignal, to = 'HEAD'): Promise<string> {
+export async function diffBetween(task: Task, project: Project, from: string, signal: AbortSignal, to?: string, zeroContext = false): Promise<string> {
+  // A patch embedded in an agent prompt must respect the same read restrictions as its file tools.
+  to ??= await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
+  const paths = await git(task.worktree!, ['diff', '--no-renames', '--name-only', '-z', from, to, '--'], signal);
+  if (paths.includes('\uFFFD')) throw new Error('Foreman could not safely match a changed filename against the agent file access settings.');
+  const share_agents = Object.fromEntries(Object.entries(project.share_agents ?? {}).map(([path, allow]) => [join(project.subdir, path), allow]));
+  const access = { ...project, share_agents };
+  const excluded = paths.split('\0').filter(path => path && !agentsMayRead(access, path)).map(path => ':(exclude,literal)' + path);
   let output = '';
-  const result = await runProcess('git', ['diff', '--no-ext-diff', from, to, '--'], { cwd: task.worktree!, signal, stdout: chunk => { output += chunk; } });
+  const result = await runProcess('git', ['diff', '--no-ext-diff', '--no-textconv', ...(zeroContext ? ['--unified=0'] : []), from, to, '--', ...excluded], { cwd: task.worktree!, signal, stdout: chunk => { output += chunk; } });
   if (result.exit) throw new Error(result.output);
   return output;
 }
 
-export async function diff(task: Task, signal: AbortSignal): Promise<string> {
+export async function reviewRoundChanges(task: Task, project: Project, previous: string, current: string, fork: string, signal: AbortSignal) {
+  const previousFork = await forkPoint(task.worktree!, previous, project.base, signal).catch(error => {
+    if (error instanceof TaskRangeError) return undefined;
+    throw error;
+  });
+  // A rewrite can leave an old review with no comparable base. The current task range is still valid.
+  if (!previousFork) return {
+    guidance: 'The previous task diff could not be reconstructed. Check the open findings against the current task diff.',
+    lines: changedLines(await diffBetween(task, project, fork, signal, current, true)),
+  };
+  const delta = await diffBetween(task, project, previous, signal, current, true);
+  const lines = changedLines(delta);
+  if (previousFork === fork) return { guidance: 'What changed since then:\n' + delta, lines };
+
+  // Both diffs end at the same tree. A new line is in scope only if this round and the task both changed it.
+  const taskLines = changedLines(await diffBetween(task, project, fork, signal, current, true));
+  for (const [file, ranges] of lines) {
+    const overlaps: [number, number][] = [];
+    for (const [start, end] of ranges) {
+      for (const [first, last] of taskLines.get(file) ?? []) {
+        if (first > end) break;
+        if (start <= last) overlaps.push([Math.max(start, first), Math.min(end, last)]);
+      }
+    }
+    lines.set(file, overlaps);
+  }
+  for (const file of taskLines.keys()) if (!lines.has(file)) lines.set(file, []);
+  // Comparing the two heads directly here would present newly landed base work as a fix.
+  const earlier = await diffBetween(task, project, previousFork, signal, previous);
+  return { guidance: 'The base moved between reviews. Judge only the current task diff. Use this previous task diff to identify what the fix changed:\n' + earlier, lines };
+}
+
+export async function diff(task: Task, baseName: string | undefined, signal: AbortSignal): Promise<string> {
+  const from = await forkPoint(task.worktree!, 'HEAD', baseName, signal);
   let output = '';
-  const result = await runProcess('git', ['diff', task.base!, '--'], { cwd: task.worktree!, signal, stdout: chunk => { output += chunk; } });
+  const result = await runProcess('git', ['diff', from, '--'], { cwd: task.worktree!, signal, stdout: chunk => { output += chunk; } });
   if (result.exit) throw new Error(result.output);
   return output;
 }
 
-export async function changedFiles(task: Task, subdir: string, signal: AbortSignal): Promise<string[]> {
-  const files = await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', task.base!, '--'], signal);
+export async function changedFilesFrom(task: Task, from: string, subdir: string, signal: AbortSignal): Promise<string[]> {
+  const files = await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', from, '--'], signal);
   return files.split('\0').filter(Boolean).map(file => relative(subdir || '.', file));
+}
+
+export async function changedFiles(task: Task, project: Project, signal: AbortSignal, subdir = project.subdir) {
+  const fork = await forkPoint(task.worktree!, 'HEAD', project.base, signal);
+  return changedFilesFrom(task, fork, subdir, signal);
 }
 
 export type DiffStats = { ok: boolean; files: { path: string; old_path?: string; status: string; added: number; removed: number; binary: boolean }[] };
 
-export async function diffStats(task: Task, subdir: string, signal: AbortSignal): Promise<DiffStats> {
+export async function diffStats(task: Task, subdir: string, signal: AbortSignal, base = task.base!): Promise<DiffStats> {
   try {
-    const tree = task.worktree!, base = task.base!;
+    const tree = task.worktree!;
     if (!tree || !base) throw new Error();
     const records = async (args: string[]) => {
       const raw = await git(tree, args, signal);

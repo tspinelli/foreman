@@ -55,7 +55,7 @@ export interface Gate {
 }
 export interface Finding {
   id: string; text: string; same_as?: string;
-  correction?: { kind: 'wrong' | 'accepted'; at: string; by: 'owner' };
+  correction?: { kind: 'wrong' | 'accepted'; at: string; by: 'owner' | 'arbiter' };
 }
 export interface ReviewRecord {
   classified?: ReturnType<typeof import('./review-rounds.ts').classify>;
@@ -118,7 +118,18 @@ export interface ResearchReport {
   recommendation: string; uncertain: string[];
   proposals: { title: string; request: string; size: Task['size']; finding: number }[]; flags: string[];
 }
+export type ReviewGate = 'review' | 'security';
+export interface Ruling {
+  id: string; text: string; kind: 'must-fix' | 'follow-up' | 'foreman' | 'wrong';
+  reason: string; fix?: string; title?: string; request?: string;
+}
+export interface Arbitration {
+  phase: 'ruled' | 'scoped' | 'decision' | 'final' | 'accepted';
+  at: string; review_id: string; agent: Agent; model: string; distinct: boolean;
+  rulings: Ruling[]; created: Record<string, string>; scoped_review_id?: string;
+}
 export interface Task {
+  arbitration?: Partial<Record<ReviewGate, Arbitration>>;
   lane?: 'fast' | 'full';
   lane_source?: 'owner' | 'auto';
   lane_exit?: string;
@@ -204,7 +215,7 @@ export interface RunReceipt {
   escalation?: { rung: number; reason: string };
   context_bytes?: Record<string, number>;
   fallback?: { reason: 'off' | 'missing' | 'auth' | 'upgrade' | 'ceiling' | 'limit'; from: string; percent?: number; ceiling?: number };
-  run: number; agent: Agent; model: string; step: Step | 'critic' | 'chat' | 'mapping'; started: string; ended: string | null;
+  run: number; agent: Agent; model: string; step: Step | 'critic' | 'arbiter' | 'chat' | 'mapping'; started: string; ended: string | null;
   exit: number | null; tokens: { input: number; cached: number; written?: number; output: number };
   commits: string[]; session_id: string;
   effort_requested?: Effort | null; effort_reported?: string | null;

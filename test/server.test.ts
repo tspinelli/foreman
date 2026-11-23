@@ -193,7 +193,8 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
   await git('checkout', '--quiet', '-b', `foreman/${id}`);
   await writeFile(join(repo, 'screen.txt'), 'After\n'); await git('add', 'screen.txt');
   await git('-c', 'user.name=Foreman Test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Fix');
-  await store.writeProject({ ...await store.getProject('ibird-react'), repo });
+  // The diff now starts at the fork point with project.base, not the saved task.base.
+  await store.writeProject({ ...await store.getProject('ibird-react'), repo, base: 'main' });
   await store.updateTask(id, task => ({ ...task, branch: `foreman/${id}`, base: 'main', worktree: join(dir, 'removed-worktree') }));
   assert.match((await json(`/api/tasks/${id}/diff`)).data.diff, /-Before\n\+After/);
   assert.equal(await (await fetch(`${base}/api/tasks/${id}/attachments/screen.txt`)).text(), 'Screenshot notes');

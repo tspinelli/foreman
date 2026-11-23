@@ -55,6 +55,10 @@ export function protectMarkers(source: string, after: string) {
   // Also refuse duplicates, reversed markers and partial marker text.
   if (after.includes('foreman:') && (markers(after).length !== 2 || markers(after)[0] !== start || markers(after)[1] !== end)) throw new ForemanError('Keep Foreman’s managed markers unchanged.');
 }
+function ownerOnlyRule(text: string) {
+  return /must be observed|before acceptance|on a device|Try it[^.\n]*before|owner must approve/i.test(text);
+}
+
 export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean; before?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[] }): Promise<Proposal> {
   const project = await store.getProject(projectId);
   let path: string, before: string | null, scope: 'shared' | undefined;
@@ -70,6 +74,8 @@ export async function propose(store: ForemanStore, projectId: string, input: { k
     const source = await textFile(await repoPath(project, 'AGENTS.md'), ''); before = managedRules(source);
     if (typeof input.after !== 'string') throw new ForemanError('Send managed rules as text.');
     managedEdit(source, input.after);
+    if (input.kind === 'rule-add' && ownerOnlyRule(input.after)) input = { ...input,
+      why: input.why + ' Flag: no agent step can satisfy this rule; it should be an owner check under "how to check it".' };
   } else if (input.kind === 'rules-file' || ['agent-new', 'agent-update', 'agent-remove'].includes(input.kind)) {
     if (input.kind === 'rules-file') {
       path = join(project.subdir, 'AGENTS.md'); before = await baseFile(project, 'AGENTS.md');

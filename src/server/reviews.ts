@@ -14,7 +14,7 @@ function foremanPathFinding(text: string, generated: string[]) {
   });
 }
 
-const outcomes = ['fixed', 'overruled', 'withdrawn', 'foreman', 'accepted', 'unresolved'] as const;
+const outcomes = ['fixed', 'arbiter-overruled', 'overruled', 'withdrawn', 'foreman', 'accepted', 'unresolved'] as const;
 type Outcome = typeof outcomes[number];
 
 export function findingOutcomes(records: ReviewRecord[], task: Task, events: TaskEvent[]) {
@@ -30,11 +30,12 @@ export function findingOutcomes(records: ReviewRecord[], task: Task, events: Tas
       const references = (review: ReviewRecord) => review.previous_id === record.id;
       const withdrawn = later.some(r => references(r) && r.withdrawn?.includes(index + 1)
         || r.result === 'passed' && r.content_hash === record.content_hash && r.context_hash === record.context_hash
-          && record.findings.some(f => f.correction?.kind === 'wrong' && f.correction.at <= r.at));
+          && record.findings.some(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner' && f.correction.at <= r.at));
       const fixed = later.some(r => references(r) && r.resolved?.includes(index + 1) && r.commit !== record.commit
         || r.result === 'passed' && r.content_hash !== record.content_hash && (['ready', 'done'].includes(task.state) || events.some(e => e.t >= r.at && e.type === 'ready')));
       let outcome: Outcome = 'unresolved';
-      if (withdrawn) outcome = 'withdrawn';
+      if (finding.correction?.kind === 'wrong' && finding.correction.by === 'arbiter') outcome = 'arbiter-overruled';
+      else if (withdrawn) outcome = 'withdrawn';
       else if (finding.correction?.kind === 'wrong') outcome = 'overruled';
       else if (foremanPathFinding(finding.text, record.generated_paths ?? [])) outcome = 'foreman';
       else if (finding.correction?.kind === 'accepted' || events.some(e => e.type === 'landing'

@@ -166,12 +166,20 @@ export function taskFile(value: any): asserts value is Task {
   const review = value.merge_review;
   validFile(review === undefined || object(review) && fileList(review.files) && review.files.length > 0 && ['head', 'incoming', 'index'].every(key => typeof review[key] === 'string') && strings(review.hashes) && review.hashes.length === review.files.length && review.hashes.every((hash: string) => /^[a-f0-9]{64}$/.test(hash)) && (review.with === undefined || typeof review.with === 'string') && (review.approved === undefined || typeof review.approved === 'boolean'), 'merge review');
   for (const ids of [value.after, value.after_hint]) validFile(ids === undefined || strings(ids) && ids.length <= 10 && ids.every((id: string) => /^[a-z0-9]+-\d{4}$/.test(id)), 'task dependencies');
+  validFile(value.arbitration === undefined || object(value.arbitration) && Object.entries(value.arbitration).every(([gate, entry]) =>
+    ['review', 'security'].includes(gate) && object(entry) && ['ruled', 'scoped', 'decision', 'final', 'accepted'].includes(entry.phase)
+    && date(entry.at) && typeof entry.review_id === 'string' && agent(entry.agent) && typeof entry.model === 'string' && typeof entry.distinct === 'boolean'
+    && (entry.scoped_review_id === undefined || typeof entry.scoped_review_id === 'string') && object(entry.created)
+    && Object.values(entry.created).every(id => typeof id === 'string' && /^[a-z0-9]+-\d{4}$/.test(id))
+    && Array.isArray(entry.rulings) && entry.rulings.every((r: any) => object(r) && ['id', 'text', 'reason'].every(k => typeof r[k] === 'string')
+      && ['must-fix', 'follow-up', 'foreman', 'wrong'].includes(r.kind) && (r.kind !== 'must-fix' || typeof r.fix === 'string')
+      && (!['follow-up', 'foreman'].includes(r.kind) || typeof r.title === 'string' && typeof r.request === 'string'))), 'review arbitration');
   if (value.decision !== undefined || value.state === 'decision') parseDecision(value.decision);
   validFile(value.retry_choice === undefined || typeof value.retry_choice === 'string' && value.retry_choice.trim().length > 0, 'retry choice');
   validFile(value.agent_note === undefined || typeof value.agent_note === 'string', 'task agent note');
   validFile(value.backlog === undefined || typeof value.backlog === 'boolean', 'task backlog');
   validFile(value.rank === undefined || typeof value.rank === 'number' && Number.isFinite(value.rank), 'task rank');
-  validFile(value.links === undefined || strings(value.links) && value.links.length <= 20 && value.links.every((link: string) => /^https?:\/\//.test(link) && link.length <= 2000), 'task links');
+  validFile(value.links === undefined || strings(value.links) && value.links.length <= 20 && value.links.every((link: string) => (/^https?:\/\//.test(link) || /^[a-z0-9]+-\d{4}$/.test(link)) && link.length <= 2000), 'task links');
   validFile(value.kind === undefined || value.kind === 'research' || value.kind === 'batch' && object(value.batch) && strings(value.batch.items), 'task kind');
   validFile(value.from_research === undefined || typeof value.from_research === 'string', 'task research link');
   validFile(value.mismatch === undefined || object(value.mismatch) && ['project', 'reason'].every(key => typeof value.mismatch[key] === 'string' && value.mismatch[key].trim()) && (value.mismatch.handoff === undefined || typeof value.mismatch.handoff === 'string'), 'task mismatch');
@@ -188,7 +196,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.plan_findings === undefined || planFindings(value.plan_findings), 'plan findings');
   validFile(value.requested_gates === undefined || strings(value.requested_gates) && value.requested_gates.every(key => ['types', 'lint', 'tests', 'review', 'security'].includes(key)), 'task');
   validFile(value.build_runs === undefined || Array.isArray(value.build_runs) && value.build_runs.every(run => object(run) && date(run.at) && count(run.ms) && typeof run.ok === 'boolean'), 'task build runs');
-  validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every(gate => object(gate) && (gate.ms === undefined || count(gate.ms)) && (gate.built_at === undefined || date(gate.built_at)) && (gate.commit === undefined || typeof gate.commit === 'string') && independence(gate.independence) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= 2 && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');
+  validFile(value.gates === undefined || Array.isArray(value.gates) && value.gates.every(gate => object(gate) && (gate.ms === undefined || count(gate.ms)) && (gate.built_at === undefined || date(gate.built_at)) && (gate.commit === undefined || typeof gate.commit === 'string') && independence(gate.independence) && ['key', 'name', 'why', 'detail'].every(key => typeof gate[key] === 'string') && ['pending', 'running', 'passed', 'failed', 'skipped', 'overridden'].includes(gate.status) && Number.isInteger(gate.rounds) && gate.rounds >= 0 && gate.rounds <= (value.arbitration?.[gate.key] ? 4 : 2) && (gate.log === undefined || typeof gate.log === 'string')), 'task gates');
   validFile(['check_steps', 'watch_for'].every(key => value[key] === undefined || strings(value[key])), 'task');
   validFile(value.trying === undefined || object(value.trying) && date(value.trying.since) && typeof value.trying.running === 'boolean' && ['output', 'target', 'reason'].every(key => typeof value.trying[key] === 'string') && ['fast', 'full'].includes(value.trying.mode), 'task');
   const worker = value.worker;
@@ -208,7 +216,7 @@ export function receiptFile(value: any): asserts value is RunReceipt {
   validFile((value?.map_notes_opened === undefined || strings(value.map_notes_opened)) && (value?.map_index === undefined || typeof value.map_index === 'boolean'), 'run map usage');
   validFile(independence(value?.independence), 'run independence');
   validFile(value?.skills_used === undefined || strings(value.skills_used), 'run receipt');
-  validFile(object(value) && Number.isInteger(value.run) && value.run > 0 && agent(value.agent) && typeof value.model === 'string' && (steps.includes(value.step) || value.step === 'critic' || value.step === 'chat' || value.step === 'mapping') && date(value.started) && (value.ended === null || date(value.ended)) && (value.exit === null || Number.isInteger(value.exit)) && object(value.tokens) && ['input', 'cached', 'output'].every(key => count(value.tokens[key])) && strings(value.commits) && typeof value.session_id === 'string', 'run receipt');
+  validFile(object(value) && Number.isInteger(value.run) && value.run > 0 && agent(value.agent) && typeof value.model === 'string' && (steps.includes(value.step) || value.step === 'arbiter' || value.step === 'critic' || value.step === 'chat' || value.step === 'mapping') && date(value.started) && (value.ended === null || date(value.ended)) && (value.exit === null || Number.isInteger(value.exit)) && object(value.tokens) && ['input', 'cached', 'output'].every(key => count(value.tokens[key])) && strings(value.commits) && typeof value.session_id === 'string', 'run receipt');
   validFile((value.process_pid === undefined || Number.isInteger(value.process_pid) && value.process_pid > 0) && ['process_identity', 'budget_epoch'].every(key => value[key] === undefined || typeof value[key] === 'string'), 'run receipt');
 }
 export function eventFile(value: any): asserts value is TaskEvent {

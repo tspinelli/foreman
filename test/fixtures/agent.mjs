@@ -85,6 +85,15 @@ if (step === 'research') {
       ? 'I changed answer.js to return 42.' : 'Updated the answer to 42.';
     done({ reply, title: 'Fix the answer', request: 'Fix answer.js to return 42 and pass its tests.' });
   }
+} else if (step === 'arbiter') {
+  if (claude ? args[args.indexOf('--tools') + 1] !== 'Read,Glob,Grep' : !args.includes('sandbox_mode="read-only"')) throw Error('Arbiter requires read-only access.');
+  const key = prompt.includes('1. security defect') ? 'security' : 'review';
+  if (!prompt.includes('Numbered open findings:') || !prompt.includes('Current diff:') || !prompt.includes('Review rounds:')) throw Error('Arbiter evidence missing.');
+  done({ rulings: [
+    { finding: 1, kind: 'must-fix', fix: 'Handle the missing case.', reason: 'The request requires it.' },
+    { finding: 2, kind: 'follow-up', title: key + ' polish', request: 'Polish the edge case.', reason: 'Can land separately.' },
+    { finding: 3, kind: 'wrong', reason: 'Already handled by the base.' },
+  ] });
 } else if (step === 'critic') {
   if (request.includes('broken-critic')) { done({}); process.exit(0); }
   if (!claude && !args.some(arg => arg.includes('sandbox_mode="read-only"')) && !args.includes('read-only')) throw new Error('Plan check needs read-only permissions.');
@@ -102,6 +111,18 @@ if (step === 'research') {
   }
   done({ outcome: 'code', ...(dependency ? { depends_on: [dependency[1]] } : {}), ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}), ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
+  if (request.includes('owner-only-rule')) {
+    done(prompt.includes('owner_checks') && prompt.includes('Never list them as blocking')
+      ? { blocking: [], notes: [], owner_checks: ['Watch the Try it replay.', 'Watch the Try it replay.'] }
+      : { blocking: ['AGENTS.md requires an observed Try it replay'], notes: [] });
+    process.exit(0);
+  }
+  if (request.includes('arbiter-')) {
+    const fixed = readFileSync('answer.js', 'utf8').split('// fix ' + step).length - 1;
+    const count = prompt.includes('set by the arbiter') ? (request.includes('arbiter-fails') ? 1 : 0) : Math.max(3, 5 - fixed);
+    done({ blocking: Array.from({ length: count }, (_, i) => step + ' defect ' + (i + 1)), notes: [] });
+    process.exit(0);
+  }
   if (request.includes('plan-wrong')) { done({ plan_wrong: { reason: 'The report folder is cleared.', corrected_plan: 'Return the report in the result.' } }); process.exit(0); }
   if (step === 'review' && request.includes('steer-checking') && !existsSync('.fake-review-started')) {
     emit({ type: 'system', subtype: 'init', session_id: 'review-session' });
@@ -133,6 +154,14 @@ if (step === 'research') {
 } else if (prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
   done({});
 } else {
+  if (step === 'fix' && request.includes('arbiter-')) {
+    if (prompt.includes('Final round, scope set by the arbiter')) {
+      const scope = prompt.split('Fix these, and only these:').at(-1).split('Resolve only these findings')[0];
+      if (!scope.includes('defect 1') || scope.includes('defect 2') || scope.includes('defect 3')) throw Error('Scoped fixer received the wrong findings.');
+    } else appendFileSync('answer.js', '// fix ' + (prompt.includes('Blocking security review findings:') ? 'security' : 'review') + '\n');
+    done({ summary: 'Handled the listed defects.', how_to_test: 'Open the answer.', learned: [] });
+    process.exit(0);
+  }
   if (step === 'code' && request.startsWith('Quick fixture ')) {
     const scenario = request.slice('Quick fixture '.length).trim();
     if (scenario === 'ui') writeFileSync('page-example.js', 'export const label = "After";\n');

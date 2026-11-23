@@ -6,7 +6,7 @@ import { atomicWrite } from '../core/index.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { looksSecret } from '../core/secrets.ts';
 import { shareFiles } from '../core/shared.ts';
-import { changedFiles, git, workdir } from './git.ts';
+import { changedFilesFrom, git, workdir } from './git.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
 export const nativeDefaults = ['ios/', 'android/', 'Podfile*', 'modules/', 'native/', 'app.json', 'app.config.*', 'eas.json', 'package.json', 'package-lock.json', 'patches/', 'plugins/', '*.entitlements', 'Info.plist'];
@@ -15,8 +15,8 @@ export const nativeMatch = (file: string, pattern: string) => pattern.endsWith('
 const nativeLocks = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', 'Podfile.lock', 'Package.resolved'];
 export const buildGatePatterns = [...nativeDefaults, ...nativeLocks, '*.xcworkspace/', '*.xcodeproj/', '*.swift', '*.m', '*.mm', '*.h', '*.c', '*.cpp', '*.xib', '*.storyboard', '*.xcconfig', '*.plist', '*.xcassets/'];
 export const isNative = (file: string, patterns?: string[]) => (patterns ?? nativeDefaults).some(pattern => pattern.includes('*.') && pattern.endsWith('/') ? file.split('/').slice(0, -1).some(part => matchesGlob(part, pattern.slice(0, -1))) : nativeMatch(file, pattern));
-export async function nativeChange(project: Project, task: Task, cwd: string, patterns: string[] | undefined, signal: AbortSignal) {
-  const files = await changedFiles(task, project.subdir, signal);
+export async function nativeChange(project: Project, task: Task, cwd: string, patterns: string[] | undefined, signal: AbortSignal, gateFiles?: string[]) {
+  const files = gateFiles ? [...gateFiles] : await changedFilesFrom(task, task.base!, project.subdir, signal);
   files.push(...(await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'], signal)).split('\0').filter(Boolean));
   for (const file of files) {
     if (file.startsWith('../') || !isNative(file, patterns)) continue;

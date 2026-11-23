@@ -1,3 +1,4 @@
+import { arbitrationChoice, arbitrationChoices, arbitrationReport, parseRulings, rulingCounts, scopedFix } from '../core/arbitration.ts';
 import { askActions, circlingText, guard, makeAsk, type AskKind } from '../core/owner-asks.ts';
 import { transition } from '../core/transitions.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -31,7 +32,7 @@ import { aborted, promisify, stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
-import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
+import type { Action, Agent, Arbitration, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
@@ -39,11 +40,11 @@ import { modelCatalog } from '../core/models.ts';
 import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, nodeCommand, testDetails, type TestRun } from './related-tests.ts';
 import { sortFailures, updateCommands, expectedByPlan, uiFile } from './snapshots.ts';
 import { testFile, weakenedTests } from './test-weakening.ts';
-import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, fullSuite, commandDir, gateCommand, gateScope, sensitivePath } from './config.ts';
+import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, fullSuite, commandDir, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
-import { normalizeReview, classify, changedLines, reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
+import { normalizeReview, classify, reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
 import { captureTaskPage, screenshotPage } from './screenshot.ts';
-import { baseHead, resolveBase, ensureWorktree, copyBranch, git, hasChanges, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
+import { baseHead, resolveBase, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, changedFilesFrom, forkPoint, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, reviewFingerprint, reviewRoundChanges, workdir, snapshot, changedFiles, diffStats } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
@@ -302,11 +303,11 @@ function fullSuitePassed(result: { exit: number; output: string; load_related?: 
     !/^\s*(?:not ok \d+|FAIL(?:ED)?\s|✖\s|No tests found)/m.test(stripVTControlCharacters(result.output));
 }
 const hasCheckSteps = (value: any) => Array.isArray(value?.check_steps) && value.check_steps.length > 0 && value.check_steps.every((step: any) => typeof step === 'string' && step.trim()) && Array.isArray(value.watch_for) && value.watch_for.every((step: any) => typeof step === 'string' && step.trim());
-async function taskPodReport(task: Task, signal: AbortSignal) {
+async function taskPodReport(task: Task, project: Project, signal: AbortSignal) {
   if (!task.worktree || !task.base) return '';
   const run = (args: string[]) => git(task.worktree!, args, signal);
-  const from = await run(['merge-base', task.base, 'HEAD']);
   const head = await run(['rev-parse', 'HEAD']);
+  const from = await forkPoint(task.worktree, head, project.base, signal);
   return podReport(await gitPodChanges(run, from, head));
 }
 async function planPodSection(project: Project, tree: string, cwd: string, files: string[]) {
@@ -761,7 +762,7 @@ export class Worker {
       }
       if (task?.worktree) {
         const path = join(root, '.foreman-chat', 'changes.diff');
-        await writeFile(path, Buffer.from(await diff(task, signal)).subarray(0, 200_000));
+        await writeFile(path, Buffer.from(await diff(task, project.base, signal)).subarray(0, 200_000));
         prompt += `\nTask diff (first 200 KB): ${path}\n`;
       }
       for (const attachment of message.attachments ?? []) {
@@ -895,7 +896,7 @@ export class Worker {
       let resume = next === 're-plan-with-answers' && response?.data.action === 'answer';
       // Only committed work counts: Foreman's check step commits everything in the copy, so uncommitted changes never take this default.
       if (prepareReport && next === 'checks' && response?.data.action === 'choose' && head && !dirty && task.base) {
-        const files = await changedFiles(task, (await this.store.getProject(task.project)).subdir, AbortSignal.timeout(10000));
+        const files = await changedFiles(task, await this.store.getProject(task.project), AbortSignal.timeout(10000));
         const planned = task.files?.filter(file => !task.lockfiles?.includes(file) && !/(^|\/)(Podfile\.lock|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(file));
         resume = Boolean(planned?.length && planned.every(file => files.includes(file)));
       }
@@ -915,7 +916,7 @@ export class Worker {
     if (action === 'decide') {
       const task = await this.#task(ctx);
       if (isCodeTask(task) && task.worktree) {
-        const count = (await changedFiles(task, '', ctx.controller.signal)).length;
+        const count = (await changedFiles(task, await this.store.getProject(task.project), ctx.controller.signal, '')).length;
         await this.#save(ctx, current => ({ ...current, unlanded: count || undefined }));
       }
     }
@@ -978,7 +979,7 @@ export class Worker {
           const summary = (error.value as Partial<CodeResult>)?.summary;
           await this.#save(ctx, task => ({ ...task, agent_note: typeof summary === 'string' ? summary.trim() || undefined : undefined }));
         }
-        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges ? error.message : `${error instanceof PreparationError ? "Couldn't get the project ready" : "Couldn't finish the task"}: ${preparationErrorLine(error)}.`);
+        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges || error instanceof TaskRangeError ? error.message : `${error instanceof PreparationError ? "Couldn't get the project ready" : "Couldn't finish the task"}: ${preparationErrorLine(error)}.`);
       } catch (failure) { this.store.changes.emit('warning', `Could not save the task outcome: ${firstLine(failure)}.`); }
     }).finally(async () => {
       try { if (activeStates.includes((await this.store.getTask(ctx.id)).state)) await this.#save(ctx, task => task); } catch {}
@@ -1236,6 +1237,12 @@ export class Worker {
         await this.#move(ctx, 'stuck', reason); return;
       }
       const cwd = await workdir(task.worktree!, project.subdir);
+      const decidedGate = (['review', 'security'] as const).find(key => task.arbitration?.[key]?.phase === 'decision');
+      if (decidedGate) {
+        const choice = (await this.store.readEvents(ctx.id)).findLast(e => e.data.to === 'queued');
+        const answer = choice?.type === 'decided' ? arbitrationChoice(String(choice.data.note)) : -1;
+        task = await this.#resumeArbitrationChoice(ctx, project, task, decidedGate, answer);
+      }
       const rechecking = Boolean(task.worker!.result);
       if (task.decision || !rechecking) {
         let result: CodeResult;
@@ -1254,7 +1261,7 @@ export class Worker {
         } catch (error) {
           const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges && !(error.value as any)?.wrong_project ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
           const processQuestion = decision && processOnlyDecision(decision);
-          const finished = decision && !processQuestion && isCodeTask(task) && alreadyDoneDecision(decision) && await hasChanges(task, ctx.controller.signal);
+          const finished = decision && !processQuestion && isCodeTask(task) && alreadyDoneDecision(decision) && await taskHasChanges(task, project, ctx.controller.signal);
           const retry = queued === 'retried', answered = retry || queued === 'decided';
           if (processQuestion) {
             await this.#event(ctx.id, 'process-decision', "The agent asked whether to run Foreman's checks. That is Foreman's own next step, so it decided for itself.");
@@ -1274,7 +1281,7 @@ export class Worker {
             }
             error = new NoChanges({ summary: decision.report, how_to_test: '', learned: [], check_steps: task.check_steps, watch_for: task.watch_for });
           }
-          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || !processQuestion && !finished && !task.plan_problem && !answered || !await hasChanges(task, ctx.controller.signal)) throw error;
+          if (!(error instanceof NoChanges) || error.value === undefined || (error.value as any)?.wrong_project !== undefined || !processQuestion && !finished && !task.plan_problem && !answered || !await taskHasChanges(task, project, ctx.controller.signal)) throw error;
           if (!processQuestion || retry) await this.#event(ctx.id, 'rechecking', 'Nothing new to change; checking the work already on the branch.', retry && !task.plan_problem ? { retry: true } : {});
           result = await this.#codingResult(ctx, project, 'code', cwd, '', codeResult(error.value, false));
         }
@@ -1282,9 +1289,9 @@ export class Worker {
       }
       if (!rechecking) await this.#prepareTaskCopy(ctx, project, task);
       if (!task.gates && rechecking) await this.#saveRemainingChanges(ctx, task);
-      if (task.lane === 'fast') task = await this.#recordWeakening(ctx, task, changeSource);
+      if (task.lane === 'fast') task = await this.#recordWeakening(ctx, project, task, changeSource);
       task = await this.#checkLane(ctx, project, task);
-      const files = await changedFiles(task, project.subdir, ctx.controller.signal);
+      const files = await changedFiles(task, project, ctx.controller.signal);
       await this.#save(ctx, task => {
         if (rechecking && task.gates) return task;
         const gates = requiredGates(project, task, files);
@@ -1308,19 +1315,19 @@ export class Worker {
     }
     await this.#verify(ctx, project, cwd, changeSource);
     task = await this.#task(ctx);
-    if (!needsDeviceCheck(task.worker!.result) && !await hasChanges(task, ctx.controller.signal)) {
+    if (!needsDeviceCheck(task.worker!.result) && !await taskHasChanges(task, project, ctx.controller.signal)) {
       throw new NoChanges(task.worker?.result);
     }
     const result = task.worker!.result;
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
     const outcomes = gateOutcomes(task);
-    const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
+    const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
     await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     await this.#learnings(project.id, result.learned);
     task = await this.#task(ctx);
     const target = task.lane === 'fast' && project.try?.find(t => t.full.includes('{port}'));
     if (target) {
-      const page = screenshotPage(await changedFiles(task, '', ctx.controller.signal), result.screenshot_path);
+      const page = screenshotPage(await changedFiles(task, project, ctx.controller.signal, ''), result.screenshot_path);
       if (page) {
         const error = await this.#capturePage(this.store, project, task, target.full, page, ctx.controller.signal).catch(() => 'Foreman could not prepare or clean up the screenshot session.');
         ctx.controller.signal.throwIfAborted();
@@ -1820,36 +1827,42 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#save(ctx, t => ({ ...t, result: content, research: { ...t.research, report, note: name, follow_up: undefined, seen: false } }));
     await this.#move(ctx, 'report-ready');
   }
-  async #agent(ctx: Context, project: Project, step: 'research' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
+  async #agent(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
     let previous: RunReceipt | undefined;
     const latestRuns = await this.store.readRuns(ctx.id);
     previous = [...latestRuns].reverse().find(r => r.step === (step === 'fix' ? 'code' : step) || r.step === 'chat' && r.chat_step === (step === 'fix' ? 'code' : step));
     for (;;) {
       const message = (await this.store.readChat('task', ctx.id)).find(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
-      if (message && (step === 'review' || step === 'security')) throw new Recheck();
+      if (message && (step === 'review' || step === 'security' || step === 'arbiter')) throw new Recheck();
       try { return await this.#agentTurn(ctx, project, step, cwd, extra, message ? { message, previous } : undefined, instructionsOnly); }
-      catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security') throw new Recheck(); previous = error.receipt; }
+      catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security' || step === 'arbiter') throw new Recheck(); previous = error.receipt; }
     }
   }
-  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false, dependencyRetry = false): Promise<any> {
+  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false, dependencyRetry = false): Promise<any> {
     let task = await this.#task(ctx);
     project = await this.store.getProject(project.id);
     const settings = await this.store.readSettings();
-    const configuredStep = step === 'critic' ? 'plan' : step === 'fix' ? 'code' : step;
+    const judging = step === 'arbiter' || step === 'critic';
+    const configuredStep = step === 'arbiter' || step === 'critic' ? 'plan' : step === 'fix' ? 'code' : step;
     const trialStep = configuredStep === 'security' ? 'review' : configuredStep === 'research' ? 'plan' : configuredStep;
-    if (step !== 'critic' && trialStep !== 'review') task = await assignTrialArm(this.store, project, task, trialStep);
+    if (!judging && trialStep !== 'review') task = await assignTrialArm(this.store, project, task, trialStep);
     const category = taskCategory(task).category;
-    const trialRule = step !== 'critic' && task.trial_arm?.step === trialStep ? task.trial_arm.rule : undefined;
+    const trialRule = !judging && task.trial_arm?.step === trialStep ? task.trial_arm.rule : undefined;
     const receipts = await this.store.readRuns(ctx.id);
     let rule = trialRule ?? modelRule(settings, project, configuredStep, task.size, category);
     const categoryRules = [project.model_rules_by_category?.[category], settings.model_rules_by_category?.[category]];
     let categoryRule = categoryRules.some(rules => rules && Object.values(rules).includes(rule));
     const originalExtra = extra;
     let preferred = rule;
-    const reviewing = step === 'critic' || step === 'review' || step === 'security';
+    const reviewing = judging || step === 'review' || step === 'security';
     const availability = await routingState(this.store, settings, rule, reviewing);
     let author: Pick<RunReceipt, 'agent' | 'model'> | undefined;
-    if (reviewing) {
+    if (step === 'arbiter') {
+      const reviewer = (await this.store.readReviews(task.id)).findLast(r => r.gate === task.gates?.find(g => g.status === 'failed')?.key);
+      if (!reviewer) throw new Error('Missing failed review for arbitration.');
+      rule = arbiterRule(settings, project, task.size, authorRun(receipts, 'code') ?? task, reviewer, await modelCatalog(this.store, false, true), availability, category);
+      preferred = rule;
+    } else if (reviewing) {
       const authorStep = step === 'critic' ? 'plan' : 'code';
       author = authorRun(receipts, authorStep)
         ?? (step === 'critic' ? modelRule(settings, project, 'plan', task.size, category) : { agent: task.agent, model: task.model });
@@ -1925,12 +1938,14 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (task.worktree && step !== 'research' && independence !== 'fresh-session') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
     const context_bytes: Record<string, number> = {};
+    const promptTask = step === 'review' || step === 'security' ? { ...task, base: await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal) } : task;
     if (independence === 'fresh-session') {
       if (step === 'critic') extra = extra.split('\nConfigured checks:')[0];
-      else extra = task.decision && task.state === 'running' ? '' : await diffBetween(task, task.base!, ctx.controller.signal);
+      else extra = task.decision && task.state === 'running' ? '' : await diffBetween(task, project, promptTask.base!, ctx.controller.signal);
+      if (step === 'review' || step === 'security') extra += await this.#arbiterScope(task, step);
       if (step === 'review' && !task.decision) extra += reviewUpdates(task);
     }
-    let prompt = await promptFor(this.store, project, task, step, extra, extraRead, context_bytes, independence);
+    let prompt = await promptFor(this.store, project, promptTask, step, extra, extraRead, context_bytes, independence);
     if (continuation && independence !== 'fresh-session') {
       prompt += `\nConversation history:\n${(await this.store.readChat('task', ctx.id)).map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
@@ -1970,11 +1985,11 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.writeRun(ctx.id, receipt, { prompt });
       }
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
-      const kind = continuation ? 'chat' : step === 'plan' ? 'plan' : ['review', 'security', 'critic'].includes(step) ? 'review' : 'agent';
+      const kind = continuation ? 'chat' : step === 'plan' ? 'plan' : ['review', 'security', 'critic', 'arbiter'].includes(step) ? 'review' : 'agent';
       outcome = await runAvailableAgent(this.store, settings, { lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
         onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true); },
         onAdmitted: () => { this.#resumeBudget(ctx); ctx.admitWaitMs = undefined; },
-        ...rule, project, withheld: withheldPaths(project), requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: step === 'critic' || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+        ...rule, project, withheld: withheldPaths(project), requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;
@@ -2027,17 +2042,18 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const claimed = String(value?.summary ?? '') + '\n' + String(value?.how_to_test ?? '');
         for (const path of claimedWritePaths(claimed)) edited.add(path);
         const warnings: string[] = [];
+        const fork = await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal);
         for (const claimedPath of edited) {
           const file = relative(task.worktree!, resolve(cwd, claimedPath));
           if (!file || file === '..' || file.startsWith('../')) continue;
-          if (!isManaged(file) && (await lstat(join(task.worktree!, file)).catch(() => undefined) || await git(task.worktree!, ['diff', '--name-only', task.base!, '--', file], ctx.controller.signal))) continue;
+          if (!isManaged(file) && (await lstat(join(task.worktree!, file)).catch(() => undefined) || await git(task.worktree!, ['diff', '--name-only', fork, '--', file], ctx.controller.signal))) continue;
           const text = isManaged(file) ? `The agent wrote ${file} into a folder Foreman clears` : `The agent said it wrote ${file}, but that file is missing.`;
           warnings.push(text);
           await this.#event(ctx.id, 'managed-write', text);
         }
         if (warnings.length || task.managed_write) await this.#save(ctx, t => ({ ...t, managed_write: warnings.join('\n') || undefined }));
         if (warnings.length) {
-          const files = await git(task.worktree!, ['diff', '--name-only', '-z', task.base!], ctx.controller.signal);
+          const files = await git(task.worktree!, ['diff', '--name-only', '-z', fork], ctx.controller.signal);
           const added = await git(task.worktree!, ['ls-files', '--others', '--exclude-standard', '-z'], ctx.controller.signal);
           if (![...files.split('\0'), ...added.split('\0')].some(file => file && !isManaged(file))) {
             await this.#move(ctx, 'stuck', warnings.join('\n')); throw new Interrupted();
@@ -2168,7 +2184,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   async #checks(ctx: Context, project: Project, cwd: string, base: string, origin: CheckOrigin, newFiles?: string[]): Promise<Check[]> {
     const results: Check[] = [];
     const task = await this.#task(ctx);
-    const files = await changedFiles(task, project.subdir, ctx.controller.signal);
+    const files = await changedFilesFrom(task, task.base!, project.subdir, ctx.controller.signal);
     const runs = await this.store.readRuns(ctx.id);
     for (const gate of requiredGates(project, task, newFiles ?? files).filter(g => g.key !== 'review' && g.key !== 'security' && g.key !== 'build')) {
       const full = gate.key === 'tests' && fullSuite(project);
@@ -2253,7 +2269,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const supplied = await this.#agent(ctx, project, 'code', cwd, `FOREMAN_CHECK_STEPS_ONLY: Do not edit files. Supply the missing owner instructions for the completed change. Return STRICT JSON only: {"check_steps":["Open this screen, tap this, expect this"],"watch_for":["Nearby behaviour to check"]}. At least one check step is required.\nCompleted result:\n${JSON.stringify(value)}`, true);
       value = { ...value, check_steps: supplied?.check_steps, watch_for: supplied?.watch_for };
     }
-    return codeResult(value);
+    const result = codeResult(value);
+    const ownerSteps = (await this.#task(ctx)).check_steps?.filter(text => text.startsWith('Needs a device check: ')) ?? [];
+    result.check_steps = [...new Set([...result.check_steps, ...ownerSteps])];
+    return result;
   }
   async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> {
     const task = await this.#task(ctx);
@@ -2269,7 +2288,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const records = await this.store.readReviews(task.id);
       const latest = records.findLast(record => record.gate === pending.gate);
       const original = latest?.reused_from ? records.find(record => record.id === latest.reused_from) : latest;
-      return original?.findings.some(f => f.correction?.kind === 'wrong');
+      return original?.findings.some(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner');
     };
     if (await corrected()) {
       await this.#save(ctx, current => {
@@ -2279,11 +2298,14 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       });
       return;
     }
-    const result = await this.#codingResult(ctx, project, 'fix', cwd, pending.extra);
+    const extra = pending.kind === 'review'
+      ? pending.extra + '\nDiff against the base commit:\n' + await diffBetween(task, project, await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal), ctx.controller.signal)
+      : pending.extra;
+    const result = await this.#codingResult(ctx, project, 'fix', cwd, extra);
     await this.#prepareTaskCopy(ctx, project, task);
     const changed = pending.before !== await snapshot(task, ctx.controller.signal);
-    await this.#recordWeakening(ctx, task, 'fix', pending);
-    const files = await changedFiles(task, project.subdir, ctx.controller.signal);
+    await this.#recordWeakening(ctx, project, task, 'fix', pending);
+    const files = await changedFiles(task, project, ctx.controller.signal);
     const edited = pending.before_commit
       ? (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', pending.before_commit, 'HEAD'], ctx.controller.signal)).split('\0').filter(Boolean)
       : [];
@@ -2304,7 +2326,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
     }
     const evidenceChanged = JSON.stringify(updates) !== JSON.stringify(task.test_updates ?? []);
-    const unchangedReview = !changed && !evidenceChanged && pending.kind === 'review' && !await corrected();
+    const phase = task.arbitration?.[pending.gate as ReviewGate]?.phase;
+    const unchangedReview = phase !== 'scoped' && phase !== 'final' && !changed && !evidenceChanged && pending.kind === 'review' && !await corrected();
     await this.#save(ctx, task => {
       task.test_updates = updates.length ? updates : undefined;
       const gate = task.gates!.find(g => g.key === pending.gate)!;
@@ -2331,7 +2354,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.#save(ctx, task => ({ ...task, decision, agent_note: decision.report }));
         await this.#move(ctx, 'decide');
       } else {
-        const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
+        const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
         await this.#save(ctx, task => ({ ...task, agent_note: result.summary.trim(), result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
         await this.#move(ctx, 'stuck', `${gate.name} still fails, and the fix attempt changed nothing, so Foreman stopped instead of reviewing the same work again: ${gate.detail.match(/^\d+ blocking findings?/)?.[0] ?? firstLine(gate.detail)}. The agent's explanation is shown below; reply with what it needs, then Try again.`);
       }
@@ -2356,7 +2379,144 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const reviewer = reviewRule(configured, author, await providerState(this.store, settings), await modelCatalog(this.store, false, true));
     return digest(JSON.stringify([prompt, attachments, task.plan, author.agent, author.model, reviewer]));
   }
-  async #reviewMaterial(ctx: Context, project: Project, task: Task, step: 'review' | 'security', files: string[]) {
+  async #arbiterScope(task: Task, key: ReviewGate) {
+    const entry = task.arbitration?.[key];
+    if (!entry || !(entry.phase === 'scoped' || entry.phase === 'final' || entry.phase === 'accepted' && entry.scoped_review_id)) return '';
+    let items = entry.rulings.filter(r => r.kind === 'must-fix').map(r => r.text + ' — ' + r.fix);
+    const deferred = entry.rulings.filter(r => r.kind !== 'must-fix').map(r => r.text + ' — ' + r.reason);
+    if (entry.scoped_review_id && entry.phase !== 'scoped') {
+      const scoped = (await this.store.readReviews(task.id)).find(r => r.id === entry.scoped_review_id);
+      if (scoped?.result === 'failed') {
+        items = scoped.findings.filter(f => f.correction?.kind !== 'accepted').map(f => f.text);
+        deferred.push(...scoped.findings.filter(f => f.correction?.kind === 'accepted').map(f => f.text + ' — accepted by the owner as a follow-up'));
+      }
+    }
+    return '\n\nScope for this round (set by the arbiter): block only on a listed must-fix item that is still not fixed, a new defect in lines changed in this round, or a P1 that loses data, breaks a build or breaks Foreman\'s own runs. Everything else goes in notes.\n'
+      + items.map(s => '- ' + s).join('\n') + '\nAlready deferred, ruled wrong or Foreman-caused:\n'
+      + deferred.map(item => '- ' + item).join('\n');
+  }
+
+  async #arbitrate(ctx: Context, project: Project, task: Task, key: ReviewGate, cwd: string, review: ReviewRecord) {
+    const stamp = await reviewFingerprint(task, project.base, ctx.controller.signal);
+    if (!stamp.clean || stamp.commit !== review.commit || stamp.hash !== review.content_hash) return;
+    const history = (await this.store.readReviews(task.id)).filter(r => r.gate === key);
+    const extra = 'Review rounds:\n' + JSON.stringify(history.map(r => ({ round: r.round, findings: r.classified?.blocking ?? r.findings, notes: r.notes })))
+      + '\nNumbered open findings:\n' + review.findings.map((f, i) => (i + 1) + '. ' + f.text).join('\n')
+      + '\nCurrent diff:\n' + await diffBetween(task, project, stamp.fork, ctx.controller.signal, stamp.commit);
+    let answer;
+    try { answer = await this.#agent(ctx, project, 'arbiter', cwd, extra); }
+    catch (error) { if (error instanceof Recheck) return; throw error; }
+    const rulings = parseRulings(answer, review);
+    const runs = await this.store.readRuns(task.id);
+    const receipt = runs.findLast(r => r.step === 'arbiter')!;
+    const coder = authorRun(runs, 'code') ?? task;
+    const same = [coder, review].find(r => r.agent === receipt.agent && r.model === receipt.model);
+    const at = new Date().toISOString();
+    const entry: Arbitration = { phase: 'ruled', review_id: review.id, at, agent: receipt.agent, model: receipt.model, distinct: !same, rulings, created: {} };
+    task = await this.#save(ctx, t => ({ ...t, arbitration: { ...t.arbitration, [key]: entry } }));
+    await this.#applyRulings(ctx, project, task, key);
+  }
+
+  async #findingTask(ctx: Context, key: ReviewGate, project: string, finding: { id: string; text: string }, title: string, request: string) {
+    const task = await this.#task(ctx);
+    const saved = task.arbitration![key]!.created[finding.id];
+    if (saved) return saved;
+    const backlink = 'Follow-up from [' + task.id + '](/t/' + task.id + '): ' + finding.text;
+    const assigned = Object.values(task.arbitration ?? {}).flatMap(a => Object.values(a.created));
+    const existing = (await this.store.listTasks()).find(t => t.project === project && t.title === title && t.links?.includes(task.id)
+      && !assigned.includes(t.id) && t.request.endsWith(backlink));
+    const child = existing ?? await this.store.createTask(project, { backlog: true, links: [task.id], title,
+      request: request + '\n\n' + backlink });
+    await this.#save(ctx, t => { t.arbitration![key]!.created[finding.id] = child.id; return t; });
+    return child.id;
+  }
+
+  async #applyRulings(ctx: Context, project: Project, task: Task, key: ReviewGate) {
+    const entry = task.arbitration![key]!;
+    const records = await this.store.readReviews(task.id);
+    const review = records.find(r => r.id === entry.review_id)!;
+    const events = (await this.store.readEvents(task.id)).filter(e => e.data.review === review.id);
+    if (!entry.distinct && !events.some(e => e.type === 'arbiter-model')) {
+      const same = entry.agent === review.agent && entry.model === review.model ? 'reviewer' : 'coder';
+      await this.#event(ctx.id, 'arbiter-model', 'No third model is available, so the arbiter used ' + (entry.model || entry.agent + ' default') + ', the same as the ' + same + '.', { gate: key, review: review.id });
+    }
+    if (!events.some(e => e.type === 'arbiter')) await this.#event(ctx.id, 'arbiter', 'Arbiter rulings for ' + key + ': ' + rulingCounts(entry.rulings) + '.', { gate: key, review: review.id, rulings: entry.rulings });
+    let foreman: string | undefined;
+    if (entry.rulings.some(r => r.kind === 'foreman')) {
+      const root = await realpath(fileURLToPath(new URL('../../', import.meta.url)));
+      for (const p of await this.store.listProjects()) if (await realpath(p.repo).catch(() => undefined) === root) { foreman = p.id; break; }
+    }
+    for (const ruling of entry.rulings) {
+      const target = ruling.kind === 'follow-up' ? project.id : ruling.kind === 'foreman' ? foreman : undefined;
+      if (target) await this.#findingTask(ctx, key, target, ruling, ruling.title!, ruling.request!);
+    }
+    await this.#correctFindings(task.id, review, entry.rulings.filter(r => r.kind === 'wrong').map(r => r.id), { kind: 'wrong', by: 'arbiter', at: entry.at });
+    const fixes = entry.rulings.filter(r => r.kind === 'must-fix').map(r => r.text + ' — ' + r.fix);
+    if (!fixes.length) {
+      await this.#acceptRuling(ctx, project, task, key, review, 'The arbiter found nothing that must be fixed now: ' + rulingCounts(entry.rulings) + '.');
+      return;
+    }
+    await this.#save(ctx, t => {
+      t.arbitration![key]!.phase = 'scoped';
+      t.worker!.pending_fix = { kind: 'review', gate: key, extra: scopedFix(fixes), weak_before: t.test_weakening?.map(f => f.key) };
+      return t;
+    });
+  }
+
+  async #correctFindings(task: string, review: ReviewRecord, ids: string[], correction: NonNullable<ReviewRecord['findings'][number]['correction']>) {
+    if (!ids.length) return;
+    const selected = review.findings.filter(f => ids.includes(f.id));
+    for (const record of new Set([review.id, review.reused_from].filter((id): id is string => !!id))) {
+      await this.store.updateReview(task, record, r => {
+        for (const f of r.findings) if (selected.some(s => s.id === f.id || s.same_as === f.id) && !(correction.by === 'arbiter' && f.correction?.by === 'owner')) f.correction = correction;
+      });
+    }
+  }
+
+  async #acceptRuling(ctx: Context, project: Project, task: Task, key: ReviewGate, review: ReviewRecord, detail: string) {
+    const entry = task.arbitration![key]!;
+    const accepted: Arbitration = { ...entry, phase: 'accepted', ...(entry.phase === 'scoped' ? { scoped_review_id: review.id } : {}) };
+    const current = await this.#task(ctx);
+    const next = { ...current, arbitration: { ...current.arbitration, [key]: accepted } };
+    let hash = review.context_hash;
+    if (entry.phase === 'decision') {
+      const stamp = await reviewFingerprint(current, project.base, ctx.controller.signal);
+      const files = await changedFilesFrom(current, stamp.fork, project.subdir, ctx.controller.signal);
+      // Ignore only the selected button when checking whether the owner saw the current review.
+      const note = (await this.store.readEvents(task.id)).findLast(e => e.type === 'decided')?.data.note;
+      const suffix = "\n\nOwner's decision: " + note;
+      if (typeof note === 'string' && current.request.endsWith(suffix) && (current.owner_notes === note || current.owner_notes.endsWith('\n\n' + note))) {
+        const before = { ...current, request: current.request.slice(0, -suffix.length),
+          owner_notes: current.owner_notes === note ? '' : current.owner_notes.slice(0, -note.length - 2),
+          arbitration: { ...current.arbitration, [key]: { ...entry, phase: 'scoped' as const } } };
+        if ((await this.#reviewMaterial(ctx, project, before, key, files, stamp.fork)).hash === review.context_hash)
+          hash = (await this.#reviewMaterial(ctx, project, next, key, files, stamp.fork)).hash;
+      }
+    }
+    return this.#save(ctx, t => {
+      Object.assign(t.arbitration![key]!, { phase: accepted.phase, scoped_review_id: accepted.scoped_review_id });
+      Object.assign(t.gates!.find(g => g.key === key)!, { status: 'passed', detail, commit: review.commit, content_hash: review.content_hash, context_hash: hash });
+      return t;
+    });
+  }
+
+  async #resumeArbitrationChoice(ctx: Context, project: Project, task: Task, key: ReviewGate, choice: number) {
+    const entry = task.arbitration![key]!;
+    const scoped = (await this.store.readReviews(task.id)).find(r => r.id === entry.scoped_review_id)!;
+    if (choice === 1) {
+      const ids = [];
+      for (const finding of scoped.findings) ids.push(await this.#findingTask(ctx, key, task.project, finding, finding.text, finding.text));
+      await this.#correctFindings(task.id, scoped, scoped.findings.map(f => f.id), { kind: 'accepted', by: 'owner', at: new Date().toISOString() });
+      return this.#acceptRuling(ctx, project, task, key, scoped, 'You accepted this with ' + ids.length + ' findings moved to follow-up tasks: ' + ids.join(', ') + '.');
+    }
+    return this.#save(ctx, t => {
+      t.arbitration![key]!.phase = 'final';
+      if (choice === 0) t.worker!.pending_fix = { kind: 'review', gate: key, extra: scopedFix(scoped.findings.map(f => f.text)), weak_before: t.test_weakening?.map(f => f.key) };
+      return t;
+    });
+  }
+
+  async #reviewMaterial(ctx: Context, project: Project, task: Task, step: 'review' | 'security', files: string[], fork: string) {
     // Reviewers must not fight each other: a change made to resolve the other reviewer's finding is in scope.
     const other = step === 'review' ? 'Security review' : 'Adversarial review';
     const asked = [...new Set((await this.store.readEvents(ctx.id)).filter(e => e.text.startsWith(`${other} failed`)).map(e => e.text))].slice(-2);
@@ -2366,12 +2526,13 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const weakening = step === 'review' && task.test_weakening?.length
       ? '\nForeman found these test or check weakenings. For each id, either list it in blocking or add a note starting "<id> justified: the test was wrong because …".\n' +
         task.test_weakening.map(f => f.key + ' ' + f.file + ': ' + f.kind + ' — ' + f.line).join('\n') : '';
-    const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
+    const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
     const podReview = pods && '\n\nKeep unexplained pod moves visible for the owner. A missing explanation alone does not make a generated lockfile change out of scope.';
     const evidence = step === 'review' ? reviewUpdates(task) : '';
     const agreements = evidence && evidence + '\nPlan for these updates:\n' + task.plan;
-    const extra = scope + agreements + weakening + generated + pods + podReview + '\n' + (task.managed_write ?? '');
-    const prompt = await promptFor(this.store, project, task, step, extra, await this.#troubleshootDirectories(project));
+    const arbitrationScope = await this.#arbiterScope(task, step);
+    const extra = scope + arbitrationScope + agreements + weakening + generated + pods + podReview + '\n' + (task.managed_write ?? '');
+    const prompt = await promptFor(this.store, project, { ...task, base: fork }, step, extra, await this.#troubleshootDirectories(project));
     const hash = await this.#reviewContextHash(task, prompt);
     const scopeChoice = task.review_scope?.[step];
     // Old task-wide choices have no recorded gate. Recheck any verdict made under those choices.
@@ -2380,22 +2541,25 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   }
   async #runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'report' | 'review' | 'security', round: number): Promise<ReviewRecord | undefined> {
     const step = gate === 'security' ? 'security' : 'review';
-    const materialFor = async (current: Task) => gate === 'report'
-      ? { extra: '', generated_paths: [], hash: await this.#reviewContextHash(current, await promptFor(this.store, project, current, step)) }
-      : this.#reviewMaterial(ctx, project, current, step, await changedFiles(current, project.subdir, ctx.controller.signal));
+    const materialFor = async (current: Task, fork: string) => gate === 'report'
+      ? { extra: '', generated_paths: [], hash: await this.#reviewContextHash(current, await promptFor(this.store, project, { ...current, base: fork }, step)) }
+      : this.#reviewMaterial(ctx, project, current, step, await changedFilesFrom(current, fork, project.subdir, ctx.controller.signal), fork);
     await this.#saveRemainingChanges(ctx, task);
     const signal = ctx.controller.signal;
-    const stamp = await reviewFingerprint(task, signal);
+    const stamp = await reviewFingerprint(task, project.base, signal);
+    if (gate !== 'report') await checkAbsorbedWork(task, stamp, stamp.commit, signal);
     if (!stamp.clean) throw new Error('The worktree changed before review.');
     task = await assignTrialArm(this.store, await this.store.getProject(project.id), task, 'review');
-    const material = await materialFor(task);
+    const material = await materialFor(task, stamp.fork);
     const contentHash = gate === 'report' ? digest(JSON.stringify([stamp.hash, task.decision])) : stamp.hash;
     const identity = { commit: stamp.commit, content_hash: contentHash, context_hash: material.hash };
-    const history = (await this.store.readReviews(task.id)).filter(r => r.gate === gate && !r.reused_from);
+    const records = await this.store.readReviews(task.id);
+    const history = records.filter(r => r.gate === gate && !r.reused_from);
     const match = history.findLast(r => r.content_hash === identity.content_hash && r.context_hash === material.hash);
     const previous = history.at(-1);
-    const wrong = (match ?? previous)?.findings.filter(f => f.correction?.kind === 'wrong') ?? [];
+    const wrong = (match ?? previous)?.findings.filter(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner') ?? [];
     const prior = previous && previous.commit !== stamp.commit ? previous : undefined;
+    const changes = prior && gate !== 'report' ? await reviewRoundChanges(task, project, prior.commit, stamp.commit, stamp.fork, signal) : undefined;
     const reused = match && !wrong.length ? match : undefined;
     let review;
     if (reused?.result === 'plan-problem') review = { plan_wrong: { reason: reused.findings[0].text, corrected_plan: reused.notes[0] } };
@@ -2404,21 +2568,26 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     else {
       let guidance = '';
       if (wrong.length) guidance += '\nThe owner marked these findings wrong. Cite the exact lines that establish a finding before repeating it:\n' + wrong.map(f => f.text).join('\n');
+      const since = changes?.guidance ?? 'What changed since then:\n' + (prior ? await diffBetween(task, project, prior.commit, signal, stamp.commit) : 'No lines changed.');
       if (previous) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).join('\n') +
-        '\nCheck each previous finding, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\nWhat changed since then:\n' + (prior ? await diffBetween(task, prior.commit, signal, stamp.commit) : 'No lines changed.');
-      const extra = gate === 'report' ? '' : 'Diff against the base commit:\n' + await diffBetween(task, task.base!, signal, stamp.commit) + material.extra;
+        '\nCheck each previous finding against the scope for this round, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\n' + since;
+      const extra = gate === 'report' ? '' : 'Diff against the base commit:\n' + await diffBetween(task, project, stamp.fork, signal, stamp.commit) + material.extra;
       try { review = await this.#agent(ctx, project, step, cwd, extra + guidance); }
       catch (error) { if (error instanceof Recheck && gate !== 'report') return; throw error; }
     }
-    const after = await reviewFingerprint(task, signal);
+    const after = await reviewFingerprint(task, project.base, signal);
     const latest = await this.#task(ctx);
     if (!after.clean || after.commit !== stamp.commit || after.hash !== stamp.hash ||
-        (await materialFor(latest)).hash !== material.hash) return;
+        (await materialFor(latest, after.fork)).hash !== material.hash) return;
     const receipt = reused ?? (await this.store.readRuns(task.id)).findLast(run => run.step === step);
     if (!receipt) throw new Error('Missing reviewer run receipt.');
     const record: ReviewRecord = { ...identity, id: randomUUID(), step, gate, round, at: new Date().toISOString(),
       agent: receipt.agent, model: receipt.model, independence: receipt.independence, effort: 'effort' in receipt ? receipt.effort : receipt.effort_reported ?? receipt.effort_requested ?? '',
       result: 'passed', findings: [], notes: [] };
+    if (review?.owner_checks !== undefined && (!Array.isArray(review.owner_checks) || !review.owner_checks.every((text: unknown) => typeof text === 'string' && text.trim())))
+      throw new Error('Each owner check must say what the owner should check.');
+    const ownerChecks = new Set<string>((review?.owner_checks ?? []).map((text: string) => text.trim()));
+    const deferredText = new Set<string>();
     if (review?.plan_wrong) {
       const problem = review.plan_wrong;
       if (![problem.reason, problem.corrected_plan].every(item => typeof item === 'string' && item.trim())) throw new Error('The reviewer did not explain the plan problem and its correction.');
@@ -2427,6 +2596,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (gate === 'report') review = { ...review, notes: review?.notes ?? [] };
     if (gate !== 'report' && !review?.plan_wrong) {
       const raw = normalizeReview(review);
+      raw.blocking = raw.blocking.filter(f => !ownerChecks.has(f.text));
       if (gate === 'review') for (const weakening of task.test_weakening ?? []) {
         const prefix = weakening.key + ' justified:';
         if (!raw.notes.some(f => f.text.startsWith(prefix) && f.text.slice(prefix.length).trim()) &&
@@ -2437,16 +2607,22 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         }
       }
       const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
-      let patch = '';
-      if (prior) {
-        const result = await runProcess('git', ['diff', '--no-ext-diff', '--unified=0', prior.commit, stamp.commit, '--'], {
-          cwd: task.worktree!, signal, stdout: chunk => { patch += chunk; },
-        });
-        if (result.exit) throw new Error(result.output);
-      }
       const worktreeRoots = previous ? [task.worktree!, await realpath(task.worktree!)] : [];
       const scope = task.review_scope?.[gate];
-      const classified = classify(raw.blocking, open, changedLines(patch), !previous, scope?.waived, scope?.block_only, worktreeRoots);
+      const arbitration = task.arbitration?.[gate];
+      const waived = [...(scope?.waived ?? [])];
+      if (arbitration && ['scoped', 'final', 'accepted'].includes(arbitration.phase)) {
+        const ruled = records.find(r => r.id === arbitration.review_id);
+        const deferred = new Set(arbitration.rulings.filter(r => r.kind !== 'must-fix').map(r => r.id));
+        const scoped = records.find(r => r.id === arbitration.scoped_review_id);
+        for (const record of [ruled, scoped]) record?.findings.forEach((f, i) => {
+          if (deferred.has(f.id) || f.correction?.kind === 'accepted') {
+            waived.push(record.classified?.blocking[i]?.id ?? normalizeReview({ blocking: [f.text], notes: [] }).blocking[0].id);
+            deferredText.add(f.text);
+          }
+        });
+      }
+      const classified = classify(raw.blocking, open, changes?.lines ?? new Map(), !previous, waived, scope?.block_only, worktreeRoots);
       classified.notes.push(...raw.notes);
       record.classified = classified;
       review = { ...review, blocking: classified.blocking.map(f => f.text), notes: classified.notes.map(f => f.text) };
@@ -2459,14 +2635,21 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (missingReason || !review.notes.some((note: string) => note.startsWith(prefix) && note.slice(prefix.length).trim())) {
         const finding = missingReason ? update.key + ' changed a test without a reason: ' + update.file
           : 'The reviewer must agree with ' + update.key + ': ' + update.test;
-        if (!review.blocking.includes(finding)) {
+        if (!deferredText.has(finding) && !review.blocking.includes(finding)) {
           review.blocking.push(finding);
           record.classified?.blocking.push(...normalizeReview({ blocking: [finding], notes: [] }).blocking);
         }
       }
     }
     record.result = review.plan_wrong ? 'plan-problem' : review.blocking.length ? 'failed' : 'passed';
-    record.notes = review.notes;
+    const ownerSteps: string[] = reused ? reused.notes.filter(note => note.startsWith('Needs a device check: '))
+      : [...ownerChecks].map(text => 'Needs a device check: ' + text);
+    record.notes = [...new Set<string>([...review.notes, ...ownerSteps])];
+    if (ownerSteps.length) await this.#save(ctx, current => {
+      current.check_steps = [...new Set([...(current.check_steps ?? []), ...ownerSteps])];
+      if (current.worker!.result) current.worker!.result.check_steps = current.check_steps;
+      return current;
+    });
     if (material.generated_paths.length) record.generated_paths = material.generated_paths;
     record.findings = review.blocking.map((text: string, i: number) => {
       const original = reused?.findings.find(f => f.text === text);
@@ -2487,14 +2670,15 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   }
   async #checkLane(ctx: Context, project: Project, task: Task) {
     if (task.lane !== 'fast') return task;
-    const reason = fastLaneExit(project, task, await diffStats(task, project.subdir, ctx.controller.signal));
+    const fork = await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal);
+    const reason = fastLaneExit(project, task, await diffStats(task, project.subdir, ctx.controller.signal, fork));
     if (!reason) return task;
     const updated = await this.#save(ctx, t => ({ ...t, lane: 'full', lane_exit: reason }));
     await this.#event(ctx.id, 'lane-changed', 'Left the quick lane: ' + reason + '. It gets the full checks from here.');
     return updated;
   }
-  async #recordWeakening(ctx: Context, task: Task, source: string, pending = task.worker?.pending_fix) {
-    const findings = weakenedTests(await diff(task, ctx.controller.signal));
+  async #recordWeakening(ctx: Context, project: Project, task: Task, source: string, pending = task.worker?.pending_fix) {
+    const findings = weakenedTests(await diff(task, project.base, ctx.controller.signal));
     if (findings.length) {
       const events = await this.store.readEvents(ctx.id);
       const seen = new Set(events.filter(e => e.type === 'test-weakening').flatMap(e => Array.isArray(e.data.keys) ? e.data.keys : []));
@@ -2509,33 +2693,42 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   async #verify(ctx: Context, project: Project, cwd: string, source: string): Promise<void> {
     let task = await this.#task(ctx);
     if (!task.gates) {
-      const files = await changedFiles(task, project.subdir, ctx.controller.signal);
+      const files = await changedFiles(task, project, ctx.controller.signal);
       task = await this.#save(ctx, task => ({ ...task, gates: requiredGates(project, task, files) }));
     }
+    for (const key of ['review', 'security'] as const) {
+      const entry = task.arbitration?.[key];
+      if (entry?.phase === 'ruled') await this.#applyRulings(ctx, project, task, key);
+      if (entry?.phase === 'decision' && task.decision) {
+        await this.#move(ctx, 'decide');
+        throw new Interrupted();
+      }
+    }
+    task = await this.#task(ctx);
     if (task.worker!.pending_fix) await this.#fixGate(ctx, project, cwd);
     for (;;) {
       task = await this.#task(ctx);
       task = await this.#refreshScreenshotEvidence(ctx, task);
-      task = await this.#recordWeakening(ctx, task, source);
+      task = await this.#recordWeakening(ctx, project, task, source);
       const pendingChat = (await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
       if (pendingChat) {
         const result = await this.#codingResult(ctx, project, 'code', cwd);
         await this.#prepareTaskCopy(ctx, project, task);
-        const files = await changedFiles(task, project.subdir, ctx.controller.signal);
+        const files = await changedFiles(task, project, ctx.controller.signal);
         task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
         source = 'chat';
         task = await this.#refreshScreenshotEvidence(ctx, task);
-        task = await this.#recordWeakening(ctx, task, source);
+        task = await this.#recordWeakening(ctx, project, task, source);
         await this.#event(ctx.id, 'check-restarted', 'Checking again after your message.');
       }
-      const files = await changedFiles(task, project.subdir, ctx.controller.signal);
+      const files = await changedFiles(task, project, ctx.controller.signal);
       task = await this.#checkLane(ctx, project, task);
       const additional = requiredGates(project, task, files).filter(required => !task.gates!.some(g => g.key === required.key));
       if (additional.length) task = await this.#save(ctx, current => ({ ...current, gates: [...current.gates!, ...additional] }));
       for (const passed of task.gates!.filter(g => g.status === 'passed')) {
         if (passed.key !== 'review' && passed.key !== 'security') continue;
-        const stamp = await reviewFingerprint(task, ctx.controller.signal);
-        const material = await this.#reviewMaterial(ctx, project, task, passed.key, files);
+        const stamp = await reviewFingerprint(task, project.base, ctx.controller.signal);
+        const material = await this.#reviewMaterial(ctx, project, task, passed.key, files, stamp.fork);
         if (!stamp.clean || stamp.commit !== passed.commit || stamp.hash !== passed.content_hash || material.hash !== passed.context_hash) {
           task = await this.#gateSave(ctx, passed.key, { status: 'pending' });
         }
@@ -2552,7 +2745,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const fingerprint = await nativeFingerprint(project, { name: 'build gate', full: command, native: buildGatePatterns }, task.worktree!, signal);
         if (fingerprint.hash === (await nativeBuilds(this.store, project))['build gate']?.hash) {
           reason = 'Native inputs match the last good build, so no build is needed.';
-        } else if (!await nativeChange(project, task, cwd, buildGatePatterns, signal)) {
+        } else if (!await nativeChange(project, task, cwd, buildGatePatterns, signal, files)) {
           reason = 'This task changes only JavaScript or other non-native files, so no build is needed.';
         }
         if (reason) command = undefined;
@@ -2632,7 +2825,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
             failure = detail;
           } else {
             const problems = problemLines(output.output, roots);
-            const baseline = await this.#baselineProblems(ctx, project, task, gate, files, log, 'task-check', task.base, tests);
+            const baseline = await this.#baselineProblems(ctx, project, task, gate, files, log, 'task-check', await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal), tests);
             const added = problems.filter(line => !baseline.problems.includes(line));
             unrelated ||= problems.length > added.length;
             if (baseline.unusable) {
@@ -2681,9 +2874,37 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       // Command gates finish before steering; discard their stale outcome, including failures.
       if ((await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) continue;
       const status = failure ? 'failed' : !model && !command ? 'skipped' : 'passed';
-      await this.#gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
+      const phase = task.arbitration?.[gate.key as ReviewGate]?.phase;
+      if (reviewed && !failure && (phase === 'scoped' || phase === 'final'))
+        await this.#acceptRuling(ctx, project, task, gate.key as ReviewGate, reviewed, detail);
+      else await this.#gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
       await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
         ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
+      if (reviewed && (gate.key === 'review' || gate.key === 'security')) {
+        const key = gate.key;
+        const entry = task.arbitration?.[key];
+        if (entry?.phase === 'scoped' || entry?.phase === 'final') {
+          if (!failure) continue;
+          const report = arbitrationReport(entry, reviewed);
+          if (entry.phase === 'final') {
+            await this.#save(ctx, t => ({ ...t, result: report }));
+            await this.#move(ctx, 'stuck', gate.name + " still fails after the arbiter's scoped round and your extra round: " + reviewed.findings[0].text + ". The arbiter's sorting is in the report.");
+          } else {
+            const decision = { headline: "The review still fails after the arbiter's scoped round", report, choices: arbitrationChoices };
+            await this.#save(ctx, t => {
+              Object.assign(t.arbitration![key]!, { phase: 'decision', scoped_review_id: reviewed!.id });
+              return { ...t, decision, result: report };
+            });
+            await this.#move(ctx, 'decide');
+          }
+          throw new Interrupted();
+        }
+        if (failure && !projectProblem && gate.rounds >= 2 && !entry) {
+          await this.#arbitrate(ctx, project, task, key, cwd, reviewed);
+          if ((await this.#task(ctx)).worker!.pending_fix) await this.#fixGate(ctx, project, cwd);
+          continue;
+        }
+      }
       if (!failure) continue;
       if (reviewed && !reviewed.reused_from) {
         const rounds = reviewRounds(await this.store.readEvents(ctx.id), gate.key);
@@ -2706,7 +2927,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
       if (projectProblem || gate.rounds >= 2) {
         const result = (await this.#task(ctx)).worker!.result!;
-        const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
+        const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
         await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
         await this.#move(ctx, 'stuck', projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
         throw new Interrupted('A required gate still fails.');
@@ -2856,7 +3077,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       return this.#stopScreenshots(ctx, gate.key, reason, activeLog, inspect);
     }
   }
-  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at = task.base!, tests?: TestRun): Promise<{ problems: string[]; unusable?: string }> {
+  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun): Promise<{ problems: string[]; unusable?: string }> {
     const configured = tests?.command ?? gateCommand(project, gate, files).command ?? '';
     if (!tests?.node && buildCommand(configured, project)) return { problems: [] };
     const path = await temporaryCopy(this.store, project, 'baseline');

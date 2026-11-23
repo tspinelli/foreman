@@ -41,6 +41,18 @@ export function reviewRule(rule: ModelRule, ...inputs: [Agent] | [ModelRule, Rev
   return { ...rule, agent: author.agent, model: model ?? author.model, independence: model ? 'other-model' : 'fresh-session' };
 }
 
+export function arbiterRule(settings: Settings, project: Project, size: Task['size'], coder: ModelRule,
+  reviewer: Pick<RunReceipt, 'model'> & { agent: string }, catalog: ModelCatalog, availability?: ReviewProviders, category?: Category) {
+  const configured = (['plan', 'review', 'code'] as const).map(step => modelRule(settings, project, step, size, category));
+  const defaults: ModelRule[] = [{ agent: 'claude', model: 'opus' }, { agent: 'codex', model: 'gpt-6.1-sol' }];
+  const catalogRules = (['claude', 'codex'] as const).flatMap(agent => catalog[agent].map(({ id: model }) => ({ agent, model })));
+  const available = (r: ModelRule) => !settings.providers?.[r.agent]?.off && (!availability || availability[r.agent].on && !availability[r.agent].problem);
+  const candidates = [...configured, ...defaults.filter(r => !settings.escalation?.ceiling?.[r.agent] || allowedRetry(settings, catalog, r)),
+    ...catalogRules.filter(r => allowedRetry(settings, catalog, r))].filter(available);
+  const third = candidates.find(r => [coder, reviewer].every(other => r.agent !== other.agent || r.model !== other.model));
+  return { ...(third ?? candidates[0] ?? configured[0]), distinct: Boolean(third) };
+}
+
 export function criticRule(settings: Settings, project: Project, size: Task['size'], planner: ModelRule, state: ReviewProviders, catalog: ModelCatalog, category?: Category): IndependentRule {
   const configured = modelRule(settings, project, 'plan', size, category);
   return { ...reviewRule(configured, planner, state, catalog), effort: 'low' };
@@ -171,7 +183,8 @@ export async function assignTrialArm(store: ForemanStore, project: Project, task
   });
 }
 
-export function resolveEffort(rule: ModelRule, project: Project, task: Task, step: Step | 'critic', receipts: RunReceipt[] = []) {
+export function resolveEffort(rule: ModelRule, project: Project, task: Task, step: Step | 'critic' | 'arbiter', receipts: RunReceipt[] = []) {
+  if (step === 'arbiter') return { requested: 'high', source: 'auto', reason: 'High effort to resolve the open review findings.' } as const;
   if (step === 'critic') return { requested: 'low', source: 'auto', reason: 'Low effort for the plan check.' } as const;
   const trial = project.effort_trial;
   if (task.trial_arm?.step === (step === 'security' ? 'review' : step === 'research' ? 'plan' : step)) {

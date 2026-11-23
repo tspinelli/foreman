@@ -331,7 +331,7 @@ export class ForemanStore {
   #links(input: string[]): string[] {
     if (!Array.isArray(input) || input.some(link => typeof link !== 'string')) throw new ForemanError('Enter website links, one per line.');
     const links = input.map(link => link.trim()).filter(Boolean);
-    if (links.length > 20 || links.some(link => !/^https?:\/\//.test(link) || link.length > 2000)) throw new ForemanError('Use at most 20 http(s) links, each up to 2000 characters.');
+    if (links.length > 20 || links.some(link => !/^https?:\/\//.test(link) && !/^[a-z0-9]+-\d{4}$/.test(link) || link.length > 2000)) throw new ForemanError('Use at most 20 website links or task IDs, each up to 2000 characters.');
     return links;
   }
   async assertCanMoveToBacklog(task: Task): Promise<void> {
