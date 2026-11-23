@@ -280,7 +280,7 @@ label.attach { cursor: pointer; color: var(--accent); }
 #context-body .context-edit { min-height: 22rem; max-height: 60vh; }
 .prose pre code { background: none; border: 0; padding: 0; white-space: pre; font-weight: 400; font-size: 0.86rem; line-height: 1.55; }
 .attachments { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s3); }
-.attachments img { max-height: 9rem; max-width: 100%; border: 1px solid var(--line); border-radius: var(--r-md); display: block; }
+.attachments img { width: 9rem; height: 9rem; object-fit: contain; max-width: 100%; border: 1px solid var(--line); border-radius: var(--r-md); display: block; }
 
 .log { list-style: none; margin: 0; padding: var(--s2) var(--s5); }
 .log li { display: grid; grid-template-columns: 4.8rem minmax(0, 1fr); gap: var(--s3); padding: 0.5rem 0; }
@@ -715,3 +715,15 @@ ul.rows.two-col > li + li { border-top: 0; }
 .allowance-bar { position: relative; background: var(--soft); margin-block: var(--s2); }
 .allowance-bar .bar { min-width: 0; }
 .allowance-bar i { position: absolute; inset-block: 0; border-inline-end: 2px solid var(--ink); transform: translateX(-100%); }
+
+html { overflow-anchor: none; }
+.sub:has(> [data-activity]), li.now [data-activity] {
+  display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.updates-above {
+  position: fixed; bottom: var(--s4); inset-inline-start: var(--s4); z-index: 6;
+  max-width: calc(100% - 2 * var(--s4));
+}
+.updates-above button.quiet {
+  background: var(--sheet); color: var(--accent);
+}

@@ -19,6 +19,7 @@ test('project settings show Jira tickets only when Jira is connected', async () 
       ? { jira: configured ? { configured, site: 'example.atlassian.net', email: 'jira@example.test' } : { configured }, telegram: { configured: false } }
       : { projects: [] },
     patch() {},
+    bind() {},
     esc: String,
     projectName: String,
   });
@@ -56,10 +57,10 @@ test('a saved update has its own board strip and adds nothing to either decision
     part('const views = {', '  project: {') + '};', part('function paintNav()', '// ---------- theme'),
     'views.home.paint(); paintNav();',
   ].join('\n'), {
-    nav, store: { overview: { self_update, needs_you: [{}], running: [], recent: [], projects: [] } },
+    bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}], running: [], recent: [], projects: [] } },
     document: { getElementById: () => ({ addEventListener() {} }), querySelectorAll: () => [] }, location: { pathname: '/' },
     esc: String, tnum: String, remember() {}, section: () => '', ticket: () => 'Waiting task',
-    uiStale: () => false, unreadTotal: () => 0, patch: (_: unknown, html: string) => { board = html; },
+    uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
   });
   paint();
   assert.match(board, /<h1>1 thing needs you<\/h1>/);
@@ -150,7 +151,7 @@ test('opened research reports remain reachable on the project page until finishe
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
     ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,
     finishedRow: (t: { id: string }) => t.id, recentRows, steady: (tasks: unknown[]) => tasks,
-    patch: (_element: unknown, html: string) => { rendered = html; },
+    patch: (element: unknown, html: string) => { if (element === afterList) afterList.innerHTML = html; else rendered = html; },
   });
   let rendered = '';
   const task = { id: 'research-report', title: 'Research report', kind: 'research', state: 'ready', needs_you: true, updated: '2026-11-16' };
@@ -180,35 +181,239 @@ test('opened research reports remain reachable on the project page until finishe
   assert.equal(jiraPainted, false, 'live task refresh does not rebuild Jira controls or move focus');
 });
 
-test('live refresh leaves selected output in place and local addresses are clickable', async () => {
+test('live edits retain keyed rows, open details, focused inputs and selected logs', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const selected = {};
-  let restored: unknown[] = [];
-  const selection = { isCollapsed: false, anchorNode: selected, anchorOffset: 0, focusNode: selected, focusOffset: 4, setBaseAndExtent: (...args: unknown[]) => { restored = args; } };
-  const log = { dataset: { log: 'try-task' }, contains: (node: unknown) => node === selected, scrollTop: 10, clientHeight: 20, scrollHeight: 30 };
-  let visibleLog = log;
-  const replacement = { ...log, scrollHeight: 60, replaceWith: (old: typeof log) => { visibleLog = old; } };
-  const patch = runInNewContext(source.slice(source.indexOf('function patch('), source.indexOf('\n// ---------- actions')) + '\npatch', {
-    window: { getSelection: () => selection },
-    document: { activeElement: null, getElementById: () => null },
-    fitText() {},
+  const morph = runInNewContext(source.slice(source.indexOf('function nodeKey('), source.indexOf('const blockedPaint')) + '\nmorph', { anchoring: false });
+  class Element {
+    nodeType = 1;
+    nodeName: string;
+    localName: string;
+    parentNode?: Element;
+    childNodes: Element[];
+    attrs: Record<string, string> = {};
+    constructor(tag: string, key = '', ...children: Element[]) {
+      this.localName = tag; this.nodeName = tag.toUpperCase();
+      if (key) this.attrs.id = key;
+      this.childNodes = children;
+      children.forEach(child => { child.parentNode = this; });
+    }
+    get nextSibling() { const siblings = this.parentNode?.childNodes || []; return siblings[siblings.indexOf(this) + 1] || null; }
+    contains(node: Element): boolean { return this === node || this.childNodes.some(child => child.contains(node)); }
+    getAttributeNames() { return Object.keys(this.attrs); }
+    hasAttribute(name: string) { return name in this.attrs; }
+    getAttribute(name: string) { return this.attrs[name] ?? null; }
+    setAttribute(name: string, value: string) { this.attrs[name] = value; }
+    removeAttribute(name: string) { delete this.attrs[name]; }
+    matches(selector: string) { return selector.split(", ").includes(this.localName); }
+    isEqualNode(other: Element) { return JSON.stringify(this.attrs) === JSON.stringify(other.attrs); }
+    remove() {
+      if (this.parentNode) this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1);
+      this.parentNode = undefined;
+    }
+    insertBefore(child: Element, before: Element | null) {
+      child.remove();
+      this.childNodes.splice(before ? this.childNodes.indexOf(before) : this.childNodes.length, 0, child);
+      child.parentNode = this;
+    }
+  }
+  const input = new Element('input', 'draft'), details = new Element('details', '', input);
+  const row = new Element('li', 'running', details), log = new Element('pre', 'output');
+  const root = new Element('div', '', row, log);
+  details.attrs.open = '';
+  const fresh = () => new Element('div', '', new Element('li', 'new'), new Element('li', 'running',
+    new Element('details', '', new Element('input', 'draft'))), new Element('pre', 'output'));
+  const next = fresh();
+  next.childNodes[2].attrs.title = 'New output';
+  assert.equal(morph(root, next, [input, log]), false);
+  assert.equal(root.childNodes[1], row);
+  assert.equal(row.childNodes[0], details);
+  assert.equal(details.childNodes[0], input);
+  assert.ok(details.hasAttribute('open'));
+  assert.equal(root.childNodes[2], log);
+  assert.equal(log.attrs.title, undefined);
+  assert.equal(morph(root, new Element('div'), [input]), null);
+  assert.equal(root.childNodes.length, 3);
+  assert.equal(morph(root, new Element('div'), []), true);
+  assert.equal(root.childNodes.length, 0);
+
+  const checkbox = Object.assign(new Element('input'), { defaultChecked: false, checked: true });
+  const textarea = Object.assign(new Element('textarea'), { defaultValue: '', value: 'Edited' });
+  const build = Object.assign(new Element('input', 'jira-build'), { defaultValue: '41', value: '42' });
+  const diff = new Element('div', '', new Element('pre'));
+  diff.attrs['data-diff-host'] = '';
+  const emptySlot = new Element('div');
+  emptySlot.attrs['data-diff-host'] = '';
+  const fields = new Element('div', '', checkbox, textarea, build, diff);
+  const renderFields = (number: string) => new Element('div', '',
+    Object.assign(new Element('input'), { defaultChecked: false, checked: false }),
+    Object.assign(new Element('textarea'), { defaultValue: '', value: '' }),
+    Object.assign(new Element('input', 'jira-build'), { defaultValue: number, value: number }), emptySlot);
+  morph(fields, renderFields('41'), []);
+  assert.equal(checkbox.checked, true);
+  assert.equal(textarea.value, 'Edited');
+  assert.equal(build.value, '42');
+  assert.equal(diff.childNodes.length, 1);
+  morph(fields, renderFields('43'), []);
+  assert.equal(build.value, '43', 'a changed build default is applied');
+
+  const option = (value: string, saved: boolean, selected = saved) => Object.assign(new Element('option'), { value, defaultSelected: saved, selected });
+  const select = (...options: Element[]) => Object.defineProperty(Object.assign(new Element('select', 'model', ...options), { multiple: false }), 'options', { get() { return this.childNodes; } });
+  const model = select(option('a', true, false), option('b', false, true));
+  const form = new Element('div', '', model);
+  morph(form, new Element('div', '', select(option('a', true), option('b', false))), []);
+  assert.equal((model.childNodes[1] as any).selected, true, 'an unsaved choice survives an unrelated paint');
+  morph(form, new Element('div', '', select(option('a', false), option('b', false, false), option('c', true))), []);
+  assert.deepEqual(model.childNodes.map((o: any) => o.selected), [false, false, true], 'a changed saved choice is applied');
+
+  const output = new Element('details', 'console-detail');
+  output.attrs.open = '';
+  const task = new Element('div', '', output);
+  assert.equal(morph(task, new Element('div'), [], false, [output]), null, 'a live paint cannot remove an open section on screen');
+  assert.equal(task.childNodes[0], output);
+  assert.equal(morph(task, new Element('div'), [], true, [output]), true, 'the owner can still dismiss it');
+
+  const line = new Element('p', 'line'), reading = new Element('details', 'output', line);
+  reading.attrs.open = '';
+  const page = new Element('div', '', reading, new Element('p', 'count'));
+  const finished = () => { const next = new Element('p', 'line'); next.attrs.title = 'Finished'; return new Element('div', '', new Element('details', 'output', next), new Element('p', 'count', new Element('span'))); };
+  assert.equal(morph(page, finished(), [], false, [reading]), false, 'a live paint defers changes inside an open section on screen');
+  assert.equal(line.attrs.title, undefined);
+  assert.equal(page.childNodes[1].childNodes.length, 1, 'the rest of the region still updates');
+  assert.equal(morph(page, finished(), [], false, []), true, 'the change lands once the section is closed');
+  assert.equal(line.attrs.title, 'Finished');
+  const feed = new Element('p', 'feed'), watched = new Element('details', 'console-detail', feed);
+  watched.attrs.open = ''; watched.attrs['data-loading'] = '';
+  const box = new Element('div', '', watched);
+  const commands = (title: string) => { const next = new Element('p', 'feed'); next.attrs.title = title; return new Element('div', '', new Element('details', 'console-detail', next)); };
+  assert.equal(morph(box, commands('first'), [], false, [watched]), true, 'a section still loading fills in once');
+  assert.equal(feed.attrs.title, 'first');
+  assert.equal(watched.attrs['data-loading'], undefined);
+  assert.equal(morph(box, commands('newer'), [], false, [watched]), false, 'an open output box on screen is not changed by later commands');
+  assert.equal(feed.attrs.title, 'first');
+  assert.equal(morph(box, commands('newer'), [], false, []), true, 'the latest commands land once it is closed');
+  assert.equal(feed.attrs.title, 'newer');
+
+  const listeners = new Map<string, Function>();
+  let frame: Function | undefined;
+  const region = Object.assign(new Element('div', '', row), {
+    isConnected: true, querySelectorAll: () => [], closest: () => null,
   });
-  let html = 'Open http://127.0.0.1:3000';
-  const el = {
-    querySelector: () => null,
-    get innerHTML() { return html; },
-    set innerHTML(value) { html = value; visibleLog = replacement; },
-    contains: (node: unknown) => node === selected,
-    querySelectorAll: (selector: string) => selector === 'pre[data-log]' ? [visibleLog] : [],
+  const document = {
+    activeElement: input as Element | null,
+    addEventListener: (event: string, fn: Function) => listeners.set(event, fn),
+    createElement: () => ({ content: new Element('div') }),
   };
-  patch(el, 'Updated output');
-  assert.equal(el.innerHTML, 'Updated output', 'surrounding controls still refresh');
-  assert.equal(visibleLog, log, 'the selected log keeps its original nodes');
-  assert.deepEqual(restored, [selected, 0, selected, 4]);
-  assert.equal(log.scrollTop, 10, 'selection does not force the log to scroll');
-  selection.isCollapsed = true;
-  patch(el, 'Updated output');
-  assert.equal(visibleLog, replacement, 'fresh output appears once selection is cleared');
+  const { patch, queuePaint } = runInNewContext(source.slice(source.indexOf('const queued ='), source.indexOf('// ---------- actions')) + '\n({ patch, queuePaint })', {
+    document, window: { getSelection: () => null }, scrollY: 0, setTimeout: () => 1, clearTimeout() {},
+    requestAnimationFrame: (fn: Function) => { frame = fn; return 1; },
+  });
+  let retried = false;
+  patch(region, '', () => { retried = true; patch(region, ''); });
+  assert.equal(region.childNodes[0], row);
+  document.activeElement = null;
+  listeners.get('focusout')!();
+  frame!();
+  assert.ok(retried, 'focusout calls the renderer for the latest state');
+  assert.equal(region.childNodes.length, 0);
+  const dismiss = new Element('button');
+  region.insertBefore(dismiss, null);
+  document.activeElement = dismiss;
+  patch(region, '');
+  assert.equal(region.childNodes.length, 0, 'a focused action can disappear after success');
+
+  const editor = new Element('details', 'task-edit');
+  editor.attrs.open = '';
+  const tab = Object.assign(new Element('div', 'task-rest', editor), {
+    querySelectorAll: (selector: string) => selector.includes('#task-edit[open]') ? [editor] : [],
+    closest: () => null,
+  });
+  listeners.get('change')!({ isTrusted: false });
+  patch(tab, '');
+  assert.equal(tab.childNodes[0], editor, 'a change event the page dispatches itself does not count as the owner acting');
+  queuePaint(tab, () => patch(tab, ''));
+  listeners.get('click')!({ isTrusted: true });
+  frame!();
+  assert.equal(tab.childNodes[0], editor, 'a live frame during an input turn leaves the open editor in place');
+  patch(tab, '');
+  assert.equal(tab.childNodes.length, 0, 'switching tabs dismisses the open editor immediately');
+});
+
+test('a changed merge review mounts its diff on a fresh host', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('      const review = document.getElementById("merge-review")');
+  const end = source.indexOf('      if (hasCode', start);
+  class Host {
+    cloneNode() { return new Host(); }
+    replaceWith(next: Host) { host = next; }
+  }
+  let host = new Host();
+  const review = { querySelector: () => host }, mounted: Host[] = [];
+  const task = { id: 'demo', merge_review: 'first' };
+  const paint = runInNewContext('(function () {' + source.slice(start, end) + '})', {
+    document: { getElementById: () => review }, t: task, api() {}, mountDiff: (slot: Host) => mounted.push(slot),
+  });
+  const page = {};
+  paint.call(page);
+  paint.call(page);
+  task.merge_review = 'second';
+  paint.call(page);
+  assert.equal(mounted.length, 2);
+  assert.notEqual(mounted[0], host);
+  assert.equal(mounted[1], host);
+});
+
+test('live paint bursts coalesce and navigation discards the previous page work', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const callbacks: Function[] = [];
+  const api = runInNewContext(source.slice(source.indexOf('const queued ='), source.indexOf('function showAbove')) +
+    '\n({ queuePaint, clear: () => queued.clear() })', {
+    document: { addEventListener() {} }, holdAnchor: (write: Function) => write(),
+    requestAnimationFrame: (fn: Function) => callbacks.push(fn),
+  });
+  const paints: string[] = [];
+  api.queuePaint('task', () => paints.push('first'));
+  api.queuePaint('task', () => paints.push('latest'));
+  assert.equal(callbacks.length, 1);
+  callbacks.pop()!();
+  assert.deepEqual(paints, ['latest']);
+  api.queuePaint('task', () => paints.push('old page'));
+  api.clear();
+  callbacks.pop()!();
+  assert.deepEqual(paints, ['latest']);
+  assert.match(source, /async function render\(\) \{\s*queued.clear\(\)/);
+});
+
+test('scroll anchoring uses a surviving reading position and leaves the page top alone', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  let offset = 0;
+  const first = { isConnected: true, closest: () => null, getBoundingClientRect: () => ({ top: offset }) };
+  const second = { ...first, getBoundingClientRect: () => ({ top: offset + 32 }) };
+  const movements: number[] = [];
+  const scope = {
+    scrollY: 50, innerWidth: 800, scrollBy: (_x: number, y: number) => movements.push(y), showAbove() {},
+    view: { contains: () => true, clientWidth: 800, getBoundingClientRect: () => ({ left: 0 }), querySelector: () => null },
+    document: { querySelector: () => null, elementsFromPoint: (_x: number, y: number) => [y < 32 ? first : second] },
+  };
+  const hold = runInNewContext(source.slice(source.indexOf('let anchoring'), source.indexOf('// A surviving control')) + '\nholdAnchor', scope);
+  hold(() => { offset += 20; });
+  hold(() => { first.isConnected = false; offset -= 12; });
+  scope.scrollY = 0;
+  hold(() => { offset += 30; });
+  assert.deepEqual(movements, [20, -12]);
+
+  // The sample lands in list padding: the list's top stays put while its visible rows move down.
+  let rowTop = 40;
+  const visible = { isConnected: true, closest: () => null, nextElementSibling: null, getBoundingClientRect: () => ({ top: rowTop, bottom: rowTop + 30 }) };
+  const gone = { ...visible, nextElementSibling: visible, getBoundingClientRect: () => ({ top: -60, bottom: -20 }) };
+  const list = { ...first, firstElementChild: gone, getBoundingClientRect: () => ({ top: -100, bottom: 600 }) };
+  scope.scrollY = 50;
+  scope.document.elementsFromPoint = () => [list];
+  hold(() => { rowTop += 30; });
+  assert.deepEqual(movements, [20, -12, 30], 'a row inserted above the visible rows is corrected');
+});
+
+test('local addresses in output are clickable', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const webLinks = runInNewContext(source.slice(source.indexOf('function webLinks('), source.indexOf('\n// Minimal, safe markdown')) + '\nwebLinks');
   assert.equal(webLinks('Open http://127.0.0.1:3000'), 'Open <a href="http://127.0.0.1:3000" target="_blank" rel="noopener">http://127.0.0.1:3000</a>');
 });
@@ -234,7 +439,7 @@ test('research page uses task styling, live history and usage without note metad
   const end = source.indexOf('\n  graph: {', start);
   const elements = Object.fromEntries(['task', 'task-rest', 'chat-host', 'diff-host', 'research-create'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n({' + source.slice(start, source.lastIndexOf('\n  },', end)) + '}).paint', {
-    document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+    bind() {}, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
@@ -253,6 +458,23 @@ test('research page uses task styling, live history and usage without note metad
   assert.match(elements['task-rest'].innerHTML, /What happened.*Started/);
   assert.match(elements['task-rest'].innerHTML, /Reading official docs/);
   assert.match(elements['task-rest'].innerHTML, /id="usage-detail"/);
+});
+
+test('task history keeps the same row keys when the oldest visible event rolls off', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('      const stepLabels ='), end = source.indexOf('      const total =', start);
+  const renderLog = runInNewContext('(events => {' + source.slice(start, end) + 'return log; })', {
+    live: null, clock: String, esc: String,
+  });
+  const events = Array.from({ length: 74 }, (_, i) => ({ t: 'same time', type: 'activity', text: String(i) }));
+  const rows = () => [...String(renderLog(events)).matchAll(/<li data-key="([^"]+)"><time[^>]*>[^<]*<\/time><span>(\d+)<\/span>/g)]
+    .map(([, key, text]) => ({ key, text }));
+  const before = rows();
+  events.push({ t: 'same time', type: 'activity', text: '74' });
+  const after = rows();
+  assert.equal(before.length, 60);
+  assert.equal(new Set([...before, ...after].map(row => row.key)).size, 61);
+  assert.deepEqual(after.slice(0, -1), before.slice(1));
 });
 
 test('research model picker uses shared labels and disables the inherited model', async () => {
@@ -311,7 +533,13 @@ test('chat repaint preserves a long draft, focus, selection and internal scroll'
     document, sessionStorage: { getItem: () => '', removeItem() {} },
     addEventListener() {}, removeEventListener() {}, clearTimeout() {},
   });
-  const chat = mount(host, { scope: 'task', id: 'trial', title: 'Chat', hint: 'Message', api: async () => ({ messages: [] }) });
+  let defer = false, retry: (() => void) | undefined;
+  const chat = mount(host, { scope: 'task', id: 'trial', title: 'Chat', hint: 'Message', api: async () => ({ messages: [] }),
+    patch(el: typeof host, markup: string, repaint: () => void) {
+      if (defer) retry = repaint;
+      else el.innerHTML = markup;
+    },
+  });
   await new Promise(resolve => setImmediate(resolve));
   textarea.value = draft;
   listeners.get('input')!({ target: textarea });
@@ -323,6 +551,15 @@ test('chat repaint preserves a long draft, focus, selection and internal scroll'
   assert.equal(textarea.selectionEnd, 1220);
   assert.equal(textarea.scrollTop, 240);
   assert.equal(textarea.style.height, '902px');
+  defer = true;
+  chat.repaint();
+  textarea.value += 'One more detail.';
+  listeners.get('input')!({ target: textarea });
+  document.activeElement = null;
+  defer = false;
+  assert.ok(retry);
+  retry();
+  assert.equal(textarea.value, draft + 'One more detail.', 'a deferred chat repaint includes typing since the update');
   chat.unmount();
 });
 
@@ -375,7 +612,7 @@ test('a stale UI shows a reload notice in place of loading or errors without cle
   const emptyError = { ...error, textContent: '', outerHTML: '<p hidden></p>', hidden: true };
   const view = { innerHTML: '<form>Owner draft</form>', querySelectorAll: () => [loading, error, emptyError] };
   const store = { overview: { ui_version: 'first' } };
-  const { showStale, uiStale } = runInNewContext(helpers + '\nloadedUi = "first"; ({ showStale, uiStale });', { store, view });
+  const { showStale, uiStale } = runInNewContext(helpers + '\nloadedUi = "first"; ({ showStale, uiStale });', { store, view, holdAnchor: (write: Function) => write() });
   assert.equal(uiStale(), false);
   showStale();
   assert.equal(loading.outerHTML, '<p>Loading…</p>');

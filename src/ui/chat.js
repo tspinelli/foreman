@@ -16,7 +16,7 @@ export function chatEvent(data) { for (const m of mounted) if (m.scope === data.
 
 export function isOpen(scope, id) { return [...mounted].some((m) => m.scope === scope && m.id === id && m.host.isConnected); }
 
-export function mountChat(host, { scope, id, project, api, title, hint, md, onSuggest, onChange, onSeen }) {
+export function mountChat(host, { scope, id, project, api, title, hint, md, onSuggest, onChange, onSeen, patch = (el, html) => { el.innerHTML = html; } }) {
   const base = scope === "task" ? `/api/tasks/${encodeURIComponent(id)}/chat` : `/api/projects/${encodeURIComponent(id)}/chat`;
   // Another page may leave a message ready to send here (for example a failed release's output).
   let handed = ""; try { const k = "foreman-chat-draft-" + scope + "-" + id; handed = sessionStorage.getItem(k) || ""; sessionStorage.removeItem(k); } catch {}
@@ -55,8 +55,8 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   }
   async function send() {
     const text = state.draft.trim(); if ((!text && !state.files.length) || state.sending) return;
-    state.sending = true; state.error = null; paint();
-    try { const { message } = await api(base, { method: "POST", body: { text, attachments: state.files.map(({ name, base64 }) => ({ name, base64 })) } }); state.draft = ""; state.files = []; receive(message); }
+    state.sending = true; state.error = null; host.querySelector("textarea").disabled = true; paint();
+    try { const { message } = await api(base, { method: "POST", body: { text, attachments: state.files.map(({ name, base64 }) => ({ name, base64 })) } }); state.draft = ""; const field = host.querySelector("textarea"); field.value = ""; fitText(field); state.files = []; receive(message); }
     catch (e) { state.error = e.message; }
     state.sending = false; paint(); host.querySelector("textarea")?.focus();
   }
@@ -89,11 +89,12 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.request ? `<p>${esc(s.request)}</p>` : ''}${dependencies}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? `: <a class="tnum" href="/t/${encodeURIComponent(s.done)}">${esc(s.done)}</a>` : ''}</p>` : `${destination}${choices}`}</div>`;
   }
   function paint() {
-    const hadFocus = host.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
+    const previous = host.querySelector("textarea");
+    const hadFocus = previous && previous === document.activeElement;
     const selection = hadFocus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd, document.activeElement.scrollTop] : null;
     const list = state.messages || [];
     const last = list.at(-1), waiting = last && last.role === "you" && (last.state === "sent" || last.state === "waiting");
-    host.innerHTML = `<section class="chat card"><div class="sec-head"><h2>${esc(typeof title === "function" ? title() : title)}</h2></div>
+    patch(host, `<section class="chat card"><div class="sec-head"><h2>${esc(typeof title === "function" ? title() : title)}</h2></div>
       <div class="chat-body">
         ${list.length ? `<ol class="chat-log">${list.map((m) => `<li tabindex="-1" data-reply="${esc(m.id)}" class="${m.role === "you" ? "me" : "agent"}${fresh === m.id ? " fresh" : ""}"><div class="who"><span>${m.role === "you" ? "You" : "Agent"}</span><time>${esc(clock(m.t))}</time></div>
           <div class="prose">${m.role === "agent" && md ? md(m.text) : `<p>${esc(m.text)}</p>`}</div>
@@ -110,10 +111,11 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
           <div class="files">${state.files.map((f, i) => `<span class="thumb"><img src="${esc(f.preview)}" alt="${esc(f.label)}"> <button type="button" class="thumb-remove" data-remove="${i}" ${state.sending ? 'disabled' : ''} aria-label="Remove ${esc(f.label)}">×</button></span>`).join('')}</div>
           <div class="actions compact"><button class="primary" ${state.sending ? "disabled" : ""}>${state.sending ? "Sending…" : "Send"}</button><span class="hint">⌘ Return to send</span></div>
           ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}</form>
-      </div></section>`;
+      </div></section>`, paint);
     const t = host.querySelector("textarea");
-    fitText(t);
-    if (hadFocus) { t.focus({ preventScroll: true }); t.setSelectionRange(selection[0], selection[1]); t.scrollTop = selection[2]; }
+    if (!t) return;
+    if (t !== previous || !t.style.height) fitText(t);
+    if (hadFocus && previous !== t) { t.focus({ preventScroll: true }); t.setSelectionRange(selection[0], selection[1]); t.scrollTop = selection[2]; }
   }
   host.addEventListener("input", (e) => { if (e.target.tagName === "TEXTAREA") { state.draft = e.target.value; fitText(e.target); } });
   host.addEventListener("submit", (e) => { e.preventDefault(); send(); });

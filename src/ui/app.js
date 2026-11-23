@@ -253,68 +253,258 @@ function showUndo(host, task) {
   };
 }
 
-function patch(el, html) {
-  if (!el) return;
-  const edit = el.querySelector("#task-edit[open]");
-  const selection = window.getSelection();
-  const selectedLog = selection && !selection.isCollapsed && [...el.querySelectorAll("pre[data-log]")].find((p) => p.contains(selection.anchorNode) && p.contains(selection.focusNode));
-  const selectedText = selectedLog ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] : null;
-  const a = document.activeElement;
-  const key = a && el.contains(a) ? a.getAttribute("data-keep") : null;
-  const sel = key && "selectionStart" in a ? [a.selectionStart, a.selectionEnd] : null;
-  const scrollTop = key ? a.scrollTop : 0;
-  function pathTo(node) {
-    const path = [];
-    while (node !== el) {
-      const parent = node.parentNode;
-      path.push(Array.prototype.indexOf.call(parent.childNodes, node));
-      node = parent;
+const queued = new Map(), pending = new Map();
+let frame, userTurn = false, turnTimer, above, aboveTarget;
+for (const event of ["click", "input", "change", "keydown", "submit"]) {
+  document.addEventListener(event, e => {
+    // Events the page dispatches itself (e.g. the project page's "change") are not the owner acting.
+    if (!e.isTrusted) return;
+    userTurn = true;
+    clearTimeout(turnTimer);
+    turnTimer = setTimeout(() => { userTurn = false; }, 0);
+  }, true);
+}
+
+function queuePaint(key, paint) {
+  queued.set(key, paint);
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = null;
+    const paints = [...queued.values()];
+    queued.clear();
+    // A live frame can run before the timer that ends the current input turn.
+    const previousTurn = userTurn;
+    userTurn = false;
+    try { holdAnchor(() => paints.forEach(run => run())); }
+    finally { userTurn = previousTurn; }
+  });
+}
+
+function showAbove(target) {
+  aboveTarget = target;
+  if (!above) {
+    above = document.createElement("button");
+    above.className = "quiet";
+    above.textContent = "New updates above. Show them";
+    above.onclick = () => { aboveTarget?.scrollIntoView(); above.hidden = true; };
+    const notice = document.createElement("div");
+    notice.className = "hint updates-above";
+    notice.setAttribute("role", "status");
+    notice.append(above);
+    document.body.append(notice);
+    addEventListener("scroll", () => {
+      if (!above.hidden && (!aboveTarget?.isConnected || aboveTarget.getBoundingClientRect().top >= 0 || !scrollY)) above.hidden = true;
+    }, { passive: true });
+  }
+  above.hidden = false;
+}
+
+let anchoring = false, changedAbove;
+function holdAnchor(write) {
+  if (anchoring || !scrollY) return write();
+  // Sample below the sticky header. Keep nearby fallbacks if the first row disappears.
+  const rail = document.querySelector(".rail"), pinned = view.querySelector(".page-head.pinned");
+  const top = Math.max(0, rail?.getBoundingClientRect().bottom || 0,
+    pinned && pinned.getBoundingClientRect().top < (rail?.offsetHeight || 0) + 4 ? pinned.getBoundingClientRect().bottom : 0);
+  const x = Math.min(innerWidth - 1, view.getBoundingClientRect().left + view.clientWidth / 2);
+  const anchors = [];
+  for (const y of [top + 1, top + 32, top + 96]) {
+    let el = document.elementsFromPoint(x, y).find(node => node !== view && view.contains(node) && !node.closest(".pinned"));
+    // A container's top stays put when rows move inside it, so anchor on its first child reaching the line.
+    for (let child = el?.firstElementChild; child; child = el.firstElementChild) {
+      while (child && child.getBoundingClientRect().bottom <= y) child = child.nextElementSibling;
+      if (!child) break;
+      el = child;
     }
-    return path.reverse();
+    if (el) anchors.push([el, el.getBoundingClientRect().top]);
   }
-  const selectedRange = !selectedLog && selection && !selection.isCollapsed &&
-    el.contains(selection.anchorNode) && el.contains(selection.focusNode) &&
-    !(el.contains(a) && a.matches("input, textarea, select, [contenteditable]")) ? {
-      anchor: pathTo(selection.anchorNode),
-      focus: pathTo(selection.focusNode),
-      anchorOffset: selection.anchorOffset,
-      focusOffset: selection.focusOffset,
-    } : null;
-  const open = [...el.querySelectorAll("details[open][id]")].map((d) => d.id);
-  const logs = [...el.querySelectorAll("pre[data-log]")].map((p) => [p.dataset.log, p.scrollTop, p.scrollTop + p.clientHeight >= p.scrollHeight - 4]);
-  el.innerHTML = html;
-  el.querySelectorAll("textarea[data-draft]").forEach(fitText);
-  const newEditor = el.querySelector("#task-edit");
-  if (edit && newEditor?.dataset.mode === edit.dataset.mode) newEditor?.replaceWith(edit);
-  // Keep selected output stable without skipping updates or reusing the surrounding controls.
-  if (selectedLog) {
-    const replacement = [...el.querySelectorAll("pre[data-log]")].find((p) => p.dataset.log === selectedLog.dataset.log);
-    if (replacement) {
-      replacement.replaceWith(selectedLog);
-      selection.setBaseAndExtent(...selectedText);
-    }
-  }
-  // Logs stay where the owner scrolled them; a log left at the bottom keeps following new lines.
-  el.querySelectorAll("pre[data-log]").forEach((p) => { const was = logs.find((l) => l[0] === p.dataset.log); p.scrollTop = p === selectedLog ? was[1] : !was || was[2] ? p.scrollHeight : was[1]; });
-  open.forEach((id) => document.getElementById(id)?.setAttribute("open", ""));
-  if (key) {
-    const again = el.querySelector(`[data-keep="${CSS.escape(key)}"]`);
-    if (again) { again.focus({ preventScroll: true }); if (sel) try { again.setSelectionRange(sel[0], sel[1]); } catch {} again.scrollTop = scrollTop; }
-  }
-  if (selectedRange) {
-    const nodeAt = (path) => path.reduce((node, index) => node?.childNodes[index], el);
-    const length = (node) => node instanceof CharacterData ? node.length : node.childNodes.length;
-    try {
-      const { anchor, focus, anchorOffset, focusOffset } = selectedRange;
-      const anchorNode = nodeAt(anchor);
-      const focusNode = nodeAt(focus);
-      if (anchorNode && focusNode && anchorOffset <= length(anchorNode) && focusOffset <= length(focusNode)) {
-        selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+  const start = scrollY;
+  anchoring = true;
+  changedAbove = [];
+  try { return write(); } finally {
+    anchoring = false;
+    const anchor = anchors.find(([el]) => el.isConnected);
+    if (anchor && start === scrollY) {
+      const delta = anchor[0].getBoundingClientRect().top - anchor[1];
+      if (delta) scrollBy(0, delta);
+      if (delta > 3) {
+        const target = changedAbove.find(el => el.isConnected && el.getBoundingClientRect().top < 0);
+        showAbove(target || view);
       }
-    } catch {
-      // A selection that no longer fits the updated content can be dropped.
     }
   }
+}
+
+// A surviving control gets the latest handler and its latest page data.
+const bindings = new WeakMap();
+function bind(node, type, handler, key = type) {
+  if (!node) return;
+  let previous = bindings.get(node);
+  if (!previous) bindings.set(node, previous = new Map());
+  if (previous.has(key)) node.removeEventListener(type, previous.get(key));
+  previous.set(key, handler);
+  node.addEventListener(type, handler);
+}
+
+function nodeKey(node) {
+  if (node.nodeType !== 1) return "";
+  for (const attr of ["id", "data-key", "data-task", "data-activity", "data-gate-log", "data-log", "data-reply", "data-keep", "data-folder", "aria-label"]) {
+    if (node.hasAttribute(attr)) {
+      const action = attr === "data-task" ? node.getAttribute("data-act") || "" : "";
+      return node.nodeName + attr + "=" + node.getAttribute(attr) + ":" + action;
+    }
+  }
+  return node.localName === "a" ? "a:" + node.getAttribute("href") : "";
+}
+
+// Plan the edits before applying them so a protected ancestor can veto a structural change.
+function morph(root, fresh, protectedNodes, userAction = false, reading = []) {
+  const edits = [];
+  let deferred = false;
+  const held = node => protectedNodes.some(active => node.contains(active));
+  // Only the owner may remove an open section on screen.
+  const occupied = node => held(node) || reading.some(open => node.contains(open));
+  function children(parent, next) {
+    const old = [...parent.childNodes], keyed = new Map();
+    for (const node of old) {
+      const key = nodeKey(node);
+      if (!key) continue;
+      if (!keyed.has(key)) keyed.set(key, []);
+      keyed.get(key).push(node);
+    }
+    const nextKeys = new Set([...next.childNodes].map(nodeKey));
+    let cursor = 0;
+    const used = new Set(), order = [];
+    for (const child of [...next.childNodes]) {
+      const key = nodeKey(child);
+      let match = key ? keyed.get(key)?.shift() : null;
+      if (!key) {
+        for (let i = cursor; i < old.length; i++) {
+          if (nodeKey(old[i])) {
+            if (!used.has(old[i]) && nextKeys.has(nodeKey(old[i]))) break;
+            continue;
+          }
+          if (!used.has(old[i]) && old[i].nodeName === child.nodeName) { match = old[i]; break; }
+        }
+      }
+      if (used.has(match)) match = null;
+      order.push(match || child);
+      if (!match) continue;
+      used.add(match);
+      while (used.has(old[cursor])) cursor++;
+      if (protectedNodes.includes(match)) {
+        if (!match.isEqualNode(child) || match.value !== child.value || match.checked !== child.checked ||
+            (match.localName === "select" && [...match.options].some((option, i) => option.selected !== child.options[i]?.selected))) deferred = true;
+        continue;
+      }
+      if (match.nodeType !== 1) {
+        if (match.data !== child.data) edits.push(() => { match.data = child.data; });
+        continue;
+      }
+      if (match.hasAttribute("data-diff-host") && child.hasAttribute("data-diff-host")) continue;
+      // An open section on screen stays as it is until the owner closes it. One still showing
+      // its first "Loading…" placeholder (data-loading) may fill in once.
+      const frozen = !userAction && reading.includes(match) && !match.hasAttribute("data-loading"), mark = edits.length;
+      for (const name of new Set([...match.getAttributeNames(), ...child.getAttributeNames()])) {
+        if (name === "open" && match.localName === "details") continue;
+        if (name === "data-wired" || name === "style" && match.matches("textarea[data-draft], .chat-form textarea")) continue;
+        const value = child.getAttribute(name);
+        if (match.getAttribute(name) !== value) edits.push(() => value === null ? match.removeAttribute(name) : match.setAttribute(name, value));
+      }
+      children(match, child);
+      if (frozen && edits.length > mark) { edits.length = mark; deferred = true; continue; }
+      // Browser edits change live properties independently of the markup.
+      if (child.localName === "select") {
+        const selected = [...child.options].map(option => option.selected);
+        // Keep the owner's unsaved choice unless the saved choice itself changed.
+        const chosen = (select, key) => [...select.options].filter(option => option[key]).map(option => option.value).join("\n");
+        const saved = select => chosen(select, "defaultSelected") || (select.multiple ? "" : select.options[0]?.value ?? "");
+        const live = [...match.options].filter(option => option.selected).map(option => option.value);
+        const keep = chosen(match, "selected") !== saved(match) && saved(match) === saved(child);
+        edits.push(() => {
+          const options = [...match.options];
+          if (keep && live.every(value => options.some(option => option.value === value))) {
+            return options.forEach(option => { if (option.selected !== live.includes(option.value)) option.selected = live.includes(option.value); });
+          }
+          selected.forEach((value, i) => {
+            if (match.options[i].selected !== value) match.options[i].selected = value;
+          });
+        });
+      } else if (child.localName === "input" || child.localName === "textarea") {
+        const { value, checked } = child;
+        // Compare defaults before applying attribute and textarea edits. An unchanged
+        // default leaves the owner's live value intact, including after focusout.
+        if (match.defaultValue !== child.defaultValue && match.value !== value) edits.push(() => { match.value = value; });
+        if (child.localName === "input" && match.defaultChecked !== child.defaultChecked && match.checked !== checked) edits.push(() => { match.checked = checked; });
+      }
+    }
+    const removed = old.filter(node => !used.has(node));
+    // A user action can dismiss a protected subtree, for example by switching tabs.
+    if (!userAction && removed.some(occupied)) throw blocked;
+    if (removed.length || order.some((node, i) => old[i] !== node)) {
+      // Walk backwards. Move siblings around protected nodes without detaching them.
+      const kept = old.filter(node => used.has(node) && held(node));
+      if (order.filter(node => used.has(node) && held(node)).some((node, i) => node !== kept[i])) throw blocked;
+      edits.push(() => {
+        removed.forEach(node => node.remove());
+        let before = null;
+        for (const node of order.toReversed()) {
+          if (node.parentNode !== parent || node.nextSibling !== before) {
+            if (!held(node)) parent.insertBefore(node, before);
+            if (anchoring && node.nodeType === 1) changedAbove.push(node);
+          }
+          before = node;
+        }
+      });
+    }
+  }
+  const blocked = {};
+  try { children(root, fresh); } catch (error) { if (error === blocked) return null; throw error; }
+  edits.forEach(edit => edit());
+  return !deferred;
+}
+
+const blockedPaint = Symbol();
+let paintingPage;
+function patch(el, html, repaint) {
+  if (!el) return;
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const selection = window.getSelection();
+  const protectedNodes = [...el.querySelectorAll("#task-edit[open], #c-after[open], [role=menu]:hover")];
+  if (el.closest("#c-after[open]")) protectedNodes.push(el);
+  if (el.contains(document.activeElement) && document.activeElement.matches("input, select, textarea, [contenteditable]")) protectedNodes.push(document.activeElement);
+  if (selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(el)) {
+    const common = selection.getRangeAt(0).commonAncestorContainer;
+    const selected = common.parentElement?.closest("pre[data-log]") || (common.nodeType === 1 ? common : common.parentElement);
+    protectedNodes.push(el.contains(selected) ? selected : el);
+  }
+  const reading = [...el.querySelectorAll("details[open]")].filter(open => {
+    const { top, bottom } = open.getBoundingClientRect();
+    return bottom > 0 && top < innerHeight;
+  });
+  const logs = [...el.querySelectorAll("pre[data-log]")].map(p => [p, p.scrollTop, p.scrollTop + p.clientHeight >= p.scrollHeight - 4]);
+  holdAnchor(() => {
+    const result = protectedNodes.includes(el) ? null : morph(el, template.content, protectedNodes, userTurn, reading);
+    if (result) pending.delete(el);
+    else {
+      pending.set(el, paintingPage?.paint || repaint || (() => patch(el, html)));
+      if (result === null && paintingPage) throw blockedPaint;
+    }
+    for (const p of el.querySelectorAll("pre[data-log]")) {
+      const was = logs.find(([node]) => node === p);
+      if (!protectedNodes.some(node => node.contains(p) || p.contains(node))) p.scrollTop = !was || was[2] ? p.scrollHeight : was[1];
+    }
+    el.querySelectorAll("textarea[data-draft]").forEach(t => { if (!t.style.height && !protectedNodes.includes(t)) fitText(t); });
+  });
+}
+
+for (const event of ["focusout", "selectionchange", "pointerleave", "toggle"]) {
+  document.addEventListener(event, () => {
+    if (pending.size) queuePaint(pending, () => {
+      for (const [el, retry] of [...pending]) { if (el.isConnected) retry(); else pending.delete(el); }
+    });
+  }, true);
 }
 
 // ---------- actions the owner can take ----------
@@ -642,7 +832,7 @@ function gateReviewHtml(gate, reviews) {
       `<button type="button" class="quiet" data-wrong-finding="${esc(finding.id)}" data-review="${esc(original.id)}" data-keep="finding-${esc(finding.id)}">This finding was wrong</button><span class="inline-error" role="alert"></span>`}</li>`).join("")}</ul>
     <p class="hint">${gate.key === "report" ? "" : "When you mark a finding wrong, Foreman asks for a fresh review the next time this check runs. "}Foreman may propose a lesson for your approval.</p>`;
 }
-const gateLogHtml = (taskId, g) => `<details id="gatelog-${esc(g.key)}" class="more" data-task="${esc(taskId)}" data-gate-log="${esc(g.log)}"><summary>Show the output</summary><div class="prose"><pre class="log" data-log="gate-${esc(g.key)}"><code>${esc(gateLogs.get(taskId + ":" + g.log) ?? "Loading…")}</code></pre></div></details>`;
+const gateLogHtml = (taskId, g) => `<details id="gatelog-${esc(g.key)}" class="more"${(gateLogs.get(taskId + ":" + g.log) ?? "Loading…") === "Loading…" ? " data-loading" : ""} data-task="${esc(taskId)}" data-gate-log="${esc(g.log)}"><summary>Show the output</summary><div class="prose"><pre class="log" data-log="gate-${esc(g.key)}"><code>${esc(gateLogs.get(taskId + ":" + g.log) ?? "Loading…")}</code></pre></div></details>`;
 document.addEventListener("toggle", (e) => {
   const d = e.target; if (!d.open || !d.dataset?.gateLog) return;
   const k = d.dataset.task + ":" + d.dataset.gateLog; if (gateLogs.has(k)) return;
@@ -769,7 +959,7 @@ function wireTaskEditor(t, refresh) {
       } catch (error) { editor.querySelector("#edit-error").textContent = error.message + " Try again."; }
       finally { button.disabled = false; }
     };
-    editor.addEventListener("submit", async e => {
+    bind(editor, "submit", async e => {
       e.preventDefault(); const form = e.currentTarget, button = form.querySelector("button.primary"); button.disabled = true;
       try {
         await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: { title: form.querySelector("#edit-title").value.trim(), ...(form.querySelector("#edit-request") ? { request: form.querySelector("#edit-request").value, links: form.querySelector("#edit-links").value.split("\n") } : {}) } });
@@ -783,7 +973,7 @@ function wireTaskEditor(t, refresh) {
       button.disabled = false;
     });
   }
-  document.querySelector("[data-start-backlog], [data-start-anyway]")?.addEventListener("click", async e => {
+  bind(document.querySelector("[data-start-backlog], [data-start-anyway]"), "click", async e => {
     e.target.disabled = true;
     try { await api(`/api/tasks/${encodeURIComponent(t.id)}`, { method: "PUT", body: e.target.hasAttribute("data-start-anyway") ? { overlap_ok: true } : { backlog: false } }); await refresh(); }
     catch (error) { store.errors.set(t.id, error.message); await refresh(); }
@@ -989,7 +1179,7 @@ document.addEventListener("input", (e) => {
 
 // ---------- shared pieces ----------
 function ticket(t, { move = false, where = true } = {}) {
-  return `<article class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
+  return `<article data-key="${esc(t.id)}" class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
     ${t.state === "decision" ? '<span class="state wait tone-wait">Needs your decision</span>' : ""}
     <p class="where">${where ? `<a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a> ` : ""}<a class="tnum" href="/t/${esc(t.id)}">${esc(t.id)}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>
     <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>${replyMarker(t.id)}
@@ -1010,7 +1200,7 @@ function row(t, { move = false, where = true, sub } = {}) {
   const live = LIVE.has(t.state);
   const waiting = ["inbox", "queued"].includes(t.state) && store.activity.get(t.id)?.startsWith("Waiting for the Mac:");
   const line = waiting ? statusSentence(t) : sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : (backlogWaits(t).length || t.state === "queued" && (t.overlap || t.after?.length)) ? statusSentence(t) : "");
-  return `<li>
+  return `<li data-key="${esc(t.id)}">
     <a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}
     <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>
     <span class="sub">${where ? pdot(t.project) + esc(projectName(t.project)) + (line ? ". " : "") : ""}<span data-activity="${esc(t.id)}">${esc(line)}</span></span>
@@ -1018,7 +1208,7 @@ function row(t, { move = false, where = true, sub } = {}) {
   </li>`;
 }
 function finishedRow(t, { where = true } = {}) {
-  return `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}</span>` : ""}</li>`;
+  return `<li data-key="${esc(t.id)}"><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}<span class="meta">${esc(stateWord(t))}, ${esc(when(t.updated))}</span>${where ? `<span class="sub">${pdot(t.project)}${esc(projectName(t.project))}</span>` : ""}</li>`;
 }
 function recentRows(items, render, cls, id, limit = 5, label) {
   const list = (rows) => `<ul class="${cls}">${rows.map(render).join("")}</ul>`;
@@ -1026,7 +1216,7 @@ function recentRows(items, render, cls, id, limit = 5, label) {
 }
 // Where you are, as a trail of sheets you can step back through.
 const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join(`<span aria-hidden="true">›</span>`)}</nav>`;
-const section = (title, n, body, cls = "sheet") => `<section class="${cls}"><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
+const section = (title, n, body, cls = "sheet") => `<section class="${cls}" data-key="${esc(title)}"><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
 
 // Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
 function moveProject(id, beforeId) {
@@ -1164,7 +1354,7 @@ const views = {
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t, { move: true })).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
         ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><span aria-hidden="true">📁</span><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
         ${section("Recently finished", null, o.recent.length ? recentRows(o.recent, (t) => finishedRow(t), "rows", "recent-more") : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
-      document.querySelectorAll("[data-dismiss-notice]").forEach((b) => b.addEventListener("click", async () => {
+      document.querySelectorAll("[data-dismiss-notice]").forEach((b) => bind(b, "click", async () => {
         try { await api("/api/models/seen", { method: "POST" }); store.overview.notices = store.overview.notices.filter(x => x.kind !== "models"); this.paint(); }
         catch (e) { alert(e.message); }
       }));
@@ -1189,11 +1379,11 @@ const views = {
         document.body.append(dialog); dialog.showModal();
         dialog.querySelector("input").focus(); dialog.querySelector("input").select();
       };
-      document.getElementById("new-folder")?.addEventListener("click", () => nameFolder());
-      document.querySelectorAll("[data-rename-folder]").forEach((b) => b.addEventListener("click", () => nameFolder(b.dataset.renameFolder)));
-      document.querySelectorAll("[data-delete-folder]").forEach((b) => b.addEventListener("click", () => saveFolders(folders.filter((f) => f.name !== b.dataset.deleteFolder))));
-      document.querySelectorAll("[data-unfolder]").forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); folderProject(b.dataset.unfolder); }));
-      document.getElementById("summary-got-it")?.addEventListener("click", () => {
+      bind(document.getElementById("new-folder"), "click", () => nameFolder());
+      document.querySelectorAll("[data-rename-folder]").forEach((b) => bind(b, "click", () => nameFolder(b.dataset.renameFolder)));
+      document.querySelectorAll("[data-delete-folder]").forEach((b) => bind(b, "click", () => saveFolders(folders.filter((f) => f.name !== b.dataset.deleteFolder))));
+      document.querySelectorAll("[data-unfolder]").forEach((b) => bind(b, "click", (e) => { e.preventDefault(); e.stopPropagation(); folderProject(b.dataset.unfolder); }));
+      bind(document.getElementById("summary-got-it"), "click", () => {
         this.since = new Date().toISOString(); try { localStorage.setItem("foreman-last-here", this.since); } catch {}
         this.request = (this.request || 0) + 1; this.summary = null; this.paint();
       });
@@ -1235,7 +1425,7 @@ const views = {
       this.tickets = null; this.ticketError = null; this.openTicket = null; this.picked = new Set(); this.batchPicks = new Set(); this.batchNext = ""; this.batchError = "";
       this.wireComposer();
       await this.refresh();
-      if (this.data?.project.jira?.project) await this.loadTickets();
+      if (current === this && this.data?.project.jira?.project) await this.loadTickets();
     },
     wireComposer() {
       const form = document.getElementById("composer"), err = document.getElementById("c-err"), filesEl = document.getElementById("c-files");
@@ -1321,7 +1511,7 @@ const views = {
     async loadTickets(refresh) {
       try { this.tickets = (await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets${refresh ? "?refresh=1" : ""}`)).tickets; this.ticketError = null; }
       catch (e) { this.ticketError = e.message; }
-      this.paintTickets();
+      if (current === this) holdAnchor(() => this.paintTickets());
     },
     paintTickets() {
       const el = document.getElementById("p-jira"); if (!el || !this.data?.project?.jira?.project) return;
@@ -1414,18 +1604,18 @@ const views = {
       if (this.error) return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`);
       if (!this.data) return;
       const { project, tasks } = this.data; remember(tasks);
-      document.getElementById("p-name").textContent = project.name; document.title = project.name + " — Foreman";
+      patch(document.getElementById("p-name"), esc(project.name)); document.title = project.name + " — Foreman";
       const tool = (href, name, about, count = 0, countWord = "ready") => `<a class="proj tool" href="${href}"><strong>${name}${count ? `<span class="state tone-wait">${count} ${countWord}</span>` : ""}</strong><span class="soft">${about}</span></a>`;
-      document.getElementById("p-tools").innerHTML = `${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">
-        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => !t.kind && t.state === "done" && !t.build && !t.undone && !t.reverts).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`;
+      patch(document.getElementById("p-tools"), `${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">
+        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => !t.kind && t.state === "done" && !t.build && !t.undone && !t.reverts).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`);
       const by = (f) => tasks.filter((t) => !t.declined && f(t)).sort((a, b) => b.updated.localeCompare(a.updated));
       const afterList = document.getElementById("c-after-list");
       const candidates = by((t) => !["done", "cancelled", "declined"].includes(t.state));
       const candidateIds = candidates.map(t => t.id).sort().join(" ");
       if (afterList.dataset.ids !== candidateIds) {
         const selected = new Set([...afterList.querySelectorAll("input:checked")].map(input => input.value));
+        patch(afterList, candidates.map(t => `<label data-key="${esc(t.id)}" class="pick"><input type="checkbox" value="${esc(t.id)}" ${selected.has(t.id) ? "checked" : ""}> ${tnum(t.id)}${esc(t.title)}</label>`).join("") || `<p class="empty">No open tasks to wait for.</p>`);
         afterList.dataset.ids = candidateIds;
-        afterList.innerHTML = candidates.map(t => `<label class="pick"><input type="checkbox" value="${esc(t.id)}" ${selected.has(t.id) ? "checked" : ""}> ${tnum(t.id)}${esc(t.title)}</label>`).join("") || `<p class="empty">No open tasks to wait for.</p>`;
         afterList.dispatchEvent(new Event("change"));
       }
       const needs = by((t) => t.needs_you), working = by((t) => !t.backlog && !t.needs_you && (["planning", "queued", "running", "checking", "landing"].includes(t.state) || (t.kind === "research" && t.state === "ready")));
@@ -1441,13 +1631,13 @@ const views = {
         <section class="card form"><h2>Plan a batch</h2><p class="hint">Tick 2 to 10 backlog items or Jira tickets, or choose how many to take from the top of the backlog. One agent plans them together. Work starts after you approve the batch.</p>
           <label for="batch-next">Next N by priority</label><select id="batch-next"><option value="">Use ticked items</option>${Array.from({ length: 9 }, (_, i) => i + 2).map(n => `<option value="${n}" ${this.batchNext === String(n) ? "selected" : ""}>Next ${n}</option>`).join("")}</select>
           <button id="batch-start" class="primary">Plan these together</button>${this.batchError ? `<p class="inline-error" role="alert">${esc(this.batchError)}</p>` : ""}</section>
-        ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.map((t, i) => `<li>${!t.kind && !t.plan && !reserved.has(t.id) ? `<label class="pick"><input type="checkbox" data-batch-pick="${esc(t.id)}" aria-label="Include ${esc(t.title)} in batch" ${this.batchPicks.has(t.id) ? "checked" : ""}> Include</label>` : ""}<a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}" ${reserved.has(t.id) ? "disabled" : ""}>${reserved.has(t.id) ? "In a batch" : "Start"}</button></div></li>`).join("")}</ul>` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
+        ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.map((t, i) => `<li data-key="${esc(t.id)}">${!t.kind && !t.plan && !reserved.has(t.id) ? `<label class="pick"><input type="checkbox" data-batch-pick="${esc(t.id)}" aria-label="Include ${esc(t.title)} in batch" ${this.batchPicks.has(t.id) ? "checked" : ""}> Include</label>` : ""}<a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}" ${reserved.has(t.id) ? "disabled" : ""}>${reserved.has(t.id) ? "In a batch" : "Start"}</button></div></li>`).join("")}</ul>` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
         ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true }), "rows", "waiting-more")) : ""}
         ${finished.length ? section("Finished", finished.length, recentRows(finished, (t) => finishedRow(t, { where: false }), "rows", "finished-more")) : ""}`);
       body.querySelector("#batch-start").onclick = () => this.startBatch(false);
       body.querySelector("#batch-next").onchange = e => { this.batchNext = e.target.value; };
       body.querySelectorAll("[data-batch-pick]").forEach(c => c.onchange = () => { c.checked ? this.batchPicks.add(c.dataset.batchPick) : this.batchPicks.delete(c.dataset.batchPick); });
-      body.querySelectorAll("[data-backlog-move], [data-backlog-start]").forEach(button => button.addEventListener("click", async () => {
+      body.querySelectorAll("[data-backlog-move], [data-backlog-start]").forEach(button => bind(button, "click", async () => {
         button.disabled = true;
         try {
           if (button.dataset.backlogStart) await api(`/api/tasks/${encodeURIComponent(button.dataset.backlogStart)}`, { method: "PUT", body: { backlog: false } });
@@ -1509,12 +1699,13 @@ const views = {
       };
       const live = LIVE.has(t.state) ? store.activity.get(t.id) : null;
       const stepLabels = { transition: "Status change", assignee: "Assignee", note: "Build note" };
-      const log = events.slice(-60).map((e) => {
+      const historyStart = Math.max(0, events.length - 60);
+      const log = events.slice(historyStart).map((e, i) => {
         const steps = ["jira-updated", "jira-error"].includes(e.type) ? Object.entries(e.data?.steps || {}) : [];
         const details = steps.length ? `<details class="adv"><summary>What Foreman changed in Jira</summary>
           <p class="hint">Foreman lists the changes that apply to this finished ticket. Already done means Jira already matched or Foreman recorded success for this build earlier.</p>
           ${steps.map(([name, step]) => `<p><strong>${esc(stepLabels[name] || name)}</strong> · ${step.result === "failed" ? "Failed: " + esc(step.reason) : step.result === "already" ? "Already done, nothing changed" : "Done"}</p>`).join("")}</details>` : "";
-        return `<li><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time>${details ? `<div><span>${esc(e.text)}</span>${details}</div>` : `<span>${esc(e.text)}</span>`}</li>`;
+        return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time>${details ? `<div><span>${esc(e.text)}</span>${details}</div>` : `<span>${esc(e.text)}</span>`}</li>`;
       }).join("") +
         (live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "");
       const total = runs.reduce((a, r) => ({ i: a.i + (r.tokens?.input || 0), c: a.c + (r.tokens?.cached || 0), o: a.o + (r.tokens?.output || 0) }), { i: 0, c: 0, o: 0 });
@@ -1535,7 +1726,7 @@ const views = {
           <section class="card stack"><h2>${esc(stateWord(t))}</h2><p class="hint">${ready ? "Untick items to leave them in the backlog. Move kept items into your preferred order, then approve once." : esc(statusSentence(t))}</p>
           <ol class="stack">${order.map((id, i) => {
             const p = b.plans?.find(p => p.task === id);
-            return `<li class="card"><a href="/t/${esc(id)}">${esc(title(id))}</a> · ${esc(child(id) ? stateWord(child(id)) : id)}
+            return `<li class="card" data-key="${esc(id)}"><a href="/t/${esc(id)}">${esc(title(id))}</a> · ${esc(child(id) ? stateWord(child(id)) : id)}
               ${p ? `<p>Size: ${esc(p.size)} · Starts after: ${esc(p.after.filter(dep => order.includes(dep) && !(ready && this.batchDrops.has(dep))).map(title).join(", ") || "No other batch item")}</p><details class="adv" id="plan-${esc(id)}"><summary>Plan and files</summary><div class="prose">${md(p.plan)}</div></details>` : ""}
               ${ready ? `<div class="actions"><label class="pick"><input type="checkbox" data-keep-item="${esc(id)}" aria-label="Keep ${esc(title(id))}" ${this.batchDrops.has(id) ? "" : "checked"}> Keep</label>${[-1, 1].map(d => `<button class="quiet" data-move="${i}" data-by="${d}" aria-label="Move ${esc(title(id))} ${d < 0 ? "up" : "down"}" ${!order[i+d] ? "disabled" : ""}>Move ${d < 0 ? "up" : "down"}</button>`).join("")}</div>` : ""}</li>`;
           }).join("")}</ol>
@@ -1553,7 +1744,7 @@ const views = {
           [order[i], order[j]] = [order[j], order[i]];
           this.paint();
         });
-        root.querySelector("#approve-batch")?.addEventListener("click", async e => {
+        bind(root.querySelector("#approve-batch"), "click", async e => {
           e.target.disabled = true;
           try { await api(`/api/tasks/${encodeURIComponent(t.id)}/batch-approve`, { method: "POST", body: { order: order.filter(id => !this.batchDrops.has(id)) } }); this.batchError = ""; await this.refresh(); }
           catch (error) { this.batchError = error.message; this.paint(); }
@@ -1576,8 +1767,8 @@ const views = {
         patch(document.getElementById("task-rest"), history);
         document.getElementById("chat-host").innerHTML = "";
         document.getElementById("diff-host").hidden = true;
-        root.querySelectorAll("[data-research-pick]").forEach(c => c.addEventListener("change", () => { this.researchPicks ||= new Set(); c.checked ? this.researchPicks.add(Number(c.dataset.researchPick)) : this.researchPicks.delete(Number(c.dataset.researchPick)); }));
-        document.getElementById("research-create")?.addEventListener("click", async e => {
+        root.querySelectorAll("[data-research-pick]").forEach(c => bind(c, "change", () => { this.researchPicks ||= new Set(); c.checked ? this.researchPicks.add(Number(c.dataset.researchPick)) : this.researchPicks.delete(Number(c.dataset.researchPick)); }));
+        bind(document.getElementById("research-create"), "click", async e => {
           const indexes = [...root.querySelectorAll("[data-research-pick]:checked")].map(c => Number(c.dataset.researchPick));
           if (!indexes.length) return;
           e.target.disabled = true;
@@ -1606,8 +1797,8 @@ const views = {
           ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && this.jira?.done_status && this.jira.status !== this.jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(this.jira.done_status)}”, but Jira now shows “${esc(this.jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
         </div>
         <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : this.buildDetails?.may_be_fixed ? esc(this.buildDetails.may_be_fixed.reason) : esc(statusSentence(t))}</p>${agentNote(t, this.data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${backlogControls(t)}</div>
-        ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Red lines show the conflict with both versions. Green lines show the proposed result. Nothing is merged until you choose.</p><div id="merge-diff-host"></div></details>` : ""}
-        ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. Updates every few seconds while open.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
+        ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Red lines show the conflict with both versions. Green lines show the proposed result. Nothing is merged until you choose.</p><div id="merge-diff-host" data-diff-host></div></details>` : ""}
+        ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
@@ -1625,7 +1816,7 @@ const views = {
           await this.refresh();
         } catch (error) { document.getElementById("wait-error").textContent = error.message; waitButton.disabled = false; }
       };
-      root.querySelectorAll("[data-option-task]").forEach(button => button.addEventListener("click", async () => {
+      root.querySelectorAll("[data-option-task]").forEach(button => bind(button, "click", async () => {
         button.disabled = true;
         const error = document.getElementById("option-error");
         error.hidden = true;
@@ -1683,9 +1874,16 @@ const views = {
       // The diff lives outside the repainted region so comments and scroll survive live updates.
       const review = document.getElementById("merge-review");
       const reviewKey = review && JSON.stringify([t.id, t.merge_review]);
-      if (review && this.reviewKey === reviewKey) review.replaceWith(this.review);
-      else if (review) mountDiff(review.querySelector("#merge-diff-host"), { taskId: t.id + ":merge", api, url: `/api/tasks/${encodeURIComponent(t.id)}/merge-diff` });
-      this.review = reviewKey === this.reviewKey ? this.review : review;
+      if (review && (review !== this.review || this.reviewKey !== reviewKey)) {
+        let host = review.querySelector("#merge-diff-host");
+        if (review === this.review) {
+          const fresh = host.cloneNode(false);
+          host.replaceWith(fresh);
+          host = fresh;
+        }
+        mountDiff(host, { taskId: t.id + ":merge", api, url: `/api/tasks/${encodeURIComponent(t.id)}/merge-diff` });
+      }
+      this.review = review;
       this.reviewKey = reviewKey;
       if ((review || this.diffView) && typeof scrollTo === "function" && scrollY !== keepY) scrollTo(0, keepY);
       if (hasCode && tab === "changes" && !this.diffView) { this.diffView = mountDiff(document.getElementById("diff-host"), { taskId: t.id, api }); this.diffState = t.state; }
@@ -1801,7 +1999,7 @@ const views = {
         <div class="card prose"><h3>Rules across projects</h3><p class="hint">Uses one read-only agent run to suggest clearer shared and project rules. Each change waits for your approval.</p><div class="actions"><button data-context-action="rules-review" ${this.busy || !shared_rules ? "disabled" : ""}>${this.busy === "rules-review" ? "Reviewing rules using one agent run…" : "Ask an agent to tidy rules across projects"}</button></div>${!shared_rules ? `<p class="hint">Choose a shared rules file in Project settings first.</p>` : ""}${rules_review ? `<p>Last rules review: ${esc(date(rules_review.date))}. ${esc(rules_review.proposed)} changes proposed. ${esc(rules_review.dropped)} invalid proposals dropped.</p><p>${esc(rules_review.notes)}</p>` : ""}</div>`;
       const open = this.proposals.filter((p) => p.status === "open"), applying = this.proposals.filter((p) => p.status === "applying");
       const bulk = open.length > 1 ? `<div class="actions"><button class="primary" data-context-action="approve-selected" ${this.busy || !this.picked.size ? "disabled" : ""}>Approve selected (${this.picked.size})</button><button class="quiet" data-context-action="pick-all" data-keep="pick-all" ${this.busy ? "disabled" : ""}>${this.picked.size === open.length ? "Clear selection" : "Select all"}</button></div><p class="hint">Tick the changes you want, then choose Approve selected. Ticked rule suggestions for the same file are combined into one change. Selected repository file changes are combined into one commit and merged once. Shared rules and shared skills are saved in place. Changes you leave unticked stay here.</p>` : "";
-      const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Shared rules are saved in place with a local commit when the folder is a git repository. Other repository changes use the usual task landing steps.</p>${bulk}${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p>${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<p>File: <code>${esc(p.path)}</code></p>${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}<details class="adv" id="proposal-diff-${esc(p.id)}"><summary>Read the proposed edits</summary><p class="hint">Green lines are added, red lines are removed.</p>${p.kind.startsWith("rule-") ? '<p class="hint">This change merges into your current rules when it lands, keeping other approved rules.</p>' : ""}${p.before == null ? '<p class="hint">This file does not exist yet.</p>' : ""}${p.after == null ? `<p class="hint">${p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."}</p>` : ""}<div data-proposal-diff="${esc(p.id)}"></div></details>${p.kind.startsWith("rule-") && rules.claude_warning ? '<p class="hint">Approving also adds the line @AGENTS.md to the end of CLAUDE.md so Claude reads these rules. The rest of CLAUDE.md is kept as it is.</p>' : ""}<div class="actions">${open.length > 1 ? `<label class="pick"><input type="checkbox" data-pick-proposal="${esc(p.id)}" data-keep="pick-${esc(p.id)}" ${this.picked.has(p.id) ? "checked" : ""} ${this.busy ? "disabled" : ""}> Include in “Approve selected”</label>` : ""}<button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
+      const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Shared rules are saved in place with a local commit when the folder is a git repository. Other repository changes use the usual task landing steps.</p>${bulk}${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p>${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<p>File: <code>${esc(p.path)}</code></p>${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}<details class="adv" id="proposal-diff-${esc(p.id)}"><summary>Read the proposed edits</summary><p class="hint">Green lines are added, red lines are removed.</p>${p.kind.startsWith("rule-") ? '<p class="hint">This change merges into your current rules when it lands, keeping other approved rules.</p>' : ""}${p.before == null ? '<p class="hint">This file does not exist yet.</p>' : ""}${p.after == null ? `<p class="hint">${p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."}</p>` : ""}<div data-proposal-diff="${esc(p.id)}" data-diff-host></div></details>${p.kind.startsWith("rule-") && rules.claude_warning ? '<p class="hint">Approving also adds the line @AGENTS.md to the end of CLAUDE.md so Claude reads these rules. The rest of CLAUDE.md is kept as it is.</p>' : ""}<div class="actions">${open.length > 1 ? `<label class="pick"><input type="checkbox" data-pick-proposal="${esc(p.id)}" data-keep="pick-${esc(p.id)}" ${this.picked.has(p.id) ? "checked" : ""} ${this.busy ? "disabled" : ""}> Include in “Approve selected”</label>` : ""}<button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
       const ruleBlock = `<div class="stack"><div class="card prose"><h3>What every run is given</h3><ul class="rows">${receives.map(r => `<li><strong>${esc(r.label)}</strong><span class="sub"><code>${esc(r.path || "Turned off")}</code></span><span class="sub">${esc(r.lines)} lines · about ${Math.round(r.bytes / 4).toLocaleString()} tokens now${r.avg_bytes_30d == null ? "" : ` · about ${Math.round(r.avg_bytes_30d / 4).toLocaleString()} tokens per run over the last 30 days`}</span><span class="sub">${esc(r.note)}</span></li>`).join("")}</ul>${receives.every(r => r.avg_bytes_30d == null) ? '<p class="hint">No runs recorded yet. Sizes appear after the next task runs.</p>' : ""}<details class="adv"><summary>See which repository rules are included</summary><ul class="rows">${(this.data.rule_files || []).map(f => `<li><span class="sub"><code>${esc(f.path)}</code></span><span class="sub">${esc(f.note)}</span></li>`).join("")}</ul></details><details class="adv"><summary>Read the Notes index</summary><div class="source-text">${esc(this.data.notesIndex || "No notes are available to agents yet.")}</div></details><p class="hint">Hand-off files are never given to Foreman’s agents and must not be read or followed.</p></div>
         <div class="card prose"><h3>Shared rules</h3>${shared_rules ? `<p><code>${esc(shared_rules.path)}</code></p><p>${esc(shared_rules.lines)} lines. Used by ${shared_rules.projects.map(p => esc(p.name)).join(", ")}.</p>${this.fileEditor("shared", shared_rules.content, "Shared rules")}<p class="hint">Approval writes this file in place and commits only this file in its workspace repository, without pushing; outside git it just saves the file.</p>` : `<p class="hint">No shared rules are loaded. Choose a file or use the detected workspace file in <a href="/p/${esc(this.p)}/settings">Project settings</a>.</p>`}</div>
         <div class="card prose"><h3>Your rules</h3><p class="hint">These are saved in Foreman and included in agents' instructions. Edits save at once, as they do in Project settings.</p>${this.fileEditor("managed", rules.managed, "Your rules")}</div>
@@ -1814,7 +2012,7 @@ const views = {
       el.querySelectorAll("[data-proposal-diff]").forEach(slot => {
         const id = slot.dataset.proposalDiff;
         const existing = this.diffs.get(id);
-        if (existing) { slot.replaceWith(existing); return; }
+        if (existing) { if (slot !== existing) slot.replaceWith(existing); return; }
         const p = open.find(proposal => proposal.id === id);
         mountDiff(slot, { name: p.path, before: p.before, after: p.kind === "skill-promote" ? p.before : p.after });
         this.diffs.set(id, slot);
@@ -2199,9 +2397,9 @@ const views = {
     async refresh() {},
     paint() {
       const el = document.getElementById("set"); if (!el) return;
-      if (this.error) { el.innerHTML = `<p class="inline-error" role="alert">${esc(this.error)}</p>`; return; }
+      if (this.error) { patch(el, `<p class="inline-error" role="alert">${esc(this.error)}</p>`); return; }
       const d = this.data, mr = d.model_rules || {};
-      el.innerHTML = `
+      patch(el, `
         <section><form class="card form" id="morning-summary"><h2>Morning summary</h2>
           <div><label for="morning-time">Local time</label><select id="morning-time" class="short-field">${timeOptions(d.morning_summary ?? "08:00")}</select><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Choose Off to stop it. Jira and Telegram are set up per project, in Project settings.</p></div>
           <div class="actions"><button class="primary" id="morning-save">Save time</button><button type="button" id="morning-send">Send it now</button><span id="morning-ok" role="status"></span></div><p class="inline-error" id="morning-err" role="alert" hidden></p></form></section>
@@ -2235,9 +2433,9 @@ const views = {
           ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>
              <div class="actions flush"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
              <p class="hint">${d.login_item.active ? "Turning it off stops Foreman; start it again from Terminal with npm start." : "Foreman restarts once to hand itself over. It takes a few seconds and this page reconnects by itself."}</p>`
-          : `<p class="soft">Not available in this version of Foreman.</p>`}<p class="inline-error" id="login-err" role="alert" hidden></p></div></section>`;
+          : `<p class="soft">Not available in this version of Foreman.</p>`}<p class="inline-error" id="login-err" role="alert" hidden></p></div></section>`);
       const machine = document.getElementById("machine-card");
-      machine.addEventListener("click", async event => {
+      bind(machine, "click", async event => {
         if (event.target.id === "machine-refresh") {
           this.machine = await api("/api/machine").catch(() => null);
           machine.innerHTML = machineSettings(this.machine, { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value) });
@@ -2248,7 +2446,7 @@ const views = {
           machine.querySelector("form").requestSubmit();
         }
       });
-      machine.addEventListener("submit", async event => {
+      bind(machine, "submit", async event => {
         event.preventDefault();
         const status = machine.querySelector("#machine-status");
         try {
@@ -2302,9 +2500,9 @@ const views = {
           enabledControls.forEach(input => { input.disabled = false; });
         }
       };
-      providerSection.addEventListener("change", changeProvider);
-      providerSection.addEventListener("click", changeProvider);
-      document.getElementById("self-update-auto").addEventListener("change", async e => {
+      bind(providerSection, "change", changeProvider);
+      bind(providerSection, "click", changeProvider);
+      bind(document.getElementById("self-update-auto"), "change", async e => {
         try { await api("/api/settings", { method: "PUT", body: { self_update_auto: e.target.checked } }); }
         catch (error) { e.target.checked = !e.target.checked; alert(error.message); }
       });
@@ -2312,28 +2510,28 @@ const views = {
         wireModelRule(step, step);
         wireModelRule(`small-${step}`, step, () => readModelRule(step));
         const update = () => refreshModelInheritance(`small-${step}`, step, readModelRule(step));
-        document.getElementById(`mr-${step}-a`).addEventListener("change", update);
-        document.getElementById(`mr-${step}-slot`).addEventListener("change", update);
+        bind(document.getElementById(`mr-${step}-a`), "change", update, "inheritance");
+        bind(document.getElementById(`mr-${step}-slot`), "change", update, "inheritance");
       }
-      document.getElementById("models-refresh")?.addEventListener("click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; this.data = await api("/api/settings"); await this.refreshKinds?.(); } catch {} this.paint(); });
+      bind(document.getElementById("models-refresh"), "click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; this.data = await api("/api/settings"); await this.refreshKinds?.(); } catch {} this.paint(); });
       const fail = (id, e) => { const er = document.getElementById(id); er.textContent = e.message; er.hidden = false; };
       const busy = (b, t) => { b.disabled = true; b.textContent = t; };
-      document.getElementById("morning-summary").addEventListener("submit", async (e) => {
+      bind(document.getElementById("morning-summary"), "submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("morning-save"); busy(b, "Saving…"); document.getElementById("morning-err").hidden = true;
         try { const data = await api("/api/settings", { method: "PUT", body: { morning_summary: document.getElementById("morning-time").value } }); this.data.morning_summary = data.morning_summary; document.getElementById("morning-ok").textContent = "Saved"; }
         catch (ex) { fail("morning-err", ex); } finally { b.disabled = false; b.textContent = "Save time"; }
       });
-      document.getElementById("morning-send").addEventListener("click", async (e) => {
+      bind(document.getElementById("morning-send"), "click", async (e) => {
         const b = e.target; busy(b, "Sending…"); document.getElementById("morning-err").hidden = true;
         try { const data = await api("/api/summary/send", { method: "POST" }); document.getElementById("morning-ok").textContent = `${data.sent} message${data.sent === 1 ? "" : "s"} sent.${data.failed ? ` ${data.failed} could not be sent.` : data.sent ? "" : " Nothing new to send to paired projects."}`; }
         catch (ex) { fail("morning-err", ex); } finally { b.disabled = false; b.textContent = "Send it now"; }
       });
-      document.getElementById("login-toggle")?.addEventListener("click", async (e) => {
+      bind(document.getElementById("login-toggle"), "click", async (e) => {
         const on = e.target.dataset.on === "1"; busy(e.target, on ? "Turning on…" : "Turning off…");
         try { await api("/api/settings/login-item", { method: "POST", body: { enabled: on } }); setTimeout(() => this.fetch(), 4000); }
         catch (ex) { fail("login-err", ex); e.target.disabled = false; e.target.textContent = on ? "Turn on" : "Turn off"; }
       });
-      document.getElementById("work").addEventListener("submit", async (e) => {
+      bind(document.getElementById("work"), "submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
         try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
@@ -2479,7 +2677,7 @@ const views = {
           <p class="hint">Removing it also deletes the files above. Nothing in your checkout or on Develop changes, and Foreman rebuilds the copy the next time you cut a build, which makes that build slower. The size counts large asset folders in full even though they share disk space with your checkout.</p>` : ""}</div>`);
       patch(el, `${section("Going out in " + build, waiting.length || null, list)}${checksCard}${preflight}${body}${jira}${share}${kept}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
       el.querySelector("[data-release-check]").onclick = () => this.checkRelease();
-      el.querySelectorAll("[data-preflight-share]").forEach((button) => button.addEventListener("click", async () => {
+      el.querySelectorAll("[data-preflight-share]").forEach((button) => bind(button, "click", async () => {
         const p = this.p, path = button.dataset.preflightShare; this.sharing = true; this.error = null; this.paint();
         try { const { project } = await api(`/api/projects/${encodeURIComponent(p)}`); await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { share: [...new Set([...(project.share || []), path])] } }); await this.checkPreflight(true); }
         catch (e) { this.error = e.message; } finally { this.sharing = false; if (current === this && this.p === p) this.paint(); }
@@ -2488,7 +2686,7 @@ const views = {
         this.notes = ta.value;
         this.edits.set(this.p, { text: ta.value, released: this.data.state?.ok ? this.data.state.finished : undefined });
       };
-      el.querySelector("[data-rewrite-notes]")?.addEventListener("click", () => this.writeNotes(true));
+      bind(el.querySelector("[data-rewrite-notes]"), "click", () => this.writeNotes(true));
     },
   },
   tickets: {
@@ -2580,12 +2778,12 @@ function wireModelRule(prefix, step, inherited, inheritLabel = "Same as above") 
   const agent = document.getElementById(`mr-${prefix}-a`), slot = document.getElementById(`mr-${prefix}-slot`);
   const fallback = () => inherited?.();
   const label = () => inherited ? `${inheritLabel} (currently ${modelLabel(fallback())})` : "";
-  agent.addEventListener("change", () => {
+  bind(agent, "change", () => {
     const a = agent.value === "__inherit" ? fallback().agent : agent.value;
     const model = agent.value === "__inherit" ? "__inherit" : (MODELS[a] || []).some((m) => m.id === RECOMMENDED[step][a]) ? RECOMMENDED[step][a] : (MODELS[a] || [])[0]?.id || "";
     slot.innerHTML = modelPicker(step, a, model, prefix, label());
   });
-  slot.addEventListener("change", (e) => {
+  bind(slot, "change", (e) => {
     const model = e.target.value;
     if (model === "__inherit") agent.value = "__inherit";
     else if (agent.value === "__inherit") agent.value = fallback().agent;
@@ -2600,7 +2798,7 @@ function refreshModelInheritance(prefix, step, inherited, inheritLabel = "Same a
   else slot.querySelector('option[value="__inherit"]').textContent = label;
 }
 function wireTuningCards(host, suggestions, states, paint, changed, agent = false) {
-  host.querySelectorAll("[data-tuning-action]").forEach((button) => button.addEventListener("click", async () => {
+  host.querySelectorAll("[data-tuning-action]").forEach((button) => bind(button, "click", async () => {
     const s = suggestions[Number(button.closest("[data-tuning-card]").dataset.tuningCard)], key = suggestionKey(s);
     const state = states.get(key) || {}; if (state.busy) return;
     const action = button.dataset.tuningAction;
@@ -2656,13 +2854,13 @@ async function mountProjectTuning(project) {
       wireModelRule(`pg-${step}`, step, () => globalRule(step), "Same as global");
       wireModelRule(`ps-${step}`, step, () => smallFallback(step));
       const update = () => refreshModelInheritance(`ps-${step}`, step, smallFallback(step));
-      document.getElementById(`mr-pg-${step}-a`).addEventListener("change", update);
-      document.getElementById(`mr-pg-${step}-slot`).addEventListener("change", update);
+      bind(document.getElementById(`mr-pg-${step}-a`), "change", update, "inheritance");
+      bind(document.getElementById(`mr-pg-${step}-slot`), "change", update, "inheritance");
     }
-    document.getElementById("project-models").addEventListener("change", () => {
+    bind(document.getElementById("project-models"), "change", () => {
       draft = { general: Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`pg-${step}`)])), small: Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`ps-${step}`)])) }; saved = "";
     });
-    document.getElementById("project-models").addEventListener("submit", async (e) => {
+    bind(document.getElementById("project-models"), "submit", async (e) => {
       e.preventDefault(); const general = Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`pg-${step}`)])), small = Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`ps-${step}`)]));
       draft = { general, small }; saving = true; saved = ""; error = ""; paint();
       try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { model_rules: general, model_rules_small: small } }); [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl)]); draft = null; saved = "Saved"; }
@@ -2673,7 +2871,7 @@ async function mountProjectTuning(project) {
       host.querySelector("#trial-step").value = trialStep;
       host.querySelector("#trial-effort").value = trialEffort;
     }
-    host.querySelectorAll("[data-trial]").forEach(button => button.addEventListener("click", async () => {
+    host.querySelectorAll("[data-trial]").forEach(button => bind(button, "click", async () => {
       button.disabled = true; error = "";
       const action = button.dataset.trial;
       try {
@@ -2847,9 +3045,9 @@ async function paintProjectConnections(p) {
       ${select("j-same", "Use the same Jira connection as", jiraPeers)}`}
     <p class="inline-error" id="j-err" role="alert" hidden></p></div>`, () => {
     const after = async () => { document.getElementById("pf-jira-pick").innerHTML = ""; await paintJiraPicker(p); const pr = (await api(base)).project; await paintJiraOptions(p, pr.jira); };
-    document.getElementById("j-save")?.addEventListener("click", (e) => save(e.target, "/jira/connection", { site: "https://" + document.getElementById("j-site").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, ""), email: document.getElementById("j-email").value.trim(), token: document.getElementById("j-token").value }, "j-err", after));
-    document.getElementById("j-same-use")?.addEventListener("click", (e) => save(e.target, "/jira/connection", { same_as: document.getElementById("j-same").value }, "j-err", after));
-    document.getElementById("j-off")?.addEventListener("click", (e) => save(e.target, "/jira/connection", null, "j-err", after));
+    bind(document.getElementById("j-save"), "click", (e) => save(e.target, "/jira/connection", { site: "https://" + document.getElementById("j-site").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, ""), email: document.getElementById("j-email").value.trim(), token: document.getElementById("j-token").value }, "j-err", after));
+    bind(document.getElementById("j-same-use"), "click", (e) => save(e.target, "/jira/connection", { same_as: document.getElementById("j-same").value }, "j-err", after));
+    bind(document.getElementById("j-off"), "click", (e) => save(e.target, "/jira/connection", null, "j-err", after));
   });
   const tg = connections.telegram, botPeers = others.filter((pr) => pr.connections.telegram.configured);
   draw(tgEl, [tg, botPeers.map((pr) => [pr.id, pr.name])], `<div class="form">
@@ -2862,10 +3060,10 @@ async function paintProjectConnections(p) {
     ${tg.shares_bot_with?.length ? `<p class="hint">Shares a bot with ${tg.shares_bot_with.map((id) => esc(projectName(id))).join(", ")}.</p>` : ""}
     ${tg.configured ? '<div class="actions flush"><button type="button" id="tg-off">Disconnect Telegram</button></div>' : ""}
     <p class="inline-error" id="tg-err" role="alert" hidden></p></div>`, () => {
-    document.getElementById("tg-save")?.addEventListener("click", (e) => save(e.target, "/telegram", { token: document.getElementById("tg-token").value }, "tg-err"));
-    document.getElementById("tg-same-use")?.addEventListener("click", (e) => save(e.target, "/telegram", { same_as: document.getElementById("tg-same").value }, "tg-err"));
-    document.getElementById("tg-off")?.addEventListener("click", (e) => save(e.target, "/telegram", null, "tg-err"));
-    document.getElementById("tg-done")?.addEventListener("click", async (e) => {
+    bind(document.getElementById("tg-save"), "click", (e) => save(e.target, "/telegram", { token: document.getElementById("tg-token").value }, "tg-err"));
+    bind(document.getElementById("tg-same-use"), "click", (e) => save(e.target, "/telegram", { same_as: document.getElementById("tg-same").value }, "tg-err"));
+    bind(document.getElementById("tg-off"), "click", (e) => save(e.target, "/telegram", null, "tg-err"));
+    bind(document.getElementById("tg-done"), "click", async (e) => {
       const button = e.target; button.disabled = true; button.textContent = "Checking…";
       try {
         const result = await api(base + "/connections");
@@ -2930,7 +3128,7 @@ function readProjectFields(prepare) {
 
 // Chats mounted on the current page; unmounted when the page changes.
 const openChats = [];
-function openChat(host, options) { const c = mountChat(host, { ...options, onSeen: (scope, id, messages) => { if (chatFocused()) markSeen(scope, id, messages); } }); openChats.push(c); return c; }
+function openChat(host, options) { const c = mountChat(host, { ...options, patch, onSeen: (scope, id, messages) => { if (chatFocused()) markSeen(scope, id, messages); } }); openChats.push(c); return c; }
 
 // ---------- routing ----------
 const routes = [
@@ -2941,27 +3139,48 @@ const routes = [
 ];
 let current = views.home;
 async function render() {
+  queued.clear();
+  pending.clear();
+  if (above) above.hidden = true;
   const path = location.pathname;
   let name = "missing", params = {};
   for (const [re, v, keys] of routes) { const m = re.exec(path); if (m) { name = v; keys.forEach((k, i) => (params[k] = m[i + 1] && decodeURIComponent(m[i + 1]))); break; } }
   openChats.splice(0).forEach((c) => c.unmount());
-  current.unmount?.(); current = views[name]; paintNav();
+  current.unmount?.();
+  // A late fetch keeps its old receiver, even on navigation between two task URLs.
+  const page = views[name] = { ...views[name] };
+  current = page;
+  const paint = page.originalPaint ||= page.paint || (() => {});
+  let loading = true;
+  const commit = () => {
+    if (current !== page) return;
+    paintingPage = page;
+    try { paint.call(page); } catch (error) { if (error !== blockedPaint) throw error; }
+    finally { paintingPage = null; }
+  };
+  page.paint = () => {
+    if (current !== page) return;
+    if (loading || userTurn || !["home", "task", "project", "release", "usage"].includes(name)) { queued.delete(page); return holdAnchor(commit); }
+    queuePaint(page, commit);
+  };
+  paintNav();
   try { await current.load(params); seenOpenChats(); paintTheme(); }
   catch (error) { if (!uiStale()) throw error; }
-  finally { showStale(); }
+  finally { loading = false; showStale(); }
 }
 function go(url) { if (url !== location.pathname + location.search) history.pushState(null, "", url); render().then(() => { (view.querySelector("#knowledge-query[autofocus]") || view).focus({ preventScroll: true }); if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review")?.scrollIntoView(); else scrollTo(0, 0); }); }
 addEventListener("popstate", render);
 
-function paintNav() {
+function paintNav() { return holdAnchor(updateNav); }
+function updateNav() {
   document.getElementById("update-notice").hidden = !uiStale();
   document.getElementById("test-copy-notice").hidden = store.overview.worker_enabled !== false;
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
   const n = store.overview.needs_you.length;
-  nav.innerHTML = `<a href="/" ${cur(path === "/" || path.startsWith("/p/") || path.startsWith("/t/") || path.startsWith("/projects"))}>Board${unreadTotal() ? `<span class="dot-new" role="img" aria-label="${unreadTotal()} new replies"></span>` : ""}${n ? `<span class="count" aria-label="${n} need you">${n}</span>` : ""}</a>
+  patch(nav, `<a href="/" ${cur(path === "/" || path.startsWith("/p/") || path.startsWith("/t/") || path.startsWith("/projects"))}>Board${unreadTotal() ? `<span class="dot-new" role="img" aria-label="${unreadTotal()} new replies"></span>` : ""}${n ? `<span class="count" aria-label="${n} need you">${n}</span>` : ""}</a>
     <a href="/usage" ${cur(path.startsWith("/usage"))}>Usage</a>
-    <a href="/settings" ${cur(path.startsWith("/settings"))}>Settings</a>`;
+    <a href="/settings" ${cur(path.startsWith("/settings"))}>Settings</a>`);
 }
 
 // ---------- theme ----------
@@ -3091,7 +3310,9 @@ let loadedUi;
 function uiStale() { return !!loadedUi && !!store.overview.ui_version && store.overview.ui_version !== loadedUi; }
 const staleHtml = () => '<div class="card notice meta-line" role="status"><span>Foreman was updated. Reload to use the new version.</span><button type="button" class="primary" data-reload>Reload</button></div>';
 function showStale() {
-  if (!uiStale()) return;
+  if (uiStale()) holdAnchor(showStaleNotice);
+}
+function showStaleNotice() {
   for (const el of view.querySelectorAll("p.empty, .inline-error")) {
     if (el.matches("p.empty") ? el.textContent.trim() === "Loading…" : !el.hidden && el.textContent.trim()) el.outerHTML = staleHtml();
   }
@@ -3106,7 +3327,20 @@ document.addEventListener("click", (e) => {
 }, { capture: true });
 async function loadOverview() { try { store.overview = await api("/api/overview"); loadedUi ??= store.overview.ui_version; remember([...store.overview.needs_you, ...store.overview.running, ...store.overview.recent]); } catch {} paintNav(); showStale(); }
 let refreshTimer;
-async function refreshAll() { await loadOverview(); try { await current.refresh(); } finally { showStale(); } }
+let refreshing = false, again = false;
+async function refreshAll() {
+  if (refreshing) { again = true; return; }
+  refreshing = true;
+  try {
+    do {
+      again = false;
+      const page = current;
+      await loadOverview();
+      if (current === page) await page.refresh();
+      showStale();
+    } while (again);
+  } finally { refreshing = false; }
+}
 function refreshSoon() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshAll, 120); }
 
 function connect() {
@@ -3118,15 +3352,19 @@ function connect() {
     store.overview.notices = [...(store.overview.notices || []).filter(row => row.kind !== "provider"), ...notices];
     if (current === views.home) current.paint();
   });
-  es.addEventListener("overview", (e) => { try { store.overview = { ...store.overview, ...JSON.parse(e.data) }; paintNav(); } catch {} refreshSoon(); });
+  es.addEventListener("overview", (e) => { try { store.overview = { ...store.overview, ...JSON.parse(e.data) }; queuePaint(nav, paintNav); } catch {} refreshSoon(); });
   es.addEventListener("activity", (e) => {
     try {
       const { id, text } = JSON.parse(e.data); const line = String(text ?? "").split("\n").find((l) => l.trim()) ?? ""; store.activity.set(id, line.length > 200 ? line.slice(0, 200).trimEnd() + "…" : line); // a tile shows one short sentence, never a command's whole output
-      const nodes = document.querySelectorAll(`[data-activity="${CSS.escape(id)}"]`);
-      if (nodes.length) nodes.forEach((n) => (n.textContent = text)); else if (current === views.task && current.id === id) current.paint();
+      queuePaint("activity:" + id, () => {
+        const nodes = document.querySelectorAll(`[data-activity="${CSS.escape(id)}"]`);
+        if (nodes.length) nodes.forEach(node => patch(node, esc(store.activity.get(id))));
+        else if (current === views.task && current.id === id && store.activity.get(id)) current.paint();
+      });
     } catch {}
   });
-  es.addEventListener("chat", (e) => { try { const data = JSON.parse(e.data); chatEvent(data); onChatReply(data); } catch {} });
+  // A reply arriving between a keystroke and the end of its turn is still a live paint.
+  es.addEventListener("chat", (e) => { userTurn = false; try { const data = JSON.parse(e.data); chatEvent(data); onChatReply(data); } catch {} });
   es.addEventListener("error", () => { linkState.textContent = "Reconnecting to Foreman…"; linkState.classList.add("off"); });
 }
 
