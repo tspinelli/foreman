@@ -9,6 +9,8 @@ import { HealthCheck } from './health.ts';
 import { CliUpdates } from './cli-updates.ts';
 import { agentRunsActive, cliAdmission } from '../worker/runner.ts';
 import { addSources, sourceAction, sourceView, sourceStatus } from '../core/sources.ts';
+import { git, resolveBase } from '../worker/git.ts';
+import { safeBranch } from '../core/validation.ts';
 import { localBaseNotice } from '../worker/local-base.ts';
 import { clearBuildArtifacts } from './builds.ts';
 import { buildSpeed } from '../worker/build-copy.ts';
@@ -407,12 +409,18 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req)).auto_plan === true) }, 201);
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
-      const project = await store.getProject(match[1]); return send(res, { project, share_access: await fileAccess(project).catch(() => null), local_base: await localBaseNotice(store, project).catch(() => null), build_speed: await buildSpeed(store, project), shared_rules_default: (await sharedRules({ ...project, shared_rules: undefined }).catch(() => null))?.path ?? null, tasks: await store.listTasks(project.id), next_build: await releases.nextBuild(project.id) });
+      const project = await store.getProject(match[1]);
+      const signal = AbortSignal.timeout(5000);
+      const branches = await Promise.all([
+        git(project.repo, ['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'], signal),
+        project.base || resolveBase(project.repo, signal).then(base => base.name),
+      ]).then(([refs, base]) => refs.split('\n').filter(name => name !== base && safeBranch(name)), () => []);
+      return send(res, { project, branches, share_access: await fileAccess(project).catch(() => null), local_base: await localBaseNotice(store, project).catch(() => null), build_speed: await buildSpeed(store, project), shared_rules_default: (await sharedRules({ ...project, shared_rules: undefined }).catch(() => null))?.path ?? null, tasks: await store.listTasks(project.id), next_build: await releases.nextBuild(project.id) });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
       const infer = (input.title == null || typeof input.title === 'string' && !input.title.trim()) && typeof input.request === 'string' && input.request.trim();
-      const task = await store.createTask(match[1], { title: infer ? fallbackTitle(input.request) : input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links, after: input.after });
+      const task = await store.createTask(match[1], { title: infer ? fallbackTitle(input.request) : input.title, request: input.request ?? '', attachments: input.attachments, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links, after: input.after, from_branch: input.from_branch });
       if (infer) void retitleLater(store, task, intake(store, task.project, task.request));
       return send(res, { task }, 201);
     }

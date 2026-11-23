@@ -79,6 +79,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     g.status === 'pending' && task.needs_you_reason.startsWith(g.name + ' still fails after two fix attempts:')
   ));
   const report = [task.decision?.headline, task.decision?.report].filter(Boolean).join('\n\n');
+  const choice = action === 'choose' ? note!.trim() : action === 'retry' && !ownerNote ? task.retry_choice : undefined;
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
     ...(action === 'wait-for' && task.state === 'planning' ? { plan: '' } : {}),
     ...(action === 'plan-ready' ? { replan: undefined } : {}),
@@ -86,7 +87,8 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     ...(action === 'change-plan' ? { plan_stale: undefined } : {}),
     ...(['replan', 'plan-wrong'].includes(action) ? { gates: undefined, worker: undefined, auto_plan: action === 'replan' } : {}),
     ...(action === 'plan-ready' && task.plan_problem ? { auto_plan: undefined } : {}),
-    ...(action === 'choose' ? { outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${note!.trim()}`, worker: undefined, decision: undefined, unlanded: undefined, stopping: undefined } : {}),
+    ...(choice ? { outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${choice}`, worker: undefined, decision: undefined, unlanded: undefined, stopping: undefined } : {}),
+    ...(task.retry_choice && state !== 'stuck' ? { retry_choice: undefined } : {}),
     ...(action === 'stop-here' ? { result: report } : {}),
     ...(action === 'finish-unlanded' ? { result: report + `\n\nThe code was not landed: the changed files stay on branch \`${task.branch}\`.` } : {}),
     ...(action === 'nothing-to-land' ? { stopping: undefined, unlanded: undefined } : {}),

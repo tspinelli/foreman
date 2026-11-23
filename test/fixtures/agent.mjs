@@ -26,6 +26,32 @@ if (prompt.includes('The owner says:') && prompt.includes('verify-continuation-i
   const path = prompt.match(/Images the owner attached \(view them; do not edit or commit them\): (.+)/)?.[1];
   if (!path || !path.startsWith('.foreman-chat') || readFileSync(path, 'utf8') !== 'chat image') throw new Error('Continuation image was not readable inside the worktree.');
 }
+if (request.includes('sandbox-blocked-' + step)) {
+  done({ sandbox_blocked: { what: 'read git history', why: 'the sandbox denies access to .git/objects' } }); process.exit(0);
+}
+if (step === 'code' && request.includes('sandbox-summary')) {
+  done({ summary: 'I cannot read .git/objects in the sandbox. Owner choices: (1) Retry elsewhere. (2) Import patches.', how_to_test: '', learned: [] }); process.exit(0);
+}
+if (step === 'code' && request.includes('sandbox-prose')) {
+  done({ decision: { report: 'I cannot read .git/objects in the sandbox.', choices: [
+    { label: 'Retry in a Git-enabled task copy', effect: 'Cherry-pick both commits.' },
+    { label: 'Import exported patches instead', effect: 'Use patches.' },
+  ] } }); process.exit(0);
+}
+if (step === 'code' && request.includes('nearby-birds-decision')) {
+  done({ decision: { report: 'If the user denies location permission, the app cannot show nearby birds. It displays “Access denied” and cannot sync when the network is unavailable.', choices: [
+    { label: 'Choose a location', effect: 'Let the user pick a town.', action: 'code' },
+    { label: 'Show all birds', effect: 'Open the full bird list.', action: 'code' },
+  ] } }); process.exit(0);
+}
+if (step === 'code' && (request.includes('unsupported-choice') || request.includes('one-usable-choice')) && !request.includes("Owner's decision:")) {
+  done({ decision: { headline: 'Choose how to proceed.', report: 'Two approaches were considered.', choices: [
+    { label: 'Ask the vendor for a new key', effect: 'Contact the vendor.' },
+    request.includes('one-usable-choice') ? { label: 'Change the answer', effect: 'Return 42.', action: 'code' } : { label: 'Wait for the vendor', effect: 'Wait for a reply.', action: 'other' },
+  ] } }); process.exit(0);
+}
+if (step === 'code' && request.includes('verify-branch') &&
+    (readFileSync('feature.txt', 'utf8') !== 'feature' || !prompt.includes("Foreman copied 2 commits from branch feature onto this task's branch before you started."))) throw new Error('Branch work was missing before coding.');
 if (step === 'research') {
   if (prompt.includes('inspect-landed-file') && readFileSync('landed.txt', 'utf8') !== 'landed') throw new Error('Missing landed code');
   const web = !prompt.includes('You have no web access');
@@ -119,10 +145,10 @@ if (step === 'research') {
     setInterval(() => {}, 1000);
   } else if (request.includes('foreman-0134')) {
     done({ decision: { headline: 'Pilot one target first.', report: 'Use Maestro on ibird-react or Playwright on db-manager to pair screenshots with visible assertions. Sound and haptics still need a person. Choose the first target, failure handling, flow storage and timing of the web pilot.', choices: [
-      { label: 'Start with ibird-react', effect: 'Pilot Maestro first, review failures, save approved flows in the project, and postpone web.' },
-      { label: 'Start with db-manager', effect: 'Pilot Playwright first, review failures and keep approved flows in Foreman notes.' },
-      { label: 'Pilot both with owner review', effect: 'Run web alongside iOS, review failures before rework and keep approved flows in notes.' },
-      { label: 'Pilot both with automatic fixes', effect: 'Run web alongside iOS, send asserted failures to a fix round and save approved flows in each project.' },
+      { action: 'code', label: 'Start with ibird-react', effect: 'Pilot Maestro first, review failures, save approved flows in the project, and postpone web.' },
+      { action: 'code', label: 'Start with db-manager', effect: 'Pilot Playwright first, review failures and keep approved flows in Foreman notes.' },
+      { action: 'code', label: 'Pilot both with owner review', effect: 'Run web alongside iOS, review failures before rework and keep approved flows in notes.' },
+      { action: 'code', label: 'Pilot both with automatic fixes', effect: 'Run web alongside iOS, send asserted failures to a fix round and save approved flows in each project.' },
     ] } });
   } else if (request.includes('process-decision')) {
     done({ decision: { report: 'The answer is already implemented.', choices: [{ label: 'Validate the existing branch in Foreman', effect: 'Run the configured checks against the terminal update already on the task branch.' }, { label: 'Close using existing terminal validation', effect: 'Accept the update already on the branch and close the task.' }] } });
@@ -131,12 +157,12 @@ if (step === 'research') {
     done({ summary: 'Upgraded the PostHog package.', how_to_test: 'Check the dependency version.', check_steps: ['Open the task diff and check PostHog.'], watch_for: [], learned: [] });
   } else if (request.includes('ibird-0038') && !prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
     const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
-    done({ decision: { headline: 'Cannot run the package manager.', report: manifest.dependencies?.expo ? 'The manifest has the requested version.' : 'The package manager cannot run here, so the manifest is not updated.', choices: [{ label: 'Check', effect: 'Check the branch.' }, { label: 'Stop', effect: 'Keep the report.' }] } });
+    done({ decision: { headline: 'Cannot run the package manager.', report: manifest.dependencies?.expo ? 'The manifest has the requested version.' : 'The package manager cannot run here, so the manifest is not updated.', choices: [{ action: 'code', label: 'Check', effect: 'Check the branch.' }, { action: 'none', label: 'Stop', effect: 'Keep the report.' }] } });
   } else if (request.includes('already-present') || request.includes('unlanded-decision')) {
     writeFileSync('answer.js', 'export const answer = 42;\n');
-    done({ decision: { headline: request.includes('already-present') ? 'All approved changes are already present in the task copy; no further edits were needed.' : 'Which wording should the page use?', report: 'The answer screen shows 42.', choices: [{ label: 'Use a number', effect: 'Show 42.' }, { label: 'Use words', effect: 'Spell out the answer.' }] } });
+    done({ decision: { headline: request.includes('already-present') ? 'All approved changes are already present in the task copy; no further edits were needed.' : 'Which wording should the page use?', report: 'The answer screen shows 42.', choices: [{ action: 'code', label: 'Use a number', effect: 'Show 42.' }, { action: 'code', label: 'Use words', effect: 'Spell out the answer.' }] } });
   } else if (request.includes('report-decision')) {
-    done({ decision: { headline: 'A pilot is feasible.', report: 'Both approaches work.', choices: [{ label: 'Pilot', effect: 'Run a pilot' }, { label: 'Implement', effect: 'Build it now' }] } });
+    done({ decision: { headline: 'A pilot is feasible.', report: 'Both approaches work.', choices: [{ action: 'code', label: 'Pilot', effect: 'Run a pilot' }, { action: 'code', label: 'Implement', effect: 'Build it now' }, { label: 'Wait for an outside team', effect: 'Wait for their reply.' }] } });
   } else if (step === 'fix' && request.includes('unchanged-fix')) {
     done({ summary: 'Stopped: the change needs approval for @scope/pkg 1.2.3.', how_to_test: 'node --test', learned: [] });
   } else if (request.includes('report-options')) {

@@ -136,6 +136,8 @@ export interface Task {
   request: string; plan: string; result: string; owner_notes: string; attachments: Attachment[];
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; worktree?: string;
+  from_branch?: string;
+  from_branch_copied?: { branch: string; head: string; commits: number };
   unlanded?: number; stopping?: true;
   questions?: string[];
   options?: { title: string; request: string; size: Task['size']; task?: string }[];
@@ -144,8 +146,9 @@ export interface Task {
   after?: string[];
   replan?: { outcome?: Task['outcome']; size: Task['size']; files?: string[]; plan: string; same_scope?: boolean };
   after_hint?: string[];
-  decision?: { headline?: string; report: string; choices: { label: string; effect: string }[] };
+  decision?: { headline?: string; report: string; choices: { label: string; effect: string; action?: string }[] };
   agent_note?: string;
+  retry_choice?: string;
   outcome?: 'code' | 'decision' | 'research' | 'staged';
   plan_findings?: { problem: string; suggestion: string }[];
   stages?: { outcome: 'decision' | 'code'; what: string }[];

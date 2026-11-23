@@ -11,7 +11,27 @@ export function parseDecision(value: any): Decision {
     throw new Error('A decision needs a report and two to six choices with labels and effects.');
   }
   return { report: value.report.trim(), ...(value.headline ? { headline: value.headline.trim() } : {}),
-    choices: value.choices.map(({ label, effect }: Decision['choices'][number]) => ({ label: label.trim(), effect: effect.trim() })) };
+    choices: value.choices.map(({ label, effect, action }: Decision['choices'][number]) => ({
+      label: label.trim(), effect: effect.trim(), ...(typeof action === 'string' ? { action } : {}),
+    })) };
+}
+
+export const FOREMAN_ACTIONS = ['code', 'report', 'none'];
+export function usableChoices(decision: Decision) {
+  const choices = decision.choices.filter(choice => choice.action && FOREMAN_ACTIONS.includes(choice.action));
+  if (choices.length >= 2) return { kind: 'decide' as const, decision: { ...decision, choices } };
+  if (choices.length === 1) return { kind: 'one' as const, choice: choices[0] };
+  return { kind: 'none' as const };
+}
+
+export function sandboxReport(text: unknown): string | undefined {
+  if (!nonempty(text)) return;
+  const limit = /\b(?:sandbox(?:ed)?|permission profile)\b|\.git\/objects/gi;
+  const failure = /\b(?:cannot|can['’]t|could not|couldn['’]t|unable|blocked|denied|not permitted|unavailable|disabled|does not allow|won['’]t start|will not start|forbids?|prevents?|restricts?)\b/i;
+  return text.split(/(?<=[.!?])\s+|\n+/).map(line => line.trim()).find(line =>
+    /\b(?:EPERM|EACCES|no (?:network|git history) access)\b/i.test(line) ||
+    [...line.matchAll(limit)].some(match =>
+      failure.test(line.slice(Math.max(0, match.index - 80), match.index + match[0].length + 80))));
 }
 
 export function alreadyDoneDecision(decision: Decision) {

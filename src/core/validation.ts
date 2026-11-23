@@ -121,7 +121,11 @@ export function plannedAreas(value: unknown, files?: string[]) {
 export function fileList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(path => typeof path === 'string' && !/[\\\x00-\x1f]/.test(path) && path.split('/').every(part => part && part !== '.' && part !== '..'));
 }
+export const safeBranch = (name: unknown): name is string => typeof name === 'string' && /^[\w./-]+$/.test(name) && !name.includes('..') && !name.startsWith('-');
 export function taskFile(value: any): asserts value is Task {
+  validFile(value.from_branch === undefined || safeBranch(value.from_branch), 'source branch');
+  const copied = value.from_branch_copied;
+  validFile(copied === undefined || object(copied) && safeBranch(copied.branch) && typeof copied.head === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(copied.head) && Number.isSafeInteger(copied.commits) && copied.commits >= 0, 'copied branch');
   validFile(value.category === undefined || isCategory(value.category), 'task category');
   validFile(value.category_source === undefined || ['plan', 'owner'].includes(value.category_source), 'category source');
   const arm = value.trial_arm;
@@ -150,6 +154,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(review === undefined || object(review) && fileList(review.files) && review.files.length > 0 && ['head', 'incoming', 'index'].every(key => typeof review[key] === 'string') && strings(review.hashes) && review.hashes.length === review.files.length && review.hashes.every((hash: string) => /^[a-f0-9]{64}$/.test(hash)) && (review.with === undefined || typeof review.with === 'string') && (review.approved === undefined || typeof review.approved === 'boolean'), 'merge review');
   for (const ids of [value.after, value.after_hint]) validFile(ids === undefined || strings(ids) && ids.length <= 10 && ids.every((id: string) => /^[a-z0-9]+-\d{4}$/.test(id)), 'task dependencies');
   if (value.decision !== undefined || value.state === 'decision') parseDecision(value.decision);
+  validFile(value.retry_choice === undefined || typeof value.retry_choice === 'string' && value.retry_choice.trim().length > 0, 'retry choice');
   validFile(value.agent_note === undefined || typeof value.agent_note === 'string', 'task agent note');
   validFile(value.backlog === undefined || typeof value.backlog === 'boolean', 'task backlog');
   validFile(value.rank === undefined || typeof value.rank === 'number' && Number.isFinite(value.rank), 'task rank');

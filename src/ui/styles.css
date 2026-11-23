@@ -172,7 +172,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 1.05rem; height: 1.
 input:hover, textarea:hover, select:hover, details.multi > summary:hover { border-color: var(--soft); }
 textarea { resize: vertical; min-height: 5.5rem; line-height: 1.5; }
 input.path, textarea.code { font: 0.9rem/1.5 var(--mono); }
-.composer { padding: var(--s5); display: grid; gap: var(--s3); }
+.composer { padding: var(--s5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
 .composer .title-input { font: 600 1.1rem/1.4 var(--display); }
 .task-kind { border: 0; padding: 0; margin: 0; min-width: 0; }
 .task-kind legend { font-size: 0.9rem; font-weight: 600; padding: 0; margin-bottom: var(--s2); }

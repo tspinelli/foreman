@@ -1412,14 +1412,18 @@ const views = {
           <p class="hint" id="c-kind-hint">Plan a change, approve it, then try it out.</p><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" maxlength="140" aria-describedby="c-title-hint"><p class="hint" id="c-title-hint">Leave the title empty and Foreman will write one from the details.</p></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
           <details class="adv">
-            <summary>Starts after and links</summary>
-            <p class="hint">Optional. Wait for other tasks to finish first, or add websites the agent should look at.</p>
+            <summary>Starts after, branch and links</summary>
+            <p class="hint">Optional. Wait for other tasks, copy work from a branch, or add websites the agent should look at.</p>
             <div><label id="c-after-label">Starts after</label>
               <details class="multi" id="c-after">
                 <summary aria-labelledby="c-after-label c-after-sum" aria-describedby="c-after-hint"><span id="c-after-sum">None</span></summary>
                 <div class="multi-list" id="c-after-list" role="group" aria-labelledby="c-after-label"><p class="empty">Loading…</p></div>
               </details>
               <p class="hint" id="c-after-hint">This task waits until the chosen tasks land.</p></div>
+            <div><label for="c-from">Start from the work on a branch</label>
+              <select id="c-from" aria-describedby="c-from-hint"><option value="">None</option></select>
+              <p class="hint" id="c-from-hint">Foreman copies that branch's commits into this task before the agent starts. If they clash, or the branch has merge commits, the task stops and says why.</p>
+              <p class="empty" id="c-from-empty" hidden>No other branches in this project.</p></div>
             <div><label for="c-links">Links</label><textarea id="c-links" rows="2"></textarea><p class="hint">One http(s) website per line, up to 20.</p></div>
           </details>
           <div class="files" id="c-files"></div>
@@ -1505,10 +1509,11 @@ const views = {
         if (!title.value.trim() && !req.value.trim()) { err.textContent = "Enter a title or describe the task in Details."; err.hidden = false; req.focus(); return; }
         btn.disabled = true; document.getElementById("c-backlog").disabled = true; btn.textContent = "Adding…"; err.hidden = true;
         try {
-          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { title: title.value.trim(), request: req.value, attachments: this.files.map(({ name, base64 }) => ({ name, base64 })), backlog: e.submitter?.id === "c-backlog", after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
+          const from = document.getElementById("c-from");
+          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { ...(from.value ? { from_branch: from.value } : {}), title: title.value.trim(), request: req.value, attachments: this.files.map(({ name, base64 }) => ({ name, base64 })), backlog: e.submitter?.id === "c-backlog", after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
           selectedAfter().forEach(input => { input.checked = false; });
           updateAfter(); after.open = false;
-          title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles(); title.focus();
+          from.value = ""; title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles(); title.focus();
           form.querySelector("details.adv").open = false;
           await this.refresh();
         } catch (ex) { err.textContent = ex.message; err.hidden = false; }
@@ -1620,6 +1625,9 @@ const views = {
       patch(document.getElementById("p-tools"), `${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">
         ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => !t.kind && t.state === "done" && !t.build && !t.undone && !t.reverts).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`);
       const by = (f) => tasks.filter((t) => !t.declined && f(t)).sort((a, b) => b.updated.localeCompare(a.updated));
+      const branches = this.data.branches || [];
+      patch(document.getElementById("c-from"), '<option value="">None</option>' + branches.map(name => `<option data-key="${esc(name)}" value="${esc(name)}">${esc(name)}</option>`).join(""));
+      document.getElementById("c-from-empty").hidden = branches.length > 0;
       const afterList = document.getElementById("c-after-list");
       const candidates = by((t) => !["done", "cancelled", "declined"].includes(t.state));
       const candidateIds = candidates.map(t => t.id).sort().join(" ");

@@ -5,7 +5,7 @@ import { plannedCategory, taskCategory, isCategory } from '../core/task-kinds.ts
 import { laterTasks, undoBase } from './undo.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
-import { alreadyDoneDecision, isCodeTask, processOnlyDecision, choicesFromNote, parseDecision } from '../core/decision.ts';
+import { alreadyDoneDecision, isCodeTask, processOnlyDecision, choicesFromNote, parseDecision, sandboxReport, usableChoices } from '../core/decision.ts';
 import { buildProblems, pushProblem } from './build-errors.ts';
 import { keepLocalBase } from './local-base.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeChange, nativeFingerprint, nativeBuilds } from './build-copy.ts';
@@ -41,7 +41,7 @@ import { sortFailures, updateCommands, expectedByPlan, uiFile } from './snapshot
 import { testFile, weakenedTests } from './test-weakening.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, fullSuite, commandDir, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
-import { baseHead, resolveBase, ensureWorktree, git, hasChanges, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
+import { baseHead, resolveBase, ensureWorktree, copyBranch, git, hasChanges, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
@@ -165,7 +165,32 @@ class BudgetStop extends Error {}
 class Paused extends Error {}
 class NeedsDecision extends Error {
   decision: NonNullable<Task['decision']>;
-  constructor(value: unknown) { super('Needs your decision.'); this.decision = parseDecision(value); }
+  constructor(decision: NonNullable<Task['decision']>) { super('Needs your decision.'); this.decision = decision; }
+}
+class SandboxBlocked extends Error {}
+function sandboxLimit(value: any) {
+  const limit = value?.sandbox_blocked;
+  if (typeof limit?.what !== 'string' || !limit.what.trim() || typeof limit.why !== 'string' || !limit.why.trim()) return;
+  return `it could not ${limit.what.trim()} because ${limit.why.trim()}`;
+}
+class UnsupportedDecision extends Error {
+  report: string;
+  choice?: string;
+  constructor(decision: NonNullable<Task['decision']>, choice?: NonNullable<Task['decision']>['choices'][number]) {
+    super(choice ? `The agent offered only one choice Foreman can carry out: "${choice.label}". Choose Try again to go ahead with it, or change the request.`
+      : `None of the agent's choices are things Foreman can carry out: ${decision.headline || decision.report.split('\n')[0]}`);
+    this.report = decision.report;
+    this.choice = choice && choice.label + ' — ' + choice.effect;
+  }
+}
+function decisionStop(value: unknown, saved = false) {
+  const decision = parseDecision(value);
+  const limit = sandboxReport(decision.report);
+  if (limit) return new SandboxBlocked(limit);
+  const prose = saved ? choicesFromNote(decision.report) : undefined;
+  if (processOnlyDecision(decision) || prose && JSON.stringify(prose.choices) === JSON.stringify(decision.choices)) return new NeedsDecision(decision);
+  const usable = usableChoices(decision);
+  return usable.kind === 'decide' ? new NeedsDecision(usable.decision) : new UnsupportedDecision(decision, usable.kind === 'one' ? usable.choice : undefined);
 }
 class NoChanges extends Error {
   readonly value?: unknown;
@@ -912,6 +937,18 @@ export class Worker {
         if (latest.worker?.epoch !== ctx.epoch || !activeStates.includes(latest.state)) return;
         const reason = ctx.controller.signal.reason;
         if (reason instanceof Interrupted) return;
+        const limit = error instanceof SandboxBlocked ? error.message : error instanceof NoChanges && sandboxReport((error.value as Partial<CodeResult>)?.summary);
+        if (limit) {
+          const detail = limit.trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '');
+          const note = `The agent's sandbox stopped it: ${detail}. Foreman can't do this inside the agent's sandbox. Change the request and try again, or start a new task from a branch so Foreman copies the work first.`;
+          await this.#save(ctx, task => ({ ...task, decision: undefined, agent_note: undefined, result: '### What went wrong\n\n' + note }));
+          await this.#move(ctx, 'stuck', note); return;
+        }
+        if (error instanceof UnsupportedDecision) {
+          const { report, choice } = error;
+          await this.#save(ctx, task => ({ ...task, decision: undefined, agent_note: report, retry_choice: choice }));
+          await this.#move(ctx, 'stuck', error.message); return;
+        }
         const mismatch = error instanceof NoChanges ? projectMismatch(error.value) : undefined;
         if (mismatch) {
           await this.#save(ctx, task => ({ ...task, mismatch: { ...mismatch, handoff: task.mismatch?.handoff } }));
@@ -961,6 +998,29 @@ export class Worker {
     await git(tree, ['merge', '--ff-only', latest.commit], signal);
     const updated = await this.#save(ctx, current => ({ ...current, base: latest.commit }));
     await this.#event(task.id, 'fresh-start', `Started from the latest ${latest.name}.`);
+    return updated;
+  }
+  async #copyFromBranch(ctx: Context, task: Task) {
+    if (!task.from_branch) return task;
+    const recorded = task.from_branch_copied;
+    const signal = ctx.controller.signal;
+    let copied: NonNullable<Task['from_branch_copied']>;
+    try {
+      if (recorded?.branch === task.from_branch) {
+        const missing = await git(task.worktree!, ['rev-list', '--count', '--right-only', '--cherry-pick', 'HEAD...' + recorded.head], signal).catch(() => { signal.throwIfAborted(); });
+        if (missing === '0') return task;
+      }
+      if (recorded) await this.#save(ctx, current => ({ ...current, from_branch_copied: undefined }));
+      copied = await copyBranch(task, task.from_branch, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      const reason = "Couldn't get the project ready: " + (error instanceof Error ? error.message : String(error));
+      await this.#event(ctx.id, 'setup-failed', reason);
+      await this.#move(ctx, 'stuck', reason);
+      throw new Interrupted(reason);
+    }
+    const updated = await this.#save(ctx, current => ({ ...current, from_branch_copied: copied }));
+    await this.#event(ctx.id, 'from-branch', `Copied ${copied.commits} commits from branch ${copied.branch}.`);
     return updated;
   }
   async #dependsOn(ctx: Context, project: Project, task: Task, ids: unknown, canRetry: boolean) {
@@ -1048,6 +1108,7 @@ export class Worker {
       }
       await ensureWorktree(project, task, ctx.controller.signal);
       task = await this.#freshStart(ctx, project, task);
+      task = await this.#copyFromBranch(ctx, task);
       const cwd = await workdir(task.worktree!, project.subdir);
       let value = await this.#agent(ctx, project, 'plan', cwd, task.plan_problem ? JSON.stringify(task.plan_problem) : '');
       while (value?.questions !== undefined && value?.wrong_project === undefined) {
@@ -1084,7 +1145,7 @@ export class Worker {
             findings = revised.unresolved;
           }
         } catch (error) {
-          if (ctx.controller.signal.aborted || error instanceof Interrupted || error instanceof BudgetStop) throw error;
+          if (ctx.controller.signal.aborted || error instanceof Interrupted || error instanceof BudgetStop || error instanceof SandboxBlocked) throw error;
           failure = ' Using the original plan. ' + (error instanceof Error ? error.message : 'The plan check failed.');
         }
         await this.#event(ctx.id, 'plan-critic', `Plan check found ${count} issue(s), with ${findings.length} still open.${failure}`, { findings: count, unresolved: findings.length });
@@ -1153,6 +1214,7 @@ export class Worker {
           task = await this.#save(ctx, current => ({ ...current, stopping: undefined }));
         }
         if (!task.worker?.result) task = await this.#freshStart(ctx, project, task);
+        task = await this.#copyFromBranch(ctx, task);
         const cwd = await workdir(task.worktree!, project.subdir);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
         await this.#prepareTaskCopy(ctx, project, task);
@@ -1178,7 +1240,7 @@ export class Worker {
           result = { summary: task.result || 'Implemented. Needs a device check.', how_to_test: 'Needs a device check. Use Try it.', learned: [], check_steps: task.check_steps?.length ? task.check_steps : ['Use Try it and check the requested behaviour.'], watch_for: task.watch_for ?? [] };
         } else try {
           changeSource = 'code';
-          if (task.decision) throw new NeedsDecision(task.decision);
+          if (task.decision) throw decisionStop(task.decision, true);
           result = await this.#codingResult(ctx, project, 'code', cwd);
         } catch (error) {
           const decision = error instanceof NeedsDecision ? error.decision : error instanceof NoChanges && !(error.value as any)?.wrong_project ? choicesFromNote((error.value as Partial<CodeResult>)?.summary) : undefined;
@@ -1464,7 +1526,7 @@ export class Worker {
       await this.#move(ctx, 'landed');
     } catch (error) {
       if (signal.aborted) throw signal.reason;
-      if (error instanceof Paused || error instanceof Interrupted) throw error;
+      if (error instanceof Paused || error instanceof Interrupted || error instanceof SandboxBlocked) throw error;
       await stop(`Couldn't merge: ${firstLine(error)}.`);
     }
   }
@@ -1494,6 +1556,7 @@ export class Worker {
     const incoming = await run(['rev-parse', 'MERGE_HEAD']);
     const reviewDir = sensitive ? await safePath(dirname(await this.store.taskFile(task.id)), 'merge-review') : '';
     let why = '';
+    let blocked: SandboxBlocked | undefined;
     try {
       if (sensitive) {
         await this.#save(ctx, current => ({ ...current, landing: { checks_pending: true, review_head: head } }));
@@ -1513,6 +1576,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof Paused || error instanceof Interrupted) throw error;
+      if (error instanceof SandboxBlocked) blocked = error;
       why = `the agent stopped: ${firstLine(error)}`;
     }
     if (!why && (!await merging() || await run(['rev-parse', 'HEAD']) !== head)) why = 'the agent committed or aborted the merge';
@@ -1546,6 +1610,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         // A resolver-created commit must never become trusted input on retry.
         await run(['reset', '--hard', head]);
       } else if (sensitive || !await unmerged()) await run(['merge', '--abort']);
+      if (blocked) throw blocked;
       return stop(`${sensitive ? sensitiveReason + "; " : ""}the agent could not resolve it: ${why}`);
     }
     await run(['commit', '--no-edit']);
@@ -1688,7 +1753,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       while (!review) review = await this.#runReview(ctx, project, await this.#task(ctx), cwd, 'report', 0);
       finding = review.findings.map(f => f.text).join('\n');
     } catch (error) {
-      if (error instanceof Interrupted || error instanceof Paused || ctx.controller.signal.aborted) throw error;
+      if (error instanceof Interrupted || error instanceof Paused || error instanceof SandboxBlocked || ctx.controller.signal.aborted) throw error;
       finding = 'Foreman could not finish the report check.';
     }
     await this.#save(ctx, t => ({ ...t, agent_note: decision.report, report_finding: finding }));
@@ -1706,6 +1771,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       task = await this.#save(ctx, t => ({ ...t, base, worktree: tree }));
     }
     task = await this.#freshStart(ctx, project, task);
+    task = await this.#copyFromBranch(ctx, task);
     await mkdir(join(this.store.root, 'projects', project.id, 'notes'), { recursive: true });
     if (task.kind === 'batch') {
       const planned = batchPlan(await this.#agent(ctx, project, 'plan', await workdir(task.worktree!, project.subdir)), task.batch!.items);
@@ -1901,14 +1967,21 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.saveChat('task', ctx.id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: reply, state: 'answered', run: receipt.run, reply_to: continuation.message.id });
         await this.store.saveChat('task', ctx.id, { ...continuation.message, state: 'answered', run: receipt.run, waiting_reason: undefined });
       }
-      if (!instructionsOnly && ['plan', 'research', 'code'].includes(step) && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        const ids = lastJson(outcome.parser.final)?.depends_on;
-        if (ids !== undefined) rerun = await this.#dependsOn(ctx, project, task, ids, !dependencyRetry);
+      const answer = lastJson(outcome.parser.final);
+      if (!outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
+        const limit = sandboxLimit(answer) || sandboxReport(answer ? answer.decision?.report : outcome.parser.final);
+        if (limit) throw new SandboxBlocked(limit);
+        const summaryLimit = sandboxReport(answer?.summary);
+        const beforeEdits = step === 'fix' ? task.worker?.pending_fix?.before : initialSnapshot;
+        if (summaryLimit && (!beforeEdits || beforeEdits === await snapshot(task, ctx.controller.signal))) throw new SandboxBlocked(summaryLimit);
+        if (!instructionsOnly && ['plan', 'research', 'code'].includes(step) && answer?.depends_on !== undefined) {
+          rerun = await this.#dependsOn(ctx, project, task, answer.depends_on, !dependencyRetry);
+        }
       }
       if (!rerun && !instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        const value = agentResult(lastJson(outcome.parser.final), outcome.parser.final);
+        const value = agentResult(answer, outcome.parser.final);
         if (projectMismatch(value)) throw new NoChanges(value);
-        if (step === 'code' && value?.decision !== undefined) throw new NeedsDecision(value.decision);
+        if ((step === 'code' || task.state === 'checking') && value?.decision !== undefined) throw decisionStop(value.decision);
         if (step === 'code' && (task.outcome === 'decision' || task.outcome === 'staged')) {
           const changed = initialSnapshot !== await snapshot(task, ctx.controller.signal);
           await this.#save(ctx, t => ({ ...t, agent_note: value?.summary, result: value?.summary || '' }));
@@ -2214,6 +2287,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     });
     if (unchangedReview) {
       const gate = task.gates!.find(g => g.key === pending.gate)!;
+      const limit = sandboxReport(result.summary);
+      if (limit) throw new SandboxBlocked(limit);
       const decision = choicesFromNote(result.summary);
       if (decision) {
         await this.#save(ctx, task => ({ ...task, decision, agent_note: decision.report }));

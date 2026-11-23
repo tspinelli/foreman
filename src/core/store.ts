@@ -10,7 +10,7 @@ import { detectSkillsUsed } from './skill-usage.ts';
 import { randomUUID } from 'node:crypto';
 import { sharedEntries } from './shared.ts';
 import { validateRepo } from './repositories.ts';
-import { object, mergeCategoryRules, mergeModelRules, validFileAccess } from './validation.ts';
+import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess } from './validation.ts';
 import { modelCatalog } from './models.ts';
 import { EventEmitter } from 'node:events';
 import { watch } from 'node:fs';
@@ -256,10 +256,11 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; category?: Task['category']; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'] }, prepare?: (task: Task) => Task): Promise<Task> {
+  async createTask(project: string, input: { title: string; request: string; from_branch?: string; category?: Task['category']; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'] }, prepare?: (task: Task) => Task): Promise<Task> {
     if (input.category !== undefined && !isCategory(input.category)) throw new ForemanError('Choose a task category.');
     if (input.kind !== undefined && input.kind !== 'research' && !(input.kind === 'batch' && prepare)) throw new ForemanError('Choose a task kind.');
     required(input.title, 'a title'); string(input.request, 'request');
+    if (input.from_branch !== undefined && !safeBranch(input.from_branch)) throw new ForemanError('Choose a valid local branch to copy.');
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
     const links = this.#links(input.links ?? []);
     const attachments = this.#attachments(input.attachments ?? []);
@@ -274,6 +275,7 @@ export class ForemanStore {
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
       if (input.category) { task.category = input.category; task.category_source = 'owner'; }
+      if (input.from_branch) task.from_branch = input.from_branch;
       task.links = links;
       const after = this.#after(input.after === undefined ? [] : input.after, all, project, id);
       if (after.length) task.after = after;

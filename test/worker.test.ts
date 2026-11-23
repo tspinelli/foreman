@@ -27,7 +27,7 @@ async function until(check: () => Promise<any>, timeout = 60000): Promise<any> {
   while (Date.now() < end) { const value = await check(); if (value) return value; await new Promise(r => setTimeout(r, 25)); }
   throw new Error('Timed out waiting for worker outcome');
 }
-async function fixture(t: any, request = 'Fix answer.js', queued = false, setup = '') {
+async function fixture(t: any, request = 'Fix answer.js', queued = false, setup = '', from_branch?: string) {
   const root = await mkdtemp(join(tmpdir(), 'foreman-worker-'));
   const previousLock = process.env.FOREMAN_BUILD_LOCK_DIR;
   process.env.FOREMAN_BUILD_LOCK_DIR = join(root, 'build-lock');
@@ -46,7 +46,7 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   const settings = await store.readSettings();
   await store.writeSettings({ ...settings, projects: ['trial'], concurrency: 2, model_rules: { plan: { agent: 'claude', model: '' }, execute: { agent: 'codex', model: '' }, review: { agent: 'claude', model: '' } }, worker: { worktree_root: join(root, 'worktrees'), stagger_ms: 0, poll_ms: 25, executables: { claude: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] }, codex: { command: process.execPath, args: [fileURLToPath(new URL('./fixtures/agent.mjs', import.meta.url))] } } } });
   await store.noteAllowance('codex', { percent: 0, checked: Date.now(), source: 'probe' });
-  let task = await store.createTask('trial', { title: 'Fix the answer', request });
+  let task = await store.createTask('trial', { title: 'Fix the answer', request, from_branch });
   if (queued) task = await store.updateTask(task.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.\n\n## Done when\nThe test passes.' }));
   const workers: Worker[] = [];
   const start = async (paused = false, options?: ConstructorParameters<typeof Worker>[1]) => { const worker = new Worker(store, options); workers.push(worker); if (paused) await worker.pauseWhenIdle(); await worker.start(); return worker; };
@@ -63,6 +63,86 @@ async function ownerCount(f: Awaited<ReturnType<typeof fixture>>) {
   const events = await f.store.readEvents(f.task.id);
   return events.filter(event => !event.data.auto && ownerResponses.includes(event.data.action as Action)).length;
 }
+
+for (const request of ['sandbox-blocked-plan', 'sandbox-blocked-code', 'sandbox-prose', 'sandbox-summary']) test('scenario: db-0009 sandbox limit stops as Stuck, not a decision — ' + request, async t => {
+  const f = await fixture(t, request, request !== 'sandbox-blocked-plan');
+  await f.start();
+  const task = await f.state('stuck');
+  assert.match(task.needs_you_reason, /^The agent's sandbox stopped it: .*\.git\/objects/);
+  assert.equal(task.result, '### What went wrong\n\n' + task.needs_you_reason);
+  assert.equal(task.decision, undefined);
+  assert.ok(!(await f.store.readEvents(task.id)).some(event => event.type === 'decision-needed'));
+});
+
+test('scenario: a product decision about location permission reaches Decide', async t => {
+  const f = await fixture(t, 'nearby-birds-decision', true);
+  await f.start();
+  const task = await f.state('decision');
+  assert.deepEqual(task.decision.choices.map((choice: { label: string }) => choice.label), ['Choose a location', 'Show all birds']);
+});
+
+for (const request of ['unsupported-choice', 'one-usable-choice']) test('scenario: decision choices Foreman cannot carry out are dropped — ' + request, async t => {
+  const f = await fixture(t, request, true);
+  await f.start();
+  const task = await f.state('stuck');
+  assert.equal(task.decision, undefined);
+  assert.equal(task.agent_note, 'Two approaches were considered.');
+  if (request === 'unsupported-choice') {
+    assert.match(task.needs_you_reason, /None of the agent's choices.*Choose how to proceed/);
+  } else {
+    assert.match(task.needs_you_reason, /only one choice.*"Change the answer"/);
+    assert.ok((await f.store.transition(task.id, 'retry')).ok);
+    assert.match((await f.state('ready')).request, /Owner's decision: Change the answer — Return 42/);
+  }
+});
+
+for (const history of ['straight', 'clash', 'merge']) test('scenario: task from a branch gets its commits before coding — ' + history, async t => {
+  const f = await fixture(t, 'verify-branch no-change', true, '', 'feature');
+  f.git('switch', '-qc', 'feature');
+  await writeFile(join(f.repo, 'first.txt'), 'first');
+  f.git('add', 'first.txt'); f.git('commit', '-qm', 'First change');
+  if (history === 'merge') f.git('switch', '-qc', 'side');
+  await writeFile(join(f.repo, 'feature.txt'), 'feature');
+  f.git('add', 'feature.txt'); f.git('commit', '-qm', 'Feature work');
+  if (history === 'merge') {
+    f.git('switch', '-q', 'feature'); f.git('merge', '--no-ff', '-qm', 'Merge side', 'side');
+  }
+  const head = f.git('rev-parse', 'feature');
+  f.git('switch', '-q', 'main');
+  if (history === 'clash') {
+    await writeFile(join(f.repo, 'feature.txt'), 'base');
+    f.git('add', 'feature.txt'); f.git('commit', '-qm', 'Conflicting base');
+  }
+  let first: string | undefined;
+  if (history === 'straight') {
+    const worktree = join(f.root, 'worktrees', 'trial', f.task.id);
+    // Simulate a copy interrupted after its first commit, before Foreman recorded the import.
+    f.git('worktree', 'add', '-b', 'foreman/' + f.task.id, worktree, 'main');
+    f.git('-C', worktree, 'cherry-pick', '-x', 'feature^');
+    first = f.git('-C', worktree, 'rev-parse', 'HEAD');
+  }
+  await f.start();
+  const task = await f.state('stuck');
+  const git = (...args: string[]) => f.git('-C', task.worktree, ...args);
+  if (history === 'straight') {
+    assert.equal(task.needs_you_reason, 'The agent finished without changing anything.');
+    assert.deepEqual(task.from_branch_copied, { branch: 'feature', head, commits: 2 });
+    const imported = git('rev-parse', 'HEAD');
+    assert.equal(git('rev-parse', 'HEAD^'), first);
+    assert.equal(await readFile(join(task.worktree, 'feature.txt'), 'utf8'), 'feature');
+    assert.ok((await f.store.transition(task.id, 'retry', 'try now')).ok);
+    await f.state('ready');
+    assert.equal(git('rev-parse', 'HEAD^'), imported);
+    assert.equal((await f.store.readEvents(task.id)).filter(e => e.type === 'from-branch').length, 1);
+  } else {
+    assert.match(task.needs_you_reason, history === 'merge' ? /Branch feature contains merge commits/ : /commit [a-f0-9]+ clashes in feature.txt/);
+    assert.equal(task.from_branch_copied, undefined);
+    assert.equal(git('rev-parse', 'HEAD'), task.base);
+    assert.equal(git('status', '--porcelain'), '');
+    assert.throws(() => git('rev-parse', '-q', '--verify', 'CHERRY_PICK_HEAD'));
+    assert.equal((await f.store.readRuns(task.id)).length, 0);
+  }
+});
 
 test('scenario: an unaffected older plan runs to Ready', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
@@ -469,6 +549,7 @@ for (const request of ['report-decision', 'report-options']) test(request + ' wa
   await f.start();
   const waiting = await f.state('decision');
   assert.equal(waiting.needs_you, true);
+  assert.equal(waiting.decision.choices.length, 2);
   assert.equal(waiting.decision.choices[1].effect, 'Build it now');
   assert.equal(transition(waiting, 'choose', ' ').ok, false);
   const answer = await f.store.transition(waiting.id, 'choose', 'Run a pilot');

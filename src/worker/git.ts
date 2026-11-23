@@ -5,11 +5,12 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { Project, Task } from '../core/index.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
-export async function git(repo: string, args: string[], signal: AbortSignal, timeout = 20000): Promise<string> {
+export async function git(repo: string, args: string[], signal: AbortSignal, timeout = 20000, input?: string): Promise<string> {
   let stdout = '';
   let pushOutput = '';
+  const fullOutput = args.includes('-z') || args.includes('--cherry-pick') || args[0] === 'for-each-ref';
   const combined = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
-  const result = await runProcess('git', ['-C', repo, ...args], { cwd: repo, signal: combined, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false' }, stderr: chunk => { if (args[0] === 'push') pushOutput += chunk; }, stdout: chunk => { if (args[0] === 'push') pushOutput += chunk; stdout = args.includes('-z') ? stdout + chunk : (stdout + chunk).slice(-262144); } });
+  const result = await runProcess('git', ['-C', repo, ...args], { cwd: repo, signal: combined, input, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false' }, stderr: chunk => { if (args[0] === 'push') pushOutput += chunk; }, stdout: chunk => { if (args[0] === 'push') pushOutput += chunk; stdout = fullOutput ? stdout + chunk : (stdout + chunk).slice(-262144); } });
   if (result.exit) throw new Error([pushOutput.trim() || result.output.trim(), combined.aborted ? String(combined.reason) : ''].filter(Boolean).join('\n') || `git ${args[0]} failed`);
   return args.includes('-z') ? stdout : stdout.trim();
 }
@@ -33,6 +34,38 @@ export async function buildNumber(repo: string, ref: string, signal: AbortSignal
 
 export async function baseHead(repo: string, signal: AbortSignal, preferred = ''): Promise<string> {
   return (await resolveBase(repo, signal, preferred)).commit;
+}
+export async function copyBranch(task: Task, branch: string, signal: AbortSignal) {
+  const tree = task.worktree!;
+  const run = (args: string[]) => git(tree, args, signal);
+  const head = await run(['rev-parse', '--verify', 'refs/heads/' + branch + '^{commit}']).catch(() => {
+    signal.throwIfAborted();
+    throw new Error(`Branch ${branch} no longer exists.`);
+  });
+  const range = task.base + '..' + head;
+  if (await run(['rev-list', '-1', '--merges', range])) {
+    throw new Error(`Branch ${branch} contains merge commits, and Foreman only copies branches with a straight line of commits. Rebase or squash that branch outside Foreman, or start the task without it.`);
+  }
+  const picking = () => run(['rev-parse', '-q', '--verify', 'CHERRY_PICK_HEAD']).catch(() => '');
+  const sequencer = resolve(tree, await run(['rev-parse', '--git-path', 'sequencer']));
+  const sequencing = () => stat(sequencer).then(entry => entry.isDirectory(), error => {
+    if (error.code !== 'ENOENT') throw error;
+    return false;
+  });
+  if (await picking() || await sequencing()) await run(['cherry-pick', '--abort']);
+  const missing = await run(['rev-list', '--reverse', '--right-only', '--cherry-pick', 'HEAD...' + head]);
+  if (missing) {
+    try { await git(tree, ['cherry-pick', '--allow-empty', '--stdin'], signal, 600000, missing + '\n'); }
+    catch (error) {
+      signal.throwIfAborted();
+      const files = (await run(['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
+      const commit = await picking();
+      if (commit || await sequencing()) await run(['cherry-pick', '--abort']);
+      if (!files.length) throw error;
+      throw new Error(`Foreman could not copy the work from branch ${branch}: commit ${commit.slice(0, 8)} clashes in ${files.join(', ')}. Fix it on that branch, or start the task without it.`);
+    }
+  }
+  return { branch, head, commits: Number(await run(['rev-list', '--count', range])) };
 }
 export async function resolveBase(repo: string, signal: AbortSignal, preferred = '', localOnly = false) {
   if (preferred) {

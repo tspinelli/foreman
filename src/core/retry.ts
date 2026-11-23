@@ -19,6 +19,8 @@ export function checkOnlyStop(task: Task, events: TaskEvent[]) {
 
 export async function canRetryChecks(store: ForemanStore, task: Task, events: TaskEvent[], signal: AbortSignal) {
   if (!task.base || !task.worktree || !checkOnlyStop(task, events)) return false;
+  // Imported commits alone do not mean the agent finished the request before setup failed.
+  if (task.from_branch_copied && !(await store.readRuns(task.id)).some(run => run.step === 'code' && run.exit === 0)) return false;
   const chat = await store.readChat('task', task.id);
   if (chat.some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) return false;
   return !await git(task.worktree, ['status', '--porcelain'], signal) &&
