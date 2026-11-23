@@ -4,7 +4,7 @@ export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
 export type Independence = 'other-provider' | 'other-model' | 'fresh-session';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
-export type Action = 'plan-stale' | 'plan-wrong' | 'replan' | 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
+export type Action = 'wait-for' | 'plan-stale' | 'plan-wrong' | 'replan' | 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
   'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'use-resolution' | 'resolve-myself' | 'retry' | 'more-budget' | 'decide' | 'choose' | 'stop-here' | 'stuck' | 'cancel';
 export const ownerActions = ['choose', 'stop-here', 'follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'use-resolution', 'resolve-myself', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
@@ -135,6 +135,7 @@ export interface Task {
   proposal_id?: string; proposal_ids?: string[]; proposal_applied?: boolean;
   declined?: boolean;
   after?: string[];
+  replan?: { outcome?: Task['outcome']; size: Task['size']; files?: string[]; plan: string; same_scope?: boolean };
   after_hint?: string[];
   decision?: { headline?: string; report: string; choices: { label: string; effect: string }[] };
   agent_note?: string;

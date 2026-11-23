@@ -129,6 +129,8 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.outcome === undefined || ['code', 'decision', 'research', 'staged'].includes(value.outcome), 'plan outcome');
   validFile(value.outcome !== 'staged' || Array.isArray(value.stages) && value.stages.length === 2 && value.stages.every((stage: any, i: number) => object(stage) && stage.outcome === (i ? 'code' : 'decision') && typeof stage.what === 'string' && stage.what.trim()), 'plan stages');
   validFile(value.files === undefined || fileList(value.files) && value.files.length <= 100, 'planned files');
+  const prior = value.replan;
+  validFile(prior === undefined || object(prior) && ['small', 'medium', 'large'].includes(prior.size) && (prior.outcome === undefined || ['code', 'decision', 'research', 'staged'].includes(prior.outcome)) && (prior.files === undefined || fileList(prior.files)) && typeof prior.plan === 'string' && (prior.same_scope === undefined || typeof prior.same_scope === 'boolean'), 'previous plan');
   validFile(value.overlap === undefined || object(value.overlap) && typeof value.overlap.task === 'string' && fileList(value.overlap.files), 'overlap');
   validFile(value.overlap_ok === undefined || typeof value.overlap_ok === 'boolean', 'overlap override');
   validFile(value.merge_with === undefined || typeof value.merge_with === 'string', 'conflicting landing');

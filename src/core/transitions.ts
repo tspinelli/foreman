@@ -2,6 +2,7 @@ import type { Task, Action, TransitionResult, State, TaskEvent } from './types.t
 import { randomUUID } from 'node:crypto';
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
+  'wait-for': { planning: 'inbox', running: 'queued' },
   'plan-stale': { queued: 'plan-ready' }, replan: { checking: 'planning' }, 'plan-wrong': { checking: 'plan-ready' },
   decide: { running: 'decision', checking: 'decision' }, choose: { decision: 'queued' }, 'stop-here': { decision: 'done' },
   research: { inbox: 'running', queued: 'running' }, 'report-ready': { running: 'ready' }, 'follow-up': { ready: 'running' }, finish: { ready: 'done' },
@@ -14,7 +15,7 @@ const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'more-budget': { stuck: 'queued' },
 };
 const eventTypes: Record<Action, string> = {
-  'plan-stale': 'plan-stale', replan: 'replan', 'plan-wrong': 'plan-wrong',
+  'wait-for': 'waiting', 'plan-stale': 'plan-stale', replan: 'replan', 'plan-wrong': 'plan-wrong',
   decide: 'decision-needed', choose: 'decided', 'stop-here': 'done',
   research: 'research-started', 'report-ready': 'report-ready', 'follow-up': 'research-started', finish: 'done',
   ask: 'questions', answer: 'plan-started', 'start-planning': 'plan-started', 'plan-ready': 'plan-ready', queue: 'queued', approve: 'approved', 'approve-later': 'approved',
@@ -23,6 +24,7 @@ const eventTypes: Record<Action, string> = {
 };
 export const actions = Object.keys(eventTypes) as Action[];
 const copy: Record<Action, string> = {
+  'wait-for': 'Waiting for the tasks it depends on to land.',
   'plan-stale': 'Foreman changed how tasks run after this plan was approved.', replan: 'Planning again to correct an impossible plan.', 'plan-wrong': 'The corrected plan needs your approval.',
   decide: 'Needs your decision.', choose: 'Queued the task with your decision.', 'stop-here': 'Finished with the report as the result.',
   research: 'Started researching the question.', 'report-ready': 'The research report is ready.', 'follow-up': 'Researching your follow-up.', finish: 'Marked the research done.',
@@ -47,10 +49,12 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   if (task.kind && ['decide', 'choose', 'stop-here', 'accept', 'accept-anyway', 'request-changes', 'approve', 'approve-later', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || !task.kind && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
   if (task.kind === 'batch' && (action === 'follow-up' || action === 'finish' && !task.batch?.approved?.length)) state = undefined;
   if (action === 'choose' && !note?.trim() || action === 'decide' && !task.decision) state = undefined;
+  if (action === 'wait-for' && !task.after?.length) state = undefined;
+  if (state === 'planning' && task.after?.length && ['answer', 'change-plan', 'start-planning'].includes(action)) state = 'inbox';
   if ((action === 'start' || action === 'research') && task.after?.length) state = undefined;
   if (action === 'queue' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued';
   if (action === 'accept' && task.state === 'stuck' && !task.kind && task.needs_you_reason === 'The agent finished without changing anything.' && !task.mismatch && !task.landing && (task.gates || []).every(g => ['passed', 'skipped'].includes(g.status))) state = 'landing';
-  if (action === 'plan-ready' && task.state === 'planning' && !task.after_hint?.length && !task.plan_findings?.length && (task.size === 'small' && !task.jira_key && !task.from_research || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
+  if (action === 'plan-ready' && task.state === 'planning' && !task.after_hint?.length && !task.plan_findings?.length && (task.replan ? task.replan.same_scope : task.size === 'small' && !task.jira_key && !task.from_research || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
   if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || task.needs_you_reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || task.landing && task.needs_you_reason.startsWith('The checks failed after merging newer work:')))) state = undefined;
   if (action === 'ready' && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
   if (['resolve-myself', 'use-resolution'].includes(action) && (!task.merge_review || action === 'use-resolution' && task.merge_review.approved)) state = undefined;
@@ -65,6 +69,8 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     g.status === 'pending' && task.needs_you_reason.startsWith(g.name + ' still fails after two fix attempts:')
   ));
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
+    ...(action === 'wait-for' && task.state === 'planning' ? { plan: '' } : {}),
+    ...(action === 'plan-ready' ? { replan: undefined } : {}),
     ...(action === 'plan-stale' ? { plan_stale: true } : {}),
     ...(action === 'change-plan' ? { plan_stale: undefined } : {}),
     ...(['replan', 'plan-wrong'].includes(action) ? { gates: undefined, worker: undefined, auto_plan: action === 'replan' } : {}),
@@ -87,7 +93,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || retryReview || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   const eventType = action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
-  const text = task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? (task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
+  const text = task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
   return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { action, from: task.state, to: state, ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 

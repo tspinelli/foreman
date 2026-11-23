@@ -27,6 +27,7 @@ if (prompt.includes('The owner says:') && prompt.includes('verify-continuation-i
   if (!path || !path.startsWith('.foreman-chat') || readFileSync(path, 'utf8') !== 'chat image') throw new Error('Continuation image was not readable inside the worktree.');
 }
 if (step === 'research') {
+  if (prompt.includes('inspect-landed-file') && readFileSync('landed.txt', 'utf8') !== 'landed') throw new Error('Missing landed code');
   const web = !prompt.includes('You have no web access');
   if (prompt.includes('Follow-up question:')) {
     if (claude && !args.includes('--resume')) throw new Error('Follow-up did not resume the Claude research session');
@@ -61,7 +62,7 @@ if (step === 'research') {
 } else if (step === 'critic') {
   if (request.includes('broken-critic')) { done({}); process.exit(0); }
   if (!claude && !args.some(arg => arg.includes('sandbox_mode="read-only"')) && !args.includes('read-only')) throw new Error('Plan check needs read-only permissions.');
-  done({ findings: request.includes('contradictory-files') ? [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] : [] });
+  done({ ...(prompt.includes('Include same_scope') ? { same_scope: true } : {}), findings: request.includes('contradictory-files') ? [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] : [] });
 } else if (step === 'plan') {
   if (request.includes('wrong-project-plan')) { done({ wrong_project: { project: 'other', reason: 'The implementation lives there.' } }); process.exit(0); }
   if (request.includes('questions-needed') && !prompt.includes('Answer: 42')) { done({ questions: ['Which answer should it return?', 'Should the existing check pass?'] }); process.exit(0); }
@@ -69,7 +70,11 @@ if (step === 'research') {
   if (request.includes('ibird-0039')) { done({ outcome: 'code', size: 'medium', files: ['package.json'], steps: ['code', 'check'], plan_markdown: 'Upgrade the PostHog package.', done_when: 'The dependency check passes.' }); process.exit(0); }
   if (request.includes('ibird-0038')) { done({ outcome: 'code', size: 'medium', files: ['package.json'], steps: ['code', 'check'], plan_markdown: 'Bump Expo in package.json.', done_when: 'The dependency bump passes checks.' }); process.exit(0); }
   if (request.includes('foreman-0134')) { done({ outcome: 'decision', size: 'small', steps: [], plan_markdown: 'Return the pilot report.', done_when: 'The owner has four pilot choices.' }); process.exit(0); }
-  done({ outcome: 'code', ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}), ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
+  const dependency = request.match(/report-dependency ([a-z0-9]+-\d{4})/);
+  if (dependency) {
+    for (let i = 0; i < 600 && !existsSync('.fake-dependency-ready'); i++) await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  done({ outcome: 'code', ...(dependency ? { depends_on: [dependency[1]] } : {}), ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}), ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
   if (request.includes('plan-wrong')) { done({ plan_wrong: { reason: 'The report folder is cleared.', corrected_plan: 'Return the report in the result.' } }); process.exit(0); }
   if (step === 'review' && request.includes('steer-checking') && !existsSync('.fake-review-started')) {

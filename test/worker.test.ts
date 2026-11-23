@@ -1586,7 +1586,7 @@ test('configured full-build checks share the build slot and receive the stable f
   assert.ok(log.includes(join(f.store.root, 'cache/builds/trial')));
 });
 
-test('approved work waits for landing and a cancelled dependency needs the owner', async t => {
+test('scenario: planning waits for landing and a cancelled dependency needs the owner', async t => {
   const f = await fixture(t);
   const a = await f.store.createTask('trial', { title: 'First', request: '', backlog: true });
   const cancelled = await f.store.createTask('trial', { title: 'Cancelled', request: '', backlog: true });
@@ -1594,13 +1594,57 @@ test('approved work waits for landing and a cancelled dependency needs the owner
     task => ({ ...task, state: 'queued', plan: 'Waiting plan' }));
   await f.store.editTask(f.task.id, { after: [a.id.split('-')[1]] });
   await f.start();
-  await f.state('queued');
   await f.store.transition(cancelled.id, 'cancel');
   await until(async () => (await f.store.getTask(other.id)).state === 'stuck');
   assert.match((await f.store.getTask(other.id)).needs_you_reason, new RegExp(cancelled.id + ' was cancelled'));
-  assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), ['plan']);
+  assert.equal((await f.store.getTask(f.task.id)).state, 'inbox');
+  assert.deepEqual(await f.store.readRuns(f.task.id), []);
   await f.store.updateTask(a.id, task => ({ ...task, state: 'done' }));
   assert.equal((await f.state('ready')).after, undefined);
+});
+
+for (const changed of [false, true]) test(`scenario: replan after landing with changed files=${changed}`, async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const dependency = await f.store.createTask('trial', { title: 'First', request: '' }, task => ({ ...task, state: 'done' }));
+  await f.store.writeProject({ ...await f.store.getProject('trial'), plan_critic: true });
+  await f.store.updateTask(f.task.id, task => ({ ...task, outcome: 'code', files: changed ? ['old.js'] : [], after: [dependency.id] }));
+  await f.start();
+  const task = await f.state(changed ? 'plan-ready' : 'ready');
+  assert.equal(task.replan, undefined);
+  assert.equal((await f.store.readRuns(task.id)).filter(run => run.step === 'plan').length, 1);
+  if (changed) assert.ok((await f.store.readEvents(task.id)).some(event => event.text.includes('files were old.js, now unspecified')));
+});
+
+test('scenario: waiting research reads the landed code in its existing copy', async t => {
+  const f = await fixture(t, 'inspect-landed-file');
+  const dependency = await f.store.createTask('trial', { title: 'First', request: '', backlog: true });
+  const worktree = join(f.root, 'research-copy'), base = f.git('rev-parse', 'HEAD');
+  f.git('worktree', 'add', '--detach', worktree, base);
+  await f.store.updateTask(f.task.id, task => ({ ...task, kind: 'research', steps: ['research'], base, worktree, after: [dependency.id] }));
+  await writeFile(join(f.repo, 'landed.txt'), 'landed');
+  f.git('add', 'landed.txt'); f.git('commit', '-qm', 'Land dependency');
+  await f.store.updateTask(dependency.id, task => ({ ...task, state: 'done' }));
+  await f.start();
+  assert.equal((await f.state('ready')).base, f.git('rev-parse', 'HEAD'));
+});
+
+for (const landed of [false, true]) test(`scenario: planner reports a dependency with landed=${landed}`, async t => {
+  const f = await fixture(t);
+  const dependency = await f.store.createTask('trial', { title: 'First', request: '', backlog: true });
+  await f.store.editTask(f.task.id, { request: 'report-dependency ' + dependency.id });
+  await f.start();
+  const tree = await until(async () => (await f.store.readRuns(f.task.id)).length && (await f.store.getTask(f.task.id)).worktree);
+  if (landed) {
+    f.git('commit', '--allow-empty', '-qm', 'Land dependency');
+    await f.store.updateTask(dependency.id, task => ({ ...task, state: 'done' }));
+  } else {
+    await f.store.updateTask(f.task.id, task => ({ ...task, after: [dependency.id] }));
+  }
+  await writeFile(join(tree, '.fake-dependency-ready'), '');
+  const task = await f.state(landed ? 'ready' : 'inbox');
+  if (!landed) { assert.deepEqual(task.after, [dependency.id]); assert.equal(task.plan, ''); }
+  await until(async () => (await f.store.readRuns(task.id)).some(run => run.ended));
+  assert.equal((await f.store.readRuns(task.id)).filter(run => run.step === 'plan').length, landed ? 2 : 1);
 });
 
 test('a mentioned dependency holds a small plan for an explicit choice', async t => {

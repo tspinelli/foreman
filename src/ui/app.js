@@ -116,7 +116,7 @@ function statusSentence(t) {
   if (t.state === "queued" && t.overlap) return `Waiting for ${t.overlap.task}: both change ${t.overlap.files.join(", ")}. It starts from the latest code once that lands.`;
   if (["inbox", "queued"].includes(t.state) && t.backlog) return t.state === "queued" ? "Plan approved and in the backlog. It starts when you start it." : "In the backlog. It starts when you start it.";
   if (t.worker?.pause?.reason && t.worker.pause.until > Date.now()) return t.worker.pause.reason;
-  if (t.state === "queued" && t.after?.length) return `Waiting for ${t.after.join(", ")} to land.`;
+  if (["inbox", "queued"].includes(t.state) && t.after?.length) return `Waiting for ${t.after.join(", ")} to land${!t.kind && (!t.plan?.trim() || t.replan) ? "; it will be planned then" : ""}.`;
   const waiting = store.activity.get(t.id);
   if (["inbox", "queued", ...LIVE].includes(t.state) && waiting?.startsWith("Waiting for the Mac:")) return waiting;
   if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
@@ -1199,7 +1199,7 @@ const tnum = (id) => `<span class="tnum">${esc(id)}</span>&nbsp;`;
 function row(t, { move = false, where = true, sub } = {}) {
   const live = LIVE.has(t.state);
   const waiting = ["inbox", "queued"].includes(t.state) && store.activity.get(t.id)?.startsWith("Waiting for the Mac:");
-  const line = waiting ? statusSentence(t) : sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : (backlogWaits(t).length || t.state === "queued" && (t.overlap || t.after?.length)) ? statusSentence(t) : "");
+  const line = waiting ? statusSentence(t) : sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : (backlogWaits(t).length || ["inbox", "queued"].includes(t.state) && (t.overlap || t.after?.length)) ? statusSentence(t) : "");
   return `<li data-key="${esc(t.id)}">
     <a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}
     <span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>

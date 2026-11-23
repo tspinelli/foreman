@@ -65,8 +65,12 @@ function independenceText(mode: NonNullable<RunReceipt['independence']>, agent: 
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary } from './prompts.ts';
 
+function dependencyIds(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= 10 && value.every(id => typeof id === 'string' && /^[a-z0-9]+-\d{4}$/.test(id));
+}
 export function validatePlan(value: any) {
   if (!['small', 'medium', 'large'].includes(value?.size) || !Array.isArray(value.steps) || !value.steps.every((s: string) => ['research', 'plan', 'code', 'check', 'review', 'security'].includes(s)) || typeof value.plan_markdown !== 'string' || typeof value.done_when !== 'string' || !value.done_when.trim()) throw new Error('The agent did not return the required plan JSON.');
+  if (value.depends_on !== undefined && !dependencyIds(value.depends_on)) throw new Error('The planner returned invalid task dependencies.');
   if (value.category !== undefined && !isCategory(value.category)) throw new Error('The planner returned an unknown task category.');
   if (value.gates !== undefined && (!Array.isArray(value.gates) || !value.gates.every((key: string) => ['types', 'lint', 'tests', 'review', 'security'].includes(key)))) throw new Error('The planner returned an unknown gate.');
   if (value.lockfiles !== undefined && !podfileLockPaths(value.lockfiles)) throw new Error('The planner returned invalid CocoaPods lockfile paths.');
@@ -395,11 +399,11 @@ export class Worker {
       for (const task of [...tasks].reverse().sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity))) {
         if (this.#closed || this.#paused) break;
         if (task.backlog && ['inbox', 'queued'].includes(task.state) || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
-        if (task.after?.length && task.state === 'queued' && (task.plan.trim() || task.kind === 'research')) {
+        if (task.after?.length && ['inbox', 'queued'].includes(task.state)) {
           const states = task.after.map(id => tasks.find(other => other.id === id)?.state);
           const cancelled = task.after.filter((_, i) => !states[i] || states[i] === 'cancelled');
           if (cancelled.length) {
-            await this.#ask(task, 'stuck', `${cancelled.join(', ')} ${cancelled.length === 1 ? 'was' : 'were'} cancelled, so this task will not start on its own. ${cancelled.length === task.after.length ? 'Try again to start it now' : 'Try again to resume waiting for the remaining tasks'}, or cancel it.`, { state: 'queued', after: task.after }, { remove_after: cancelled });
+            await this.#ask(task, 'stuck', `${cancelled.join(', ')} ${cancelled.length === 1 ? 'was' : 'were'} cancelled, so this task will not start on its own. ${cancelled.length === task.after.length ? 'Try again to start it now' : 'Try again to resume waiting for the remaining tasks'}, or cancel it.`, { state: task.state, after: task.after }, { remove_after: cancelled });
             continue;
           }
           const landed = task.after.filter((_, i) => states[i] === 'done');
@@ -407,9 +411,12 @@ export class Worker {
             await this.store.updateTask(task.id, current => {
               const remaining = current.after?.filter(id => !landed.includes(id));
               current.after = remaining?.length ? remaining : undefined;
+              if (!current.after && current.state === 'queued' && !current.kind && current.plan.trim()) {
+                current.replan ??= { outcome: current.outcome, size: current.size, files: current.files, plan: current.plan };
+              }
               return current;
             });
-            for (const id of landed) await this.#event(task.id, 'dependency-landed', `${id} landed.`);
+            for (const id of landed) await this.#event(task.id, 'dependency-landed', `${id} landed.${landed.length === task.after.length && task.plan.trim() && !task.kind ? " Foreman is planning this again on the latest code." : ""}`);
           }
           continue;
         }
@@ -716,6 +723,7 @@ export class Worker {
       } catch { head = randomUUID(); }
     }
     const ask = makeAsk(kind, task, note, { head, base: task.base ?? '', dirty });
+    if (kind === 'plan-ready' && task.replan) return this.store.transition(task.id, kind, note, lock, { ...input, ask });
     const events = await this.store.readEvents(task.id);
     const { next, response, original, tried, circle } = guard(events, ask);
     let action: Action = kind;
@@ -754,7 +762,7 @@ export class Worker {
   }
   async #launch(task: Task, admitWaitMs?: number): Promise<void> {
     const current = await this.store.updateTask(task.id, latest => {
-      if (latest.state !== task.state || latest.backlog && ['inbox', 'queued'].includes(latest.state) || !activeStates.includes(latest.state)) throw new Interrupted('Task changed before starting.');
+      if (latest.state !== task.state || (latest.backlog || latest.after?.length) && ['inbox', 'queued'].includes(latest.state) || !activeStates.includes(latest.state)) throw new Interrupted('Task changed before starting.');
       latest.worker ??= { epoch: randomUUID(), spent_ms: 0, tokens: 0 };
       return latest;
     });
@@ -820,6 +828,22 @@ export class Worker {
     await this.#event(task.id, 'fresh-start', `Started from the latest ${latest.name}.`);
     return updated;
   }
+  async #dependsOn(ctx: Context, project: Project, task: Task, ids: unknown, canRetry: boolean) {
+    if (!dependencyIds(ids)) throw new Error('The agent returned invalid task dependencies.');
+    const named = (await this.store.listTasks()).filter(other => other.id !== task.id && ids.includes(other.id));
+    const open = named.filter(other => other.state !== 'done' && other.state !== 'cancelled').map(other => other.id);
+    if (open.length) {
+      await this.#save(ctx, current => ({ ...current, after: [...new Set([...(current.after ?? []), ...open])] }));
+      await this.#move(ctx, 'wait-for');
+      await this.#event(ctx.id, 'dependency-found', `The agent found this needs ${open.join(', ')} first. They are in Starts after. It will run again once they land.`);
+      throw new Interrupted();
+    }
+    if (canRetry && named.length && named.every(other => other.state === 'done') && (await this.#freshStart(ctx, project, task)).base !== task.base) {
+      await this.#event(ctx.id, 'dependency-retry', `${named.map(other => other.id).join(', ')} landed since this copy was made; running again on the latest code.`);
+      return true;
+    }
+    return false;
+  }
   async #flow(ctx: Context): Promise<void> {
     let task = await this.#task(ctx);
     const project = await this.store.getProject(task.project);
@@ -860,7 +884,7 @@ export class Worker {
     }
     if (task.state === 'inbox') task = await this.#move(ctx, 'start-planning');
     // A task that got stuck before it had a plan plans again when retried.
-    if (task.state === 'queued' && !task.plan.trim()) task = await this.#move(ctx, 'start-planning');
+    if (task.state === 'queued' && (!task.plan.trim() || task.replan)) task = await this.#move(ctx, 'start-planning');
     if (task.state === 'planning') {
       // Plan against the same clean worktree the coder will use, never the owner's own checkout
       // (which can hold uncommitted work the task branch won't have).
@@ -888,15 +912,17 @@ export class Worker {
       if (value?.wrong_project !== undefined) throw new Error('The agent did not return a project and reason for the project mismatch.');
       validatePlan(value);
       let findings: NonNullable<Task['plan_findings']> = [];
+      let sameScope = false;
       if (project.plan_critic !== false) {
         let count = 0;
         let failure = '';
         try {
           const open = (await this.store.listTasks()).filter(other => other.id !== task.id && !['done', 'cancelled'].includes(other.state));
-          const check = await this.#agentTurn(ctx, project, 'critic', cwd, `Proposed plan: ${JSON.stringify(value)}\nConfigured checks: ${JSON.stringify({ checks: project.checks, gates: project.gates })}\nOpen tasks: ${JSON.stringify(open.map(({ id, title }) => ({ id, title })))}`, undefined, false, true);
+          const check = await this.#agentTurn(ctx, project, 'critic', cwd, `Proposed plan: ${JSON.stringify(value)}${task.replan ? `\nApproved plan: ${task.replan.plan}\nInclude same_scope (boolean): does the new plan deliver the same behaviour and deliverables as the approved plan?` : ''}\nConfigured checks: ${JSON.stringify({ checks: project.checks, gates: project.gates })}\nOpen tasks: ${JSON.stringify(open.map(({ id, title }) => ({ id, title })))}`, undefined, false, true);
           if (!planFindings(check?.findings)) throw new Error('The plan check returned invalid findings.');
           findings = check.findings;
           count = findings.length;
+          sameScope = !count && check.same_scope === true;
           if (count) {
             const revised = await this.#agentTurn(ctx, project, 'plan', cwd, `Revise this plan once to address the findings you agree with. Return the complete plan JSON with an unresolved array of remaining {problem,suggestion} items.\nPlan: ${JSON.stringify(value)}\nFindings: ${JSON.stringify(findings)}`, undefined, false, true);
             validatePlan(revised);
@@ -915,6 +941,14 @@ export class Worker {
       const descriptions = { code: 'Code changes', decision: 'A report with choices for you (no code changes)', research: 'A research report saved in project notes' };
       const description = outcome === 'staged' ? value.stages?.map((stage: any, i: number) => `Stage ${i + 1} (${stage.outcome}): ${stage.what}`).join('\n\n') : descriptions[outcome as keyof typeof descriptions];
       const files: string[] | undefined = value.files && [...new Set<string>(value.files)];
+      const changes: string[] = [];
+      if (task.replan) {
+        const prior = task.replan;
+        if (prior.outcome !== outcome) changes.push(`outcome was ${prior.outcome ?? 'unspecified'}, now ${outcome}`);
+        if (prior.size !== value.size) changes.push(`size was ${prior.size}, now ${value.size}`);
+        if (JSON.stringify([...(prior.files ?? [])].sort()) !== JSON.stringify([...(files ?? [])].sort())) changes.push(`files were ${prior.files?.join(', ') || 'unspecified'}, now ${files?.join(', ') || 'unspecified'}`);
+        if (!changes.length && !sameScope) changes.push(`could not confirm the same deliverables. Previous plan:\n${prior.plan}\nNew plan:\n${value.plan_markdown}`);
+      }
       const fileSection = files?.length ? '\n\n## Files expected to change\n\n' + files.map(file => `- \`${file}\``).join('\n') : '';
       const lockfiles: string[] = value.lockfiles ?? [];
       const lockSection = lockfiles.length ? '\n\n## Lockfiles\n\n' + lockfiles.map(path => `- \`${path}\``).join('\n') : '';
@@ -924,7 +958,8 @@ export class Worker {
       const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
       const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
-      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${podSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
+      task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${podSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
+      if (changes.length) await this.#event(ctx.id, 'plan-changed', 'Please review the new plan: ' + changes.join('; '));
       task = await this.#move(ctx, 'plan-ready');
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }
@@ -1460,6 +1495,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await git(project.repo, ['worktree', 'add', '--detach', tree, base], ctx.controller.signal);
       task = await this.#save(ctx, t => ({ ...t, base, worktree: tree }));
     }
+    task = await this.#freshStart(ctx, project, task);
     await mkdir(join(this.store.root, 'projects', project.id, 'notes'), { recursive: true });
     if (task.kind === 'batch') {
       const planned = batchPlan(await this.#agent(ctx, project, 'plan', await workdir(task.worktree!, project.subdir)), task.batch!.items);
@@ -1487,7 +1523,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security') throw new Recheck(); previous = error.receipt; }
     }
   }
-  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false): Promise<any> {
+  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false, dependencyRetry = false): Promise<any> {
     let task = await this.#task(ctx);
     project = await this.store.getProject(project.id);
     const settings = await this.store.readSettings();
@@ -1602,6 +1638,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     let outcome: Awaited<ReturnType<typeof runAgent>> | undefined;
     const turnInterrupt = new AbortController(); ctx.turnInterrupt = turnInterrupt; ctx.chatId = continuation?.message.id;
     let before = '';
+    let rerun = false;
     let initialSnapshot = '';
     let chatImages: string | undefined;
     try {
@@ -1653,7 +1690,11 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.store.saveChat('task', ctx.id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: reply, state: 'answered', run: receipt.run, reply_to: continuation.message.id });
         await this.store.saveChat('task', ctx.id, { ...continuation.message, state: 'answered', run: receipt.run, waiting_reason: undefined });
       }
-      if (!instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
+      if (!instructionsOnly && ['plan', 'research', 'code'].includes(step) && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
+        const ids = lastJson(outcome.parser.final)?.depends_on;
+        if (ids !== undefined) rerun = await this.#dependsOn(ctx, project, task, ids, !dependencyRetry);
+      }
+      if (!rerun && !instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
         const value = agentResult(lastJson(outcome.parser.final), outcome.parser.final);
         if (projectMismatch(value)) throw new NoChanges(value);
         if (step === 'code' && value?.decision !== undefined) throw new NeedsDecision(value.decision);
@@ -1706,6 +1747,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#save(ctx, task => task).catch(() => {});
     }
     await this.#task(ctx);
+    if (rerun) return this.#agentTurn(ctx, project, step, cwd, originalExtra, undefined, instructionsOnly, optional, retried, true);
     const failure = outcome?.parser.pause;
     if (failure) {
       const since = Date.now();
@@ -1718,7 +1760,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const retry = usableRule(current, project, configuredStep, task.size, rule, state, Date.now(), optional ? 0 : this.#authGraceMs);
       if (!('use' in retry)) return this.#waitForProvider(ctx, rule.agent, state, retry, optional);
       if (!optional && failure?.kind === 'limit') return this.#pause(ctx, rule.agent, failure);
-      if (!retried) return this.#agentTurn(ctx, project, step, cwd, originalExtra, continuation, instructionsOnly, optional, true);
+      if (!retried) return this.#agentTurn(ctx, project, step, cwd, originalExtra, continuation, instructionsOnly, optional, true, dependencyRetry);
       if (optional) throw new Error(state[rule.agent].why);
       return this.#pause(ctx, rule.agent, { kind: failure?.kind ?? 'limit', until: Date.now() + 1000 }, state[rule.agent].why);
     }
