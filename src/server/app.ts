@@ -9,6 +9,7 @@ import { HealthCheck } from './health.ts';
 import { CliUpdates } from './cli-updates.ts';
 import { agentRunsActive, cliAdmission } from '../worker/runner.ts';
 import { addSources, sourceAction, sourceView, sourceStatus } from '../core/sources.ts';
+import { conflictMarkers, resolveTarget, terminalFolderAllowed } from './folders.ts';
 import { git, resolveBase } from '../worker/git.ts';
 import { safeBranch } from '../core/validation.ts';
 import { localBaseNotice } from '../worker/local-base.ts';
@@ -549,12 +550,32 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const request = `${note}\n\nThis came back after ${task.id} ("${task.title}") was done${task.landed_commit ? `, landed in ${task.landed_commit}` : ''}.\n\n${task.request}`;
       return send(res, { task: await store.createTask(task.project, { title: `Fix again: ${task.title}`, request, jira_key: task.jira_key, attachments: input.attachments }) }, 201);
     }
-    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/terminal$/)) && method === 'POST') {
+    if (method === 'POST' && path === '/api/terminal') {
+      const { path: folder } = await body(req);
+      const settings = await store.readSettings();
+      if (!await terminalFolderAllowed(settings, await store.listProjects(), folder)) throw new ForemanError("Foreman only opens Terminal in a task's working folder or a project's own folder.", 403);
+      const app = settings.terminal_app ?? 'Terminal';
+      const opener = spawn('/usr/bin/open', ['-a', app, folder], { detached: true, stdio: 'ignore' });
+      const [code] = await once(opener, 'exit');
+      if (code !== 0) throw new ForemanError(`Could not open ${app}. Choose a terminal app installed on this Mac in Settings.`, 500);
+      return send(res, { path: folder });
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/conflicts$/)) && method === 'GET') {
       const task = await store.getTask(match[1]);
-      if (!task.worktree) throw new ForemanError('This task has no copy of the code on disk.', 409);
-      const { spawn } = await import('node:child_process');
-      spawn('/usr/bin/open', ['-a', 'Terminal', task.worktree], { detached: true, stdio: 'ignore' }).unref();
-      return send(res, { path: task.worktree });
+      if (task.state !== 'stuck') throw new ForemanError('This task is no longer waiting for a resolution.', 409);
+      const { worktree, files } = await resolveTarget(await store.readSettings(), task);
+      return send(res, { files: await conflictMarkers(worktree, files) });
+    }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/mark-resolved$/)) && method === 'POST') {
+      const result = await store.transition(match[1], 'retry', undefined, { state: 'stuck', beforeSave: async task => {
+        const { worktree, files } = await resolveTarget(await store.readSettings(), task);
+        const remaining = (await conflictMarkers(worktree, files)).filter(entry => entry.markers);
+        if (remaining.length) throw new ForemanError('Some files still have conflict markers: ' + remaining.map(entry => entry.file).join(', '), 409);
+        try { await git(worktree, ['--literal-pathspecs', 'add', '--', ...files], AbortSignal.timeout(20000)); }
+        catch { throw new ForemanError('Git could not stage the conflicted files. Open the working folder and check git status before trying again.', 409); }
+      } });
+      if (!result.ok) throw new ForemanError(result.error.message, 409, result.error.code);
+      return send(res, { task: result.task });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/watched$/)) && method === 'POST') {
       const task = await store.getTask(match[1]);

@@ -427,7 +427,7 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string, guard?: { review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
     for (const listener of this.changes.listeners('before-transition')) await (listener as any)(id, action);
@@ -488,6 +488,7 @@ export class ForemanStore {
           await this.writeProject({ ...await this.getProject(task.project), last_build: result.task.build });
         });
       }
+      await guard?.beforeSave?.(task);
       await this.#appendEvent(id, result.event);
       if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
       await this.#saveTask(await this.taskFile(id), result.task);

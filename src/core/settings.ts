@@ -7,7 +7,7 @@ import { ForemanError } from './types.ts';
 import { ceilings } from '../worker/allowance.ts';
 import { defaultCeiling, escalationLadder, modelRule, retryModels } from '../worker/config.ts';
 import { modelCatalog } from './models.ts';
-import { object, mergeCategoryRules, mergeModelRules } from './validation.ts';
+import { object, terminalApps, mergeCategoryRules, mergeModelRules } from './validation.ts';
 export interface JiraConnection { site: string; email: string; token: string }
 export interface TelegramBot { token: string; bot_username?: string; offset?: number }
 export interface TelegramConnection {
@@ -98,6 +98,7 @@ export async function publicSettings(store: ForemanStore) {
   const catalog = await modelCatalog(store, false, true);
   return { providers: settings.providers ?? {}, retry_models: { codex: retryModels(catalog, 'codex'), claude: retryModels(catalog, 'claude') }, escalation: settings.escalation ?? {}, default_escalation_ceiling: defaultCeiling(catalog),
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
+    terminal_app: settings.terminal_app ?? 'Terminal', terminal_apps: terminalApps,
     ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency, heavy_at_once: settings.heavy_at_once, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_by_category: settings.model_rules_by_category ?? {},
     model_rules_small: settings.model_rules_small ?? {},
@@ -110,6 +111,10 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.providers !== undefined) {
       if (!object(input.providers)) throw new ForemanError('Choose which AI providers you have.');
       settings.providers = { ...settings.providers, ...input.providers };
+    }
+    if (input.terminal_app !== undefined) {
+      if (!terminalApps.includes(input.terminal_app)) throw new ForemanError('Choose a terminal app from the list.');
+      settings.terminal_app = input.terminal_app;
     }
     if (input.self_update_auto !== undefined) {
       if (typeof input.self_update_auto !== 'boolean') throw new ForemanError('Choose whether Foreman updates automatically.');

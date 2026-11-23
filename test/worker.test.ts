@@ -1417,6 +1417,20 @@ test('scenario: a ready task releases a queued task even in strict mode', async 
   assert.ok(!events.some(e => e.type === 'overlap-wait'));
 });
 
+test('scenario: resolving a merge by hand keeps the names for staging and retry', async t => {
+  const { task, root } = await fixture(t);
+  const review = { files: ['a.js'], head: 'head', incoming: 'incoming', index: 'index', hashes: ['hash'] };
+  const result = transition({ ...task, state: 'stuck', landing: { checks_pending: true }, merge_review: review, worktree: root }, 'resolve-myself');
+  assert.ok(result.ok);
+  assert.match(result.task.needs_you_reason, /1\. Open.*\n2\. Fix.*a\.js.*\n3\. Press Mark resolved and try again/);
+  assert.doesNotMatch(result.task.needs_you_reason, /under Result|Working folder:/);
+  assert.deepEqual(result.task.resolve_files, ['a.js']);
+  const retry = transition(result.task, 'retry');
+  assert.ok(retry.ok);
+  assert.equal(retry.task.state, 'landing');
+  assert.equal(retry.task.resolve_files, undefined);
+});
+
 for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive']) test(`landing conflict: ${scenario}`, async t => {
   const f = await fixture(t, `Fix answer.js${scenario === 'sensitive' ? ' plan-files' : ''}${scenario === 'markers left' ? ' merge-markers-left' : ''}`);
   if (scenario === 'sensitive') await f.store.writeProject({ ...await f.store.getProject('trial'), gates: { sensitive: ['answer'] } });

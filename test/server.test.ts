@@ -1,14 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { resolveTarget, terminalFolderAllowed } from '../src/server/folders.ts';
 import { uiVersion } from '../src/server/app.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fixture } from './server-fixture.ts';
 import { Jira } from '../src/integrations/jira.ts';
 import { chatSuggestions } from '../src/server/chat-suggestions.ts';
+
+test('terminal folders and conflict files stay in their allowed directories', async t => {
+  const { dir, store } = await fixture(t);
+  const settings = await store.readSettings(), root = settings.worker!.worktree_root!;
+  const worktree = join(root, 'task'), repo = join(dir, 'repo'), link = join(worktree, 'link');
+  await mkdir(worktree, { recursive: true });
+  await mkdir(repo);
+  await symlink(dir, link);
+  const allowed = (path: string) => terminalFolderAllowed(settings, [{ repo }], path);
+  assert.ok(await allowed(worktree));
+  assert.ok(await allowed(repo));
+  for (const path of [tmpdir(), root + '/../', link, join(root, 'missing')]) assert.equal(await allowed(path), false);
+  await assert.rejects(resolveTarget(settings, { worktree, resolve_files: ['../x'] }), { status: 403 });
+  await assert.rejects(resolveTarget(settings, { worktree: repo, resolve_files: ['a.js'] }), { status: 403 });
+  await assert.rejects(resolveTarget(settings, { worktree, resolve_files: ['link/x'] }), { status: 403 });
+});
 
 test('a malformed ticket import request cannot create a task', async t => {
   class StubJira extends Jira {

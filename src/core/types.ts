@@ -32,6 +32,7 @@ export interface Settings {
   heavy_at_once?: number;
   budget: Budget;
   concurrency?: number;
+  terminal_app?: string;
   morning_summary?: string;
   self_update_auto?: boolean;
   project_order?: string[]; // the owner's order of projects on the board
@@ -120,6 +121,7 @@ export interface Task {
   overlap?: { task: string; files: string[]; why?: string; since?: string; expected_minutes?: number };
   overlap_ok?: boolean;
   merge_with?: string;
+  resolve_files?: string[];
   merge_review?: { files: string[]; head: string; incoming: string; index: string; hashes: string[]; with?: string; approved?: boolean };
   backlog?: boolean; rank?: number; links?: string[];
   kind?: 'research' | 'batch';

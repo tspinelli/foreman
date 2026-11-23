@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
 import { atomicWrite, withLock } from '../core/files.ts';
 import { ForemanError } from '../core/index.ts';
@@ -29,6 +29,11 @@ export async function insideRoot(root: string, path: string): Promise<boolean> {
     catch (error: any) { if (error.code === 'ENOENT') return true; throw error; }
   }
   return beneath(await realpath(root), await realpath(path));
+}
+export async function directoryInside(root: string, path: string): Promise<boolean> {
+  if (!root || !isAbsolute(path) || path.includes('\0') || path.split(sep).includes('..')) return false;
+  try { return await insideRoot(root, path) && (await lstat(path, { throwIfNoEntry: false }))?.isDirectory() === true; }
+  catch { return false; }
 }
 export async function folderBytes(path: string): Promise<number> {
   try { return await measuredBytes(path); } catch { return 0; }
@@ -536,9 +541,12 @@ export async function sweep(store: ForemanStore, projectId?: string, selected?: 
 }
 export async function buildStorage(store: ForemanStore, project: Project, background = false) {
   const items = await inventory(store, project.id, project), last = await lastSweep(store);
+  const settings = await store.readSettings(), root = worktreeRoot(settings);
+  const folders = new Set<string>();
   const sizes = new Map<string, number>();
   const warnings = new Set(Object.values(last.failures?.[project.id] ?? {}));
   for (const path of new Set(items.flatMap(i => i.paths))) {
+    if (await directoryInside(root, path) || await directoryInside(project.repo, path)) folders.add(path);
     try { sizes.set(path, await measuredBytes(path, background)); }
     catch { sizes.set(path, 0); warnings.add('Could not measure ' + basename(path) + '. Refresh storage to try again.'); }
   }
@@ -553,9 +561,9 @@ export async function buildStorage(store: ForemanStore, project: Project, backgr
     }
     const error = item.error ?? last.failures?.[project.id]?.[item.item];
     if (error) warnings.add(error);
-    return { item: item.item, name: item.name, path: item.paths[0], bytes: Math.max(0, displayed), build_bytes: 0, removable: !!item.clean, removable_bytes: item.clean ? bytes : 0, manual: item.manual, why: error ? 'Could not be removed: ' + error : item.why };
+    return { item: item.item, name: item.name, path: item.paths[0], paths: item.paths.map(path => ({ path, terminal: folders.has(path) })), bytes: Math.max(0, displayed), build_bytes: 0, removable: !!item.clean, removable_bytes: item.clean ? bytes : 0, manual: item.manual, why: error ? 'Could not be removed: ' + error : item.why };
   });
-  const dd = derivedDataRoot(await store.readSettings());
+  const dd = derivedDataRoot(settings);
   const owner = (await Promise.all((await buildFoldersFor(dd, project.repo)).map(path => measuredBytes(path, background).catch(() => 0)))).reduce((a,b) => a+b, 0);
   return { copies, prepared: copies.filter(i => i.item.startsWith('prepared/')).reduce((n,i) => n+i.bytes, 0), owner, last, warnings: [...warnings], total_removable: copies.reduce((n,i) => n + (i.manual ? 0 : i.removable_bytes), 0) };
 }

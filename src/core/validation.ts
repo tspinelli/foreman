@@ -60,7 +60,9 @@ export function mergeCategoryRules(previous: any, input: any, catalog: ModelCata
   }
   return result;
 }
+export const terminalApps = ['Terminal', 'iTerm', 'Ghostty', 'Warp', 'WezTerm'];
 export function settingsFile(value: any, catalog?: ModelCatalog): asserts value is Settings {
+  validFile(value?.terminal_app === undefined || terminalApps.includes(value.terminal_app), 'settings');
   validFile(value?.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'settings');
   validFile(value?.folders === undefined || Array.isArray(value.folders) && value.folders.every((f: any) => object(f) && typeof f.name === 'string' && strings(f.projects)), 'settings');
   validFile(value?.project_order === undefined || strings(value.project_order), 'settings');
@@ -150,6 +152,7 @@ export function taskFile(value: any): asserts value is Task {
     && (value.overlap.expected_minutes === undefined || Number.isInteger(value.overlap.expected_minutes) && value.overlap.expected_minutes > 0), 'overlap');
   validFile(value.overlap_ok === undefined || typeof value.overlap_ok === 'boolean', 'overlap override');
   validFile(value.merge_with === undefined || typeof value.merge_with === 'string', 'conflicting landing');
+  validFile(value.resolve_files === undefined || fileList(value.resolve_files) && value.resolve_files.length > 0, 'conflicted files');
   const review = value.merge_review;
   validFile(review === undefined || object(review) && fileList(review.files) && review.files.length > 0 && ['head', 'incoming', 'index'].every(key => typeof review[key] === 'string') && strings(review.hashes) && review.hashes.length === review.files.length && review.hashes.every((hash: string) => /^[a-f0-9]{64}$/.test(hash)) && (review.with === undefined || typeof review.with === 'string') && (review.approved === undefined || typeof review.approved === 'boolean'), 'merge review');
   for (const ids of [value.after, value.after_hint]) validFile(ids === undefined || strings(ids) && ids.length <= 10 && ids.every((id: string) => /^[a-z0-9]+-\d{4}$/.test(id)), 'task dependencies');

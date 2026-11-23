@@ -28,6 +28,14 @@ const store = {
 // ---------- small helpers ----------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+function folderPath(path, { terminal = true } = {}) {
+  const value = esc(path);
+  return `<span class="prose actions flush"><code class="file">${value}</code>
+    <button type="button" class="quiet" data-copy-path="${value}" aria-label="Copy path ${value}">Copy path</button>
+    ${terminal ? `<button type="button" class="quiet" data-terminal-path="${value}" aria-label="Open ${value} in Terminal">Open in Terminal</button>` : ""}
+    <span class="hint" aria-live="polite"></span></span>`;
+}
+
 async function api(path, options) {
   let res;
   try {
@@ -127,6 +135,7 @@ function statusSentence(t) {
   if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
   if (t.kind === "research" && t.state === "running") return "Investigating the question.";
   if (t.state === "decision" && t.decision?.headline) return t.decision.headline;
+  if (t.state === "stuck" && t.needs_you_reason?.startsWith("You chose to resolve the conflict yourself. Open the task’s working folder under Result")) return "Open the working folder, fix the conflicted files, stage them with git add, then press Try again.";
   if (t.needs_you && t.needs_you_reason) return t.needs_you_reason;
   return {
     inbox: "Waiting to start.", planning: "Working out a plan.", "plan-ready": "The plan is ready for you to approve.",
@@ -593,7 +602,7 @@ function tryHtml(t, project) {
   // Always say where this task's code is and give a way to run something there.
   if (t.worktree) body += `<div class="form inset-top"><div><label for="try-cmd-${esc(t.id)}">Run a command in this task's copy of the code</label>
       <div class="field-row"><input id="try-cmd-${esc(t.id)}" class="path" type="text" data-keep="try-cmd-${esc(t.id)}" placeholder="for example: just sim-package" ${tr?.running ? "disabled" : ""}><button data-try-run="${esc(t.id)}" ${tr?.running || tryState.busy ? "disabled" : ""}>Run it</button></div>
-      <p class="hint">The output appears above. This task's code is not in your own checkout; it is in <code class="file">${esc(t.worktree)}</code> &nbsp;<button class="quiet" data-copy="cd '${esc(t.worktree)}'">Copy cd command</button><button class="quiet" data-terminal="${esc(t.id)}">Open Terminal there</button></p></div></div>`;
+      <p class="hint">The output appears above. Run commands in this task’s working folder.</p>${folderPath(t.worktree)}</div></div>`;
   return section("Try it", null, `<div class="card">${body}</div>`);
 }
 async function tryTask(id, target, mode, stop, force) {
@@ -752,7 +761,7 @@ function healthCard(health, openGroup) {
     <p>${esc(i.message)}</p>${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
     ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
     ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}
-    ${i.storage ? buildStorageHtml(i.project, i.storage) : ""}
+    ${i.storage ? buildStorageHtml(i.project, i.storage, folderPath) : ""}
     ${i.group === "disk" && i.project ? `<a href="/p/${encodeURIComponent(i.project)}/settings#pf-setup-review">Open project settings for cleanup</a>` : ""}</li>`;
   return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh all three.</p>
     ${health?.checked_at ? `<p>Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
@@ -1103,7 +1112,7 @@ document.addEventListener("click", async (e) => {
     cleanup.disabled = true; cleanup.textContent = "Cleaning up…";
     api(`/api/projects/${encodeURIComponent(cleanup.dataset.cleanup)}/cleanup`, { method: "POST", body: { item: cleanup.dataset.item } }).then(st => {
       const health = cleanup.closest("#health");
-      cleanup.closest("[data-build-storage]").outerHTML = buildStorageHtml(cleanup.dataset.cleanup, st.builds);
+      cleanup.closest("[data-build-storage]").outerHTML = buildStorageHtml(cleanup.dataset.cleanup, st.builds, folderPath);
       health?.querySelector('[data-health-check="disk"]')?.click();
       if (current === cleanupView && current?.p === cleanupProject && current?.storage) { current.storage = st; current.paint(); }
     }).catch(error => { cleanup.disabled = false; cleanup.textContent = error.message; }); return;
@@ -1122,7 +1131,7 @@ document.addEventListener("click", async (e) => {
     setTimeout(() => { copyId.textContent = id; }, 1500);
     return;
   }
-  const tryRun = e.target.closest("[data-try-run]"), copyBtn = e.target.closest("[data-copy]"), termBtn = e.target.closest("[data-terminal]");
+  const tryRun = e.target.closest("[data-try-run]"), copyBtn = e.target.closest("[data-copy]");
   if (tryRun) { const cmd = document.getElementById("try-cmd-" + tryRun.dataset.tryRun)?.value.trim(); if (cmd) tryTask(tryRun.dataset.tryRun, cmd, "command"); return; }
   if (copyBtn) {
     try { await navigator.clipboard.writeText(copyBtn.dataset.copy); copyBtn.textContent = "Copied"; }
@@ -1136,7 +1145,18 @@ document.addEventListener("click", async (e) => {
     catch (ex) { if (current === views.task && current.id === id) { current.watchError = ex.message; current.paint(); } }
     return;
   }
-  if (termBtn) { api(`/api/tasks/${encodeURIComponent(termBtn.dataset.terminal)}/terminal`, { method: "POST" }).catch((ex) => { tryState.error.set(termBtn.dataset.terminal, ex.message); current.paint(); }); return; }
+  const folderButton = e.target.closest("[data-copy-path], [data-terminal-path]");
+  if (folderButton) {
+    const status = folderButton.parentElement.querySelector("[aria-live]");
+    if (folderButton.dataset.copyPath) {
+      try { await navigator.clipboard.writeText(folderButton.dataset.copyPath); status.textContent = "Copied"; }
+      catch { status.textContent = "Could not copy. Select the path and copy it by hand."; }
+    } else {
+      try { await api("/api/terminal", { method: "POST", body: { path: folderButton.dataset.terminalPath } }); status.textContent = "Opened"; }
+      catch (error) { status.textContent = error.message; }
+    }
+    return;
+  }
   if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
   const nextB = e.target.closest("[data-next-build]");
   if (nextB) { document.getElementById("jira-build").value = nextB.dataset.nextBuild; return; }
@@ -1672,7 +1692,23 @@ const views = {
   },
 
   task: {
-    async load({ id }) { this.id = id; this.jira = null; this.jiraError = null; this.jiraRequest = null; consolePoll = null; this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.researchPicks = new Set(); this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
+    async checkConflicts() {
+      const task = this.data?.task;
+      if (current !== this || task?.state !== "stuck" || !task.resolve_files?.length) return;
+      this.conflictTask = task;
+      const request = this.conflictRequest = api(`/api/tasks/${encodeURIComponent(task.id)}/conflicts`);
+      let panel;
+      try {
+        const { files } = await request;
+        const remaining = files.filter(entry => entry.markers).map(entry => entry.file);
+        panel = remaining.length ? `<p class="hint">Fix the conflict markers in ${esc(remaining.join(", "))}, then return to this page.</p>` :
+          '<p class="hint">These files have no conflict markers left; press Mark resolved and try again</p><button type="button" class="primary" id="mark-resolved">Mark resolved and try again</button>';
+      } catch (error) { panel = `<p class="inline-error" role="alert">${esc(error.message)} Return to this page to check again.</p>`; }
+      if (this.conflictRequest !== request || this.data?.task !== task || current !== this) return;
+      this.conflictPanel = panel;
+      this.paint();
+    },
+    async load({ id }) { this.id = id; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; consolePoll = null; this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.researchPicks = new Set(); this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     async refresh() {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
       const t = this.data?.task;
@@ -1824,7 +1860,10 @@ const views = {
           ${t.jira_key ? this.jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(this.jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
           ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && this.jira?.done_status && this.jira.status !== this.jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(this.jira.done_status)}”, but Jira now shows “${esc(this.jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
         </div>
-        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : this.buildDetails?.may_be_fixed ? esc(this.buildDetails.may_be_fixed.reason) : esc(statusSentence(t))}</p>${agentNote(t, this.data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${backlogControls(t)}</div>
+        <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : t.resolve_files?.length ? esc(statusSentence(t)).replaceAll("\n", "<br>") : this.buildDetails?.may_be_fixed ? esc(this.buildDetails.may_be_fixed.reason) : esc(statusSentence(t))}</p>
+          ${t.state === "stuck" && t.worktree ? folderPath(t.worktree) : ""}
+          ${t.state === "stuck" && t.resolve_files?.length ? `<div id="conflict-status"${this.conflictPanel ? "" : " data-loading"}>${this.conflictPanel || '<p class="hint">Checking the conflicted files…</p>'}</div>` : ""}
+          ${agentNote(t, this.data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${backlogControls(t)}</div>
         ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Red lines show the conflict with both versions. Green lines show the proposed result. Nothing is merged until you choose.</p><div id="merge-diff-host" data-diff-host></div></details>` : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
@@ -1836,6 +1875,18 @@ const views = {
         ${tabBar}`);
       showUndo(document.getElementById("undo-host"), t);
       wireCategory();
+      if (t.state === "stuck" && t.resolve_files?.length && this.conflictTask !== t) this.checkConflicts();
+      bind(root.querySelector("#mark-resolved"), "click", async e => {
+        const button = e.currentTarget;
+        button.disabled = true;
+        try { await api(`/api/tasks/${encodeURIComponent(t.id)}/mark-resolved`, { method: "POST" }); await refreshAll(); }
+        catch (error) {
+          if (current !== this || this.id !== t.id) return;
+          this.conflictRequest = null;
+          this.conflictPanel = `<p class="inline-error" role="alert">${esc(error.message)} Return to this page to check again.</p>`;
+          this.paint();
+        }
+      });
       const waitButton = document.getElementById("wait-for-task");
       if (waitButton) waitButton.onclick = async () => {
         waitButton.disabled = true;
@@ -1880,7 +1931,8 @@ const views = {
         plan: `${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
         history: history + (earlierFindings.length ? `<details class="adv" id="earlier-findings"><summary>Earlier review findings</summary>
           ${earlierFindings.map(r => gateReviewHtml({ key: r.gate, commit: r.commit }, [r])).join("")}</details>` : ""),
-        changes: `${t.test_weakening?.length ? `<section class="card"><details class="adv" id="test-weakening" open><summary>This change weakens ${t.test_weakening.length} test${t.test_weakening.length === 1 ? "" : "s"}</summary>
+        changes: `${t.worktree ? `<p class="hint">This task’s code is in this folder.</p>${folderPath(t.worktree)}` : ""}
+          ${t.test_weakening?.length ? `<section class="card"><details class="adv" id="test-weakening" open><summary>This change weakens ${t.test_weakening.length} test${t.test_weakening.length === 1 ? "" : "s"}</summary>
           <p class="hint">Foreman spotted test or check changes that could make a failing test pass without fixing the code. The reviewer must explain each one, or the task is blocked until it is fixed.</p>
           <ul class="rows">${t.test_weakening.map(f => `<li><span class="t">${esc(f.kind)}</span><span class="sub">${esc(f.key)} · ${esc(f.file)}<br><code>${esc(f.line)}</code></span></li>`).join("")}</ul></details></section>` : ""}
           ${screenshots.length ? `<section class="card"><details class="adv" id="snapshot-updates" open><summary>Foreman updated ${screenshots.length} screenshot${screenshots.length === 1 ? "" : "s"}</summary>
@@ -2371,7 +2423,7 @@ const views = {
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1></div><div id="pe" class="stack"><p class="empty">Loading…</p></div>`;
       let project; try { const data = await api(`/api/projects/${encodeURIComponent(p)}`); project = { ...data.project, share_access: data.share_access, shared_rules_default: data.shared_rules_default }; } catch (e) { document.getElementById("pe").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
       document.getElementById("pe").innerHTML = `<form class="form project-form" id="pf" autocomplete="off">
-        <div class="card form"><h2>Project folder</h2><div class="prose actions flush"><code class="file">${esc(project.repo)}${project.subdir ? "/" + esc(project.subdir) : ""}</code><button type="button" class="quiet" data-open-folder="${esc(p)}" data-folder="project">Open in Finder</button></div><p class="hint">Open in Finder shows this folder on this Mac.</p></div>
+        <div class="card form"><h2>Project folder</h2><div class="prose actions flush">${folderPath(project.repo + (project.subdir ? "/" + project.subdir : ""))}<button type="button" class="quiet" data-open-folder="${esc(p)}" data-folder="project">Open in Finder</button></div><p class="hint">Open in Finder shows this folder on this Mac.</p></div>
         <section class="card form" id="pf-setup-review"></section>
         ${projectFields(project)}
         <section class="card form"><h2>Project map</h2><label><input id="pf-map" type="checkbox" ${(project.project_map ?? ["ibird-react", "db"].includes(p)) ? "checked" : ""}> Keep a project map</label><div id="project-map"></div></section>
@@ -2450,6 +2502,7 @@ const views = {
         </section>
         <section><form class="card form" id="work"><h2>How work runs</h2>
           <p class="hint">These are the defaults for every project. A project's own settings override them.</p>
+          <div><label for="terminal-app">Terminal app</label><select id="terminal-app" aria-describedby="terminal-app-hint">${(d.terminal_apps ?? ["Terminal"]).map(app => `<option ${app === d.terminal_app ? "selected" : ""}>${esc(app)}</option>`).join("")}</select><p class="hint" id="terminal-app-hint">Open in Terminal on a task page opens this app in the task's folder. Pick the one installed on this Mac.</p></div>
           ${MODEL_STEPS.map((step) => modelRuleFields(step, step, mr[step])).join("")}
           <div id="global-routing">${routingRows(this.providerInfo)}</div>
           <details class="adv" id="global-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`small-${step}`, step, d.model_rules_small?.[step], mr[step])).join("")}</div></details>
@@ -2571,7 +2624,7 @@ const views = {
       bind(document.getElementById("work"), "submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
-        try { this.data = await api("/api/settings", { method: "PUT", body: { escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
+        try { this.data = await api("/api/settings", { method: "PUT", body: { terminal_app: document.getElementById("terminal-app").value, escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save work settings"; }
       });
       paintTheme();
@@ -2705,11 +2758,11 @@ const views = {
         <ul class="rows">${problems.map((problem) => `<li><span class="t">${esc(problem.path)}</span><span class="sub">Mentioned in ${problem.mentioned_in.map(esc).join(", ")}</span><div class="actions"><button data-preflight-share="${esc(problem.path)}" ${this.sharing ? "disabled" : ""}>Share it</button></div></li>`).join("")}</ul>
         ${this.preflight.partial ? `<p class="hint">The check reached its time limit. There may be more files.</p>` : ""}</section>` : "";
       const kept = !st ? "" : section("Kept on this Mac", null, `<div class="card">
-        ${buildStorageHtml(this.p, st.builds)}
+        ${buildStorageHtml(this.p, st.builds, folderPath)}
         ${st.prepared ? `<p>Prepared files: <strong>${esc(size(st.prepared.bytes))}</strong>. Build folder: <strong>${esc(size(st.prepared.build_bytes))}</strong>. Build copy: <strong>${esc(size(st.prepared.copy_bytes || 0))}</strong>.</p><button data-clear-prepared="${esc(this.p)}">Clear prepared files</button><button data-clear-build="${esc(this.p)}">Clear this project’s build folder</button>` : ""}
         ${st.files.length ? recentRows(st.files, (f) => `<li><span class="t">${esc(f.file.split("/").at(-1))}</span>
           <span class="actions flush">${f.exists ? `<button class="quiet" data-reveal data-file="${esc(f.file)}">Show in Finder</button>` : ""}<button class="quiet" data-kept-delete="${esc(f.file)}">${f.exists ? "Delete" : "Forget"}</button></span><span class="sub meta-line"><span>${esc(f.name)}${f.build ? ", build " + esc(f.build) : ""}</span><span>Made ${esc(when(f.at))}</span><span>${f.exists ? esc(size(f.bytes)) : "No longer on disk"}</span></span></li>`, "rows", "kept-more") : `<p class="soft">No made files are being kept.</p>`}
-        ${st.copy ? `<p class="inset-top">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>
+        ${st.copy ? `<p class="inset-top">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>${folderPath(st.copy.path)}
           <div class="actions"><button data-kept-copy ${s?.running || m?.running ? "disabled" : ""}>Remove the release copy</button></div>
           <p class="hint">Removing it also deletes the files above. Nothing in your checkout or on Develop changes, and Foreman rebuilds the copy the next time you cut a build, which makes that build slower. The size counts large asset folders in full even though they share disk space with your checkout.</p>` : ""}</div>`);
       patch(el, `${section("Going out in " + build, waiting.length || null, list)}${checksCard}${preflight}${body}${jira}${share}${kept}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
@@ -3313,6 +3366,7 @@ function seenOpenChats() {
   if (chatFocused()) for (const entry of Object.values(chatUnread)) if (isOpen(entry.scope, entry.id)) markSeen(entry.scope, entry.id);
   replyTitle();
 }
+addEventListener("focus", () => views.task.checkConflicts());
 addEventListener("focus", seenOpenChats); document.addEventListener("visibilitychange", seenOpenChats); addEventListener("blur", () => setTimeout(replyTitle));
 function notificationStatus() {
   if (!("Notification" in window)) return { label: "Not supported", tone: "", hint: "This browser can only show reply pop-ups inside Foreman." };
@@ -3415,4 +3469,4 @@ loadGotoList();
 await render();
 connect();
 
-export { view, store, esc, api, patch, pc, pdot, projectName, wireTuningCards, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks };
+export { view, store, esc, folderPath, api, patch, pc, pdot, projectName, wireTuningCards, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks };
