@@ -52,10 +52,12 @@ export const usage = {
       patch(host, insightsHtml({ ...this.insights, suggestions }, { states: this.tuningStates, allowDismiss: true, projectChip: (s) => !this.project && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" }));
       wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
       const { usage, totals, builds } = this.data;
+      const minutes = this.insights.test_minutes;
+      const testTime = minutes ? section("Test minutes per task", null, `<p class="hint">Median time spent in completed test checks during this period, including retries and landing. Each task counts once.</p><dl class="totals">${[["Before related selection", minutes.before], ["With related selection", minutes.after]].map(([label, group]) => `<div><dt>${label}</dt><dd>${group.median == null ? "—" : group.median.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " min"} · ${group.tasks} task${group.tasks === 1 ? "" : "s"}</dd></div>`).join("")}</dl>${minutes.after.tasks ? "" : '<p class="empty">Finish a task with related tests enabled to see the comparison.</p>'}`) : "";
       const appBuilds = section("App builds", null, `<p class="hint">Foreman compiles tasks that changed native files. Build time is counted separately from agent tokens.</p>${builds?.runs
         ? `<dl class="totals"><div><dt>Builds</dt><dd>${builds.runs}</dd></div><div><dt>Failed</dt><dd>${builds.failed}</dd></div><div><dt>Mac time</dt><dd>${buildTime(builds.ms)}</dd></div></dl>`
         : '<p class="empty">No app builds in this period. Choose a longer period to see earlier builds.</p>'}`);
-      if (!usage.length) return patch(body, `${allowanceSection(this.data)}${appBuilds}${reviewsHtml(this.insights.reviews)}<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
+      if (!usage.length) return patch(body, `${allowanceSection(this.data)}${appBuilds}${testTime}${reviewsHtml(this.insights.reviews)}<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
       const group = (keyFn) => { const m = new Map(); for (const u of usage) { const k = keyFn(u); const g = m.get(k) || { k, runs: 0, i: 0, c: 0, o: 0 }; g.runs++; g.i += u.tokens?.input || 0; g.c += u.tokens?.cached || 0; g.o += u.tokens?.output || 0; m.set(k, g); } return [...m.values()]; };
       const localDay = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
       const days = group((u) => localDay(u.started)).sort((a, b) => b.k.localeCompare(a.k));
@@ -72,7 +74,7 @@ export const usage = {
         <dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Input</dt><dd>${tokens(cache.input)}</dd></div><div class="tone-good"><dt>Cache-hit ratio</dt><dd>${share}%</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div><div class="tone-info"><dt>Cache read</dt><dd>${tokens(cache.read)}</dd></div><div class="tone-info"><dt>Cache write</dt><dd>${tokens(cache.write)}</dd></div><div class="tone-good"><dt>Tokens saved</dt><dd>${tokens(cache.saved)}</dd></div>${cache.dollars !== null ? `<div class="tone-good"><dt>Est. saving</dt><dd>≈ $${cache.dollars.toFixed(2)}</dd></div>` : ""}</dl>
         <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
         ${allowanceSection(this.data)}
-        ${appBuilds}
+        ${appBuilds}${testTime}
         ${reviewsHtml(this.insights.reviews)}
         ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
         ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}

@@ -87,6 +87,8 @@ export async function repoInit(path: unknown): Promise<{ ok: true }> {
   } catch (error: any) { throw new ForemanError('Git could not start a repository there: ' + String(error?.stderr || error?.message || '').trim().split('\n').at(-1), 500); }
   return { ok: true };
 }
+export const testFile = (file: string) => /\.(?:test|spec)\.[\w-]+$/.test(file) || /\.(?:[cm]?[jt]s|[jt]sx)$/.test(file) &&
+  /(?:^|\/)(?:test|__tests__)\//.test(file) && !/(?:^|\/)(?:fixtures\/|[^/]*-fixture\.)/.test(file);
 /** Names only, bounded to two directory levels; never follow links or open local credentials. */
 export async function setupInventory(folder: string) {
   const files: string[] = [];
@@ -178,12 +180,21 @@ export async function repoCheck(path: unknown): Promise<any> {
     if (pkg.eslintConfig && typeof pkg.eslintConfig === 'object') gates.lint ??= 'npx eslint {files}';
     if (typeof pkg.scripts?.lint === 'string' && pkg.scripts.lint.trim()) gates.lint ??= /\beslint\b/.test(pkg.scripts.lint) ? 'npx eslint {files}' : /\bbiome\b/.test(pkg.scripts.lint) ? 'npx biome lint {files}' : 'npm run lint -- {files}';
     const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
-    if (dependencies.jest) { gates.tests = 'npx jest --findRelatedTests {files} --passWithNoTests'; reasons['gates.tests'] = 'package.json includes Jest, which can test files related to a change.'; }
+    if (dependencies.jest) { gates.tests = 'npx jest' + (rootFiles.includes('jest.config.js') ? ' --config jest.config.js' : '') + ' --findRelatedTests {files} --passWithNoTests'; reasons['gates.tests'] = 'package.json includes Jest, which can test files related to a change.'; }
     else if (dependencies.vitest) { gates.tests = 'npx vitest related --run {files} --passWithNoTests'; reasons['gates.tests'] = 'package.json includes Vitest, which can test files related to a change.'; }
     // Bare vitest/jest and CRA select interactive/watch modes; explicit run/CI modes are safe.
     if (typeof script === 'string' && script.trim() && !/(?:--watch|--interactive|--ui|\b(?:deploy|publish|upload|push)\b|\bwatch\b|\binquirer\b|\bprompt\b|react-scripts\s+test|no test specified)/i.test(script) &&
       !(/\bvitest\b/.test(script) && !/\brun\b|--run\b/.test(script))) {
-      checks.push('npm test'); gates.tests ??= 'npm test';
+      // Preserve hooks, preload flags and additional commands in more complex scripts.
+      if (!gates.tests && /^node --test(?: --test-concurrency=\d+)?(?: (?!-)[\w./*?-]+)*$/.test(script)) {
+        gates.tests = 'node --test {files}';
+        reasons['gates.tests'] = 'The Node test script supports running individual test files.';
+      }
+      if (gates.tests?.includes('{files}')) {
+        gates.tests_full = 'npm test';
+        reasons['gates.tests_full'] = 'npm test runs the complete test script at landing.';
+      } else checks.push('npm test');
+      gates.tests ??= 'npm test';
       reasons['npm test'] = 'package.json has a non-interactive test script.'; reasons['gates.tests'] ??= reasons['npm test'];
     }
   } catch { /* A missing/invalid package does not prevent inspecting the repo. */ }
@@ -214,7 +225,12 @@ export async function repoCheck(path: unknown): Promise<any> {
       if (!source) continue;
       for (const match of source.matchAll(/^([\w-]+)(?:[ \t]+[^:\n]+)?:[^=\n]*(?:$|\n)/gm)) if (targetName(match[1]) && !/^(?:start|dev|serve)$/.test(match[1])) { targets.set(match[1], { name: match[1], full: `just ${match[1]}` }); reasons[`try.${match[1]}`] = `${file} has a ${match[1]} recipe.`; }
       for (const name of ['test', 'check', 'lint', 'typecheck']) if (new RegExp(`^${name}\\s*:`, 'm').test(source)) {
-        const command = `just ${name}`; checks.push(command); reasons[command] = `${file} has a ${name} recipe.`;
+        const command = `just ${name}`; reasons[command] = `${file} has a ${name} recipe.`;
+        if (name === 'test' && gates.tests?.includes('{files}')) {
+          if (!gates.tests_full) { gates.tests_full = command; reasons['gates.tests_full'] = reasons[command]; }
+          continue;
+        }
+        checks.push(command);
         const gate = name === 'test' ? 'tests' : name === 'typecheck' ? 'types' : name === 'lint' ? 'lint' : '';
         if (gate && !gates[gate]) { gates[gate] = command; reasons[`gates.${gate}`] = reasons[command]; }
       }
@@ -307,7 +323,7 @@ export async function repoCheck(path: unknown): Promise<any> {
   const buildGate = await detectBuildGate(folder, inventory, pkg);
   if (buildGate?.note) notes.push(buildGate.note);
   const build_gate = buildGate && { enabled: buildGate.enabled, command: buildGate.command };
-  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, share, prepare, build_gate, try: [...targets.values()], base, sensitive, ...(release ? { release } : {}), reasons, notes } };
+  return { ok: true, repo, subdir: relative(repo, folder), name: basename(folder), branches, current, suggestion: { setup, checks, gates, test_files: inventory.filter(testFile), share, prepare, build_gate, try: [...targets.values()], base, sensitive, ...(release ? { release } : {}), reasons, notes } };
 }
 export async function validateRepo(repo: unknown, subdir: unknown, base: unknown) {
   const inspected = await repoCheck(repo);

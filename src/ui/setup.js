@@ -29,6 +29,7 @@ function fields(s) {
     ...['packages', 'pods', 'generated'].filter(key => s.prepare?.[key]).map(key => [`pf-${key}`, { packages: 'Package folders', pods: 'CocoaPods folders', generated: 'Generated native folders' }[key], s.prepare[key].join(', '), 'Detected from lockfiles and native dependencies.']),
     ['pf-checks', 'Checks', lines(s.checks), (s.checks || []).map(c => typeof c === 'string' ? r[c] : c.why).filter(Boolean).join(' ')],
     ...['types', 'lint', 'tests'].map(key => [`pf-g-${key}`, { types: 'Type check', lint: 'Lint', tests: 'Tests' }[key], s.gates?.[key] || '', r[`gates.${key}`]]),
+    ['pf-g-tests_full', 'Full test suite', s.gates?.tests_full, r['gates.tests_full']],
     ['pf-try', 'Try it', (s.try || []).map(t => [t.name, t.full, t.fast || '', t.native?.join(', ') || ''].join(' | ')).join('\n'), (s.try || []).map(t => [t.why || r[`try.${t.name}`], t.needs].filter(Boolean).join(' ')).join(' ')],
     ['pf-share', 'Local files each task needs', lines(s.share), [...new Set((s.share || []).map(p => typeof p === 'string' ? r[`share.${p}`] : p.why))].join(' ')],
     ['pf-g-sens', 'Sensitive code', (s.sensitive || []).join(', '), [...new Set((s.sensitive || []).map(p => r[`sensitive.${p}`]).filter(Boolean))].join(' ')],
@@ -45,8 +46,21 @@ function hint(field, changed = false) {
 }
 export function mountSetup(host, { api, folder, project, initial, adding = false }) {
   host.innerHTML = `<h2>${adding ? 'What Foreman found' : "Check this project's setup"}</h2><p class="hint">Foreman checks how this project is built and tested, and suggests changes. Look again re-reads the files for free; Ask an agent uses one read-only agent run. Suggestions are not saved until you save the project.</p><div class="actions"><button type="button" data-setup="look">Look again</button><button type="button" data-setup="agent">${adding ? 'Ask an agent to work out the setup' : 'Ask an agent'}</button></div><div data-setup-result aria-live="polite"></div><div class="form" data-preparation-info></div>`;
+  function testPickers(files) {
+    for (const select of document.querySelectorAll('[data-test-picker]')) {
+      select.replaceChildren(new Option('Choose a test to add…', ''));
+      for (const file of files || []) select.add(new Option(file, file));
+      select.hidden = !files?.length;
+      select.onchange = () => {
+        const list = document.getElementById(select.dataset.testPicker);
+        list.value = [...new Set([...list.value.split('\n').map(line => line.trim()), select.value].filter(Boolean))].join('\n');
+        select.value = '';
+      };
+    }
+  }
   if (project) api(`/api/projects/${encodeURIComponent(project)}/preparation`).then(info => {
     const out = host.querySelector('[data-preparation-info]'); if (!out || !host.isConnected) return;
+    testPickers(info.test_files);
     const gate = host.closest('form')?.querySelector('[data-build-gate]');
     if (gate) {
       const detected = info.build_gate_suggestion?.command;
@@ -84,6 +98,7 @@ export function mountSetup(host, { api, folder, project, initial, adding = false
   const out = host.querySelector('[data-setup-result]');
   let busy = false;
   const show = (s, agent = false) => {
+    if (s.test_files) testPickers(s.test_files);
     const proposals = fields(s), changes = [];
     for (const f of proposals) {
       const input = document.getElementById(f.id); if (!input) continue;

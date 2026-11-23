@@ -35,8 +35,9 @@ import { runAgent, runProcess, subscriptionEnvironment, processIdentity, process
 import type { Pause } from './runner.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
 import { modelCatalog } from '../core/models.ts';
+import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, nodeCommand, testDetails, type TestRun } from './related-tests.ts';
 import { weakenedTests } from './test-weakening.ts';
-import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, gateCommand, gateScope, sensitivePath } from './config.ts';
+import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, requiredGates, fullSuite, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
 import { baseHead, resolveBase, ensureWorktree, git, hasChanges, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
@@ -232,7 +233,11 @@ function failingTestNames(output: string): string[] {
 }
 export function cannotRun(output: string): boolean {
   // Titles of tests that passed are not evidence: a test named after a failure it covers must not look like that failure.
-  return /database is locked|leftover build|CoreSimulatorService|No space left on device|ENOTCACHED|(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output).replace(/^\s*(?:✔|ok \d).*$/gm, ''));
+  return /database is locked|leftover build|CoreSimulatorService|No space left on device|ENOTCACHED|(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output).replace(/^\s*(?:✔|ok \d|# Subtest:).*$/gm, ''));
+}
+function fullSuitePassed(result: { exit: number; output: string; load_related?: Gate['load_related'] }) {
+  return result.exit === 0 && !result.load_related && !cannotRun(result.output) &&
+    !/^\s*(?:not ok \d+|FAIL(?:ED)?\s|✖\s|No tests found)/m.test(stripVTControlCharacters(result.output));
 }
 const hasCheckSteps = (value: any) => Array.isArray(value?.check_steps) && value.check_steps.length > 0 && value.check_steps.every((step: any) => typeof step === 'string' && step.trim()) && Array.isArray(value.watch_for) && value.watch_for.every((step: any) => typeof step === 'string' && step.trim());
 async function taskPodReport(task: Task, signal: AbortSignal) {
@@ -1281,10 +1286,10 @@ export class Worker {
             if (!await this.#resolveConflict(ctx, project, task, base, files)) return;
             await this.#event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). An agent merged both changes; checks are running again.`);
           }
-          if (task.landing?.checks_pending) {
+          if (task.landing?.checks_pending || fullSuite(project)) {
             const files = previousBase ? (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', previousBase, fetched], signal))
               .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file)) : undefined;
-            const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', files);
+            const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', task.landing?.checks_pending ? files : []);
             const failed = checks.find(check => check.exit);
             if (failed) { await stop(`The checks failed after merging newer work: ${firstLine(failed.output || failed.command)}.`); return; }
             task = await this.#save(ctx, task => ({ ...task, landing: { checks_pending: false } }));
@@ -1316,7 +1321,14 @@ export class Worker {
           const local = await keepLocalBase(this.store, project, base, await git(task.worktree!, ['rev-parse', 'HEAD'], signal), signal);
           if (local.status === 'updated' || local.status === 'skipped') await this.#event(ctx.id, 'landing-local', local.reason ?? `Your local ${base} now includes this.`);
         } catch {}
-      } else await this.#event(ctx.id, 'landing-no-remote', 'This project has no remote, so nothing was pushed.');
+      } else {
+        if (fullSuite(project)) {
+          const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', []);
+          const failed = checks.find(check => check.exit);
+          if (failed) { await stop(`The checks failed after merging newer work: ${firstLine(failed.output || failed.command)}.`); return; }
+        }
+        await this.#event(ctx.id, 'landing-no-remote', 'This project has no remote, so nothing was pushed.');
+      }
       if (task.files) try {
         const range = remote ? 'FETCH_HEAD..HEAD' : `${task.base}...HEAD`;
         const actual = (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', range], signal)).split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file));
@@ -1423,11 +1435,14 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   #resumeBudget(ctx: Context) {
     if (ctx.building) { ctx.started += Date.now() - ctx.building; ctx.building = undefined; }
   }
-  async #shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false) {
+  async #shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false) {
     await this.#task(ctx);
     let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string } | undefined;
     const task = await this.#task(ctx), project = await this.store.getProject(task.project);
-    const native = gateBuild || buildCommand(command, project);
+    const node = tests?.node;
+    const native = gateBuild || !node && buildCommand(command, project);
+    // A batch uses the scheduler's heavy allowance inside one command.
+    const exclusive = isolate || node && tests && (tests.files.length > 1 && node.concurrency > 1 || tests.files.some(file => node.alone.includes(file)));
     const taskRoot = native && task.worktree ? await realpath(task.worktree) : undefined;
     const taskRelative = taskRoot ? relative(taskRoot, await realpath(cwd)) : undefined;
     const useBuildCopy = taskRelative !== undefined && taskRelative !== '..' && !taskRelative.startsWith('..' + sep) && !isAbsolute(taskRelative);
@@ -1449,7 +1464,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     try {
       release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
         kind: origin, clearBy, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
-        capacity: gateBuild ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
+        capacity: gateBuild || exclusive ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
         onWait: reason => this.store.activity(ctx.id, reason, true),
       });
       if (gateBuild) {
@@ -1852,9 +1867,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#event(ctx.id, upgradeReason ? 'upgrade-paused' : 'limit-paused', reason ?? upgradeReason ?? (pause.kind === 'auth' ? `Paused: ${name} isn't signed in. Sign in on this Mac and it will resume.` : `Paused: the ${name} limit was reached. Resuming at ${new Date(until).toISOString()}.`), { agent, until: new Date(until).toISOString(), kind: pause.kind });
     throw new Paused();
   }
-  async #runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check') {
+  async #runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check', tests?: TestRun) {
     try {
-      const result = await retryBusyCheck((retry, clearBy) => this.#shell(ctx, command, cwd, retry ? log.replace(/\.log$/, '-rerun.log') : log, origin, clearBy),
+      const result = await retryBusyCheck((retry, clearBy) => this.#shell(ctx, command, cwd, retry ? log.replace(/\.log$/, '-rerun.log') : log, origin, clearBy, false, tests),
         ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true); });
       if (result.load_related) {
         const retry = result.load_related;
@@ -1865,15 +1880,45 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       return { ...result, detail: '' };
     } finally { this.#resumeBudget(ctx); }
   }
-  async #confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }) {
+  async #confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun): Promise<{ confirmed: string[]; flaky: string[]; learned?: string[]; cannotRun?: boolean }> {
+    const parallel = parallelFiles(tests);
+    if (tests?.node && (!retried || parallel.length)) {
+      const node = tests.node;
+      const diagnostics = output.split(/^\s*not ok \d+[^\n]*\n/gm).slice(1);
+      const locations = diagnostics.map(block => {
+        const location = /^\s*location: ['"]?(.+?):\d+:\d+['"]?\s*$/m.exec(block.split('...\n')[0])?.[1];
+        const path = location?.startsWith('file:///') ? fileURLToPath(location) : location;
+        return tests.files.find(file => path === file || path === join(cwd, file));
+      });
+      const complete = locations.length > 0 && locations.every(Boolean);
+      if (tests.full && !complete) return this.#confirmProblems(ctx, command, cwd, log, output, roots, added, baseline, project, origin, retried, { ...tests, node: undefined });
+      const files = complete ? [...new Set(locations as string[])] : tests.files;
+      const confirmed: string[] = [], learned: string[] = [];
+      for (const [index, file] of files.entries()) {
+        const retryCommand = node.retryFile?.(file) ?? nodeCommand(node, [file], true);
+        const retry = await this.#shell(ctx, retryCommand, cwd, log.replace('.log', '-rerun-' + index + '.log'), origin, undefined, false, tests, true);
+        if (retry.exit && cannotRun(retry.output)) return { confirmed: [firstLine(retry.output)], flaky: [], cannotRun: true };
+        if (retry.exit) {
+          const problems = problemLines(retry.output, roots);
+          confirmed.push(...(problems.length ? problems.filter(line => !baseline.includes(line)) : ['Command exited with status ' + retry.exit + '.']));
+        } else if (complete && parallel.includes(file)) learned.push(file);
+      }
+      if (learned.length) {
+        await this.store.recordTestsAlone(project.id, learned);
+        await this.#event(ctx.id, 'tests-alone', 'Passed alone after failing in parallel: ' + learned.join(', '), { files: learned });
+      }
+      const flaky = added.filter(line => !confirmed.includes(line));
+      return { confirmed, flaky: flaky.length ? flaky : learned, learned };
+    }
     if (retried) return { confirmed: added.length ? added : [`Command exited with status ${retried.exit}.`], flaky: [] };
     if (buildCommand(command, project)) return { confirmed: added.length ? added : problemLines(output, roots), flaky: [] };
     const names = failingTestNames(output);
     const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = names.map(escape).join('|');
-    const rerunCommand = names.length && /\bnode\s+--test\b/.test(command)
+    const rerunCommand = !tests?.full && names.length && /^(?:\S*\/)?node\s+--test\b/.test(command)
       ? command.replace(/--test\b/, '--test --test-name-pattern=' + "'" + pattern.replaceAll("'", "'\\''") + "'") : command;
-    const rerun = await this.#shell(ctx, rerunCommand, cwd, log.replace('.log', '-rerun.log'), origin);
+    const rerun = await this.#shell(ctx, rerunCommand, cwd, log.replace('.log', '-rerun.log'), origin, undefined, false, tests);
+    if (rerun.exit && cannotRun(rerun.output)) return { confirmed: [firstLine(rerun.output)], flaky: [], cannotRun: true };
     const problems = rerun.exit ? problemLines(rerun.output, roots) : [];
     // Keep every re-run finding that is not on the baseline, including changed diagnostics.
     const confirmed = problems.filter(line => !baseline.includes(line));
@@ -1886,38 +1931,58 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const files = await changedFiles(task, project.subdir, ctx.controller.signal);
     const runs = await this.store.readRuns(ctx.id);
     for (const gate of requiredGates(project, task, newFiles ?? files).filter(g => g.key !== 'review' && g.key !== 'security' && g.key !== 'build')) {
-      if (newFiles && (!newFiles.length || !gateCommand(project, gate, newFiles).command)) continue;
-      const { command } = gateCommand(project, gate, files);
+      const full = gate.key === 'tests' && fullSuite(project);
+      const recorded = task.gates?.some(g => g.key === gate.key);
+      if (full && !task.landing?.checks_pending && task.gates?.some(g => g.key === 'tests' && g.status === 'overridden')) continue;
+      if (!full && newFiles && (!newFiles.length || !gateCommand(project, gate, newFiles).command)) continue;
+      const signal = ctx.controller.signal;
+      if (full && await passedTree(this.store, project, await cleanTree(cwd, signal))) {
+        const detail = 'The full suite already passed on this exact code.';
+        if (recorded) await this.#gateSave(ctx, gate.key, { landing_tests: detail });
+        await this.#event(ctx.id, 'gate-skipped', detail, { gate: gate.key, selected: true });
+        continue;
+      }
+      const tests = full ? await planTests(this.store, project, cwd, files, signal, true) : undefined;
+      const command = tests?.command ?? gateCommand(project, gate, files).command;
       if (!command) continue;
       const log = `${Math.max(0, ...runs.map(run => run.run))}/landing-${gate.key}.log`;
-      const recorded = task.gates?.some(g => g.key === gate.key);
-      if (recorded) await this.#gateSave(ctx, gate.key, { status: 'running', ...(command ? { command } : {}) });
-      await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()} after merging newer work.`, { gate: gate.key });
+      if (recorded && !tests) await this.#gateSave(ctx, gate.key, { status: 'running', command });
+      const event = { gate: gate.key, ...(tests ? { selected: true } : {}) };
+      await this.#event(ctx.id, 'gate-started', `Running ${full ? 'the full test suite' : gate.name.toLowerCase()} at landing.`, event);
       await this.#prepareTaskCopy(ctx, project, task, origin);
-      const result = await this.#runCheck(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), origin);
+      const tree = tests?.full && await cleanTree(cwd, signal);
+      const result = await this.#runCheck(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), origin, undefined, tests);
+      if (tree && fullSuitePassed(result) && tree === await cleanTree(cwd, signal)) await passedTree(this.store, project, tree, true);
       // Same rule as the gates: only problems that are not already on the newer base count.
-      let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '';
+      let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '', retryNote = '';
       if (exit && result.load_related?.retried !== false && !cannotRun(output)) {
         const problems = problemLines(output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)]);
         let newBase = task.base!; try { newBase = await git(task.worktree!, ['rev-parse', 'FETCH_HEAD'], ctx.controller.signal); } catch {}
-        const before = await this.#baselineProblems(ctx, project, task, gate, files, log, origin, newBase);
+        const before = await this.#baselineProblems(ctx, project, task, gate, files, log, origin, newBase, tests);
         const added = problems.filter(line => !before.includes(line));
         known = problems.length - added.length;
-        if (added.length || !problems.length) {
-          const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)], added, before, project, origin, result.load_related?.retried ? result : undefined);
+        if (added.length || !problems.length || parallelFiles(tests).length) {
+          const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)], added, before, project, origin, result.load_related?.retried ? result : undefined, tests);
           output = rerun.confirmed.join('\n'); flaky = rerun.flaky.length;
+          if (rerun.learned?.length) retryNote = ' Will run alone: ' + rerun.learned.join(', ') + '.';
+          if (rerun.cannotRun) output = "The check itself couldn't run: " + output;
           if (!rerun.confirmed.length) exit = 0;
         }
         else if (problems.length) {
           exit = 0; known = problems.length;
           if (problems.every(line => testFailure.test(line))) knownTests = `${known} ${known === 1 ? 'test already fails' : 'tests already fail'} on ${base} (${problems.map(line => line.replace(/^(?:FAIL |--- FAIL: |FAILED )/, '').replace(/ FAILED$/, '')).join(', ')}); nothing new failed.`;
         }
-      } else if (exit) output = problemLines(output, [cwd, task.worktree!]).join('\n') || `Command exited with status ${exit}.`;
+      } else if (exit) {
+        const unavailable = cannotRun(output);
+        output = problemLines(output, [cwd, task.worktree!]).join('\n') || `Command exited with status ${exit}.`;
+        if (unavailable) output = "The check itself couldn't run: " + output;
+      }
       results.push({ command, ...result, exit, output });
       const status = exit ? 'failed' : 'passed';
-      const detail = (result.detail && result.detail + ' ') + (exit ? firstLine(output) : knownTests || `No new problems (${known} were already there before this change).`) + (flaky ? ` ${flaky} flaky, passed on re-run.` : '');
-      if (recorded) await this.#gateSave(ctx, gate.key, { status, detail, log: result.load_related?.retried ? log.replace('.log', '-rerun.log') : log, load_related: result.load_related });
-      await this.#event(ctx.id, exit ? 'check-failed' : 'check-passed', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
+      const detail = (result.detail && result.detail + ' ') + (exit ? firstLine(output) : knownTests || `No new problems (${known} were already there before this change).`) + (flaky ? ` ${flaky} flaky, passed on re-run.` : '') + retryNote;
+      if (tests && recorded) await this.#gateSave(ctx, gate.key, { landing_tests: 'Full suite at landing. ' + detail });
+      if (recorded && (!tests || exit || task.gates?.find(g => g.key === gate.key)?.status === 'failed')) await this.#gateSave(ctx, gate.key, { status, detail, command, log: result.load_related?.retried ? log.replace('.log', '-rerun.log') : log, load_related: result.load_related });
+      await this.#event(ctx.id, exit ? 'check-failed' : 'check-passed', `${full ? 'Full suite at landing' : gate.name} ${status}: ${detail}`, { ...event, status });
     }
     return results;
   }
@@ -2155,6 +2220,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (!gate) return;
       const model = gate.key === 'review' || gate.key === 'security';
       let { command, reason } = model ? {} : gateCommand(project, gate, files);
+      const tests = gate.key === 'tests' ? await planTests(this.store, project, cwd, files, ctx.controller.signal) : undefined;
+      if (tests) command = tests.command;
+      const event = { gate: gate.key, ...(tests ? { selected: true } : {}) };
       if (gate.key === 'build' && command) {
         const signal = ctx.controller.signal;
         const fingerprint = await nativeFingerprint(project, { name: 'build gate', full: command, native: buildGatePatterns }, task.worktree!, signal);
@@ -2166,7 +2234,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         if (reason) command = undefined;
       }
       await this.#gateSave(ctx, gate.key, { status: 'running', ...(command ? { command } : {}) });
-      await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, { gate: gate.key });
+      await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, event);
+      let testFields: Partial<Gate> = {};
       let detail = ''; let failure = ''; let log: string | undefined; let projectProblem = false; let unrelated = false; let loadRelated: Gate['load_related'];
       if (model) {
         await this.store.activity(ctx.id, gate.key === 'review' ? 'Looking for bugs and missed requirements.' : 'Checking permissions, data handling and dependencies.', true);
@@ -2219,7 +2288,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const runs = await this.store.readRuns(ctx.id);
         log = `${Math.max(0, ...runs.map(run => run.run))}/gate-${gate.key}-${gate.rounds}.log`;
         await this.#prepareTaskCopy(ctx, project, task, 'task-check');
-        const output = await this.#runCheck(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), 'task-check');
+        const tree = tests?.full && await cleanTree(cwd, ctx.controller.signal);
+        const output = await this.#runCheck(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), 'task-check', undefined, tests);
         loadRelated = output.load_related;
         if (loadRelated?.retried === false) {
           failure = firstLine(output.output) || output.detail;
@@ -2233,26 +2303,35 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
             failure = detail;
           } else {
             const problems = problemLines(output.output, roots);
-            const baseline = await this.#baselineProblems(ctx, project, task, gate, files, log, 'task-check');
+            const baseline = await this.#baselineProblems(ctx, project, task, gate, files, log, 'task-check', task.base, tests);
             const added = problems.filter(line => !baseline.includes(line));
             unrelated ||= problems.length > added.length;
-            if (added.length || !problems.length) {
-              const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline, project, 'task-check', loadRelated?.retried ? output : undefined);
+            if (added.length || !problems.length || parallelFiles(tests).length) {
+              const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline, project, 'task-check', loadRelated?.retried ? output : undefined, tests);
+              projectProblem = Boolean(rerun.cannotRun);
               unrelated ||= rerun.flaky.length > 0;
               failure = rerun.confirmed.join('\n');
               detail = failure ? `${rerun.confirmed.length} new problem${rerun.confirmed.length === 1 ? '' : 's'}: ${firstLine(failure)}` : `No new problems (${problems.length - added.length} were already there before this change).`;
               if (rerun.flaky.length) detail += ` ${rerun.flaky.length} flaky, passed on re-run: ${firstLine(rerun.flaky[0])}.`;
+              if (rerun.learned?.length) detail += ' Will run alone: ' + rerun.learned.join(', ') + '.';
+              if (projectProblem) detail = "The check itself couldn't run: " + failure;
             } else detail = `No new problems (${problems.length} were already there before this change).`;
           }
         } else detail = 'No new problems (0 were already there before this change).';
         if (loadRelated?.retried) log = log.replace('.log', '-rerun.log');
         if (output.detail) detail = output.detail + ' ' + detail;
+        if (tests) {
+          const { detail: summary, ...fields } = testDetails(tests, output.output);
+          testFields = projectProblem ? { tests_ran: [], tests_skipped: undefined, tests_reason: tests.reason } : fields;
+          if (!projectProblem) detail += ' ' + summary;
+          if (tree && fullSuitePassed(output) && tree === await cleanTree(cwd, ctx.controller.signal)) await passedTree(this.store, project, tree, true);
+        }
       }
       // Command gates finish before steering; discard their stale outcome, including failures.
       if ((await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) continue;
       const status = failure ? 'failed' : !model && !command ? 'skipped' : 'passed';
-      await this.#gateSave(ctx, gate.key, { status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
-      await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { gate: gate.key, status });
+      await this.#gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
+      await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status });
       if (!failure) continue;
       if (projectProblem || gate.rounds >= 2) {
         const result = (await this.#task(ctx)).worker!.result!;
@@ -2270,8 +2349,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#fixGate(ctx, project, cwd);
     }
   }
-  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at = task.base!): Promise<string[]> {
-    if (buildCommand(gateCommand(project, gate, files).command ?? '', project)) return [];
+  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at = task.base!, tests?: TestRun): Promise<string[]> {
+    if (!tests?.node && buildCommand(tests?.command ?? gateCommand(project, gate, files).command ?? '', project)) return [];
     const path = await temporaryCopy(this.store, project, 'baseline');
     try {
       await git(project.repo, ['worktree', 'add', '--detach', path, at], ctx.controller.signal);
@@ -2295,10 +2374,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         if (folder === taskRoot) break;
       }
       const baseFiles: string[] = [];
-      for (const file of files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
-      const { command } = gateCommand(project, gate, baseFiles);
+      for (const file of tests?.inputs ?? tests?.files ?? files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
+      const command = tests ? baselineCommand(tests, baseFiles, project.gates!.tests!) : gateCommand(project, gate, baseFiles).command;
       if (!command) return []; // Missing new files are not evidence of an existing failure.
-      const result = await this.#runCheck(ctx, command, baseCwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision');
+      const result = await this.#runCheck(ctx, command, baseCwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision', tests);
       // An unusable baseline can never prove the task's problems predate the change.
       return result.exit && result.load_related?.retried !== false && !cannotRun(result.output) ? problemLines(result.output, [baseCwd, path, await realpath(path)]) : [];
     } finally {

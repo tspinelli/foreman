@@ -12,7 +12,8 @@ import { prepareCopy, buildDirectory, invalidatePreparationStorage } from '../wo
 import { findBuilds, stopBuild } from '../worker/command.ts';
 import { runAgent, runProcess } from '../worker/runner.ts';
 import { oneShotRule } from '../worker/providers.ts';
-import { gateCommand, requiredGates } from '../worker/config.ts';
+import { planTests } from '../worker/related-tests.ts';
+import { fullSuite, gateCommand, requiredGates } from '../worker/config.ts';
 import { baseHead, workdir, diff, hasChanges, git, changedFiles, ensureWorktree } from '../worker/git.ts';
 import type { TryManager } from '../worker/try.ts';
 
@@ -63,9 +64,15 @@ export async function buildDetails(store: ForemanStore, id: string) {
   const preparation = await read(join(folder, 'preparation.log'));
   if (!log && task.state === 'stuck' && /^The push was rejected:/.test(task.needs_you_reason)) log = await read(join(folder, 'landing.log'));
   if (!log) log = source === 'preparation' ? preparation || task.preparation?.error || task.needs_you_reason : source === 'agent' ? [task.needs_you_reason, task.result].filter(Boolean).join('\n\n') : source === 'try' ? task.trying?.output || '' : task.needs_you_reason || task.result;
-  const command = source === 'preparation' ? project.setup : tryFailed ? task.trying?.command : failed ? failed.command || gateCommand(project, failed, task.worktree ? await changedFiles(task, project.subdir, AbortSignal.timeout(20000)) : []).command : undefined;
-  const reproduce = command || project.try?.find(target => target.name === task.trying?.target)?.full || project.try?.[0]?.full || project.checks[0] || '';
   const cwd = task.worktree ? await workdir(task.worktree, project.subdir) : '';
+  let command = source === 'preparation' ? project.setup : tryFailed ? task.trying?.command : failed ? failed.command : undefined;
+  if (!command && failed && source === 'check') {
+    const signal = AbortSignal.timeout(20000);
+    const files = cwd ? await changedFiles(task, project.subdir, signal) : [];
+    const tests = cwd && failed.key === 'tests' ? await planTests(store, project, cwd, files, signal, Boolean(task.landing)) : undefined;
+    command = tests?.command ?? gateCommand(project, failed, files).command;
+  }
+  const reproduce = command || project.try?.find(target => target.name === task.trying?.target)?.full || project.try?.[0]?.full || project.checks[0] || '';
   const buildDir = await buildDirectory(store, project);
   const savedDiagnosis = await read(join(folder, 'diagnosis', 'result.json'));
   let diagnosis; try { diagnosis = savedDiagnosis ? JSON.parse(savedDiagnosis) : undefined; } catch {}
@@ -170,7 +177,7 @@ export async function finishAgentBuild(store: ForemanStore, id: string) {
   const result = { summary: 'Implemented. Needs a device check. The agent’s build was skipped.', how_to_test: 'Use Try it, follow the owner check steps, and review the changes before accepting.', learned: [], check_steps: task.check_steps?.length ? task.check_steps : ['Press Try it, open the changed screen and check the requested behaviour.'], watch_for: task.watch_for ?? [] };
   const files = await changedFiles(task, project.subdir, AbortSignal.timeout(20000));
   const gates = requiredGates(project, task, files).map(gate => {
-    const runnable = gateCommand(project, gate, files).command || ['review', 'security'].includes(gate.key);
+    const runnable = gate.key === 'tests' && fullSuite(project) || gateCommand(project, gate, files).command || ['review', 'security'].includes(gate.key);
     return runnable ? gate : { ...gate, status: 'skipped' as const, detail: gateCommand(project, gate, files).reason ?? 'No configured command.' };
   });
   const pending = gates.some(gate => gate.status === 'pending');

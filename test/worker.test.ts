@@ -701,6 +701,53 @@ test('native check diagnostics retain relative paths when run in the build copy'
   assert.match(log, /\/trial\/_build\/ios\/Foo\.m:12:/);
 });
 
+test('scenario: related gate learns a parallel failure, then landing runs the complete suite', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const marker = JSON.stringify(join(f.root, 'attempt'));
+  await writeFile(join(f.repo, 'sometimes.test.js'), `
+    import test from 'node:test';
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { answer } from './answer.js';
+    test('needs isolation', () => {
+      if (answer === 42 && !existsSync(${marker})) { writeFileSync(${marker}, 'first attempt'); throw Error('first attempt'); }
+    });
+  `);
+  for (const file of ['other.test.js', 'extra.test.js']) await writeFile(join(f.repo, file), '');
+  f.git('add', '.'); f.git('commit', '-qm', 'Related test cases');
+  const project = await f.store.getProject('trial');
+  await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 2 });
+  await f.store.writeProject({ ...project, checks: [], gates: { tests: 'node --test {files}', tests_full: 'node --test *.test.js' } });
+  await f.start();
+  const ready = await f.state('ready'), gate = ready.gates.find((g: Gate) => g.key === 'tests');
+  assert.deepEqual(gate.tests_ran, ['answer.test.js', 'sometimes.test.js']);
+  assert.equal(gate.tests_skipped, 2);
+  assert.match(gate.detail, /flaky.*Will run alone/);
+  assert.deepEqual((await f.store.getProject('trial')).gates?.tests_alone, ['sometimes.test.js']);
+  await f.store.transition(f.task.id, 'accept'); await f.state('done');
+  const events = await f.store.readEvents(f.task.id);
+  assert.ok(events.some(e => e.type === 'tests-alone'));
+  assert.equal(events.filter(e => e.type === 'check-passed' && e.data.gate === 'tests' && e.data.selected).length, 2);
+});
+
+for (const baseline of [false, true]) test(`scenario: landing reuses only a clean full-suite pass (baseline failure ${baseline})`, async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await writeFile(join(f.repo, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test *.test.js', posttest: 'echo ran >> .fake-full-suite' } }));
+  f.git('add', 'package.json'); f.git('commit', '-qm', 'Full suite with a lifecycle hook');
+  if (baseline) {
+    await writeFile(join(f.repo, 'answer.test.js'), "import './answer.js'; import test from 'node:test'; test('existing failure', () => { throw Error('existing'); });");
+    f.git('add', '.'); f.git('commit', '-qm', 'Existing test failure');
+  }
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: 'node --test {files}', tests_full: 'npm test' } });
+  await f.start();
+  const ready = await f.state('ready');
+  if (!baseline) assert.equal(await readFile(join(ready.worktree, '.fake-full-suite'), 'utf8'), 'ran\n');
+  assert.match(ready.gates.find((g: Gate) => g.key === 'tests').detail, /full suite/);
+  await f.store.transition(f.task.id, 'accept'); await f.state('done');
+  const events = await f.store.readEvents(f.task.id);
+  assert.equal(events.some(e => e.type === 'gate-skipped' && e.text.includes('exact code')), !baseline);
+  assert.equal(events.filter(e => e.type === 'gate-started' && e.data.gate === 'tests').length, baseline ? 2 : 1);
+});
+
 test('a passed test named after a failure does not make a real failure look like a check that could not run', async () => {
   const { cannotRun } = await import('../src/worker/index.ts');
   assert.equal(cannotRun('✔ Leftover build detection stops the group (3ms)\nok 4 - command not found is diagnosed\n✖ adds numbers (1ms)\n  AssertionError: 1 !== 2'), false);
@@ -710,12 +757,14 @@ test('a passed test named after a failure does not make a real failure look like
 test('a test runner that cannot start stops without fixes and permits retry or accept-anyway', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const command = `echo 'Validation Error: missing preset'; exit 1`;
-  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: command } });
+  const project = await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: 'node --test {files}', tests_full: command } });
   const worker = await f.start(); const stuck = await f.state('stuck');
   assert.equal(stuck.needs_you_reason, "The check itself couldn't run: Validation Error: missing preset.");
   const gate = stuck.gates!.find(g => g.key === 'tests')!;
   assert.equal(gate.status, 'failed'); assert.equal(gate.rounds, 0);
   assert.equal(gate.detail, stuck.needs_you_reason);
+  const { passedTree, cleanTree } = await import('../src/worker/related-tests.ts');
+  assert.equal(await passedTree(f.store, project, await cleanTree(stuck.worktree, t.signal)), false);
   assert.equal((await f.store.readRuns(f.task.id)).length, 1);
   assert.ok(!stuck.worker!.pending_fix);
   await worker.stop();

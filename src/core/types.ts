@@ -38,8 +38,9 @@ export interface Settings {
   folders?: { name: string; projects: string[] }[]; // board folders, in the owner's order
   worker?: WorkerSettings;
 }
-export interface GatePolicy { types?: string; lint?: string; tests?: string; sensitive?: string[] }
+export interface GatePolicy { types?: string; lint?: string; tests?: string; tests_full?: string; tests_always?: string[]; tests_alone?: string[]; sensitive?: string[] }
 export interface Gate {
+  tests_ran?: string[]; tests_skipped?: number; tests_reason?: string; landing_tests?: string;
   load_related?: { retried: true; passed: boolean } | { retried: false; reason: string };
   independence?: Independence;
   key: string; name: string; why: string;

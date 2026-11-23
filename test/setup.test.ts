@@ -23,7 +23,7 @@ test('plain Node checks survive the Add form and HTTP save, with a separate Try-
   await writeFile(join(repo, 'src/server.ts'), 'const port = process.env.APP_PORT || 4000;');
   git('branch', 'develop');
   const r = (await json('/api/repo-check', 'POST', { path: repo })).data;
-  assert.equal(r.suggestion.gates.tests, 'npm test');
+  assert.equal(r.suggestion.gates.tests, 'node --test {files}');
   assert.equal(r.suggestion.base, 'develop');
   assert.match(r.suggestion.try[0].full, /APP_PORT=\{port\}/);
   assert.notEqual(r.suggestion.try[0].full, 'npm run start');
@@ -32,8 +32,9 @@ test('plain Node checks survive the Add form and HTTP save, with a separate Try-
   const input = setupProject(r);
   const saved = await json('/api/projects', 'POST', { ...input, repo, subdir: '' });
   assert.equal(saved.status, 201);
-  assert.deepEqual(saved.data.project.checks, ['npm test']);
-  assert.equal(saved.data.project.gates.tests, 'npm test');
+  assert.deepEqual(saved.data.project.checks, []);
+  assert.equal(saved.data.project.gates.tests, 'node --test {files}');
+  assert.equal(saved.data.project.gates.tests_full, 'npm test');
   await writeFile(join(repo, 'src/server.ts'), 'const port = 4000;');
   const unknown = await repoCheck(repo);
   assert.equal(unknown.suggestion.try.length, 0);

@@ -166,6 +166,13 @@ export class ForemanStore {
       return project;
     });
   }
+  async recordTestsAlone(id: string, files: string[]) {
+    return withLock(join(this.root, 'project-input'), async () => {
+      const project = await this.getProject(id);
+      const tests_alone = [...new Set([...(project.gates?.tests_alone ?? []), ...files])];
+      return this.writeProject({ ...project, gates: { ...project.gates, tests_alone } });
+    });
+  }
   async saveProject(input: any, id?: string): Promise<Project> {
     if (!object(input)) throw new ForemanError('Send project details as an object.');
     return withLock(join(this.root, 'project-input'), async () => {
@@ -187,7 +194,7 @@ export class ForemanStore {
       if (candidate.keep_local_base !== undefined && typeof candidate.keep_local_base !== 'boolean') throw new ForemanError('Choose whether to keep your local branch up to date.');
       if (candidate.overlap_hold !== undefined && !['strict', 'balanced', 'off'].includes(candidate.overlap_hold)) throw new ForemanError('Choose when tasks should wait for shared files.');
       if (candidate.checks_one_at_a_time !== undefined && typeof candidate.checks_one_at_a_time !== 'boolean') throw new ForemanError('Choose whether to run checks one at a time.');
-      if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Gates must contain commands and an optional list of sensitive words.');
+      if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Enter gate commands as text and test files as project-relative paths.');
       if (candidate.share_agents !== undefined && !validFileAccess(candidate.share_agents)) throw new ForemanError('Choose an access setting for each project file.');
       if (candidate.share !== undefined && (!Array.isArray(candidate.share) || candidate.share.some((path: any) => typeof path !== 'string'))) throw new ForemanError('Shared paths must be a list of paths.');
       if (candidate.try !== undefined && !tryTargets(candidate.try)) throw new ForemanError('Each Try-it target needs a unique name and a full command.');

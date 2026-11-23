@@ -358,9 +358,9 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/reveal$/)) && method === 'POST') return send(res, await releases.reveal(match[1], (await body(req)).file));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/preparation$/)) && method === 'GET') {
       const project = await store.getProject(match[1]);
-      const build_gate_suggestion = (await repoCheck(join(project.repo, project.subdir))).suggestion?.build_gate;
+      const suggestion = (await repoCheck(join(project.repo, project.subdir))).suggestion;
       const latest = (await store.listTasks(project.id)).flatMap(task => task.build_runs ?? []).sort((a, b) => b.at.localeCompare(a.at))[0];
-      return send(res, { build_gate_suggestion, build_gate_ms: latest?.ms, ...await inspectPreparation(project, project.repo), speed_hints: await speedHints(project), ...await preparationStorage(store, project), try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms });
+      return send(res, { build_gate_suggestion: suggestion?.build_gate, test_files: suggestion?.test_files, build_gate_ms: latest?.ms, ...await inspectPreparation(project, project.repo), speed_hints: await speedHints(project), ...await preparationStorage(store, project), try: project.try ?? [], native: project.try?.[0]?.native ?? nativeDefaults, last_full_build_ms: project.last_full_build_ms });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/open-folder$/)) && method === 'POST') {
       const project = await store.getProject(match[1]);

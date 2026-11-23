@@ -1,0 +1,12 @@
+[
+  "test/context-21.test.ts",
+  "test/context-links.test.ts",
+  "test/login-item.test.ts",
+  "test/machine.test.ts",
+  "test/release.test.ts",
+  "test/server.test.ts",
+  "test/shared-rules.test.ts",
+  "test/telegram.test.ts",
+  "test/try.test.ts",
+  "test/worker.test.ts"
+]
