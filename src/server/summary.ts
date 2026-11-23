@@ -1,6 +1,7 @@
 import { agents, providerLines } from './providers.ts';
 import { providerName, providerState } from '../worker/providers.ts';
 import type { Agent } from '../core/index.ts';
+import { waitingItems, dueNotices, type SentNotices } from './waiting.ts';
 import { readHealth } from './health.ts';
 import { stuckReason } from '../core/stuck-reasons.ts';
 import { lastSweep } from '../worker/cleanup.ts';
@@ -37,7 +38,8 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
     if (update.state === 'applied' && recent(update.at) && (!project || update.project === project)) result.updates.push({ commit: update.current, tasks: update.tasks.map((t: Item) => ({ ...t, project: update.project })), at: update.at });
   } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
   result.providers = providerLines(await providerState(store, await store.readSettings()));
-  const issues = (await readHealth(store)).items.filter(i => (i.status === 'warn' || i.status === 'fail') && (!project || !i.project || i.project === project));
+  const waiting = await waitingItems(store, project, now);
+  const issues = (await readHealth(store, waiting)).items.filter(i => (i.status === 'warn' || i.status === 'fail') && (!project || !i.project || i.project === project));
   if (issues.length) {
     const failed = issues.filter(i => i.status === 'fail'), warning = issues.length - failed.length;
     const item = failed[0] ?? issues[0], first = item.title + ': ' + item.message;
@@ -133,7 +135,31 @@ export class MorningSummary {
   stop() { clearInterval(this.#timer); this.#timer = undefined; }
   async tick(now = new Date()) {
     await this.notifyProviders();
+    await this.notifyWaiting(now).catch(error => this.store.changes.emit('warning', 'Could not check waiting notices: ' + error.message));
     return this.#send(false, now);
+  }
+  async notifyWaiting(now: Date) {
+    const path = await this.store.path('waiting-notices.json');
+    await withLock(path, async () => {
+      let complete = true;
+      const hidden = new Set<string>();
+      const items = await waitingItems(this.store, undefined, now, { hidden, onError() { complete = false; } });
+      const sent: SentNotices = JSON.parse(await textFile(path, '{}'));
+      if (complete) {
+        const active = new Set(items.map(item => item.id));
+        const gone = Object.keys(sent).filter(id => !active.has(id) && !hidden.has(id));
+        for (const id of gone) delete sent[id];
+        if (gone.length) await atomicWrite(path, JSON.stringify(sent));
+      }
+      for (const { item, phase, text } of dueNotices(items, sent, now, 'http://127.0.0.1:' + (process.env.FOREMAN_PORT || '4317'))) {
+        if (!(await projectConnections(this.store, item.project)).telegram.paired) continue;
+        // Reserve before delivery, as for the daily digest.
+        (sent[item.id] ??= {})[phase] = now.toISOString();
+        await atomicWrite(path, JSON.stringify(sent));
+        try { await this.telegram.sendProjectMessage(item.project, text); }
+        catch { this.store.changes.emit('warning', 'Telegram could not deliver the waiting notice for ' + item.id); }
+      }
+    });
   }
   async notifyProviders() {
     const destinations = await providerNoticeDestinations(this.store);

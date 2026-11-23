@@ -1,6 +1,7 @@
+import { stat } from 'node:fs/promises';
 import type { ForemanStore } from './store.ts';
 import type { RunFiles, Usage } from './types.ts';
-import { atomicWrite, frontMatter, textFile } from './files.ts';
+import { atomicWrite, frontMatter, missing, textFile } from './files.ts';
 
 export function recordMapUsage({ prompt, transcript }: RunFiles) {
   const index = prompt.split('Notes index (read files when relevant):\n')[1]?.split('\n\n')[0] ?? '';
@@ -60,6 +61,18 @@ function arm(rows: Row[]) {
     tokens: median(rows.map(r => r.tokens)), minutes: median(rows.map(r => r.minutes)), exploration_n: measured.length,
     exploration: measured.length >= 10 ? median(measured) : null, fixes: rows.reduce((s, r) => s + r.fixes, 0), stuck: rows.filter(r => r.stuck).length / n,
   }, reason: n < 10 ? 'not enough tasks yet' : undefined };
+}
+
+export async function mapReviewState(store: ForemanStore, project: string) {
+  const state = JSON.parse(await textFile(await store.path('projects', project, 'map.json'), '{}'));
+  // Approval publishes the draft directory before it records the final state in map.json.
+  if (state.status === 'review') {
+    try {
+      await stat(await store.path('projects', project, 'notes', 'map', 'layout.md'));
+      return { ...state, approved: true, status: 'approved' };
+    } catch (error) { if (!missing(error)) throw error; }
+  }
+  return state;
 }
 
 export async function projectMapSummary(store: ForemanStore, project: string, since: number, until: number, fixes: Set<string>) {
@@ -137,7 +150,8 @@ export async function projectMapSummary(store: ForemanStore, project: string, si
     }
   }
   const costs = mapping.filter(period), mapping_tokens = costs.reduce((s,u) => s + tokens(u), 0);
-  return { groups, notes: [...notes].map(([id, v]) => ({ id, opens: v.opens, n: v.tasks.size, tokens: v.tokens, runs: v.runs, not_used: v.refreshed && !v.recent && !unknownRecent })),
+  const state = await mapReviewState(store, project);
+  return { approved: state.approved === true, groups, notes: [...notes].map(([id, v]) => ({ id, opens: v.opens, n: v.tasks.size, tokens: v.tokens, runs: v.runs, not_used: v.refreshed && !v.recent && !unknownRecent })),
     mapping_tokens, mapping_minutes: costs.reduce((s,u) => s + minutes(u), 0), mapping_runs: costs.length,
     net: after_n ? saved - mapping_tokens : null, before_n, after_n, backfilled, pending: !!missing.length };
 }

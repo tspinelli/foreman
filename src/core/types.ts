@@ -19,7 +19,10 @@ export interface Allowance {
   percent?: number; resets_at?: number; window_minutes?: number; checked: number;
   source: 'probe' | 'run'; executable?: string; error?: string;
 }
+export const mapStaleDefaults = { map_stale_commits: 50, map_stale_days: 14 };
 export interface Settings {
+  map_stale_commits?: number;
+  map_stale_days?: number;
   auto_tune?: boolean;
   providers?: Partial<Record<Agent, { off?: boolean }>>;
   escalation?: { off?: boolean; ceiling?: Partial<Record<Agent, string>> };

@@ -80,6 +80,8 @@ test('automatic updates off waits for explicit apply', async t => {
   const f = await fixture(t); await f.store.writeSettings({ ...await f.store.readSettings(), self_update_auto: false });
   await f.change('src/ui/example.js'); const old = await f.git(f.root, 'rev-parse', 'HEAD');
   await f.updater.check('owner'); assert.equal(f.updater.view().state, 'available'); assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), old);
+  const since = f.updater.view().at;
+  await f.updater.check('owner'); assert.equal(f.updater.view().at, since);
   await f.updater.check('owner', true); assert.equal(f.updater.view().state, 'applied');
 });
 test('test instance never updates', async t => {

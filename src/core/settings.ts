@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { createHash, randomUUID, randomInt } from 'node:crypto';
 import type { ForemanStore } from './store.ts';
 import { withLock, missing, textFile, atomicWrite } from './files.ts';
-import { ForemanError } from './types.ts';
+import { ForemanError, mapStaleDefaults } from './types.ts';
 import { ceilings } from '../worker/allowance.ts';
 import { defaultCeiling, escalationLadder, modelRule, retryModels } from '../worker/config.ts';
 import { modelCatalog } from './models.ts';
@@ -99,6 +99,7 @@ export async function publicSettings(store: ForemanStore) {
   return { providers: settings.providers ?? {}, retry_models: { codex: retryModels(catalog, 'codex'), claude: retryModels(catalog, 'claude') }, escalation: settings.escalation ?? {}, default_escalation_ceiling: defaultCeiling(catalog),
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
     terminal_app: settings.terminal_app ?? 'Terminal', terminal_apps: terminalApps,
+    map_stale_commits: settings.map_stale_commits ?? mapStaleDefaults.map_stale_commits, map_stale_days: settings.map_stale_days ?? mapStaleDefaults.map_stale_days,
     ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency, heavy_at_once: settings.heavy_at_once, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_by_category: settings.model_rules_by_category ?? {},
     model_rules_small: settings.model_rules_small ?? {},
@@ -135,6 +136,11 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
         names.add(key);
         return { name, projects: folder.projects.filter((id: string) => { if (projects.has(id)) return false; projects.add(id); return true; }) };
       });
+    }
+    for (const key of ['map_stale_commits', 'map_stale_days'] as const) {
+      if (input[key] === undefined) continue;
+      if (!Number.isSafeInteger(input[key]) || input[key] < 1) throw new ForemanError('Choose a positive whole number for the map draft limit.');
+      settings[key] = input[key];
     }
     if (input.morning_summary !== undefined) {
       if (typeof input.morning_summary !== 'string' || input.morning_summary !== '' && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.morning_summary)) throw new ForemanError('Choose a local time such as 08:00, or leave it empty to turn the morning summary off.');

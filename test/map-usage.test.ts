@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ForemanStore } from '../src/core/store.ts';
+import { projectMapHtml } from '../src/ui/insights.js';
 import { projectMapSummary, recordMapUsage } from '../src/core/map-usage.ts';
 
 test('Claude counts successful exploration before the first successful edit and detects later note reads', () => {
@@ -46,6 +47,8 @@ test('mapping expense is separate from task medians and ten tasks are required p
     await store.appendUsage({ ...usage, task: task.id, started: `2026-01-${day}T12:00:00Z`, ended: `2026-01-${day}T12:01:00Z` });
   }
   await store.appendUsage({ ...usage, task: 'map:demo:layout', step: 'mapping', started: '2026-01-02T12:00:00Z', ended: '2026-01-02T12:01:00Z', tokens: { input: 1000, cached: 0, output: 0 } });
+  const mapPath = await store.path('projects', 'demo', 'map.json');
+  await writeFile(mapPath, JSON.stringify({ status: 'review' }));
   const result = await projectMapSummary(store, 'demo', -Infinity, Date.parse('2026-02-01'), new Set());
   const medium = result.groups.find(g => g.size === 'medium')!;
   assert.equal(medium.before.n, 9);
@@ -55,4 +58,12 @@ test('mapping expense is separate from task medians and ten tasks are required p
   assert.equal(medium.after.comparison?.tokens, 10);
   assert.equal(result.mapping_tokens, 1000);
   assert.equal(result.net, null);
+  const draft = projectMapHtml(result);
+  assert.ok(draft.includes('No agent has been shown this map yet; approve it to start measuring'));
+  assert.match(draft, /Mapping used 1,000 new tokens/);
+  assert.doesNotMatch(draft, /Before|After|Estimated net tokens saved/);
+  await writeFile(mapPath, JSON.stringify({ status: 'approved', approved: true }));
+  const approved = projectMapHtml(await projectMapSummary(store, 'demo', -Infinity, Date.parse('2026-02-01'), new Set()));
+  assert.match(approved, /Before.*After/s);
+  assert.match(approved, /Estimated net tokens saved/);
 });

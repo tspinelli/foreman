@@ -17,7 +17,7 @@ const updatePinHeight = () => view.style.setProperty("--pin-h", `${view.querySel
 window.addEventListener("resize", updatePinHeight);
 
 const store = {
-  overview: { needs_you: [], running: [], recent: [], projects: [] },
+  overview: { needs_you: [], waiting: [], running: [], recent: [], projects: [] },
   activity: new Map(), // task id -> latest plain sentence
   drafts: new Map(),   // task id -> { key, text } an open note box
   answers: new Map(),  // task id -> answers to the planner's questions
@@ -733,12 +733,12 @@ document.addEventListener("toggle", ({ target }) => {
   poll();
 }, true);
 const gateLogs = new Map();
+const numberOptions = (values, selected) => [...new Set([...values, selected])].map(n => `<option value="${n}" ${n === selected ? "selected" : ""}>${n}</option>`).join("");
 function machineSettings(report, settings) {
-  const options = (values, selected) => values.map(n => `<option value="${n}" ${n === selected ? "selected" : ""}>${n}</option>`).join("");
   const tasks = settings.concurrency ?? 3, heavy = settings.heavy_at_once ?? 1;
-  const controls = `<label for="conc">Tasks at once</label><select class="short-field" id="conc">${options([...new Set([1, 2, 3, 4, 5, 6, tasks])], tasks)}</select>
+  const controls = `<label for="conc">Tasks at once</label><select class="short-field" id="conc">${numberOptions([1, 2, 3, 4, 5, 6], tasks)}</select>
     <p class="hint">Choose how many tasks Foreman can work on together. Chat replies can still run while tasks wait.</p>
-    <label for="heavy-jobs">Heavy jobs at once</label><select class="short-field" id="heavy-jobs">${options([1, 2, 3], heavy)}</select>
+    <label for="heavy-jobs">Heavy jobs at once</label><select class="short-field" id="heavy-jobs">${numberOptions([1, 2, 3], heavy)}</select>
     <p class="hint">Builds, installs and checks share these slots across projects. A release has the heavy slots to itself.</p>`;
   const r = report?.reading;
   const gib = n => (n / 1024 ** 3).toFixed(1) + " GB";
@@ -757,14 +757,16 @@ function healthCard(health, openGroup) {
   const buttons = { secrets: "Check secret files", remote: "Check remotes", cli: "Check agent CLIs", disk: "Check disk space" };
   const hints = { secrets: "Lists secret files allowed in agent copies. Open Agent file access in Project settings to withhold one.", remote: "Checks whether each project can fetch and make a trial push to its remote.", cli: "Asks each signed-in agent for a short reply using its lightest model (Claude Haiku, Codex Luna), only when no tasks are running.", disk: "Measures free space and the space used by project copies and builds." };
   const items = health?.items || [], labels = { info: "Info", pass: "Pass", warn: "Warning", fail: "Fail" };
-  const row = i => `<li><span class="t">${esc(i.title)} · <span class="state ${{ info: "info", pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
-    <p>${esc(i.message)}</p>${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
+  const waiting = items.filter(i => i.group === "waiting");
+  const row = i => `<li><span class="t">${i.group === "waiting" ? esc(projectName(i.project)) + " · " : ""}${esc(i.title)} · <span class="state ${{ info: "info", pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
+    <p>${esc(i.message)}</p>${i.href ? `<a href="${esc(i.href)}">Review it</a>` : ""}${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
     ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
     ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}
     ${i.storage ? buildStorageHtml(i.project, i.storage, folderPath) : ""}
     ${i.group === "disk" && i.project ? `<a href="/p/${encodeURIComponent(i.project)}/settings#pf-setup-review">Open project settings for cleanup</a>` : ""}</li>`;
   return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh all three.</p>
     ${health?.checked_at ? `<p>Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
+    <details class="adv" id="health-waiting"><summary>Waiting on you · ${waiting.length}</summary>${waiting.length ? `<ul class="rows">${waiting.map(row).join("")}</ul>` : '<p class="empty">Nothing is waiting on you.</p>'}</details>
     ${Object.entries({ remote: "Remotes", cli: "Agent CLIs", disk: "Disk space", secrets: "Secret files" }).map(([key, name]) => {
       const group = items.filter(i => i.group === key), worst = ["fail", "warn", "pass", "info"].find(status => group.some(i => i.status === status));
       const checked = health?.checked?.[key] ?? health?.checked_at;
@@ -1191,8 +1193,24 @@ document.addEventListener("click", async (e) => {
   if (send) { sendAnswers(send.dataset.answerSend); return; }
   const close = e.target.closest("[data-close-note]");
   if (close) { store.drafts.delete(close.dataset.closeNote); store.errors.delete(close.dataset.closeNote); current.paint(); return; }
+  const refreshMap = e.target.closest("[data-refresh-map]");
+  if (refreshMap) {
+    const item = store.overview.waiting?.find(row => row.id === refreshMap.dataset.refreshMap);
+    if (!item?.action) return;
+    const page = current;
+    refreshMap.disabled = true;
+    try {
+      await api(item.action.post, { method: "POST", body: { draft_finished: item.since } });
+      if (current === page) go(item.href);
+      await loadOverview();
+    } catch (error) {
+      refreshMap.disabled = false;
+      if (refreshMap.isConnected) refreshMap.parentElement.querySelector('[role="alert"]').textContent = error.message + " Open the review link to see the latest draft.";
+    }
+    return;
+  }
   const link = e.target.closest("a[href]");
-  if (link && link.origin === location.origin && !link.target && !e.metaKey && !e.ctrlKey && !link.pathname.startsWith("/api/")) { e.preventDefault(); go(link.pathname + link.search); }
+  if (link && link.origin === location.origin && !link.target && !e.metaKey && !e.ctrlKey && !link.pathname.startsWith("/api/")) { e.preventDefault(); go(link.pathname + link.search + link.hash); }
 });
 document.addEventListener("input", (e) => {
   if (e.target.matches("[data-build-search]")) {
@@ -1244,6 +1262,10 @@ function finishedRow(t, { where = true } = {}) {
 function recentRows(items, render, cls, id, limit = 5, label) {
   const list = (rows) => `<ul class="${cls}">${rows.map(render).join("")}</ul>`;
   return list(items.slice(0, limit)) + (items.length > limit ? `<details class="adv" id="${id}"><summary>${label || `Show ${items.length - limit} more`}</summary>${list(items.slice(limit))}</details>` : "");
+}
+function waitingRow(item, onProject) {
+  return `<li data-key="${esc(item.id)}"><div class="prose"><a href="${esc(item.href)}">${onProject ? "" : esc(projectName(item.project)) + " · "}${esc(item.title)}</a> ${esc(item.blocked)} <span class="soft">${esc(item.wait)}</span>
+    ${onProject && item.stale ? `<p class="hint">This draft is out of date. Its source is ${item.stale.behind} ${item.stale.behind === 1 ? "commit" : "commits"} and ${item.stale.days} ${item.stale.days === 1 ? "day" : "days"} behind the base. Refresh it to prepare a new draft for your approval.</p><button type="button" class="quiet" data-refresh-map="${esc(item.id)}">${esc(item.action.label)}</button><span class="inline-error" role="alert"></span>` : ""}</div></li>`;
 }
 // Where you are, as a trail of sheets you can step back through.
 const trail = (...steps) => `<nav class="trail" aria-label="You are here">${[["/", "Board"], ...steps].map(([href, name]) => `<a href="${esc(href)}">${/^\/p\/[^/]+$/.test(href) ? pdot(decodeURIComponent(href.slice(3))) : ""}${esc(name)}</a>`).join(`<span aria-hidden="true">›</span>`)}</nav>`;
@@ -1362,14 +1384,14 @@ const views = {
     paint() {
       const o = store.overview; remember([...o.needs_you, ...o.running, ...o.recent]);
       const updateNeedsRecovery = ["blocked", "rolled-back"].includes(o.self_update?.state) || (o.self_update?.state === "restart-pending" && (o.self_update.recovery || o.self_update.failed));
-      const n = o.needs_you.length;
+      const waiting = o.waiting || [], n = o.needs_you.length + waiting.length;
       const head = n === 0 ? "Nothing needs you" : n === 1 ? "1 thing needs you" : `${n} things need you`;
       const lede = n === 0
         ? (o.running.length ? "Work is moving. You'll see it here the moment something is ready or stuck." : "Nothing is running. Open a project to start a task.")
         : "Each of these is waiting on a decision only you can make.";
       const folders = o.folders || [], foldered = new Set(folders.flatMap((f) => f.projects));
       const card = (p, inFolder = false) => {
-        const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = o.needs_you.filter((t) => t.project === p.id).length;
+        const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = [...o.needs_you, ...waiting].filter((t) => t.project === p.id).length;
         const link = `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)">${pmark(p.id)}<span class="pbody"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`;
         return inFolder ? `<div class="folder-project">${link}<button class="quiet" data-unfolder="${esc(p.id)}" aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></div>` : link;
       };
@@ -1379,7 +1401,7 @@ const views = {
         ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
         ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
         ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
-        ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}</section>` : ""}
+        ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}${waiting.length ? `<ul class="rows">${waiting.map(item => waitingRow(item, false)).join("")}</ul>` : ""}</section>` : ""}
         ${!updateNeedsRecovery && ["available", "restart-pending", "applied"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
         ${this.summaryCard()}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t, { move: true })).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
@@ -1642,7 +1664,8 @@ const views = {
       const { project, tasks } = this.data; remember(tasks);
       patch(document.getElementById("p-name"), esc(project.name)); document.title = project.name + " — Foreman";
       const tool = (href, name, about, count = 0, countWord = "ready") => `<a class="proj tool" href="${href}"><strong>${name}${count ? `<span class="state tone-wait">${count} ${countWord}</span>` : ""}</strong><span class="soft">${about}</span></a>`;
-      patch(document.getElementById("p-tools"), `${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">
+      const ownerItems = (store.overview.waiting || []).filter(item => item.project === this.p);
+      patch(document.getElementById("p-tools"), `${ownerItems.length ? `<ul class="rows">${ownerItems.map(item => waitingRow(item, true)).join("")}</ul>` : ""}${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">
         ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => !t.kind && t.state === "done" && !t.build && !t.undone && !t.reverts).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`);
       const by = (f) => tasks.filter((t) => !t.declined && f(t)).sort((a, b) => b.updated.localeCompare(a.updated));
       const branches = this.data.branches || [];
@@ -2434,7 +2457,8 @@ const views = {
         try {
           const state = await api(mapUrl);
           const titles = { layout: "Layout", assets: "Assets", database: "Database", "how-to-work": "How to work here", native: "Native dependencies" };
-          patch(mapPanel, `<button type="button" data-map="" ${!enabled || state.status === "running" ? "disabled" : ""}>${state.status === "running" ? "Mapping…" : "Map this project"}</button>
+          const draft = state.status === "review" && state.finished ? `data-finished="${esc(state.finished)}"` : "";
+          patch(mapPanel, `<button type="button" data-map="" ${draft} ${!enabled || state.status === "running" ? "disabled" : ""}>${state.status === "running" ? "Mapping…" : "Map this project"}</button>
             <p class="hint">${!enabled ? "Tick Keep a project map and save to turn mapping on."
               : state.status === "running" ? "Mapping is running in the background. You can leave this page. Come back here to review the map when it finishes."
               : state.status === "review" ? "Open each section below to read it, then choose Use this map so agents can use it."
@@ -2442,18 +2466,18 @@ const views = {
             ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}
             ${Object.entries(state.notes || {}).map(([key, note]) => `<p>${esc(titles[key])}${note.refreshed ? ` · ${esc(when(note.refreshed))} · <code>${esc(note.commit.slice(0, 9))}</code>` : ""}${note.error ? ` <span class="inline-error">${esc(note.error)}</span>` : ""}</p>`).join("")}
             ${Object.entries(state.drafts || {}).map(([key, body]) => `<details class="adv" id="map-draft-${esc(key)}"><summary>${esc(titles[key])}</summary><div class="prose">${md(body)}</div></details>`).join("")}
-            ${state.status === "review" && enabled ? '<button type="button" class="primary" data-map="/approve">Use this map</button>' : ""}`);
+            ${state.status === "review" && enabled ? `<button type="button" class="primary" data-map="/approve" ${draft}>Use this map</button>` : ""}`);
         } catch (e) { patch(mapPanel, `<p class="inline-error" role="alert">${esc(e.message)} Reload the page to try again.</p>`); }
       };
       mapPanel.onclick = async e => {
         const button = e.target.closest("button[data-map]"); if (!button) return;
         button.disabled = true;
-        try { await api(mapUrl + button.dataset.map, { method: "POST" }); await this.mapRefresh(); }
+        try { await api(mapUrl + button.dataset.map, { method: "POST", body: { draft_finished: button.dataset.finished } }); await this.mapRefresh(); }
         catch (err) { button.disabled = false; mapPanel.append(err.message); }
       };
       void this.mapRefresh();
       mountSetup(document.getElementById("pf-setup-review"), { api, folder: project.repo + (project.subdir ? "/" + project.subdir : ""), project: p });
-      if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review").scrollIntoView();
+      if (["#pf-setup-review", "#project-map"].includes(location.hash)) document.getElementById(location.hash.slice(1)).scrollIntoView();
       this.tuningRefresh = null; void mountProjectTuning(project).then((refresh) => { if (this.p === p) this.tuningRefresh = refresh; });
       paintJiraOptions(p, project.jira); paintJiraPicker(p); wireRuleHelp(p); await paintProjectConnections(p);
       document.getElementById("pf").addEventListener("submit", async (e) => {
@@ -2505,6 +2529,11 @@ const views = {
           <div><label for="terminal-app">Terminal app</label><select id="terminal-app" aria-describedby="terminal-app-hint">${(d.terminal_apps ?? ["Terminal"]).map(app => `<option ${app === d.terminal_app ? "selected" : ""}>${esc(app)}</option>`).join("")}</select><p class="hint" id="terminal-app-hint">Open in Terminal on a task page opens this app in the task's folder. Pick the one installed on this Mac.</p></div>
           ${MODEL_STEPS.map((step) => modelRuleFields(step, step, mr[step])).join("")}
           <div id="global-routing">${routingRows(this.providerInfo)}</div>
+          <details class="adv" id="map-draft-limits"><summary>When a map draft is out of date</summary><div class="form">
+            <label>Commits behind the base<select id="map-stale-commits">${numberOptions([20, 50, 100, 200], d.map_stale_commits ?? 50)}</select></label>
+            <label>Days behind the base<select id="map-stale-days">${numberOptions([7, 14, 30], d.map_stale_days ?? 14)}</select></label>
+            <p class="hint">If the base has moved beyond either limit since the draft’s source commit, the project page offers Refresh and review. Save work settings to apply these limits.</p>
+          </div></details>
           <details class="adv" id="global-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`small-${step}`, step, d.model_rules_small?.[step], mr[step])).join("")}</div></details>
           <details class="adv"><summary>When a task keeps failing</summary><div class="form">
             <label><input id="retry-on" type="checkbox" ${d.escalation?.off ? "" : "checked"}> Raise coding effort or switch models on retry</label>
@@ -2624,7 +2653,7 @@ const views = {
       bind(document.getElementById("work"), "submit", async (e) => {
         e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
         const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
-        try { this.data = await api("/api/settings", { method: "PUT", body: { terminal_app: document.getElementById("terminal-app").value, escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
+        try { this.data = await api("/api/settings", { method: "PUT", body: { map_stale_commits: Number(document.getElementById("map-stale-commits").value), map_stale_days: Number(document.getElementById("map-stale-days").value), terminal_app: document.getElementById("terminal-app").value, escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
         catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save work settings"; }
       });
       paintTheme();
@@ -3263,7 +3292,7 @@ async function render() {
   catch (error) { if (!uiStale()) throw error; }
   finally { loading = false; showStale(); }
 }
-function go(url) { if (url !== location.pathname + location.search) history.pushState(null, "", url); render().then(() => { (view.querySelector("#knowledge-query[autofocus]") || view).focus({ preventScroll: true }); if (location.hash === "#pf-setup-review") document.getElementById("pf-setup-review")?.scrollIntoView(); else scrollTo(0, 0); }); }
+function go(url) { if (url !== location.pathname + location.search + location.hash) history.pushState(null, "", url); render().then(() => { (view.querySelector("#knowledge-query[autofocus]") || view).focus({ preventScroll: true }); const anchor = location.hash && document.getElementById(location.hash.slice(1)); if (anchor) anchor.scrollIntoView(); else scrollTo(0, 0); }); }
 addEventListener("popstate", render);
 
 function paintNav() { return holdAnchor(updateNav); }
@@ -3272,7 +3301,7 @@ function updateNav() {
   document.getElementById("test-copy-notice").hidden = store.overview.worker_enabled !== false;
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
-  const n = store.overview.needs_you.length;
+  const n = store.overview.needs_you.length + (store.overview.waiting?.length || 0);
   patch(nav, `<a href="/" ${cur(path === "/" || path.startsWith("/p/") || path.startsWith("/t/") || path.startsWith("/projects"))}>Board${unreadTotal() ? `<span class="dot-new" role="img" aria-label="${unreadTotal()} new replies"></span>` : ""}${n ? `<span class="count" aria-label="${n} need you">${n}</span>` : ""}</a>
     <a href="/usage" ${cur(path.startsWith("/usage"))}>Usage</a>
     <a href="/settings" ${cur(path.startsWith("/settings"))}>Settings</a>`);

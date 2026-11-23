@@ -116,7 +116,11 @@ export class SelfUpdate {
       state.prior = last?.state === 'applied' && !last.dismissed
         ? { previous: last.previous, since: last.since ?? last.at, updates: last.updates ?? 1, tasks: last.tasks }
         : last?.prior;
-      if (!force && (await this.store.readSettings()).self_update_auto === false) { await this.#save({ ...state, message: 'An update is ready' }); return this.view(); }
+      if (!force && (await this.store.readSettings()).self_update_auto === false) {
+        const message = 'An update is ready';
+        const at = last?.state === 'available' && last.message === message && last.current === current ? last.at : state.at;
+        await this.#save({ ...state, at, message }); return this.view();
+      }
       const files = (await this.#git(['diff', '--name-only', `${old}..${current}`])).split('\n');
       try {
         if (!force && state.smoke?.commit === current) throw new Error(state.smoke.error);

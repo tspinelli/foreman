@@ -12,12 +12,13 @@ import { buildStorage, derivedDataRoot, worktreeRoot } from '../worker/cleanup.t
 import { modelCatalog } from '../core/models.ts';
 import { retryModels } from '../worker/config.ts';
 import { runProcess, subscriptionEnvironment } from '../worker/runner.ts';
+import { waitingItems } from './waiting.ts';
 
 // Headroom for a full Xcode build and archive.
 const GB = 1e9, warnGB = 20, failGB = 8;
 type Status = 'pass' | 'warn' | 'fail' | 'info';
-type Item = { installed?: boolean; version?: string; signed_in?: boolean; id: string; group: 'remote' | 'cli' | 'disk' | 'secrets'; project?: string; agent?: Agent; title: string; status: Status; message: string; storage?: Awaited<ReturnType<typeof buildStorage>>; detail?: string; fix?: string };
-type Group = Item['group'];
+type Item = { href?: string; installed?: boolean; version?: string; signed_in?: boolean; id: string; group: 'remote' | 'cli' | 'disk' | 'secrets' | 'waiting'; project?: string; agent?: Agent; title: string; status: Status; message: string; storage?: Awaited<ReturnType<typeof buildStorage>>; detail?: string; fix?: string };
+type Group = Exclude<Item['group'], 'waiting'>;
 const groups: Group[] = ['remote', 'cli', 'disk', 'secrets'];
 type Result = { checked_at: string | null; checked?: Partial<Record<Group, string>>; items: Item[] };
 function offItem(agent: Agent): Item {
@@ -28,12 +29,14 @@ async function addPressureWarning(store: ForemanStore, items: Item[]) {
   const warning = await pressureWarning(store);
   if (warning) items.push({ group: 'disk', id: 'machine-pressure', title: 'Sustained pressure on this Mac', status: 'warn', message: warning });
 }
-export async function readHealth(store: ForemanStore): Promise<Result> {
+export async function readHealth(store: ForemanStore, waiting?: Awaited<ReturnType<typeof waitingItems>>): Promise<Result> {
   const result: Result = JSON.parse(await textFile(await store.path('health.json'), '{"checked_at":null,"items":[]}'));
   const settings = await store.readSettings();
   result.items = result.items.filter(item => item.id !== 'machine-pressure' && (item.group !== 'cli' || !item.agent || !settings.providers?.[item.agent]?.off && item.status !== 'info'));
   await addPressureWarning(store, result.items);
   for (const agent of ['claude', 'codex'] as const) if (settings.providers?.[agent]?.off) result.items.push(offItem(agent));
+  for (const item of waiting ?? await waitingItems(store)) result.items.push({ group: 'waiting', status: 'warn', id: item.id,
+    project: item.project, title: item.title, message: item.blocked + ' ' + item.wait, href: item.href });
   return result;
 }
 
@@ -153,7 +156,7 @@ export class HealthCheck {
   private controller = new AbortController();
   private pending = Promise.resolve();
   private requests = new Map<Group | undefined, Promise<Result>>();
-  view() { return readHealth(this.store); }
+  view(waiting?: Awaited<ReturnType<typeof waitingItems>>) { return readHealth(this.store, waiting); }
   start() {
     if (!this.options.enabled || this.timer) return;
     this.controller = new AbortController();
@@ -173,7 +176,7 @@ export class HealthCheck {
     return request;
   }
   private async collect(group: Group | undefined, slot: BuildRelease): Promise<Result> {
-    const saved = group ? await this.view() : undefined;
+    const saved = group ? await this.view([]) : undefined;
     const projects = group === 'cli' ? [] : await this.store.listProjects();
     const items: Item[] = [];
     if (!group || group === 'secrets') {

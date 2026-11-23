@@ -5,6 +5,8 @@ import { undoPreview } from '../worker/undo.ts';
 import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
 import { checkProvider, providerLines, providerNotices, providerView } from './providers.ts';
 import { providerState } from '../worker/providers.ts';
+import { mapReviewState } from '../core/map-usage.ts';
+import { waitingItems } from './waiting.ts';
 import { HealthCheck } from './health.ts';
 import { CliUpdates } from './cli-updates.ts';
 import { agentRunsActive, cliAdmission } from '../worker/runner.ts';
@@ -175,11 +177,13 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (method === 'POST' && path === '/api/health/check') {
       const group = url.searchParams.get('group');
       if (group !== null && group !== 'remote' && group !== 'cli' && group !== 'disk' && group !== 'secrets') throw new ForemanError('Choose remotes, agent CLIs, secret files or disk space to check.', 400);
-      return send(res, await health.check(group ?? undefined));
+      await health.check(group ?? undefined);
+      return send(res, await health.view());
     }
     if (method === 'GET' && path === '/api/overview') {
-      const { checked_at, items } = await health.view();
-      return send(res, { ...await store.overview(), health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: [...await models.notices(), ...providerNotices(providerLines(await providerState(store, await store.readSettings())))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() });
+      const waiting = await waitingItems(store);
+      const { checked_at, items } = await health.view(waiting);
+      return send(res, { ...await store.overview(), waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: [...await models.notices(), ...providerNotices(providerLines(await providerState(store, await store.readSettings())))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() });
     }
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
@@ -690,7 +694,16 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/map(\/approve)?$/))) {
       const project = await store.getProject(match[1]);
-      if (method === 'POST') { await body(req); return send(res, match[2] ? await approveMap(store, project) : await startMap(store, project)); }
+      if (method === 'POST') {
+        const { draft_finished } = await body(req), approve = Boolean(match[2]);
+        return send(res, await withLock('map-action:' + project.id, async () => {
+          if (draft_finished !== undefined) {
+            const state = await mapReviewState(store, project.id);
+            if (state.status !== 'review' || state.finished !== draft_finished) throw new ForemanError('The map changed. Open the project map to review its current state.', 409);
+          }
+          return approve ? approveMap(store, project) : startMap(store, project);
+        }));
+      }
       if (method === 'GET' && !match[2]) return send(res, await mapState(store, project));
     }
     const sourceRoute = path.match(/^\/api\/projects\/([^/]+)\/sources(?:\/([^/]+)(?:\/(original|refresh|summarise))?)?$/);
