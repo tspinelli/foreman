@@ -746,6 +746,8 @@ function machineSettings(report, settings) {
     <p class="hint">Choose how many tasks Foreman can work on together. Chat replies can still run while tasks wait.</p>
     <label for="heavy-jobs">Heavy jobs at once</label><select class="short-field" id="heavy-jobs">${numberOptions([1, 2, 3], heavy)}</select>
     <p class="hint">Builds, installs and checks share these slots across projects. A release has the heavy slots to itself.</p>
+    <label for="landing-batch-size">Tasks per landing batch</label><select class="short-field" id="landing-batch-size" aria-describedby="landing-batch-hint">${numberOptions(Array.from({ length: 10 }, (_, i) => i + 1), settings.landing_batch_size ?? 5)}</select>
+    <p class="hint" id="landing-batch-hint">Waiting tasks from the same project can share one round of checks. Choose 1 to land each task separately.</p>
     <label for="test-files-at-once">Test files at once</label><select class="short-field" id="test-files-at-once">${numberOptions(testFileLimits, settings.test_files_at_once ?? 4)}</select>
     <p class="hint">Choose how many files a supported test runner can run together in one check. Each project can set its own limit.</p>`;
   const r = report?.reading;
@@ -2647,7 +2649,7 @@ const views = {
       bind(machine, "click", async event => {
         if (event.target.id === "machine-refresh") {
           this.machine = await api("/api/machine").catch(() => null);
-          machine.innerHTML = machineSettings(this.machine, { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value), test_files_at_once: Number(machine.querySelector("#test-files-at-once").value) });
+          machine.innerHTML = machineSettings(this.machine, { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value), landing_batch_size: Number(machine.querySelector("#landing-batch-size").value), test_files_at_once: Number(machine.querySelector("#test-files-at-once").value) });
         }
         if (event.target.id === "machine-apply") {
           machine.querySelector("#conc").value = this.machine.suggestion.concurrency;
@@ -2659,7 +2661,7 @@ const views = {
         event.preventDefault();
         const status = machine.querySelector("#machine-status");
         try {
-          const limits = { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value), test_files_at_once: Number(machine.querySelector("#test-files-at-once").value) };
+          const limits = { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value), landing_batch_size: Number(machine.querySelector("#landing-batch-size").value), test_files_at_once: Number(machine.querySelector("#test-files-at-once").value) };
           await api("/api/settings", { method: "PUT", body: limits });
           Object.assign(this.data, limits);
           status.textContent = "Limits saved.";

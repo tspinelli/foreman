@@ -6,9 +6,9 @@ import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
 import { runProcess } from './runner.ts';
 import { acquireBuildSlot, heavyLane, type BuildRelease } from './build-queue.ts';
 
-export type HeavyKind = 'try-owner' | 'release' | 'landing-check' | 'task-check' | 'prepare' | 'map' | 'improvement' | 'health' | 'maintenance';
+export type HeavyKind = 'try-owner' | 'release' | 'landing-check' | 'landing-batch' | 'task-check' | 'prepare' | 'map' | 'improvement' | 'health' | 'maintenance';
 export type LightKind = 'agent' | 'review' | 'plan' | 'chat' | 'git' | 'try';
-const priorities: Record<HeavyKind, number> = { 'try-owner': 0, release: 0, 'landing-check': 1, 'task-check': 2, prepare: 3, map: 4, improvement: 4, health: 4, maintenance: 4 };
+const priorities: Record<HeavyKind, number> = { 'try-owner': 0, release: 0, 'landing-check': 1, 'landing-batch': 1.5, 'task-check': 2, prepare: 3, map: 4, improvement: 4, health: 4, maintenance: 4 };
 export function weight(kind: HeavyKind | LightKind) {
   const priority = priorities[kind as HeavyKind];
   return { lane: priority === undefined ? 'light' : 'heavy', priority: priority ?? 0, background: priority === 4 };

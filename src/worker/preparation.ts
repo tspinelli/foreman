@@ -150,7 +150,7 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 
 /** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
 export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
-  kind?: 'try-owner' | 'landing-check' | 'task-check' | 'prepare';
+  kind?: 'try-owner' | 'landing-check' | 'landing-batch' | 'task-check' | 'prepare';
   podRetryMs?: number; onSlotWait?: (waiting: boolean) => void; onWait?: (reason: string, holder?: string) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
 } = {}): Promise<PreparationInfo> {
   const redone: string[] = [];

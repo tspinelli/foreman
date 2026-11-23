@@ -1409,6 +1409,49 @@ test('landing merges newer work, checks and pushes to a bare remote without chan
   assert.ok(f.git('branch', '--list', ready.branch));
 });
 
+for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as const) test(`scenario: landing batch ${mode}`, async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git'), runs = join(f.root, 'check-runs');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  if (mode === 'known baseline failure') {
+    await writeFile(join(f.repo, 'broken.txt'), 'Already failing on main\n');
+    f.git('add', 'broken.txt'); f.git('commit', '-qm', 'Existing failure'); f.git('push', '-q');
+  }
+  const base = f.git('rev-parse', 'HEAD');
+  const report = `require('node:fs').appendFileSync(${JSON.stringify(runs)}, 'check\\n'); if (require('node:fs').existsSync('broken.txt')) { console.error('FAIL broken example'); process.exitCode = 1; }`;
+  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', checks: [`${process.execPath} -e '${report.replaceAll("'", "'\\''")}'`] });
+  const tasks = [f.task, await f.store.createTask('trial', { title: 'Second change', request: 'merge-markers-left' }), await f.store.createTask('trial', { title: 'Third change', request: 'Add an independent file' })];
+  for (const [i, task] of tasks.entries()) {
+    const branch = task.id, worktree = join(f.root, 'worktrees', 'trial', branch);
+    f.git('worktree', 'add', '-qb', branch, worktree, base);
+    const file = i === 1 && mode === 'fails' ? 'broken.txt' : i < 2 && mode === 'conflicts' ? 'answer.js' : `change-${i}.txt`;
+    await writeFile(join(worktree, file), `Change ${i}\n`);
+    f.git('-C', worktree, 'add', file); f.git('-C', worktree, 'commit', '-qm', task.title);
+    await f.store.updateTask(task.id, current => ({ ...current, state: 'ready', base, branch, worktree }));
+    assert.ok((await f.store.transition(task.id, 'accept')).ok);
+  }
+  await f.start();
+  const finished = await until(async () => {
+    const current = await Promise.all(tasks.map(task => f.store.getTask(task.id)));
+    return current.every(task => task.state === 'done' || task.state === 'stuck') && current;
+  });
+  const landed = mode === 'fails' || mode === 'conflicts' ? [tasks[0], tasks[2]] : tasks;
+  const commits = execFileSync('git', ['--git-dir', remote, 'log', '--reverse', '--format=%B', `${base}..main`], { encoding: 'utf8' });
+  assert.deepEqual([...commits.matchAll(/^Foreman task (.+)$/gm)].map(match => match[1]), landed.map(task => task.id));
+  assert.equal((await readFile(runs, 'utf8')).trim().split('\n').length, mode === 'fails' ? 8 : mode === 'known baseline failure' ? 2 : 1);
+  for (const task of landed) {
+    const current = finished.find((item: typeof f.task) => item.id === task.id);
+    assert.equal(current.state, 'done');
+    assert.match(execFileSync('git', ['--git-dir', remote, 'show', '-s', '--format=%B', current.landed_commit], { encoding: 'utf8' }), new RegExp(`Foreman task ${task.id}`));
+    const event = (await f.store.readEvents(task.id)).find(item => item.data.action === 'landed');
+    if (mode === 'fails') assert.equal(event?.data.batch, undefined);
+    else assert.deepEqual(event?.data.batch, landed.map(task => task.id));
+  }
+  if (mode === 'fails') assert.match(finished[1].needs_you_reason, /broken example/);
+  if (mode === 'conflicts') assert.match(finished[1].needs_you_reason, /answer\.js/);
+});
+
 test('pushProblem distinguishes a moved remote ref from a hook refusal', () => {
   const detail = "remote: error: cannot lock ref 'refs/heads/main': is at abc but expected def";
   const race = pushProblem(`${detail}\n! [remote rejected] HEAD -> main (failed to update ref)`);

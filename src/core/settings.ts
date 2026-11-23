@@ -100,7 +100,7 @@ export async function publicSettings(store: ForemanStore) {
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
     terminal_app: settings.terminal_app ?? 'Terminal', terminal_apps: terminalApps,
     map_stale_commits: settings.map_stale_commits ?? mapStaleDefaults.map_stale_commits, map_stale_days: settings.map_stale_days ?? mapStaleDefaults.map_stale_days,
-    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency, heavy_at_once: settings.heavy_at_once, test_files_at_once: settings.test_files_at_once, morning_summary: settings.morning_summary ?? '08:00',
+    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency, heavy_at_once: settings.heavy_at_once, landing_batch_size: settings.landing_batch_size ?? 5, test_files_at_once: settings.test_files_at_once, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_by_category: settings.model_rules_by_category ?? {},
     model_rules_small: settings.model_rules_small ?? {},
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
@@ -158,6 +158,10 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.concurrency !== undefined) {
       if (!Number.isInteger(input.concurrency) || input.concurrency < 1) throw new ForemanError('Concurrency must be a positive whole number.');
       settings.concurrency = input.concurrency;
+    }
+    if (input.landing_batch_size !== undefined) {
+      if (!Number.isInteger(input.landing_batch_size) || input.landing_batch_size < 1 || input.landing_batch_size > 10) throw new ForemanError('Choose between 1 and 10 tasks per landing batch.');
+      settings.landing_batch_size = input.landing_batch_size;
     }
     if (input.heavy_at_once !== undefined) {
       if (!Number.isInteger(input.heavy_at_once) || input.heavy_at_once < 1 || input.heavy_at_once > 3) throw new ForemanError('Choose between 1 and 3 heavy jobs at once.');

@@ -54,7 +54,7 @@ export class SelfUpdate {
   stop() { clearInterval(this.#timer); this.store.changes.off('change', this.#changed); }
   #changed = (change: { taskId?: string }) => {
     if (!change.taskId) return;
-    void (async () => { const t = await this.store.getTask(change.taskId!); if (t.project === this.#project && ['landed', 'done'].includes(t.state) && t.landed_commit && !this.#seen.has(t.landed_commit)) { this.#seen.add(t.landed_commit); await this.check('landed'); } })().catch(() => {});
+    void (async () => { const t = await this.store.getTask(change.taskId!); if (t.project === this.#project && ['landed', 'done'].includes(t.state) && t.landed_commit && (!t.landing?.batch || t.landing.batch.members.at(-1) === t.id) && !this.#seen.has(t.landed_commit)) { this.#seen.add(t.landed_commit); await this.check('landed'); } })().catch(() => {});
   };
   async #applied(s: Update) {
     if (s.recovery) { await this.#save({ ...s, state: 'rolled-back', tasks: [], changed: false, at: new Date().toISOString(), message: `Foreman went back to ${s.current.slice(0, 7)}. ${s.recovery}` }); return; }

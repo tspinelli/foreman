@@ -35,6 +35,7 @@ export interface Settings {
   heavy_at_once?: number;
   test_files_at_once?: number;
   related_tests_migrated?: boolean;
+  landing_batch_size?: number;
   budget: Budget;
   concurrency?: number;
   terminal_app?: string;
