@@ -33,6 +33,8 @@ export interface Settings {
   model_rules_by_category?: Partial<Record<Category, ModelRules>>;
   limits?: { max_parallel: number }; // Older settings files.
   heavy_at_once?: number;
+  test_files_at_once?: number;
+  related_tests_migrated?: boolean;
   budget: Budget;
   concurrency?: number;
   terminal_app?: string;
@@ -42,7 +44,7 @@ export interface Settings {
   folders?: { name: string; projects: string[] }[]; // board folders, in the owner's order
   worker?: WorkerSettings;
 }
-export interface GatePolicy { types?: string; lint?: string; tests?: string; tests_full?: string; tests_always?: string[]; tests_alone?: string[]; sensitive?: string[] }
+export interface GatePolicy { types?: string; lint?: string; tests?: string; tests_full?: string; test_files_at_once?: number; tests_always?: string[]; tests_alone?: string[]; sensitive?: string[] }
 export interface Gate {
   tests_ran?: string[]; tests_skipped?: number; tests_reason?: string; landing_tests?: string;
   load_related?: { retried: true; passed: boolean } | { retried: false; reason: string };

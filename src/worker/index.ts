@@ -2203,7 +2203,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (!command) continue;
       const log = `${Math.max(0, ...runs.map(run => run.run))}/landing-${gate.key}.log`;
       if (recorded && !tests) await this.#gateSave(ctx, gate.key, { status: 'running', command });
-      const event = { gate: gate.key, ...(tests ? { selected: true } : {}) };
+      const event = { gate: gate.key, ...(tests ? { selected: true } : {}), ...(gate.key === 'tests' ? { test_speedup: true, landing: true } : {}) };
       await this.#event(ctx.id, 'gate-started', `Running ${full ? 'the full test suite' : gate.name.toLowerCase()} at landing.`, event);
       await this.#prepareTaskCopy(ctx, project, task, origin);
       const tree = tests?.full && await cleanTree(cwd, signal);
@@ -2739,7 +2739,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       let { command, reason } = model ? {} : gateCommand(project, gate, files);
       const tests = gate.key === 'tests' ? await planTests(this.store, project, cwd, files, ctx.controller.signal, Boolean(gate.landing_tests)) : undefined;
       if (tests) command = tests.command;
-      const event = { gate: gate.key, ...(tests ? { selected: true } : {}) };
+      const event = { gate: gate.key, ...(tests ? { selected: true } : {}), ...(gate.key === 'tests' ? { test_speedup: true, landing: Boolean(gate.landing_tests) } : {}) };
       if (gate.key === 'build' && command) {
         const signal = ctx.controller.signal;
         const fingerprint = await nativeFingerprint(project, { name: 'build gate', full: command, native: buildGatePatterns }, task.worktree!, signal);

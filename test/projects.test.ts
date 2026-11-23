@@ -35,7 +35,7 @@ test('repo inspection, unique projects, partial updates and redacted settings', 
   await writeFile(join(repo, 'app', 'package.json'), JSON.stringify({ scripts: { lint: 'biome check .' }, devDependencies: { '@biomejs/biome': '1' } }));
   assert.equal((await json('/api/repo-check', 'POST', { path: join(repo, 'app') })).data.suggestion.gates.lint, 'npx biome lint {files}');
   await writeFile(join(repo, 'app', 'package.json'), JSON.stringify({ eslintConfig: {}, devDependencies: { jest: '1' } }));
-  assert.deepEqual((await json('/api/repo-check', 'POST', { path: join(repo, 'app') })).data.suggestion.gates, { types: 'npx tsc --noEmit', lint: 'npx eslint {files}', tests: 'npx jest --findRelatedTests {files} --passWithNoTests' });
+  assert.deepEqual((await json('/api/repo-check', 'POST', { path: join(repo, 'app') })).data.suggestion.gates, { types: 'npx tsc --noEmit', lint: 'npx eslint {files}', tests: 'npx jest --findRelatedTests {files} --passWithNoTests', tests_full: 'npx jest' });
   const input = { name: 'My App', repo, base: 'main', subdir: 'app', jira: { project: 'HELP' } };
   const created = await json('/api/projects', 'POST', input);
   assert.equal(created.status, 201); assert.equal(created.data.project.id, 'my-app');

@@ -7,7 +7,7 @@ import { ForemanError, mapStaleDefaults } from './types.ts';
 import { ceilings } from '../worker/allowance.ts';
 import { defaultCeiling, escalationLadder, modelRule, retryModels } from '../worker/config.ts';
 import { modelCatalog } from './models.ts';
-import { object, terminalApps, mergeCategoryRules, mergeModelRules } from './validation.ts';
+import { object, terminalApps, testFileConcurrency, mergeCategoryRules, mergeModelRules } from './validation.ts';
 export interface JiraConnection { site: string; email: string; token: string }
 export interface TelegramBot { token: string; bot_username?: string; offset?: number }
 export interface TelegramConnection {
@@ -100,7 +100,7 @@ export async function publicSettings(store: ForemanStore) {
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
     terminal_app: settings.terminal_app ?? 'Terminal', terminal_apps: terminalApps,
     map_stale_commits: settings.map_stale_commits ?? mapStaleDefaults.map_stale_commits, map_stale_days: settings.map_stale_days ?? mapStaleDefaults.map_stale_days,
-    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency, heavy_at_once: settings.heavy_at_once, morning_summary: settings.morning_summary ?? '08:00',
+    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency, heavy_at_once: settings.heavy_at_once, test_files_at_once: settings.test_files_at_once, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_by_category: settings.model_rules_by_category ?? {},
     model_rules_small: settings.model_rules_small ?? {},
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
@@ -162,6 +162,10 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.heavy_at_once !== undefined) {
       if (!Number.isInteger(input.heavy_at_once) || input.heavy_at_once < 1 || input.heavy_at_once > 3) throw new ForemanError('Choose between 1 and 3 heavy jobs at once.');
       settings.heavy_at_once = input.heavy_at_once;
+    }
+    if (input.test_files_at_once !== undefined) {
+      if (!testFileConcurrency(input.test_files_at_once)) throw new ForemanError('Choose between 1 and 16 test files at once.');
+      settings.test_files_at_once = input.test_files_at_once;
     }
     if (input.escalation !== undefined) {
       const value = input.escalation;

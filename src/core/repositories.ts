@@ -114,6 +114,35 @@ export async function setupSource(folder: string, path: string) {
     return await readFile(current, 'utf8');
   } catch { return ''; }
 }
+// Accept only simple whole-suite commands. Additional shell commands, runner
+// filters and npm lifecycle hooks need the owner's original configuration.
+export const plainNodeTests = /^node --test(?: --test-concurrency(?:=| )\d+)?((?: (?!-)[\w./*?-]+)*)$/;
+export async function relatedTestCommands(folder: string, command: string) {
+  const original = command.trim();
+  const scope = original.match(/^cd (?:([\w./-]+)|'([\w./ -]+)') && /);
+  const dir = scope?.[1] ?? scope?.[2] ?? '.';
+  if (isAbsolute(dir) || dir.split('/').includes('..')) return;
+  const prefix = scope?.[0] ?? '';
+  const tool = original.slice(prefix.length);
+  let script = tool;
+  if (tool === 'npm test') {
+    try {
+      const pkg = JSON.parse(await setupSource(folder, join(dir, 'package.json')));
+      if (pkg.scripts?.pretest || pkg.scripts?.posttest || typeof pkg.scripts?.test !== 'string') return;
+      script = pkg.scripts.test;
+    } catch { return; }
+    if (!plainNodeTests.test(script)) return;
+  }
+  if (plainNodeTests.test(script)) return {
+    tests: prefix + 'node --test {files}',
+    tests_full: tool === 'npm test' ? original : prefix + script.replace(/ --test-concurrency(?:=| )\d+/, ''),
+  };
+  if (/^(?:npx )?jest(?: --config [\w./-]+)?(?: --ci)?$/.test(tool))
+    return { tests: original + ' --findRelatedTests {files} --passWithNoTests', tests_full: original };
+  const vitest = tool.match(/^((?:npx )?vitest)(?: run| --run)?( --config [\w./-]+)?$/);
+  if (vitest) return { tests: prefix + vitest[1] + ' related --run' + (vitest[2] ?? '') + ' {files} --passWithNoTests', tests_full: tool === vitest[1] + (vitest[2] ?? '') ? prefix + vitest[1] + ' run' + (vitest[2] ?? '') : original };
+}
+
 export async function detectBuildGate(folder: string, inventory: string[], pkg: any) {
   const tracked = (await git(folder, 'ls-files', '-z', '--', '.')).split('\0');
   const workspaces = [...new Set(tracked.flatMap(path => {
@@ -180,23 +209,26 @@ export async function repoCheck(path: unknown): Promise<any> {
     if (pkg.eslintConfig && typeof pkg.eslintConfig === 'object') gates.lint ??= 'npx eslint {files}';
     if (typeof pkg.scripts?.lint === 'string' && pkg.scripts.lint.trim()) gates.lint ??= /\beslint\b/.test(pkg.scripts.lint) ? 'npx eslint {files}' : /\bbiome\b/.test(pkg.scripts.lint) ? 'npx biome lint {files}' : 'npm run lint -- {files}';
     const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
-    if (dependencies.jest) { gates.tests = 'npx jest' + (rootFiles.includes('jest.config.js') ? ' --config jest.config.js' : '') + ' --findRelatedTests {files} --passWithNoTests'; reasons['gates.tests'] = 'package.json includes Jest, which can test files related to a change.'; }
-    else if (dependencies.vitest) { gates.tests = 'npx vitest related --run {files} --passWithNoTests'; reasons['gates.tests'] = 'package.json includes Vitest, which can test files related to a change.'; }
-    // Bare vitest/jest and CRA select interactive/watch modes; explicit run/CI modes are safe.
+    const node = await relatedTestCommands(folder, 'npm test');
+    if (node) {
+      Object.assign(gates, node);
+      reasons['gates.tests'] = 'The Node test script supports running individual test files.';
+    } else if (dependencies.jest) {
+      Object.assign(gates, await relatedTestCommands(folder, 'npx jest' + (rootFiles.includes('jest.config.js') ? ' --config jest.config.js' : '')));
+      reasons['gates.tests'] = 'package.json includes Jest, which can test files related to a change.';
+    } else if (dependencies.vitest) {
+      Object.assign(gates, await relatedTestCommands(folder, 'npx vitest run'));
+      reasons['gates.tests'] = 'package.json includes Vitest, which can test files related to a change.';
+    }
+    // Keep the existing complete npm script, including hooks, when it's non-interactive.
     if (typeof script === 'string' && script.trim() && !/(?:--watch|--interactive|--ui|\b(?:deploy|publish|upload|push)\b|\bwatch\b|\binquirer\b|\bprompt\b|react-scripts\s+test|no test specified)/i.test(script) &&
       !(/\bvitest\b/.test(script) && !/\brun\b|--run\b/.test(script))) {
-      // Preserve hooks, preload flags and additional commands in more complex scripts.
-      if (!gates.tests && /^node --test(?: --test-concurrency=\d+)?(?: (?!-)[\w./*?-]+)*$/.test(script)) {
-        gates.tests = 'node --test {files}';
-        reasons['gates.tests'] = 'The Node test script supports running individual test files.';
-      }
-      if (gates.tests?.includes('{files}')) {
-        gates.tests_full = 'npm test';
-        reasons['gates.tests_full'] = 'npm test runs the complete test script at landing.';
-      } else checks.push('npm test');
+      if (gates.tests?.includes('{files}')) gates.tests_full = 'npm test';
+      else checks.push('npm test');
       gates.tests ??= 'npm test';
       reasons['npm test'] = 'package.json has a non-interactive test script.'; reasons['gates.tests'] ??= reasons['npm test'];
     }
+    if (gates.tests_full) reasons['gates.tests_full'] = 'Runs the complete suite at landing.';
   } catch { /* A missing/invalid package does not prevent inspecting the repo. */ }
   if (rootFiles.some(name => /^biome\.jsonc?$/.test(name)) || pkg.dependencies?.['@biomejs/biome'] || pkg.devDependencies?.['@biomejs/biome']) gates.lint ??= 'npx biome lint {files}';
   if (await exists('.swiftlint.yml')) gates.lint ??= 'swiftlint lint --quiet {files}';

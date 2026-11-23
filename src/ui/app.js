@@ -739,12 +739,15 @@ document.addEventListener("toggle", ({ target }) => {
 }, true);
 const gateLogs = new Map();
 const numberOptions = (values, selected) => [...new Set([...values, selected])].map(n => `<option value="${n}" ${n === selected ? "selected" : ""}>${n}</option>`).join("");
+const testFileLimits = Array.from({ length: 16 }, (_, i) => i + 1);
 function machineSettings(report, settings) {
   const tasks = settings.concurrency ?? 3, heavy = settings.heavy_at_once ?? 1;
   const controls = `<label for="conc">Tasks at once</label><select class="short-field" id="conc">${numberOptions([1, 2, 3, 4, 5, 6], tasks)}</select>
     <p class="hint">Choose how many tasks Foreman can work on together. Chat replies can still run while tasks wait.</p>
     <label for="heavy-jobs">Heavy jobs at once</label><select class="short-field" id="heavy-jobs">${numberOptions([1, 2, 3], heavy)}</select>
-    <p class="hint">Builds, installs and checks share these slots across projects. A release has the heavy slots to itself.</p>`;
+    <p class="hint">Builds, installs and checks share these slots across projects. A release has the heavy slots to itself.</p>
+    <label for="test-files-at-once">Test files at once</label><select class="short-field" id="test-files-at-once">${numberOptions(testFileLimits, settings.test_files_at_once ?? 4)}</select>
+    <p class="hint">Choose how many files a supported test runner can run together in one check. Each project can set its own limit.</p>`;
   const r = report?.reading;
   const gib = n => (n / 1024 ** 3).toFixed(1) + " GB";
   const list = (items, state) => items.length ? `<ul class="rows">${items.map(item => `<li>${esc(item)}</li>`).join("")}</ul>` : `<p class="hint">No jobs ${state}.</p>`;
@@ -2644,7 +2647,7 @@ const views = {
       bind(machine, "click", async event => {
         if (event.target.id === "machine-refresh") {
           this.machine = await api("/api/machine").catch(() => null);
-          machine.innerHTML = machineSettings(this.machine, { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value) });
+          machine.innerHTML = machineSettings(this.machine, { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value), test_files_at_once: Number(machine.querySelector("#test-files-at-once").value) });
         }
         if (event.target.id === "machine-apply") {
           machine.querySelector("#conc").value = this.machine.suggestion.concurrency;
@@ -2656,7 +2659,7 @@ const views = {
         event.preventDefault();
         const status = machine.querySelector("#machine-status");
         try {
-          const limits = { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value) };
+          const limits = { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value), test_files_at_once: Number(machine.querySelector("#test-files-at-once").value) };
           await api("/api/settings", { method: "PUT", body: limits });
           Object.assign(this.data, limits);
           status.textContent = "Limits saved.";
@@ -3137,6 +3140,7 @@ function projectFields(pr, branches) {
     <div><label for="pf-g-tests">Related tests</label><input id="pf-g-tests" class="path" type="text" value="${esc(pr.gates?.tests || "")}" placeholder="npx jest --findRelatedTests {files} --passWithNoTests"><p class="hint">Include {files} to select related tests. Jest and Vitest receive changed source files. Other runners receive test files.</p></div>
     <details class="adv"><summary>Full suite and test files</summary><div class="form">
       <div><label for="pf-g-tests_full">Full test suite</label><input id="pf-g-tests_full" class="path" type="text" value="${esc(pr.gates?.tests_full || "")}" placeholder="npm test"><p class="hint">Runs at landing and when Foreman cannot safely narrow the tests. Leave empty to use the related command in full-suite mode.</p></div>
+      <div><label for="pf-test-files-at-once">Test files at once</label><select id="pf-test-files-at-once" class="short-field"><option value="">Use global setting</option>${testFileLimits.map(n => `<option value="${n}" ${n === pr.gates?.test_files_at_once ? 'selected' : ''}>${n}</option>`).join('')}</select><p class="hint">Choose a limit for this project’s supported test runners or use the limit in Settings.</p></div>
       ${[["tests_always", "Always run these tests", "Choose a file or enter one project-relative path per line. These tests run on every change."], ["tests_alone", "Tests that must run alone", "Choose a Node test or enter one project-relative path per line. Foreman adds files that pass alone after failing in parallel and also uses the project's tracked run-alone list."]].map(([key, label, hint]) => `<div><label for="pf-g-${key}">${label}</label><select aria-label="Add a file to ${label.toLowerCase()}" data-test-picker="pf-g-${key}" hidden></select><textarea id="pf-g-${key}" class="code" rows="2">${esc((pr.gates?.[key] || []).join("\n"))}</textarea><p class="hint">${hint}</p></div>`).join("")}
     </div></details>
     <div><label for="pf-g-sens">Sensitive code</label><input id="pf-g-sens" class="path" type="text" value="${esc((pr.gates?.sensitive || []).join(", "))}" placeholder="auth, token, sync, package.json"><p class="hint">Words in file paths, separated by commas. Touching one adds an adversarial review and a security check.</p></div>
@@ -3338,7 +3342,7 @@ function readProjectFields(prepare) {
     ...(document.querySelector('input[name="pf-color"]:checked') ? { color: document.querySelector('input[name="pf-color"]:checked').value } : {}),
     exports: v("pf-exports").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1] && x[2]).map(([name, command, file]) => ({ name, command, file })),
     try: v("pf-try").split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((x) => x[0] && x[1]).map(([name, full, fast, native]) => ({ name, full, ...(fast ? { fast } : {}), ...(native ? { native: native.split(",").map(x => x.trim()).filter(Boolean) } : {}) })),
-    gates: { ...(v("pf-g-types") ? { types: v("pf-g-types") } : {}), ...(v("pf-g-lint") ? { lint: v("pf-g-lint") } : {}), ...(v("pf-g-tests") ? { tests: v("pf-g-tests") } : {}), ...(v("pf-g-tests_full") ? { tests_full: v("pf-g-tests_full") } : {}), tests_always: v("pf-g-tests_always").split("\n").map(x => x.trim()).filter(Boolean), tests_alone: v("pf-g-tests_alone").split("\n").map(x => x.trim()).filter(Boolean), sensitive: v("pf-g-sens").split(",").map((x) => x.trim()).filter(Boolean) } };
+    gates: { ...(v("pf-test-files-at-once") ? { test_files_at_once: Number(v("pf-test-files-at-once")) } : {}), ...(v("pf-g-types") ? { types: v("pf-g-types") } : {}), ...(v("pf-g-lint") ? { lint: v("pf-g-lint") } : {}), ...(v("pf-g-tests") ? { tests: v("pf-g-tests") } : {}), ...(v("pf-g-tests_full") ? { tests_full: v("pf-g-tests_full") } : {}), tests_always: v("pf-g-tests_always").split("\n").map(x => x.trim()).filter(Boolean), tests_alone: v("pf-g-tests_alone").split("\n").map(x => x.trim()).filter(Boolean), sensitive: v("pf-g-sens").split(",").map((x) => x.trim()).filter(Boolean) } };
 }
 
 // Chats mounted on the current page; unmounted when the page changes.

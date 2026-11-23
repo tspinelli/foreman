@@ -1003,12 +1003,13 @@ test('scenario: related gate learns a parallel failure, then landing runs the co
   for (const file of ['other.test.js', 'extra.test.js']) await writeFile(join(f.repo, file), '');
   f.git('add', '.'); f.git('commit', '-qm', 'Related test cases');
   const project = await f.store.getProject('trial');
-  await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 2 });
-  await f.store.writeProject({ ...project, checks: [], gates: { tests: 'node --test {files}', tests_full: 'node --test *.test.js' } });
+  await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 1, test_files_at_once: 3 });
+  await f.store.writeProject({ ...project, checks: [], gates: { tests: 'node --test {files}', tests_full: 'node --test *.test.js', test_files_at_once: 2 } });
   await f.start();
   const ready = await f.state('ready'), gate = ready.gates.find((g: Gate) => g.key === 'tests');
   assert.deepEqual(gate.tests_ran, ['answer.test.js', 'sometimes.test.js']);
   assert.equal(gate.tests_skipped, 2);
+  assert.match(gate.command, /--test-concurrency=2/);
   assert.match(gate.detail, /flaky.*Will run alone/);
   assert.deepEqual((await f.store.getProject('trial')).gates?.tests_alone, ['sometimes.test.js']);
   await f.store.transition(f.task.id, 'accept'); await f.state('done');

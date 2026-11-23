@@ -10,7 +10,7 @@ import { recordMapUsage } from './map-usage.ts';
 import { detectSkillsUsed } from './skill-usage.ts';
 import { randomUUID } from 'node:crypto';
 import { sharedEntries } from './shared.ts';
-import { validateRepo } from './repositories.ts';
+import { relatedTestCommands, validateRepo } from './repositories.ts';
 import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess } from './validation.ts';
 import { modelCatalog } from './models.ts';
 import { EventEmitter } from 'node:events';
@@ -77,6 +77,16 @@ export class ForemanStore {
       const ignores = await readFile(ignoreFile, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
       if (!/(?:^|\n)\/?cache\/?(?:\n|$)/.test(ignores)) await this.#write(ignoreFile, ignores + (ignores.endsWith('\n') || !ignores ? '' : '\n') + 'cache/\n');
       await migrateSecrets(this);
+      if (!(await this.readSettings()).related_tests_migrated) {
+        await withLock(join(this.root, 'project-input'), async () => {
+          for (const project of await this.listProjects()) {
+            if (!project.gates?.tests || project.gates.tests_full || project.gates.tests.includes('{files}')) continue;
+            const commands = await relatedTestCommands(resolve(project.repo, project.subdir), project.gates.tests);
+            if (commands) await this.writeProject({ ...project, gates: { ...project.gates, ...commands } });
+          }
+          await this.writeSettings({ ...await this.readSettings(), related_tests_migrated: true });
+        });
+      }
     });
   }
   async path(...parts: string[]): Promise<string> { return safePath(this.root, ...parts); }
@@ -132,7 +142,7 @@ export class ForemanStore {
 
   #workLimits(settings: Settings): Settings {
     const { limits, ...rest } = settings;
-    return { ...rest, concurrency: settings.concurrency ?? limits?.max_parallel ?? 3, heavy_at_once: settings.heavy_at_once ?? 1 };
+    return { ...rest, concurrency: settings.concurrency ?? limits?.max_parallel ?? 3, heavy_at_once: settings.heavy_at_once ?? 1, test_files_at_once: settings.test_files_at_once ?? 4 };
   }
   async readSettings(): Promise<Settings> { const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings'); settingsFile(value, await modelCatalog(this, true)); return this.#workLimits(value); }
   async writeSettings(settings: Settings): Promise<Settings> {
@@ -219,6 +229,10 @@ export class ForemanStore {
       }
       await sharedEntries(candidate);
       if (!id) {
+        if (candidate.gates?.tests && !candidate.gates.tests_full && !candidate.gates.tests.includes('{files}')) {
+          const commands = await relatedTestCommands(resolve(candidate.repo, candidate.subdir), candidate.gates.tests);
+          if (commands) Object.assign(candidate.gates, commands);
+        }
         const ids = new Set((await this.listProjects()).map(p => p.id));
         const initial = slug(candidate.name); id = initial; let suffix = 2;
         while (ids.has(id)) id = `${initial}-${suffix++}`;

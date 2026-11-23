@@ -21,24 +21,30 @@ export const median = (values: number[]) => {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 };
 export function testMinutes(history: { events: TaskEvent[] }[], since: number, until: number) {
-  const before: number[] = [], after: number[] = [];
+  const groups = { before: { gate: [] as number[], landing: [] as number[] }, after: { gate: [] as number[], landing: [] as number[] } };
   for (const { events } of history) {
-    let start: number | undefined, total = 0, paired = false, selected = false;
+    let start: TaskEvent | undefined;
     for (const event of events) {
       if (event.data.gate !== 'tests') continue;
-      const time = Date.parse(event.t);
-      if (event.type === 'gate-started') start = time;
-      if (event.data.selected === true) selected = true;
-      if (start !== undefined && ['check-passed', 'check-failed'].includes(event.type)) {
-        if (time >= since && time <= until && time >= start) { total += time - start; paired = true; }
+      if (event.type === 'gate-started') start = event;
+      if (start && ['check-passed', 'check-failed'].includes(event.type)) {
+        const time = Date.parse(event.t), from = Date.parse(start.t);
+        if (time >= since && time <= until && time >= from) {
+          const group = groups[start.data.test_speedup ? 'after' : 'before'];
+          const landing = start.data.landing ?? start.text.endsWith(' at landing.');
+          group[landing ? 'landing' : 'gate'].push((time - from) / 60000);
+        }
         start = undefined;
       } else if (event.type === 'gate-finished') start = undefined;
     }
-    if (paired) (selected ? after : before).push(total / 60000);
   }
-  const measure = (values: number[]) => ({ median: median(values), tasks: values.length });
-  return { before: measure(before), after: measure(after) };
+  const measure = (values: number[]) => ({ median: median(values), runs: values.length });
+  return {
+    before: { gate: measure(groups.before.gate), landing: measure(groups.before.landing) },
+    after: { gate: measure(groups.after.gate), landing: measure(groups.after.landing) },
+  };
 }
+
 const ownerChange = (e: TaskEvent) => e.type === 'request-changes' || e.data.from === 'ready' && e.data.to === 'queued';
 const failedGate = (e: TaskEvent) => e.type === 'check-failed' || e.type === 'gate-finished' && e.data.status === 'failed';
 const MIN_RUNS = 5, MARGIN = 0.1;
