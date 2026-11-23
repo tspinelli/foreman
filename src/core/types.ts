@@ -58,6 +58,7 @@ export interface Finding {
   correction?: { kind: 'wrong' | 'accepted'; at: string; by: 'owner' };
 }
 export interface ReviewRecord {
+  classified?: ReturnType<typeof import('./review-rounds.ts').classify>;
   independence?: Independence;
   id: string; step: 'review' | 'security'; gate: string; round: number; at: string;
   agent: string; model: string; effort: string; commit: string; content_hash: string; context_hash: string;
@@ -157,7 +158,8 @@ export interface Task {
   after?: string[];
   replan?: { outcome?: Task['outcome']; size: Task['size']; files?: string[]; plan: string; same_scope?: boolean };
   after_hint?: string[];
-  decision?: { headline?: string; report: string; choices: { label: string; effect: string; action?: string }[] };
+  review_scope?: Partial<Record<'review' | 'security', { waived?: string[]; block_only?: 'P1' }>>;
+  decision?: { gate?: string; headline?: string; report: string; choices: { label: string; effect: string; action?: string }[] };
   agent_note?: string;
   retry_choice?: string;
   outcome?: 'code' | 'decision' | 'research' | 'staged';

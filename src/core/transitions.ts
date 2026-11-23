@@ -13,7 +13,7 @@ const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   ask: { planning: 'questions' }, answer: { questions: 'planning' },
   approve: { 'plan-ready': 'queued' }, 'approve-later': { 'plan-ready': 'queued' }, 'change-plan': { 'plan-ready': 'planning', questions: 'planning' },
   start: { queued: 'running' }, check: { running: 'checking' }, ready: { checking: 'ready' },
-  'accept-anyway': { stuck: 'landing' }, accept: { ready: 'landing' }, landed: { landing: 'done' }, 'request-changes': { ready: 'queued' }, retry: { stuck: 'queued' },
+  'accept-anyway': { stuck: 'landing', decision: 'landing' }, accept: { ready: 'landing' }, landed: { landing: 'done' }, 'request-changes': { ready: 'queued' }, retry: { stuck: 'queued' },
   'use-resolution': { stuck: 'landing' }, 'resolve-myself': { stuck: 'stuck' },
   'more-budget': { stuck: 'queued' },
 };
@@ -52,7 +52,7 @@ const copy: Record<Action, string> = {
 };
 
 /** Pure transition: the store persists both returned objects under the task lock. No history gates retries. */
-export function transition(task: Task, action: Action, note?: string): TransitionResult {
+export function transition(task: Task, action: Action, note?: string, input: { waive?: string[]; block_only?: string } = {}): TransitionResult {
   let state: State | undefined = action === 'cancel' ? 'cancelled' : action === 'stuck' ? 'stuck' : table[action]?.[task.state];
   if (task.kind && ['decide', 'choose', 'stop-here', 'finish-unlanded', 'land', 'nothing-to-land', 'accept', 'accept-anyway', 'request-changes', 'approve', 'approve-later', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || !task.kind && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
   if (task.kind === 'batch' && (action === 'follow-up' || action === 'finish' && !task.batch?.approved?.length)) state = undefined;
@@ -74,7 +74,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   if (action === 'queue' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued';
   if (action === 'accept' && task.state === 'stuck' && !task.kind && task.needs_you_reason === 'The agent finished without changing anything.' && !task.mismatch && !task.landing && (task.gates || []).every(g => ['passed', 'skipped'].includes(g.status))) state = 'landing';
   if (action === 'plan-ready' && task.state === 'planning' && !task.after_hint?.length && !task.plan_findings?.length && (task.replan ? task.replan.same_scope : task.size === 'small' && !task.jira_key && !task.from_research || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
-  if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || task.needs_you_reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || task.landing && task.needs_you_reason.startsWith('The checks failed after merging newer work:')))) state = undefined;
+  if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (task.state === 'decision' ? task.decision?.gate === g.key : g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || task.needs_you_reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || task.landing && task.needs_you_reason.startsWith('The checks failed after merging newer work:')))) state = undefined;
   if (state === 'ready' && !task.kind && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
   if (['resolve-myself', 'use-resolution'].includes(action) && (!task.merge_review || action === 'use-resolution' && task.merge_review.approved)) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
@@ -84,6 +84,10 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
   const resolution = action === 'resolve-myself' ? `${copy[action]}\n1. Open the working folder shown below using Copy path or Open in Terminal.\n2. Fix the conflicts in: ${task.merge_review!.files.join(', ')}.\n3. Press Mark resolved and try again, or stage them with git add and press Try again.` : '';
   const reason = state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.kind === 'batch' ? 'Review the batch plan.' : task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (resolution || note?.trim() || copy.stuck) : '';
+  const reviewGate = action === 'choose' ? task.decision?.gate : undefined;
+  const waive = Array.isArray(input.waive) && input.waive.every(id => typeof id === 'string') ? input.waive : [];
+  const scopedChoice = (reviewGate === 'review' || reviewGate === 'security') && (input.block_only === 'P1' || waive.length > 0);
+  if (scopedChoice) note = `For the ${reviewGate === 'review' ? 'adversarial' : 'security'} review only: ${note!.trim()}`;
   const ownerNote = note?.trim() && !['stuck', 'screenshots-missing', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
   const retryReview = action === 'retry' && task.gates?.some(g => (g.key === 'review' || g.key === 'security') && g.commit && (
     ['failed', 'pending'].includes(g.status) && task.needs_you_reason.startsWith(g.name + ' still fails, and the fix attempt changed nothing,') ||
@@ -99,6 +103,13 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     ...(action === 'change-plan' ? { plan_stale: undefined } : {}),
     ...(['replan', 'plan-wrong'].includes(action) ? { gates: undefined, worker: undefined, auto_plan: action === 'replan' } : {}),
     ...(action === 'plan-ready' && task.plan_problem ? { auto_plan: undefined } : {}),
+    ...(scopedChoice ? {
+      review_scope: { ...task.review_scope, [reviewGate]: {
+        ...task.review_scope?.[reviewGate],
+        ...(input.block_only === 'P1' ? { block_only: 'P1' as const } : {}),
+        ...(waive.length ? { waived: [...new Set([...(task.review_scope?.[reviewGate]?.waived ?? []), ...waive])] } : {}),
+      } },
+    } : {}),
     ...(action === 'choose' && state === 'ready' ? { decision: undefined, screenshots_missing: undefined, unlanded: undefined, stopping: undefined } : {}),
     ...(choice && state !== 'ready' ? { screenshots_missing: undefined, unlanded: undefined, stopping: undefined, outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${choice}`, worker: undefined, decision: undefined } : {}),
     ...(task.retry_choice && state !== 'stuck' ? { retry_choice: undefined } : {}),
@@ -125,6 +136,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
     budget: action === 'more-budget' ? { minutes: task.budget.minutes + 45, tokens: task.budget.tokens + 2000000 } : { ...task.budget },
     ...(['answer', 'change-plan'].includes(action) ? { questions: undefined } : {}),
     ...(['accept', 'accept-anyway'].includes(action) ? { landing: { checks_pending: false } } : {}),
+    ...(action === 'accept-anyway' && task.decision?.gate ? { decision: undefined } : {}),
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
     ...(['answer', 'accept', 'accept-anyway', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
     ...(landingFix ? { landing: undefined, base: landingFix.base, worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0,
@@ -134,7 +146,7 @@ export function transition(task: Task, action: Action, note?: string): Transitio
   };
   const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = action === 'screenshots-missing' ? note || copy[action] : action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
-  return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith('The checks failed after merging newer work:') ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
+  return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith('The checks failed after merging newer work:') ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 
 /** Identifies the last saved state change, independent of worker checkpoint/activity writes. */

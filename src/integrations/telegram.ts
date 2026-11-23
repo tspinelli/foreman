@@ -1,3 +1,4 @@
+import { reviewRounds, formatFindings } from '../core/review-rounds.ts';
 import { collect, inBacklog, kinds, parseRequest, render, scope, visibleProjects, type Kind, type Live } from './telegram-lists.ts';
 import { fallbackTitle, guessKind, inferIntake, parseLane, retitleLater } from '../worker/intake.ts';
 import { decideProposal, getProposal, listProposals } from '../core/proposals.ts';
@@ -41,6 +42,7 @@ interface MessageRoute {
 }
 interface Routing { messages: MessageRoute[]; notified: Record<string, string> }
 const labels: Record<string, string> = { stop: 'Stop', 'to-backlog': 'To backlog', choose: 'Answered', 'choose-own': 'Answer in my own words', 'stop-here': 'Stop here, nothing more needed', 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', cancel: 'Cancel and clean up', import: 'Import' };
+const messageTextLimit = 4000;
 
 export function html(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -98,6 +100,7 @@ export function telegramActions(task: Task): string[] {
 }
 function taskActions(task: Task): string[] {
   if (task.kind === 'research' && task.state === 'ready') return ['follow-up', 'finish'];
+  if (task.state === 'decision' && task.decision?.gate) return ['choose-0', 'choose-3', ...(transition(task, 'accept-anyway').ok ? ['accept-anyway'] : []), 'choose-own'];
   if (task.state === 'decision') return [...(task.decision?.choices ?? []).map((_, i) => 'choose-' + i), 'choose-own', 'stop-here', 'cancel'];
   if (task.state === 'questions') return ['answer', 'change-plan', 'cancel'];
   if (task.state === 'plan-ready') return ['approve', 'change-plan'];
@@ -133,8 +136,8 @@ export class Telegram {
   constructor(store: ForemanStore, jira: Jira, options: { live?: () => Live | undefined; fetch?: Transport; intake?: typeof inferIntake } = {}) { this.#live = options.live; this.#infer = options.intake ?? inferIntake; this.store = store; this.#jira = jira; this.#fetch = options.fetch ?? globalThis.fetch; }
   async #call(token: string, method: string, body: any = {}, signal?: AbortSignal): Promise<any> {
     const formatted = ['sendMessage', 'editMessageText'].includes(method) && body.parse_mode === 'HTML';
-    const fallback = () => { const { parse_mode, ...rest } = body; return this.#call(token, method, { ...rest, text: plain(body.text).slice(0, 4000) }, signal); };
-    if (formatted && body.text.length > 4000) return fallback();
+    const fallback = () => { const { parse_mode, ...rest } = body; return this.#call(token, method, { ...rest, text: plain(body.text).slice(0, messageTextLimit) }, signal); };
+    if (formatted && body.text.length > messageTextLimit) return fallback();
     try {
       const response = await this.#fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(12000) });
@@ -334,8 +337,9 @@ export class Telegram {
     }
     return text;
   }
-  async #send(connection: Connection, text: string, thread?: number, extra: any = {}) {
-    return this.#call(connection.token, 'sendMessage', { parse_mode: 'HTML', chat_id: connection.chat_id, ...(thread ? { message_thread_id: thread } : {}), text: await this.#messageText(connection, text), ...extra });
+  async #send(connection: Connection, text: string, thread?: number, extra: any = {}, prefix?: string) {
+    const message = prefix === undefined ? await this.#messageText(connection, text) : prefix + text;
+    return this.#call(connection.token, 'sendMessage', { parse_mode: 'HTML', chat_id: connection.chat_id, ...(thread ? { message_thread_id: thread } : {}), text: message, ...extra });
   }
   async sendProjectMessage(project: string, text: string, options: { html?: boolean } = {}): Promise<boolean> {
     const connection = await this.#connection(project);
@@ -347,7 +351,8 @@ export class Telegram {
     const connection = await this.#connection(task.project);
     if (!connection?.owner_id || !connection.chat_id) return;
     const current = await this.store.getTask(task.id); if (current.state !== task.state) return;
-    const version = transitionStamp(await this.store.readEvents(task.id));
+    const events = await this.store.readEvents(task.id);
+    const version = transitionStamp(events);
     if (expectedVersion && version !== expectedVersion) return;
     task = current;
     if ((await this.#routing()).notified[task.id] === version) return;
@@ -356,8 +361,30 @@ export class Telegram {
     const prefix = connection.is_forum ? '' : '<b>' + html(project.name) + '</b>\n';
     const readyText = task.check_steps?.length ? `${lite(task.result.split('\n\nHow to check it:')[0].slice(0, 1000))}\n\n<b>How to check it:</b>\n${task.check_steps.map((step, i) => `${i + 1}. ${html(step)}`).join('\n')}` : lite(task.result.slice(0, 3000));
     const text = task.state === 'done' ? `${prefix}<b>Done: ${html(task.title)}</b>` : `${prefix}<b>${html(task.title)}</b>\n<i>${lite(task.needs_you_reason)}</i>\n\n${task.state === 'questions' ? (task.questions ?? []).map((question, i) => `${i + 1}. ${html(question)}`).join('\n') + '\n\n<i>Tap Answer questions, then reply with your answers.</i>' : task.state === 'plan-ready' ? '<b>Plan:</b>\n' + lite((task.plan || 'Open Foreman to review the plan.').slice(0, 3000)) : task.state === 'decision' && task.decision ? reportText(task.decision.report + '\n\n' + task.decision.choices.map(c => c.label + ' — ' + c.effect).join('\n')) : task.state === 'ready' ? readyText : ''}`.trimEnd();
+    const gate = task.decision?.gate ?? task.gates?.find(g => g.status === 'failed')?.key;
+    const round = ['decision', 'stuck'].includes(task.state) && (gate === 'review' || gate === 'security') ? reviewRounds(events, gate).at(-1) : undefined;
+    let notice = text;
+    let noticePrefix: string | undefined;
+    if (round) {
+      const message = [task.title, task.decision?.headline ?? task.needs_you_reason.replace(/(\d+ blocking findings?):[\s\S]*/, '$1'),
+        formatFindings(round.findings), round.notes.length ? 'Notes\n' + formatFindings(round.notes) : '',
+        task.decision?.gate ? 'Open the task to select findings and create follow-up work.' : ''].filter(Boolean).join('\n\n');
+      // Leave at least half of each message for findings even with a very long project name.
+      noticePrefix = prefix.length <= messageTextLimit / 2 ? prefix : `<b>${html(project.id)}</b>\n`;
+      const limit = messageTextLimit - noticePrefix.length;
+      let chunk = '';
+      for (const character of message) {
+        const escaped = html(character);
+        if (chunk.length + escaped.length > limit) {
+          await this.#send(connection, chunk, thread, {}, noticePrefix);
+          chunk = '';
+        }
+        chunk += escaped;
+      }
+      notice = chunk;
+    }
     const keys = telegramActions(task);
-    const result = await this.#send(connection, text, thread, keys.length ? { reply_markup: { inline_keyboard: keys.map(key => [{ text: labels[key] ?? task.decision!.choices[Number(key.slice(7))].label, callback_data: `f:${id}:${key}` }]) } } : {});
+    const result = await this.#send(connection, notice, thread, keys.length ? { reply_markup: { inline_keyboard: keys.map(key => [{ text: labels[key] ?? task.decision!.choices[Number(key.slice(7))].label, callback_data: `f:${id}:${key}` }]) } } : {}, noticePrefix);
     await this.#updateRouting(state => { state.notified[task.id] = version; state.messages.push({ id, bot: connection.bot, chat: connection.chat_id!, message: result.message_id, thread, project: task.project, task: task.id, state: task.state, version, active: keys.length > 0 }); });
   }
   async #poll(botId: string, token: string, signal: AbortSignal) {
@@ -843,7 +870,7 @@ export class Telegram {
     await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id });
   }
   async #apply(connection: Connection, ref: MessageRoute, action: Action, note?: string) {
-    const result = await this.store.transition(ref.task!, action, note, { state: ref.state, event: ref.version });
+    const result = await this.store.transition(ref.task!, action, note, { state: ref.state, event: ref.version }, action === 'choose' && note?.startsWith('Fix only the P1s') ? { block_only: 'P1' } : {});
     if (!result.ok) { await this.#send(connection, `<b>${html(result.error.message)}</b>`, ref.thread); return; }
     if (ref.card) {
       const parent = ref.parent && (await this.#routing()).messages.find(r => r.id === ref.parent);

@@ -443,7 +443,7 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; answers?: string[] } = {}): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; answers?: string[]; waive?: string[]; block_only?: string } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
     for (const listener of this.changes.listeners('before-transition')) await (listener as any)(id, action);
@@ -468,7 +468,7 @@ export class ForemanStore {
           note = questions.map(question => `Question: ${question}`).join('\n') + `\nAnswer: ${note.trim()}`;
         }
       }
-      const result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note);
+      const result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note, input);
       if (!result.ok) return result;
       if (task.screenshots_missing && action === 'choose' && result.task.state === 'ready' && note?.startsWith('Use attached screenshots')) {
         for (const name of ['before.png', 'after.png']) {

@@ -41,6 +41,7 @@ import { sortFailures, updateCommands, expectedByPlan, uiFile } from './snapshot
 import { testFile, weakenedTests } from './test-weakening.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, fullSuite, commandDir, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
+import { normalizeReview, classify, changedLines, reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
 import { captureTaskPage, screenshotPage } from './screenshot.ts';
 import { baseHead, resolveBase, ensureWorktree, copyBranch, git, hasChanges, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
@@ -1867,7 +1868,11 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if ((step === 'code' || step === 'fix') && !settings.escalation?.off) {
       const events = await this.store.readEvents(ctx.id);
       const gate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
-      const trigger = escalationTrigger(events, gate);
+      let trigger = escalationTrigger(events, gate);
+      if (step === 'code') {
+        const index = events.findLastIndex(e => e.type === 'decided' && e.data.review_approach === true || e.type === 'retried' && e.data.from === 'stuck');
+        if (events[index]?.data.review_approach === true) trigger = { index, reason: 'The owner requested a different approach after a stalled review.' };
+      }
       let state = task.escalation;
       const advance = trigger && trigger.index > (state?.trigger ?? -1);
       if (advance || state) {
@@ -2327,7 +2332,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       } else {
         const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
         await this.#save(ctx, task => ({ ...task, agent_note: result.summary.trim(), result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
-        await this.#move(ctx, 'stuck', `${gate.name} still fails, and the fix attempt changed nothing, so Foreman stopped instead of reviewing the same work again: ${firstLine(gate.detail)}. The agent's explanation is shown below; reply with what it needs, then Try again.`);
+        await this.#move(ctx, 'stuck', `${gate.name} still fails, and the fix attempt changed nothing, so Foreman stopped instead of reviewing the same work again: ${gate.detail.match(/^\d+ blocking findings?/)?.[0] ?? firstLine(gate.detail)}. The agent's explanation is shown below; reply with what it needs, then Try again.`);
       }
       throw new Interrupted('The review fix changed nothing.');
     }
@@ -2366,7 +2371,11 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const agreements = evidence && evidence + '\nPlan for these updates:\n' + task.plan;
     const extra = scope + agreements + weakening + generated + pods + podReview + '\n' + (task.managed_write ?? '');
     const prompt = await promptFor(this.store, project, task, step, extra, await this.#troubleshootDirectories(project));
-    return { extra, generated_paths: generatedInScope(pairs, files), hash: await this.#reviewContextHash(task, prompt) };
+    const hash = await this.#reviewContextHash(task, prompt);
+    const scopeChoice = task.review_scope?.[step];
+    // Old task-wide choices have no recorded gate. Recheck any verdict made under those choices.
+    const legacyScope = 'review_waived' in task || 'review_block_only' in task;
+    return { extra, generated_paths: generatedInScope(pairs, files), hash: scopeChoice || legacyScope ? digest(JSON.stringify([hash, scopeChoice ?? null])) : hash };
   }
   async #runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'report' | 'review' | 'security', round: number): Promise<ReviewRecord | undefined> {
     const step = gate === 'security' ? 'security' : 'review';
@@ -2385,16 +2394,17 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const match = history.findLast(r => r.content_hash === identity.content_hash && r.context_hash === material.hash);
     const previous = history.at(-1);
     const wrong = (match ?? previous)?.findings.filter(f => f.correction?.kind === 'wrong') ?? [];
-    const prior = previous?.result === 'failed' && previous.commit !== stamp.commit ? previous : undefined;
+    const prior = previous && previous.commit !== stamp.commit ? previous : undefined;
     const reused = match && !wrong.length ? match : undefined;
     let review;
     if (reused?.result === 'plan-problem') review = { plan_wrong: { reason: reused.findings[0].text, corrected_plan: reused.notes[0] } };
+    else if (reused?.classified) review = { blocking: reused.classified.blocking.map(f => ({ ...f, previous: undefined })), notes: reused.classified.notes };
     else if (reused) review = { blocking: reused.findings.map(f => f.text), notes: reused.notes };
     else {
       let guidance = '';
       if (wrong.length) guidance += '\nThe owner marked these findings wrong. Cite the exact lines that establish a finding before repeating it:\n' + wrong.map(f => f.text).join('\n');
-      if (prior) guidance += '\nPrevious blocking findings at ' + prior.commit + ':\n' + prior.findings.map((f, i) => (i + 1) + '. ' + f.text).join('\n') +
-        '\nCheck each previous finding, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\nWhat changed since then:\n' + await diffBetween(task, prior.commit, signal, stamp.commit);
+      if (previous) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).join('\n') +
+        '\nCheck each previous finding, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\nWhat changed since then:\n' + (prior ? await diffBetween(task, prior.commit, signal, stamp.commit) : 'No lines changed.');
       const extra = gate === 'report' ? '' : 'Diff against the base commit:\n' + await diffBetween(task, task.base!, signal, stamp.commit) + material.extra;
       try { review = await this.#agent(ctx, project, step, cwd, extra + guidance); }
       catch (error) { if (error instanceof Recheck && gate !== 'report') return; throw error; }
@@ -2414,13 +2424,33 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       review = { blocking: [problem.reason], notes: [problem.corrected_plan], plan_wrong: problem };
     }
     if (gate === 'report') review = { ...review, notes: review?.notes ?? [] };
-    if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) throw new Error('The reviewer did not return the required review JSON.');
-    if (gate === 'review') for (const finding of task.test_weakening ?? []) {
-      const prefix = finding.key + ' justified:';
-      if (!review.notes.some((note: string) => note.startsWith(prefix) && note.slice(prefix.length).trim()) &&
-          !review.blocking.some((text: string) => text.includes(finding.key))) {
-        review.blocking.push(finding.key + ' weakens a test without a reason: ' + finding.file + ' — ' + finding.line);
+    if (gate !== 'report' && !review?.plan_wrong) {
+      const raw = normalizeReview(review);
+      if (gate === 'review') for (const weakening of task.test_weakening ?? []) {
+        const prefix = weakening.key + ' justified:';
+        if (!raw.notes.some(f => f.text.startsWith(prefix) && f.text.slice(prefix.length).trim()) &&
+            !raw.blocking.some(f => f.text.includes(weakening.key))) {
+          const file = weakening.file;
+          const text = weakening.key + ' weakens a test without a reason: ' + file + ' — ' + weakening.line;
+          raw.blocking.push(...normalizeReview({ blocking: [{ file, text }], notes: [] }).blocking);
+        }
       }
+      const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
+      let patch = '';
+      if (prior) {
+        const result = await runProcess('git', ['diff', '--no-ext-diff', '--unified=0', prior.commit, stamp.commit, '--'], {
+          cwd: task.worktree!, signal, stdout: chunk => { patch += chunk; },
+        });
+        if (result.exit) throw new Error(result.output);
+      }
+      const worktreeRoots = previous ? [task.worktree!, await realpath(task.worktree!)] : [];
+      const scope = task.review_scope?.[gate];
+      const classified = classify(raw.blocking, open, changedLines(patch), !previous, scope?.waived, scope?.block_only, worktreeRoots);
+      classified.notes.push(...raw.notes);
+      record.classified = classified;
+      review = { ...review, blocking: classified.blocking.map(f => f.text), notes: classified.notes.map(f => f.text) };
+    } else if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) {
+      throw new Error('The reviewer did not return the required review JSON.');
     }
     if (gate === 'review') for (const update of [...task.test_updates ?? [], ...task.snapshot_update?.files ?? []]) {
       const prefix = update.key + ' agreed:';
@@ -2428,21 +2458,24 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (missingReason || !review.notes.some((note: string) => note.startsWith(prefix) && note.slice(prefix.length).trim())) {
         const finding = missingReason ? update.key + ' changed a test without a reason: ' + update.file
           : 'The reviewer must agree with ' + update.key + ': ' + update.test;
-        if (!review.blocking.includes(finding)) review.blocking.push(finding);
+        if (!review.blocking.includes(finding)) {
+          review.blocking.push(finding);
+          record.classified?.blocking.push(...normalizeReview({ blocking: [finding], notes: [] }).blocking);
+        }
       }
     }
     record.result = review.plan_wrong ? 'plan-problem' : review.blocking.length ? 'failed' : 'passed';
     record.notes = review.notes;
     if (material.generated_paths.length) record.generated_paths = material.generated_paths;
     record.findings = review.blocking.map((text: string, i: number) => {
-      const original = reused?.findings[i];
+      const original = reused?.findings.find(f => f.text === text);
       return { id: record.id + '-' + i, text, ...(original ? { same_as: original.id } : {}) };
     });
     if (reused) record.reused_from = reused.id;
     if (prior && !reused) record.previous_id = prior.id;
     for (const key of ['resolved', 'withdrawn'] as const) {
       if (review[key] === undefined) continue;
-      if (!Array.isArray(review[key]) || !review[key].every((n: number) => Number.isInteger(n) && n >= 1 && n <= (prior?.findings.length ?? 0))) throw new Error('Invalid previous finding numbers.');
+      if (!Array.isArray(review[key]) || !review[key].every((n: number) => Number.isInteger(n) && n >= 1 && n <= (previous?.findings.length ?? 0))) throw new Error('Invalid previous finding numbers.');
       record[key] = [...new Set<number>(review[key])];
       if (record[key].length !== review[key].length) throw new Error('A previous finding number was repeated.');
     }
@@ -2527,10 +2560,12 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, event);
       let testFields: Partial<Gate> = {};
       let detail = ''; let failure = ''; let sorted = ''; let log: string | undefined; let projectProblem = false; let unrelated = false; let loadRelated: Gate['load_related'];
+      let reviewed: ReviewRecord | undefined;
       if (model) {
         await this.store.activity(ctx.id, gate.key === 'review' ? 'Looking for bugs and missed requirements.' : 'Checking permissions, data handling and dependencies.', true);
         const record = await this.#runReview(ctx, project, task, cwd, gate.key as 'review' | 'security', gate.rounds);
         if (!record) continue;
+        reviewed = record;
         await this.#gateSave(ctx, gate.key, { commit: record.commit, content_hash: record.content_hash, context_hash: record.context_hash, independence: record.independence });
         if (record.result === 'plan-problem') {
           const problem = { reason: record.findings[0].text, corrected_plan: record.notes[0] };
@@ -2543,7 +2578,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const blocking = record.findings.map(f => f.text);
         detail = blocking.length ? `${blocking.length} blocking finding${blocking.length === 1 ? '' : 's'}: ${blocking.join('; ')}` : ['No blocking findings.', ...record.notes].join(' ');
         if (record.independence) detail += ' ' + independenceText(record.independence, record.agent as Agent);
-        failure = blocking.join('\n');
+        failure = record.classified ? formatFindings(record.classified.blocking) : blocking.join('\n');
       } else if (!command) detail = reason!;
       else if (gate.key === 'build') {
         const runs = await this.store.readRuns(ctx.id);
@@ -2646,13 +2681,33 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if ((await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) continue;
       const status = failure ? 'failed' : !model && !command ? 'skipped' : 'passed';
       await this.#gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
-      await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status });
+      await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
+        ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
       if (!failure) continue;
+      if (reviewed && !reviewed.reused_from) {
+        const rounds = reviewRounds(await this.store.readEvents(ctx.id), gate.key);
+        const latest = rounds.at(-1)!;
+        if (stalled(rounds)) {
+          const headline = gate.name + ' is not converging: ' + latest.findings.length + ' blocking findings after ' + rounds.length + ' rounds';
+          const groups = ['P1', 'P2', 'P3'].map(priority => {
+            const findings = latest.findings.filter(f => f.priority === priority);
+            return findings.length ? '### ' + priority + '\n' + formatFindings(findings) : '';
+          });
+          const report = [...groups,
+            latest.notes.length ? 'Notes\n' + formatFindings(latest.notes) : '',
+            ['| Round | Model | Blocking | Fixed | Repeated | New |', '|---|---|---|---|---|---|',
+              ...rounds.map(r => '| ' + [r.round, r.model, r.findings.length, r.fixed, r.repeated, r.new].join(' | ') + ' |')].join('\n'),
+            suggestSplit(rounds[0]) ? 'Consider splitting this work across files.' : '', 'What Try it would show\n' + ownerChecks(task.worker!.result!)].filter(Boolean).join('\n\n');
+          await this.#save(ctx, t => ({ ...t, decision: { gate: gate.key, headline, report, choices: reviewChoices }, result: task.worker!.result!.summary }));
+          await this.#move(ctx, 'decide');
+          throw new Interrupted(headline);
+        }
+      }
       if (projectProblem || gate.rounds >= 2) {
         const result = (await this.#task(ctx)).worker!.result!;
         const pods = await taskPodReport(task, ctx.controller.signal).catch(() => '');
         await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
-        await this.#move(ctx, 'stuck', projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
+        await this.#move(ctx, 'stuck', projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
         throw new Interrupted('A required gate still fails.');
       }
       // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.

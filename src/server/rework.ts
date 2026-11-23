@@ -1,3 +1,4 @@
+import { reviewRounds, stalled } from '../core/review-rounds.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { stuckReason } from '../core/stuck-reasons.ts';
 import type { RunReceipt, Task, TaskEvent } from '../core/types.ts';
@@ -59,6 +60,7 @@ export function reworkReport(history: History[], since: number, until: number, d
   prior.setDate(prior.getDate() - days);
   const reasons = new Map<string, Reason>(), hours: number[] = [];
   const worst: { id: string; title: string; project: string; stuck: number; top_reason: string }[] = [];
+  const review_counts = { rounds: 0, new: 0, repeated: 0, stalled: [] as string[] };
   const weakening = { hits: 0, tasks: 0, in_fix_rounds: 0, manual: 0 };
   const overlap = { held_tasks: 0, held_minutes: 0, parallel_tasks: 0, parallel_conflicts: 0, parallel_resolved: 0, other_conflicts: 0 };
   let tasks = 0, retries = 0, empty_retries = 0, process_decisions = 0, stuck_events = 0, operator_repairs = 0, operator_recovered = 0;
@@ -68,6 +70,15 @@ export function reworkReport(history: History[], since: number, until: number, d
       const time = Date.parse(run.started);
       const step = run.step === 'chat' ? run.chat_step : run.step;
       if (run.exit === 0 && run.independence && (step === 'review' || step === 'security') && time >= since && time <= until) reviews_by_independence[run.independence]++;
+    }
+    for (const gate of ['review', 'security']) {
+      const rounds = reviewRounds(events, gate);
+      for (const [i,r] of rounds.entries()) {
+        const at = Date.parse(r.at);
+        if (at < since || at > until) continue;
+        review_counts.rounds++; review_counts.new += r.new; review_counts.repeated += r.repeated;
+        if (stalled(rounds.slice(Math.max(0,i-1),i+1)) && !review_counts.stalled.includes(task.id)) review_counts.stalled.push(task.id);
+      }
     }
     let holdStart: number | undefined, held = false, parallel = false, countedParallel = false;
     function finishHold(end: number) {
@@ -160,7 +171,7 @@ export function reworkReport(history: History[], since: number, until: number, d
   const mid = Math.floor(hours.length / 2);
   overlap.held_minutes = Math.round(overlap.held_minutes);
   const { affected, ...fast_lane } = quickOutcomes(history, since, until);
-  return { fast_lane, overlap, reviews_by_independence, test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
+  return { review_counts, fast_lane, overlap, reviews_by_independence, test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
     median_hours_to_done: hours.length ? (hours[mid] + hours[Math.floor((hours.length - 1) / 2)]) / 2 : null,
     fix_rounds_by_gate: Object.fromEntries(gates), worst: worst.sort((a,b) => b.stuck - a.stuck || a.id.localeCompare(b.id)).slice(0, 5) };
 }

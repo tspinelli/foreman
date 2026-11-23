@@ -135,6 +135,10 @@ function statusSentence(t) {
   if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
   if (t.kind === "research" && t.state === "running") return "Investigating the question.";
   if (t.state === "decision" && t.decision?.headline) return t.decision.headline;
+  if (t.state === "stuck") {
+    const headline = t.needs_you_reason?.match(/^(.+ still fails after two fix attempts: \d+ blocking findings?)/);
+    if (headline) return headline[1];
+  }
   if (t.state === "stuck" && t.needs_you_reason?.startsWith("You chose to resolve the conflict yourself. Open the task’s working folder under Result")) return "Open the working folder, fix the conflicted files, stage them with git add, then press Try again.";
   if (t.needs_you && t.needs_you_reason) return t.needs_you_reason;
   return {
@@ -843,6 +847,51 @@ document.addEventListener("click", async e => {
   catch (error) { button.closest("section").insertAdjacentHTML("beforeend", `<p role="alert">${esc(error.message)}</p>`); }
   finally { button.disabled = false; }
 });
+const reviewOmissions = new Map();
+function reviewFindings(rounds, gate, taskId, selectable) {
+  const last = rounds?.at(-1);
+  const omitted = reviewOmissions.get(taskId);
+  if (!last) return "";
+  const row = (f, i, note) => `<li><div><strong>${esc(f.priority)}</strong> ${f.file ? `<code>${esc(f.file)}</code>` : ""} ${esc(f.text)}
+    ${note ? `<button type="button" class="quiet" data-review-note="${i}" data-review-gate="${esc(gate)}" data-review-task="${esc(taskId)}">Make a follow-up task</button>` : selectable ? `<label><input type="checkbox" data-review-pick="${i}" data-review-gate="${esc(gate)}" data-review-task="${esc(taskId)}" ${omitted?.has(f.id) ? "" : "checked"}> Fix this</label>` : ""}</div></li>`;
+  const rows = last.findings.map((f,i) => row(f,i,false));
+  return `<div class="card prose"><h3>${gate === "security" ? "Security review" : "Adversarial review"}</h3>
+    ${rows.length ? `<ul class="rows">${rows.slice(0,5).join("")}</ul>${rows.length > 5 ? `<details class="adv"><summary>Show all ${rows.length} findings</summary><ul class="rows">${rows.slice(5).join("")}</ul></details>` : ""}
+    ${selectable ? '<p class="hint">Keep findings ticked to fix them here. Untick the ones to move to a follow-up.</p>' : ""}` : '<p class="empty">This round passed with no blocking findings.</p>'}
+    ${last.notes.length ? `<details class="adv"><summary>Notes, not blocking: ${last.notes.length}</summary><p class="hint">These can wait. Create a backlog task to address a note after this task.</p><ul class="rows">${last.notes.map((f,i) => row(f,i,true)).join("")}</ul></details>` : ""}
+    <details class="adv"><summary>Review history: ${rounds.length} rounds</summary><ul class="rows">${rounds.map(r => `<li><details class="adv"><summary>Round ${r.round} · ${esc(r.model)} · ${r.findings.length} blocking · ${r.fixed} fixed · ${r.repeated} repeated · ${r.new} new</summary><ul>${r.findings.map(f => `<li>${r.repeatedIds.includes(f.id) ? "Repeated" : "New"} · ${esc(f.line)}</li>`).join("")}${r.fixedFindings.map(f => `<li>Fixed · ${esc(f.text)}</li>`).join("")}</ul></details></li>`).join("")}</ul>${rounds.length > 1 && rounds.every(r => !r.repeated && r.new) ? '<p class="hint">Each round reported different findings. Use the task actions to choose what to fix.</p>' : ""}</details>
+    ${rounds[0].split ? '<p class="hint">The first review found defects across several files. Consider splitting this work.</p>' : ""}</div>`;
+}
+async function reviewFollowUp(task, items) {
+  return api(`/api/projects/${encodeURIComponent(task.project)}/tasks`, { method: "POST", body: {
+    title: "Review follow-up for " + task.id + ": " + items[0].text.slice(0, 80), request: items.map(f => f.line).join("\n"), backlog: true, after: [task.id], review_follow_up: true,
+  } });
+}
+
+document.addEventListener("change", event => {
+  const input = event.target.closest("[data-review-pick]");
+  if (!input) return;
+  const taskId = input.dataset.reviewTask;
+  const rounds = current.data?.task?.id === taskId ? current.data.review_rounds : store.overview?.needs_you.find(t => t.id === taskId)?.review_rounds;
+  const item = rounds?.[input.dataset.reviewGate]?.at(-1)?.findings[Number(input.dataset.reviewPick)];
+  if (!item) return;
+  const omitted = reviewOmissions.get(taskId) || new Set();
+  input.checked ? omitted.delete(item.id) : omitted.add(item.id);
+  reviewOmissions.set(taskId, omitted);
+});
+document.addEventListener("click", async event => {
+  const button = event.target.closest("[data-review-note]");
+  if (!button) return;
+  const taskId = button.dataset.reviewTask;
+  const task = knownTasks.get(taskId);
+  button.disabled = true;
+  try {
+    const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId));
+    const item = detail.review_rounds[button.dataset.reviewGate].at(-1).notes[Number(button.dataset.reviewNote)];
+    const result = await reviewFollowUp(task, [item]);
+    go("/t/" + result.task.id);
+  } catch (error) { store.errors.set(task.id, error.message); current.paint(); }
+});
 function gateReviewHtml(gate, reviews) {
   const latest = reviews?.findLast(record => record.gate === gate.key);
   const original = latest?.reused_from ? reviews.find(record => record.id === latest.reused_from) : latest;
@@ -1038,8 +1087,21 @@ async function act(taskId, key) {
   if (key === "finish-unlanded" && !confirm(`Finish without landing the code? ${t.unlanded ? t.unlanded + (t.unlanded === 1 ? " changed file stays" : " changed files stay") : "The changed files stay"} on branch ${t.branch} without being merged into the base. You can land them later from this task with Land it now.`)) return;
   if (key === "cancel" && !confirm(`Cancel and clean up this task? Foreman stops all its work, then permanently deletes its working folder${t.worktree ? ` (${t.worktree}) and its branch (${t.branch})` : " and its branch"} with any code you haven't accepted. The task's history and usage are kept.`)) return;
   const draft = store.drafts.get(taskId);
+  const gate = t.decision?.gate || t.gates?.find(g => g.status === "failed")?.key;
+  let selection;
+  if (["review", "security"].includes(gate) && (key === "retry-note" || t.decision?.gate && a.answer)) {
+    try {
+      const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId));
+      const round = detail.review_rounds?.[gate]?.at(-1);
+      if (round) {
+        const keep = round.findings.filter(f => !reviewOmissions.get(taskId)?.has(f.id));
+        const move = round.findings.filter(f => reviewOmissions.get(taskId)?.has(f.id));
+        selection = { keep, move, round, note: "Fix these:\n" + keep.map(f => f.line).join("\n") + "\n\nLeave these for a follow-up:\n" + [...move, ...round.notes].map(f => f.line).join("\n") };
+      }
+    } catch (error) { store.errors.set(taskId, error.message); current.paint(); return; }
+  }
   if (a.note && (!draft || draft.key !== key)) {
-    store.drafts.set(taskId, { key, text: "" }); store.errors.delete(taskId); current.paint(); document.getElementById("note-" + taskId)?.focus();
+    store.drafts.set(taskId, { key, text: selection?.note || "" }); store.errors.delete(taskId); current.paint(); document.getElementById("note-" + taskId)?.focus();
     if (a.field === "build") api(`/api/projects/${encodeURIComponent(t.project)}`).then((d) => { const dr = store.drafts.get(taskId); if (dr && dr.key === key && !dr.text && (d.next_build || d.project.last_build)) { dr.text = String(d.next_build || d.project.last_build); current.paint(); } }).catch(() => {});
     return;
   }
@@ -1058,7 +1120,19 @@ async function act(taskId, key) {
       store.drafts.delete(taskId); store.pending.delete(taskId); go('/t/' + task.id); return;
     }
     for (const f of files) await api(`/api/tasks/${encodeURIComponent(taskId)}/attachments`, { method: "POST", body: { name: f.name, base64: f.base64 } });
-    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.answer ? { note: a.answer } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {} });
+    let reviewBody;
+    if (t.decision?.gate && a.answer) {
+      if (!selection) throw new Error("Reload the task to see its review findings.");
+      if (key === "choose-0") reviewBody = { note: a.answer, block_only: "P1" };
+      if (key === "choose-1" || key === "choose-2") {
+        const items = key === "choose-1" ? [...selection.round.findings, ...selection.round.notes] : selection.move;
+        if (!items.length) throw new Error("Open the task and untick the findings you want to move.");
+        await reviewFollowUp(t, items);
+        if (key === "choose-1") a.action = "accept-anyway";
+        else reviewBody = { note: a.answer + "\n" + selection.note, waive: items.map(f => f.id) };
+      }
+    }
+    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: reviewBody ?? (a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.answer ? { note: a.answer } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {}) });
     store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) clearComments(taskId);
   } catch (e) { store.errors.set(taskId, e.message); }
   store.pending.delete(taskId);
@@ -1229,11 +1303,13 @@ document.addEventListener("input", (e) => {
 
 // ---------- shared pieces ----------
 function ticket(t, { move = false, where = true } = {}) {
+  const gate = t.decision?.gate || t.gates?.find(g => g.status === "failed")?.key;
+  const rounds = gate && (t.review_rounds || store.overview?.needs_you.find(item => item.id === t.id)?.review_rounds)?.[gate];
   return `<article data-key="${esc(t.id)}" class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
     ${t.state === "decision" ? '<span class="state wait tone-wait">Needs your decision</span>' : ""}
     <p class="where">${where ? `<a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a> ` : ""}<a class="tnum" href="/t/${esc(t.id)}">${esc(t.id)}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>
     <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>${replyMarker(t.id)}
-    <p class="why">${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${agentNote(t)}
+    <p class="why">${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${rounds?.length ? reviewFindings(rounds, gate, t.id, true) : ""}${agentNote(t)}
     ${actionsHtml(t, { showCancelOnly: false })}${move ? backlogAction(t) : ""}
   </article>`;
 }
@@ -1863,6 +1939,8 @@ const views = {
         return;
       }
       const latestRetry = events.findLast(e => e.type === "escalated");
+      const reviewGate = t.decision?.gate || t.gates?.find(g => g.status === "failed")?.key;
+      const activeRounds = ["stuck", "decision"].includes(t.state) && this.data.review_rounds?.[reviewGate];
       const acts = actionsHtml(t, { mayBeFixed: this.buildDetails?.may_be_fixed });
       // One thing at a time: the summary and the action stay on top, everything else is a tab.
       const failing = (t.gates || []).filter((g) => g.status === "failed").length;
@@ -1895,7 +1973,7 @@ const views = {
         <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : t.resolve_files?.length ? esc(statusSentence(t)).replaceAll("\n", "<br>") : this.buildDetails?.may_be_fixed ? esc(this.buildDetails.may_be_fixed.reason) : esc(statusSentence(t))}</p>
           ${t.state === "stuck" && t.worktree ? folderPath(t.worktree) : ""}
           ${t.state === "stuck" && t.resolve_files?.length ? `<div id="conflict-status"${this.conflictPanel ? "" : " data-loading"}>${this.conflictPanel || '<p class="hint">Checking the conflicted files…</p>'}</div>` : ""}
-          ${agentNote(t, this.data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${backlogControls(t)}</div>
+          ${activeRounds?.length ? reviewFindings(activeRounds, reviewGate, t.id, true) : ""}${agentNote(t, this.data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${backlogControls(t)}</div>
         ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Each card shows this task's version, the newer work on main, and the proposed result. Highlights show where each part came from. Nothing is merged until you choose.</p><div id="merge-diff-host" data-diff-host></div></details>` : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
@@ -1959,7 +2037,7 @@ const views = {
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
         checks: `${section("Checks", null, t.gates?.length ? (`<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : g.status === "running" ? "info" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
-          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span>${g.tests_ran?.length ? `<details class="adv sub" id="test-files-${esc(g.key)}"><summary>Test files at the gate (${g.tests_ran.length})</summary><ul class="rows">${g.tests_ran.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul></details>` : ""}${g.landing_tests ? `<p class="hint">${esc(g.landing_tests)}</p>` : ""}<div class="sub">${gateReviewHtml(g, this.data.reviews)}</div></li>`).join("")}</ul>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
+          <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span>${g.tests_ran?.length ? `<details class="adv sub" id="test-files-${esc(g.key)}"><summary>Test files at the gate (${g.tests_ran.length})</summary><ul class="rows">${g.tests_ran.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul></details>` : ""}${g.landing_tests ? `<p class="hint">${esc(g.landing_tests)}</p>` : ""}<div class="sub">${gateReviewHtml(g, this.data.reviews)}${activeRounds && reviewGate === g.key ? "" : reviewFindings(this.data.review_rounds?.[g.key], g.key, t.id, false)}</div></li>`).join("")}</ul>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
         plan: `${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
         history: history + (earlierFindings.length ? `<details class="adv" id="earlier-findings"><summary>Earlier review findings</summary>
           ${earlierFindings.map(r => gateReviewHtml({ key: r.gate, commit: r.commit }, [r])).join("")}</details>` : ""),

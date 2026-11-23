@@ -110,12 +110,19 @@ if (step === 'research') {
   } else {
     const blocking = request.includes('blocking-review') && !/owner marked these findings wrong/i.test(prompt) && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
     const weakening = prompt.match(/(W-[0-9a-f]{6}) [^\n]+: Test skipped or restricted/);
-    const notes = [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'];
-    if (weakening && request.includes('justify-skip')) notes.push(weakening[1] + ' justified: the test was wrong because it assumes the optional service is installed.');
-    if (request.includes('fix-skip') || request.includes('db-0008')) {
-      for (const [, key] of prompt.matchAll(/^([US]\d+) \{/gm)) notes.push(key + ' agreed: the change matches the approved plan.');
+    if (request.includes('stalled-review')) {
+      const blocking = ['First defect', 'Second defect'].map(text => ({ text, file: 'answer.js:1', priority: 'P2' }));
+      blocking.push({ text: 'Base behaviour', priority: 'P1', file: 'answer.test.js:1', preexisting: true });
+      if (prompt.includes('What changed since then')) blocking.push({ text: 'New observation on an unchanged line', priority: 'P2', file: `${process.cwd()}/answer.js:1` });
+      done({ blocking, notes: [] });
+    } else {
+      const notes = [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'];
+      if (weakening && request.includes('justify-skip')) notes.push(weakening[1] + ' justified: the test was wrong because it assumes the optional service is installed.');
+      if (request.includes('fix-skip') || request.includes('db-0008')) {
+        for (const [, key] of prompt.matchAll(/^([US]\d+) \{/gm)) notes.push(key + ' agreed: the change matches the approved plan.');
+      }
+      done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes });
     }
-    done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes });
   }
 } else if (prompt.includes('FOREMAN_MERGE_RESOLVE')) {
   if (!request.includes('merge-markers-left') || prompt.includes('Owner notes:\nresolve-now')) {

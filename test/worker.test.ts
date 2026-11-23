@@ -1199,6 +1199,20 @@ test('a subscription pause in the review fix resumes that fix before re-review',
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code', 'code', 'review']);
 });
 
+test('two equally sized failed review rounds ask for a decision with every finding', async t => {
+  const f = await fixture(t, 'review-needed blocking-review stalled-review');
+  await f.start();
+  const task = await f.state('decision');
+  assert.equal(task.decision.gate, 'review');
+  assert.equal(task.decision.choices.length, 4);
+  const events = (await f.store.readEvents(task.id)).filter(e => e.type === 'gate-finished' && e.data.gate === 'review');
+  assert.deepEqual(events.map(e => Array.isArray(e.data.findings) && e.data.findings.length), [2, 2]);
+  assert.deepEqual(events.map(e => Array.isArray(e.data.notes) && e.data.notes.length), [1, 2]);
+  assert.match(task.decision.report, /What Try it would show/);
+  assert.ok(transition(task, 'accept-anyway').ok);
+  assert.equal(transition({ ...task, decision: { ...task.decision, gate: undefined } }, 'accept-anyway').ok, false);
+});
+
 test('crash recovery reconstructs receipt usage/session from transcript exactly once', async t => {
   const f = await fixture(t, 'Fix answer.js', true); const worker = await f.start(); const ready = await f.state('ready'); await worker.stop();
   await f.store.writeRun(f.task.id, { run: 2, agent: 'codex', model: '', step: 'code', started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, session_id: '', commits: [], budget_epoch: ready.worker!.epoch }, { prompt: 'Interrupted run', transcript: '{"type":"thread.started","thread_id":"recovered-session"}\n{"type":"turn.completed","usage":{"input_tokens":222,"cached_input_tokens":50,"output_tokens":3}}\n' });

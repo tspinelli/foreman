@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './server-fixture.ts';
 import { fakeHTTP } from './integration-fixture.ts';
-import { Telegram, telegramActions, reportText } from '../src/integrations/telegram.ts';
+import { Telegram, telegramActions, reportText, html } from '../src/integrations/telegram.ts';
 import { Jira } from '../src/integrations/jira.ts';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { readSecrets } from '../src/core/settings.ts';
@@ -101,6 +101,42 @@ test('Telegram pairs once, ignores non-owner, sends needs-you once and applies b
   f.push(f.message('/new Unauthorized', { message_thread_id: 77 }, 2));
   await new Promise(resolve => setTimeout(resolve, 80)); assert.equal((await f.store.listTasks()).length, 1);
   assert.equal((await f.json('/api/projects/ibird-react/telegram', 'DELETE')).data.configured, false);
+});
+
+test('Telegram splits review notices by escaped length and keeps every finding', async t => {
+  const f = await telegramFixture(t);
+  const project = await f.store.getProject('ibird-react');
+  const name = 'Review project ' + '<'.repeat(250);
+  await f.store.writeProject({ ...project, name });
+  const task = await f.store.createTask(project.id, { title: 'Long review', request: 'Fix' });
+  const headline = 'Adversarial review still fails after two fix attempts: 2 blocking findings';
+  const longFinding = '<&>🪶'.repeat(420) + ' End of first finding.';
+  await f.store.updateTask(task.id, task => ({ ...task, gates: [
+    { key: 'review', name: 'Adversarial review', why: '', status: 'failed', detail: headline, rounds: 1 },
+  ] }));
+  await f.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'gate-finished', text: headline, data: {
+    gate: 'review', status: 'failed', findings: [
+      { id: 'first', priority: 'P1', file: 'src/first.ts:10', text: longFinding },
+      { id: 'second', priority: 'P2', file: 'src/second.ts:20', text: 'Second finding.' },
+    ], notes: [{ id: 'note', priority: 'P3', text: 'Last note.' }],
+  } });
+
+  const before = f.calls.length;
+  await f.store.transition(task.id, 'stuck', headline);
+  await f.telegram.idle();
+
+  const messages = f.calls.slice(before).filter(c => c.method === 'sendMessage').map(c => c.body);
+  const prefix = `<b>${html(name)}</b>\n`;
+  assert.ok(messages.length > 1);
+  for (const message of messages) {
+    assert.equal(message.parse_mode, 'HTML');
+    assert.ok(message.text.length <= 4000);
+    assert.ok(message.text.startsWith(prefix));
+  }
+  assert.equal(messages.map(message => message.text.slice(prefix.length)).join(''), html(
+    `Long review\n\n${headline}\n\n[P1] src/first.ts:10 — ${longFinding}\n[P2] src/second.ts:20 — Second finding.\n\nNotes\n[P3] Last note.`
+  ));
+  assert.deepEqual(messages.filter(message => message.reply_markup), [messages.at(-1)]);
 });
 
 test('Telegram note prompts/replies, stale actions, private /new photos and done messages', async t => {
