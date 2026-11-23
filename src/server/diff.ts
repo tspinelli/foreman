@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute } from 'node:path';
+import { safePath, textFile } from '../core/files.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { ForemanError } from '../core/index.ts';
 import { gitPodChanges, type PodChange } from '../worker/pods.ts';
@@ -46,9 +47,10 @@ export async function taskDiff(store: ForemanStore, task: Task, opts: { full?: b
   return { diff: '' };
 }
 
-export async function mergeReviewDiff(store: ForemanStore, task: Task): Promise<{ diff: string }> {
+export async function mergeReviewDiff(store: ForemanStore, task: Task) {
   if (task.state !== 'stuck' || !task.merge_review) throw new ForemanError('There is no proposed resolution to review.', 404);
-  const dir = join(dirname(await store.taskFile(task.id)), 'merge-review');
+  const dir = await safePath(dirname(await store.taskFile(task.id)), 'merge-review');
+  const files: { name: string; conflict: string; proposed: string }[] = [];
   let diff = '';
   for (const [i, file] of task.merge_review.files.entries()) {
     try {
@@ -61,6 +63,17 @@ export async function mergeReviewDiff(store: ForemanStore, task: Task): Promise<
       if (hunk < 0) throw new ForemanError('The proposed change has no text diff.', 409);
       diff += `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}${result.stdout.slice(hunk)}`;
     }
+    const conflict = await textFile(await safePath(dir, i + '.conflict'));
+    const proposed = await textFile(await safePath(dir, i + '.proposed'));
+    files.push({ name: file, conflict, proposed });
   }
-  return { diff };
+  const review = task.merge_review;
+  let from = review.with && (await store.getTask(review.with).catch(() => undefined))?.title;
+  if (!from && /^[a-f0-9]{7,64}$/i.test(review.incoming)) {
+    try {
+      const project = await store.getProject(task.project);
+      from = (await run('git', ['log', '-1', '--format=%s', review.incoming, '--'], { cwd: project.repo, timeout: 5000 })).stdout.trim();
+    } catch { /* A proposal can outlive its incoming commit. */ }
+  }
+  return { diff, files, from };
 }

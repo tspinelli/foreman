@@ -374,6 +374,17 @@ section > .attachments { margin-top: var(--s3); }
 .dv tr.cm td { white-space: normal; padding: var(--s2) var(--s4); background: var(--wait); border-block: 1px solid var(--wait-line); font-family: var(--body); }
 .dv .cm-chip { border: 0; background: transparent; padding: 0; border-radius: var(--r-sm); text-align: left; font: 0.9rem/1.5 var(--body); color: var(--wait-ink); white-space: pre-wrap; }
 .dv td .c { color: var(--soft); font-style: italic; } .dv td .s { color: var(--good); } .dv td .n { color: var(--bad-ink); } .dv td .k { color: var(--accent); font-weight: 600; }
+.mc-review, .mc-card, .mc-versions { display: grid; gap: var(--s3); min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.mc-review { padding: var(--s3); }
+.mc-review.split .mc-versions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
+.mc-card { padding: var(--s4); overflow-wrap: anywhere; }
+.mc-card.dv-current { border-color: var(--accent); }
+.mc-card h4 { margin: 0 0 var(--s1); }
+.mc-card p { max-width: 52rem; }
+.mc-card pre { margin: var(--s1) 0 0; padding: var(--s2); border-radius: var(--r-sm); background: var(--code-bg); color: var(--ink); font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mc-task { background: color-mix(in srgb, var(--good) 15%, var(--add)); text-decoration: underline solid; }
+.mc-main { background: color-mix(in srgb, var(--accent) 15%, var(--accent-soft)); text-decoration: underline dashed; }
+.mc-new { background: color-mix(in srgb, var(--wait-line) 30%, var(--wait)); text-decoration: underline double; }
 
 /* Side by side needs room */
 main:has(.dv table.split:not(.wrap)) { max-width: none; }
