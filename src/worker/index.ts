@@ -2289,7 +2289,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       : [];
     const updates = structuredClone(task.test_updates ?? []).filter(u => files.includes(relative(project.subdir || '.', u.file)));
     let nextKey = Math.max(0, ...(task.test_updates ?? []).map(u => Number(u.key.slice(1)))) + 1;
-    for (const file of new Set([...edited, ...updates.filter(u => !u.reason).map(u => u.file)])) {
+    // A fix round may report a test changed in an earlier round; those reports count too.
+    for (const file of new Set([...edited, ...updates.filter(u => !u.reason).map(u => u.file), ...(result.test_updates ?? []).map(u => u.file)])) {
       if (!files.includes(relative(project.subdir || '.', file)) || !testFile.test(file) && !/(?:^|\/)(?:__snapshots__|[^/]+-snapshots)\//.test(file)) continue;
       const reports = result.test_updates?.filter(u => u.file === file || u.file === relative(project.subdir || '.', file)) ?? [];
       // Keep earlier tests in the same file visible and give each named test its own agreement.
