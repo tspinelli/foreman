@@ -2,6 +2,7 @@
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const number = (n) => Number(n || 0).toLocaleString();
 const share = (n) => `${Math.round((n || 0) * 100)}%`;
+const one = (n) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
 const stepName = (s) => ({ code: 'Coding', plan: 'Planning', critic: 'Plan check', check: 'Checks', review: 'Review', security: 'Security review', research: 'Research', chat: 'Chat' })[s] || s;
 export function outcomeText(group) {
   if (!group.tasks) return '0 finished tasks. Waiting for results.';
@@ -27,22 +28,30 @@ export function suggestionHtml(s, index, state = {}, chip = '', allowDismiss = f
 export function projectMapHtml(map) {
   if (!map) return '';
   const opening = '<section class="card"><details class="adv" id="usage-project-map"><summary>Project map</summary>';
-  const cost = `<p>Mapping used ${number(map.mapping_tokens)} new tokens and ${number(map.mapping_minutes)} minutes across ${map.mapping_runs} mapping runs (0 task runs).</p>`;
+  const cost = `<p>Mapping used ${number(map.mapping_tokens)} new tokens and ${one(map.mapping_minutes)} minutes across ${map.mapping_runs} mapping runs (0 task runs).</p>`;
   if (!map.approved) return `${opening}<p class="empty">No agent has been shown this map yet; approve it to start measuring</p>${cost}</details></section>`;
-  const figures = (a) => {
+  const cells = (a) => {
     const c = a.comparison;
-    if (!c) return `not enough tasks yet (n=${a.n})`;
-    const steps = c.exploration === null ? 'not enough tasks yet' : number(c.exploration);
-    return `Median exploration steps ${steps} (n=${c.exploration_n}) · Median new tokens ${number(c.tokens)} (n=${a.n}) · Median minutes ${number(c.minutes)} (n=${a.n}) · Fix rounds ${c.fixes} (n=${a.n}) · Got stuck ${share(c.stuck)} (n=${a.n})`;
+    if (!c) return `<td class="num">${a.n}</td><td colspan="5" class="hint" style="padding-left:0.9rem">Not enough tasks yet</td>`;
+    return `<td class="num">${a.n}</td><td class="num">${c.exploration === null ? 'not measured' : one(c.exploration)}</td><td class="num">${number(Math.round(c.tokens))}</td><td class="num">${one(c.minutes)}</td><td class="num">${c.fixes}</td><td class="num">${share(c.stuck)}</td>`;
+  };
+  const sizeTable = (g) => {
+    const rows = [['Before the map', g.before], ['After the map', g.after], ['After, a map note opened', g.opened], ['After, no map note opened', g.unopened]];
+    const stored = rows.filter(([, a]) => a.backfilled).map(([label, a]) => `${label}: ${a.backfilled} runs`).join(', ');
+    return `<h3 style="margin-top:var(--s5)">${esc(g.size[0].toUpperCase() + g.size.slice(1))} tasks</h3>
+      <div class="table-wrap"><table><thead><tr><th>Period</th><th class="num">Tasks</th><th class="num">Exploration steps, median</th><th class="num">New tokens, median</th><th class="num">Minutes, median</th><th class="num">Fix rounds</th><th class="num">Got stuck</th></tr></thead>
+      <tbody>${rows.map(([label, a]) => `<tr><td>${label}</td>${cells(a)}</tr>`).join('')}</tbody></table></div>
+      ${stored ? `<p class="hint">Measured from stored transcripts. ${stored}.</p>` : ''}`;
   };
   return `${opening}
     <p class="hint">A comparison, not a controlled test. Research and chat runs are excluded. The period selects tasks by the date of their first run, using the first mapping run as the dividing date. Exploration counts reads and searches before each run’s first edit.</p>
     ${map.pending ? '<p class="hint">Backfilling stored transcripts. Refresh to see updated counts.</p>' : ''}
-    ${map.groups.map(g => `<h3>${esc(g.size)} tasks</h3><ul class="rows">${[['Before',g.before], ['After',g.after], ['After with a note opened',g.opened], ['After without a note opened',g.unopened]].map(([label,a]) => `<li><strong>${label}</strong> ${figures(a)}${a.backfilled ? ` · ${a.backfilled} backfilled runs` : ''}</li>`).join('')}</ul>`).join('')}
-    <h3 class="sec-head">Mapping cost and estimated savings</h3>${cost}
-    <p>Estimated net tokens saved: ${map.net === null ? 'not enough tasks yet' : number(map.net)}. Eligible size groups contributed ${map.before_n} tasks before and ${map.after_n} after, including ${map.backfilled} backfilled runs.</p>
+    ${map.groups.map(sizeTable).join('')}
+    <h3 style="margin-top:var(--s5)">Mapping cost and estimated savings</h3>${cost}
+    <p>Estimated net tokens saved: ${map.net === null ? 'not enough tasks yet' : map.net < 0 ? `none. Tasks after the map used an estimated ${number(Math.round(-map.net))} more` : number(Math.round(map.net))}. Eligible size groups contributed ${map.before_n} tasks before and ${map.after_n} after, including ${map.backfilled} backfilled runs.</p>
     <p class="hint">For each eligible size, the drop in median new tokens is multiplied by its after-task count. The estimate subtracts all mapping tokens in the period.</p>
-    <h3>Map notes</h3>${map.notes.length ? `<ul class="rows">${map.notes.map(n => `<li><strong>${esc(n.id)}</strong> · Opened in ${n.opens} runs (n=${n.n} tasks) · ${number(n.tokens)} new tokens across ${n.runs} mapping runs${n.not_used ? ' · not used in 30 days' : ''}</li>`).join('')}</ul>` : '<p class="empty">No map notes recorded.</p>'}</details></section>`;
+    <h3 style="margin-top:var(--s5)">Map notes</h3>${map.notes.length ? `<div class="table-wrap"><table><thead><tr><th>Note</th><th class="num">Runs that opened it</th><th class="num">Tasks</th><th class="num">New tokens to build</th><th class="num">Mapping runs</th><th style="padding-left:1.5rem">Used in the last 30 days</th></tr></thead>
+      <tbody>${map.notes.map(n => `<tr><td>${esc(n.id)}</td><td class="num">${n.opens}</td><td class="num">${n.n}</td><td class="num">${number(n.tokens)}</td><td class="num">${n.runs}</td><td style="padding-left:1.5rem">${n.not_used ? 'No' : 'Yes'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No map notes recorded.</p>'}</details></section>`;
 }
 function reworkHtml(r) {
   if (!r) return '';
