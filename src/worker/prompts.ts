@@ -13,10 +13,10 @@ export function troubleshootingPrompt(paths: string[]): string {
 
 import { isManaged, managedPathsPrompt } from './managed-paths.ts';
 
-export async function promptContext(store: ForemanStore, project: Project, root: string, notesDir?: string, notes: Awaited<ReturnType<typeof selectNotes>> = []) {
+export async function promptContext(store: ForemanStore, project: Project, root: string, notesDir?: string, notes: Awaited<ReturnType<typeof selectNotes>> = [], assignment?: Task['context_trial']) {
   const entries = await repositoryRules(project, root);
   const rulePrefix = await repositoryRulesPrompt(project, root, entries);
-  const index = await contextIndex(store, project, root, false, notesDir, true, notes);
+  const index = await contextIndex(store, project, root, false, notesDir, true, notes, assignment);
   const bytes = contextSizes(entries[0].content, [...entries.slice(1).filter(f => f.included).map(f => f.content), project.rules], index);
   return { rulePrefix, index, bytes };
 }
@@ -55,7 +55,7 @@ ${index && index + '\n'}
 ${boundaries}\n${agentBuildBoundary}`;
   }
   const local = task.worktree && step !== 'research' ? join(task.worktree, '.foreman', 'context') : undefined;
-  const { rulePrefix, index, bytes } = await promptContext(store, project, task.worktree ?? project.repo, local ? join(local, 'notes') : undefined, notes);
+  const { rulePrefix, index, bytes } = await promptContext(store, project, task.worktree ?? project.repo, local ? join(local, 'notes') : undefined, notes, ['plan', 'code', 'fix'].includes(step) ? task.context_trial : undefined);
   if (sizes) Object.assign(sizes, step === 'review' && task.decision && task.state === 'running' ? contextSizes('', [], '') : bytes);
   if (step === 'arbiter') return `FOREMAN_STEP: arbiter
 Review read only. Judge each numbered open finding against the request, owner notes, approved plan, all review rounds and the current diff. Return strict JSON {"rulings":[{"finding":1,"kind":"must-fix|follow-up|foreman|wrong","fix":"smallest fix","title":"backlog title","request":"backlog request","reason":"why"}]}. Rule exactly once on each numbered finding. Give a reason for every ruling, a fix for must-fix, and a title and request for follow-up or Foreman/plan problems. Owner-only checks cannot block.

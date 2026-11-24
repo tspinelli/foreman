@@ -141,6 +141,8 @@ export function taskFile(value: any): asserts value is Task {
   validFile(copied === undefined || object(copied) && safeBranch(copied.branch) && typeof copied.head === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(copied.head) && Number.isSafeInteger(copied.commits) && copied.commits >= 0, 'copied branch');
   validFile(value.category === undefined || isCategory(value.category), 'task category');
   validFile(value.category_source === undefined || ['plan', 'owner'].includes(value.category_source), 'category source');
+  validFile(value.context_trial === undefined || object(value.context_trial) && Object.entries(value.context_trial).every(
+    ([key, side]) => ['notes', 'map'].includes(key) && ['with', 'without'].includes(side as string)), 'context trial assignment');
   const arm = value.trial_arm;
   validFile(arm === undefined || object(arm) && typeof arm.trial === 'string' && ['plan','code','review'].includes(arm.step) && [0,1].includes(arm.arm) && modelRule(arm.rule), 'trial arm');
   validFile(value.revert_applied === undefined || typeof value.revert_applied === 'boolean', 'applied undo');
@@ -219,7 +221,7 @@ export function receiptFile(value: any): asserts value is RunReceipt {
     && (value?.effort_reason === undefined || typeof value.effort_reason === 'string')
     && (value?.effort_reported == null || typeof value.effort_reported === 'string'), 'run effort');
   validFile(value?.context_bytes === undefined || object(value.context_bytes) && Object.values(value.context_bytes).every(n => Number.isSafeInteger(n) && count(n)), 'run context sizes');
-  validFile(value?.exploration === undefined || object(value.exploration) && count(value.exploration.reads) && count(value.exploration.searches), 'run exploration');
+  validFile(value?.exploration === undefined || object(value.exploration) && count(value.exploration.reads) && count(value.exploration.searches) && (value.exploration.edited === undefined || typeof value.exploration.edited === 'boolean'), 'run exploration');
   validFile((value?.map_notes_opened === undefined || strings(value.map_notes_opened)) && (value?.map_index === undefined || typeof value.map_index === 'boolean'), 'run map usage');
   validFile((value?.notes_opened === undefined || strings(value.notes_opened)) && (value?.notes_index_chars === undefined || count(value.notes_index_chars)), 'run note usage');
   validFile(independence(value?.independence), 'run independence');

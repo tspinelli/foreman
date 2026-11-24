@@ -45,12 +45,12 @@ export function projectMapHtml(map) {
       ${stored ? `<p class="hint">Measured from stored transcripts. ${stored}.</p>` : ''}`;
   };
   return `${opening}
-    <p class="hint">A comparison, not a controlled test. Research and chat runs are excluded. The period selects tasks by the date of their first run, using the first mapping run as the dividing date. Exploration counts reads and searches before each run’s first edit.</p>
+    <p class="hint">A comparison, not a controlled test. Research and chat runs are excluded. The period selects tasks by the date of their first run, using the date the map was approved as the dividing date. Exploration counts reads and searches before each run’s first edit.</p>
     ${map.pending ? '<p class="hint">Backfilling stored transcripts. Refresh to see updated counts.</p>' : ''}
-    ${map.groups.map(sizeTable).join('')}
+    ${map.approval_recorded ? map.groups.map(sizeTable).join('') : '<p class="hint">The approval date was not recorded for this map. The before-and-after comparison is unavailable.</p>'}
     <h3 style="margin-top:var(--s5)">Mapping cost and estimated savings</h3>${cost}
-    <p>Estimated net tokens saved: ${opened < 10 ? `can’t tell yet. Only ${opened} ${opened === 1 ? 'task has' : 'tasks have'} opened a map note, so the difference between before and after comes from the tasks themselves, not from the map` : map.net === null ? 'not enough tasks yet' : map.net < 0 ? `none. Tasks after the map used an estimated ${number(Math.round(-map.net))} more` : number(Math.round(map.net))}. Eligible size groups contributed ${map.before_n} tasks before and ${map.after_n} after, including ${map.backfilled} backfilled runs.</p>
-    <p class="hint">For each eligible size, the drop in median new tokens is multiplied by its after-task count. The estimate subtracts all mapping tokens in the period.</p>
+    ${map.approval_recorded ? `<p>Estimated net tokens saved: ${opened < 10 ? `can’t tell yet. Only ${opened} ${opened === 1 ? 'task has' : 'tasks have'} opened a map note, so the difference between before and after comes from the tasks themselves, not from the map` : map.net === null ? 'not enough tasks yet' : map.net < 0 ? `none. Tasks after the map used an estimated ${number(Math.round(-map.net))} more` : number(Math.round(map.net))}. Eligible size groups contributed ${map.before_n} tasks before and ${map.after_n} after, including ${map.backfilled} backfilled runs.</p>
+    <p class="hint">For each eligible size, the drop in median new tokens is multiplied by its after-task count. The estimate subtracts all mapping tokens in the period.</p>` : ''}
     <h3 style="margin-top:var(--s5)">Map notes</h3>${map.notes.length ? `<div class="table-wrap"><table><thead><tr><th>Note</th><th class="num">Runs that opened it</th><th class="num">Tasks</th><th class="num">New tokens to build</th><th class="num">Mapping runs</th><th style="padding-left:1.5rem">Used in the last 30 days</th></tr></thead>
       <tbody>${map.notes.map(n => `<tr><td>${esc(n.id)}</td><td class="num">${n.opens}</td><td class="num">${n.n}</td><td class="num">${number(n.tokens)}</td><td class="num">${n.runs}</td><td style="padding-left:1.5rem">${n.not_used ? 'No' : 'Yes'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No map notes recorded.</p>'}</details></section>`;
 }
@@ -77,6 +77,36 @@ function reworkHtml(r) {
     ${r.worst.length ? '<h3>Tasks with the most stops</h3><p class="hint">Open a task to see its history.</p>' + rows(r.worst.map(t => `<a href="/t/${encodeURIComponent(t.id)}">${esc(t.title)}</a><span class="sub">${number(t.stuck)} stops, ${esc(t.top_reason)}</span>`)) : ''}
     </details></section>`;
 }
+function contextTrialsHtml(trials, project) {
+  if (!trials) return '<p class="hint">Choose a project to see whether its notes and map help.</p>';
+  const phase = {
+    trial: 'Foreman leaves this list out for about 1 in 5 new tasks when notes are available.',
+    monitoring: 'Foreman leaves this list out for about 1 in 20 new tasks to keep checking.',
+    stopped: 'The trial stopped. The list stays on unless you approve turning it off.',
+    off: 'You approved leaving this list out of future prompts.',
+  };
+  const value = (n, format = one) => n == null ? '—' : format(n);
+  const side = (label, a) => `<div class="card"><h4>${label} (${a.n} tasks)</h4>
+    <dl class="totals"><div><dt>Exploration steps</dt><dd>${value(a.exploration)} (${a.exploration_n} measured)</dd></div>
+    <div><dt>New tokens</dt><dd>${value(a.tokens, n => number(Math.round(n)))}</dd></div>
+    <div><dt>Agent minutes</dt><dd>${value(a.minutes)}</dd></div><div><dt>Fix rounds</dt><dd>${value(a.fixes)}</dd></div>
+    <div><dt>Got stuck</dt><dd>${value(a.stuck, share)}</dd></div></dl></div>`;
+  return `<section class="card"><details class="adv" id="usage-context-trials"><summary>Do the notes and project map help?</summary>
+    <p class="hint">Each list is assigned independently when a task is created. Tasks assigned to receive a list still get only the notes relevant to their work. Foreman compares tasks across the whole trial, including stuck or cancelled work that reached an agent. The numbers are per-task averages by size. Tasks differ, so small gaps mean nothing.</p>
+    <p class="hint">The verdict compares sizes represented on both sides and weighs exploration, tokens, agent minutes, fix rounds and stuck rates equally. A gap below 10% on this combined measure counts as no measurable difference.</p>
+    ${trials.map(t => {
+      const moreWith = Math.max(0, 15 - t.withCount), moreWithout = Math.max(0, 15 - t.withoutCount);
+      const verdict = t.verdict || (moreWith || moreWithout
+        ? `More tasks needed for a verdict. With the list: ${moreWith}. Without the list: ${moreWithout}.`
+        : 'A verdict needs at least one task size represented on both sides.');
+      return `<details class="adv"><summary>${t.list === 'map' ? 'Map notes' : 'Notes index'} — ${t.verdict || 'Collecting evidence'}</summary>
+        <p>${t.withCount} tasks with the list and ${t.withoutCount} without. ${t.verdict ? '' : verdict}</p>
+        <p class="hint">${phase[t.phase]} ${t.phase === 'stopped' ? `<a href="/p/${esc(project)}/context">Open Context to review the recommendation</a>.` : ''}</p>
+        ${t.groups.map(g => `<details class="adv"><summary>${esc(g.size)} tasks (${g.with.n} with, ${g.without.n} without)</summary>
+          ${side('With the list', g.with)}${side('Without the list', g.without)}</details>`).join('')}</details>`;
+    }).join('')}</details></section>`;
+}
+
 export function insightsHtml(data, options = {}) {
   if (!data) return '';
   const r = data.rework;
@@ -84,6 +114,7 @@ export function insightsHtml(data, options = {}) {
     ${data.totals.runs ? `<div class="ins-breakdowns">${[['By step', data.by_step, true], ['By model', data.by_model], ['By project', data.by_project]].map(([title, rows, steps]) => `<div class="card"><h3>${title}</h3>${bars(rows, steps)}</div>`).join('')}</div><div class="card"><h3>First pass and rework</h3>${bars([{ label: 'First pass', share: r.first_pass_share, new_tokens: r.first_pass_tokens }, { label: 'Fixes and owner changes', share: r.share, new_tokens: r.new_tokens }])}<p class="hint">Fixes follow recorded check failures. Owner changes count until the task is ready again. Retries alone do not count as rework.</p></div>` : '<p class="empty">Start a task to see its token breakdowns here.</p>'}
     ${reworkHtml(data.stuck)}
     ${r.push_retries > 0 ? `<p class="hint">Pushes retried because main moved: ${number(r.push_retries)}</p>` : ''}
+    ${contextTrialsHtml(data.context_trials, options.project)}
     ${projectMapHtml(data.project_map)}
     <h2>Suggestions</h2>${data.suggestions.length ? `<div class="ins-suggestions">${data.suggestions.map((s, i) => suggestionHtml(s, i, options.states?.get(suggestionKey(s)), options.projectChip?.(s) || '', options.allowDismiss)).join('')}</div>` : '<p class="empty">Suggestions appear here once agent runs provide enough evidence.</p>'}</section>`;
 }

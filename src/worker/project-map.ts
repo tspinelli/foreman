@@ -319,6 +319,8 @@ export async function approveMap(store: ForemanStore, p: Project) {
     if (!mapOn(p) || state.status !== 'review') throw new ForemanError('A completed map must be ready for review.', 409);
     const dest = await store.path('projects', p.id, 'notes', 'map');
     await mkdir(dirname(dest), { recursive: true });
+    state.approved_at = new Date().toISOString();
+    await atomicWrite(path, JSON.stringify(state));
     await rename(await store.path('projects', p.id, 'map', 'draft'), dest);
     state.approved = true; state.status = 'approved'; await saveState(store, path, state);
     return { status: state.status };

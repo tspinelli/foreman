@@ -52,7 +52,7 @@ export function recordMapUsage({ prompt, transcript }: RunFiles) {
       if (!edited && /^(?:rg|grep|find|ls|fd)(?:\s|$|['"]$)/.test(cmd)) searches++;
     }
   }
-  return { exploration: { reads, searches }, notes_opened: [...opened].sort(), notes_index_chars: index.length, map_notes_opened: [...opened].filter(file => file.startsWith('map/')).sort(), map_index: /^map\/[a-z0-9-]+\.md:/m.test(index) };
+  return { exploration: { reads, searches, edited }, notes_opened: [...opened].sort(), notes_index_chars: index.length, map_notes_opened: [...opened].filter(file => file.startsWith('map/')).sort(), map_index: /^map\/[a-z0-9-]+\.md:/m.test(index) };
 }
 
 type Entry = ReturnType<typeof recordMapUsage> & { backfilled: true };
@@ -88,7 +88,8 @@ export async function mapReviewState(store: ForemanStore, project: string) {
 
 export async function projectMapSummary(store: ForemanStore, project: string, since: number, until: number, fixes: Set<string>) {
   const all = await store.readUsage({ project }), mapping = all.filter(u => u.task.startsWith('map:'));
-  const first = mapping.reduce((s, u) => Math.min(s, Date.parse(u.started)), Infinity);
+  const state = await mapReviewState(store, project);
+  const first = state.approved ? Date.parse(state.approved_at) : NaN;
   const period = (u: Usage) => Date.parse(u.started) >= since && Date.parse(u.started) <= until;
   const tasks = (await store.listTasks(project)).filter(t => t.kind !== 'research');
   const eligible = new Set(tasks.map(t => t.id)), byTask = new Map<string, Usage[]>();
@@ -143,7 +144,7 @@ export async function projectMapSummary(store: ForemanStore, project: string, si
       const runs = byTask.get(t.id);
       if (!runs?.length) continue;
       const start = Math.min(...runs.map(u => Date.parse(u.started)));
-      if (start < since || start > until) continue;
+      if (!Number.isFinite(first) || start < since || start > until) continue;
       const data = runs.map(u => u.exploration ? u : cache[key(u)]);
       const known = data.every(r => r?.exploration);
       const row = { tokens: runs.reduce((s,u) => s + tokens(u), 0), minutes: runs.reduce((s,u) => s + minutes(u), 0),
@@ -161,8 +162,7 @@ export async function projectMapSummary(store: ForemanStore, project: string, si
     }
   }
   const costs = mapping.filter(period), mapping_tokens = costs.reduce((s,u) => s + tokens(u), 0);
-  const state = await mapReviewState(store, project);
-  return { approved: state.approved === true, groups, notes: [...notes].map(([id, v]) => ({ id, opens: v.opens, n: v.tasks.size, tokens: v.tokens, runs: v.runs, not_used: v.refreshed && !v.recent && !unknownRecent })),
+  return { approved: state.approved === true, approval_recorded: Number.isFinite(first), groups, notes: [...notes].map(([id, v]) => ({ id, opens: v.opens, n: v.tasks.size, tokens: v.tokens, runs: v.runs, not_used: v.refreshed && !v.recent && !unknownRecent })),
     mapping_tokens, mapping_minutes: costs.reduce((s,u) => s + minutes(u), 0), mapping_runs: costs.length,
     net: after_n ? saved - mapping_tokens : null, before_n, after_n, backfilled, pending: !!missing.length };
 }

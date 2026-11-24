@@ -160,6 +160,7 @@ export interface Task {
   research?: { report?: ResearchReport; note?: string; created?: string[]; seen?: boolean; follow_up?: string };
   id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string; circling_warning?: string;
   category?: Category; category_source?: 'plan' | 'owner';
+  context_trial?: import('./context-trials.ts').ContextAssignment;
   trial_arm?: { trial: string; step: 'plan' | 'code' | 'review'; arm: 0 | 1; rule: ModelRule };
   source: 'direct' | 'jira'; jira_key?: string; size: 'small' | 'medium' | 'large'; steps: Step[];
   agent: Agent; model: string; budget: Budget; created: string; updated: string;
@@ -231,7 +232,7 @@ export interface RunReceipt {
   effort_source?: 'auto' | 'owner' | 'default' | 'trial' | 'escalation'; effort_reason?: string;
   process_pid?: number; process_identity?: string;
   budget_epoch?: string; chat_step?: Step;
-  exploration?: { reads: number; searches: number };
+  exploration?: { reads: number; searches: number; edited?: boolean };
   notes_opened?: string[]; notes_index_chars?: number;
   map_notes_opened?: string[]; map_index?: boolean;
   skills_used?: string[];

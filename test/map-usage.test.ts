@@ -13,7 +13,7 @@ test('Claude counts successful exploration before the first successful edit and 
     tool('3', 'Read', { file_path: '/notes/map/assets.md' }), tool('4', 'Write'), tool('5', 'Bash', { command: 'cat map/layout.md .foreman/context/notes/known-issues.md' })];
   const transcript = blocks.map(b => JSON.stringify({ message: { content: [b] } })).join('\n');
   assert.deepEqual(recordMapUsage({ prompt: 'Notes index (read files when relevant):\nmap/assets.md: Assets — /notes/map/assets.md', transcript }),
-    { exploration: { reads: 1, searches: 1 }, notes_opened: ['known-issues.md', 'map/assets.md', 'map/layout.md'], notes_index_chars: 'map/assets.md: Assets — /notes/map/assets.md'.length, map_notes_opened: ['map/assets.md','map/layout.md'], map_index: true });
+    { exploration: { reads: 1, searches: 1, edited: true }, notes_opened: ['known-issues.md', 'map/assets.md', 'map/layout.md'], notes_index_chars: 'map/assets.md: Assets — /notes/map/assets.md'.length, map_notes_opened: ['map/assets.md','map/layout.md'], map_index: true });
 });
 
 test('Codex counts shell commands up to a file change and ignores command output and failed commands', () => {
@@ -24,7 +24,7 @@ test('Codex counts shell commands up to a file change and ignores command output
   ];
   const transcript = items.map(item => JSON.stringify({ type: 'item.completed', item })).join('\n');
   assert.deepEqual(recordMapUsage({ prompt: '', transcript }),
-    { exploration: { reads: 1, searches: 1 }, notes_opened: ['map/layout.md'], notes_index_chars: 0, map_notes_opened: ['map/layout.md'], map_index: false });
+    { exploration: { reads: 1, searches: 1, edited: true }, notes_opened: ['map/layout.md'], notes_index_chars: 0, map_notes_opened: ['map/layout.md'], map_index: false });
 });
 
 test('mapping expense is separate from task medians and ten tasks are required per arm', async t => {
@@ -46,9 +46,9 @@ test('mapping expense is separate from task medians and ten tasks are required p
     const day = i < 9 ? '01' : '03';
     await store.appendUsage({ ...usage, task: task.id, started: `2026-01-${day}T12:00:00Z`, ended: `2026-01-${day}T12:01:00Z` });
   }
-  await store.appendUsage({ ...usage, task: 'map:demo:layout', step: 'mapping', started: '2026-01-02T12:00:00Z', ended: '2026-01-02T12:01:00Z', tokens: { input: 1000, cached: 0, output: 0 } });
+  await store.appendUsage({ ...usage, task: 'map:demo:layout', step: 'mapping', started: '2026-01-01T10:00:00Z', ended: '2026-01-01T10:01:00Z', tokens: { input: 1000, cached: 0, output: 0 } });
   const mapPath = await store.path('projects', 'demo', 'map.json');
-  await writeFile(mapPath, JSON.stringify({ status: 'review' }));
+  await writeFile(mapPath, JSON.stringify({ status: 'approved', approved: true, approved_at: '2026-01-02T12:00:00Z' }));
   const result = await projectMapSummary(store, 'demo', -Infinity, Date.parse('2026-02-01'), new Set());
   const medium = result.groups.find(g => g.size === 'medium')!;
   assert.equal(medium.before.n, 9);
@@ -58,11 +58,12 @@ test('mapping expense is separate from task medians and ten tasks are required p
   assert.equal(medium.after.comparison?.tokens, 10);
   assert.equal(result.mapping_tokens, 1000);
   assert.equal(result.net, null);
-  const draft = projectMapHtml(result);
+  await writeFile(mapPath, JSON.stringify({ status: 'review' }));
+  const draft = projectMapHtml(await projectMapSummary(store, 'demo', -Infinity, Date.parse('2026-02-01'), new Set()));
   assert.ok(draft.includes('No agent has been shown this map yet; approve it to start measuring'));
   assert.match(draft, /Mapping used 1,000 new tokens/);
   assert.doesNotMatch(draft, /Before|After|Estimated net tokens saved/);
-  await writeFile(mapPath, JSON.stringify({ status: 'approved', approved: true }));
+  await writeFile(mapPath, JSON.stringify({ status: 'approved', approved: true, approved_at: '2026-01-02T12:00:00Z' }));
   const approved = projectMapHtml(await projectMapSummary(store, 'demo', -Infinity, Date.parse('2026-02-01'), new Set()));
   assert.match(approved, /Before.*After/s);
   assert.match(approved, /Estimated net tokens saved/);

@@ -52,7 +52,7 @@ export const usage = {
         if (index >= 0) suggestions[index] = s; else suggestions.push(s);
       }
       const host = document.getElementById("insights-body");
-      patch(host, insightsHtml({ ...this.insights, suggestions }, { states: this.tuningStates, allowDismiss: true, projectChip: (s) => !this.project && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" }));
+      patch(host, insightsHtml({ ...this.insights, suggestions }, { project: this.project, states: this.tuningStates, allowDismiss: true, projectChip: (s) => !this.project && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" }));
       wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
       const { usage, totals, builds } = this.data;
       const minutes = this.insights.test_minutes;

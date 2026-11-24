@@ -1,5 +1,6 @@
 import { readdir, stat, rm, readFile, chmod, lstat, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve, isAbsolute, dirname } from 'node:path';
+import { contextList, contextTrialState, type ContextAssignment } from './context-trials.ts';
 import { ForemanError, mapOn } from './types.ts';
 import type { Project, Task, TaskEvent } from './types.ts';
 import type { ForemanStore } from './store.ts';
@@ -113,7 +114,8 @@ export function enabledNote(project: Project, note: { file: string; content: str
   return true;
 }
 export async function selectNotes(store: ForemanStore, project: Project, mode: 'task' | 'named', task?: Pick<Task, 'title' | 'request' | 'plan' | 'owner_notes' | 'files'>) {
-  const notes = (await store.listNotes(project.id)).filter(n => enabledNote(project, n));
+  const trials = await contextTrialState(store, project.id);
+  const notes = (await store.listNotes(project.id)).filter(n => enabledNote(project, n) && trials[contextList(n.file)]?.phase !== 'off');
   if (mode === 'named') {
     const paths = task?.plan.match(/[\w./-]+\.md\b/g) ?? [];
     const names = new Set(paths.map(path => path.replace(/^.*\/notes\//, '').replace(/^notes\//, '')));
@@ -140,7 +142,7 @@ export async function selectNotes(store: ForemanStore, project: Project, mode: '
   return [...general.slice(0, 2), ...restored, ...matches.map(match => candidates.get(match.doc)!), ...general.slice(2)];
 }
 
-export function renderNotesIndex(notes: Awaited<ReturnType<typeof selectNotes>>, notesDir: string) {
+export function renderNotesIndex(notes: Awaited<ReturnType<typeof selectNotes>>, notesDir: string, assignment?: ContextAssignment) {
   const description = (content: string, file: string) => {
     try { const { header } = frontMatter(content); if (typeof header.description === 'string') return header.description.replace(/\s+/g, ' ').slice(0, 220); } catch {}
     return content.match(/^# ([^\r\n]+)/m)?.[1] ?? file.replace(/\.md$/, '').replaceAll('-', ' ');
@@ -152,15 +154,16 @@ export function renderNotesIndex(notes: Awaited<ReturnType<typeof selectNotes>>,
   for (const n of notes) {
     const line = `${n.file}: ${description(n.content, n.file).slice(0, 120)} — ${join(notesDir, n.file)}`;
     if (length + line.length + 1 >= 2000) continue;
-    entries.push(line); length += line.length + 1;
+    length += line.length + 1;
+    if (assignment?.[contextList(n.file)] !== 'without') entries.push(line);
   }
   return entries.length ? heading + (entries.some(line => line.startsWith('sources/')) ? warning : '') + entries.join('\n') : '';
 }
 
-export async function contextIndex(store: ForemanStore, project: Project, root = project.repo, includeRules = true, notesDir = join(store.root, 'projects', project.id, 'notes'), includeSources = true, selected?: Awaited<ReturnType<typeof selectNotes>>) {
+export async function contextIndex(store: ForemanStore, project: Project, root = project.repo, includeRules = true, notesDir = join(store.root, 'projects', project.id, 'notes'), includeSources = true, selected?: Awaited<ReturnType<typeof selectNotes>>, assignment?: ContextAssignment) {
   const rules = await rulesInfo(project, root), skills = await listSkills(store, project, root), agents = await listAgents(project, root);
   const notes = (selected ?? await selectNotes(store, project, 'task')).filter(n => includeSources || !n.file.startsWith('sources/'));
-  const noteIndex = renderNotesIndex(notes, notesDir);
+  const noteIndex = renderNotesIndex(notes, notesDir, assignment);
   return `${includeRules ? `Project rules (${await repoPath(project, 'AGENTS.md', root)}):\n${rules.managed}\n\n` : ''}${noteIndex && noteIndex + '\n\n'}Skills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}${agents.length ? `\n\nAgents index (files available to read; delegation is not enabled by Foreman's launcher):\n${agents.map(a => `${a.name}: ${a.description} — ${join(root, a.path)}`).join('\n')}` : ''}`;
 }
 export async function prepareTaskContext(store: ForemanStore, project: Project, task: Task, tree: string, namedNotes?: Awaited<ReturnType<typeof selectNotes>>) {

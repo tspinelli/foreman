@@ -13,7 +13,8 @@ import { modelRule } from '../worker/config.ts';
 import { oneShotRule } from '../worker/providers.ts';
 import { lastJson } from '../worker/index.ts';
 import { runAgent } from '../worker/runner.ts';
-import { trialEvaluation } from './insights.ts';
+import { advanceContextTrial } from '../core/context-trials.ts';
+import { contextTrialReports, trialEvaluation } from './insights.ts';
 import { modelChoices, sameRule as equal } from './model-choice.ts';
 import { TASK_CATEGORIES, isCategory, type Category } from '../core/task-kinds.ts';
 import type { TuningChange } from './insights.ts';
@@ -342,14 +343,24 @@ export class AutoTuning {
   store: ForemanStore;
   #timer?: ReturnType<typeof setInterval>;
   #busy = false;
+  #contextChecked?: number;
   constructor(store: ForemanStore) { this.store = store; }
   start() { if (this.#timer) return; this.#timer = setInterval(() => { void this.tick().catch(() => {}); }, 60000); this.#timer.unref(); void this.tick().catch(() => {}); }
   stop() { clearInterval(this.#timer); this.#timer = undefined; }
   async tick(now = new Date()) {
     if (this.#busy) return; this.#busy = true;
     try {
+      const projects = await this.store.listProjects();
+      if (this.#contextChecked === undefined || now.getTime() - this.#contextChecked >= 3600000) {
+        for (const project of projects) {
+          try {
+            for (const report of await contextTrialReports(this.store, project.id)) await advanceContextTrial(this.store, project.id, report.list, report);
+          } catch (error) { this.store.changes.emit('warning', String(error)); }
+        }
+        this.#contextChecked = now.getTime();
+      }
       const scopes: { id?: string; auto_tune?: boolean; effort_trial?: Project['effort_trial'] }[] =
-        (await this.store.listProjects()).filter(p => p.auto_tune || p.effort_trial);
+        projects.filter(p => p.auto_tune || p.effort_trial);
       if ((await this.store.readSettings()).auto_tune) scopes.unshift({ auto_tune: true });
       for (const p of scopes) {
         if (p.id && p.effort_trial?.arms) await changeTrial(this.store, p.id, {}, true);

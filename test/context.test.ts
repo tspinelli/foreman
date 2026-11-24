@@ -130,7 +130,8 @@ for (const symlinkContext of [false, true]) test(`task context uses ignored work
   const note = '# Build notes\nUse the project check.\n', bytes = Buffer.from([0, 1, 2, 255]);
   await f.store.writeNote('trial', 'build.md', note);
   await f.store.writeNote('trial', 'research/detail.md', note);
-  const task = await f.store.createTask('trial', { title: 'Read context', request: 'approval-needed for project check', attachments: [{ name: 'screen.png', base64: bytes.toString('base64') }] });
+  const created = await f.store.createTask('trial', { title: 'Read context', request: 'approval-needed for project check', attachments: [{ name: 'screen.png', base64: bytes.toString('base64') }] });
+  const task = await f.store.updateTask(created.id, current => ({ ...current, context_trial: { notes: 'with' } }));
   const tree = join(f.root, 'tree'); f.git('worktree', 'add', '-q', '-b', 'trial-context', tree, 'main');
   task.worktree = tree;
   await prepareTaskContext(f.store, project, task, tree);
@@ -187,7 +188,8 @@ test('task files select relevant notes and reviews only list notes named in the 
   await store.writeNote('trial', 'expired.md', '# Scroll restoration\n\nFile: src/ui/scroll-memory.js\n');
   const past = new Date(Date.now() - 31 * 86400000);
   await utimes(await store.path('projects', 'trial', 'notes', 'expired.md'), past, past);
-  const task = await store.createTask('trial', { title: 'Fix the regression', request: '' });
+  const created = await store.createTask('trial', { title: 'Fix the regression', request: '' });
+  const task = await store.updateTask(created.id, current => ({ ...current, context_trial: { notes: 'with' } }));
   task.files = ['src/ui/scroll-memory.js'];
   const code = await promptFor(store, project, task, 'code');
   const transcript = JSON.stringify({ message: { content: [

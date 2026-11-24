@@ -6,7 +6,8 @@ import { PLAN_VERSION } from '../worker/managed-paths.ts';
 import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
 import { listProposals } from './proposals.ts';
-import { appendLesson, eventLesson } from './context.ts';
+import { assignContextLists, contextList, contextTrialState } from './context-trials.ts';
+import { appendLesson, enabledNote, eventLesson } from './context.ts';
 import { recordMapUsage } from './map-usage.ts';
 import { detectSkillsUsed } from './skill-usage.ts';
 import { randomUUID } from 'node:crypto';
@@ -393,6 +394,11 @@ export class ForemanStore {
           task.steps = ['code', 'check'];
           task.plan = 'Quick change: no separate plan. Make the smallest change the request asks for; ask with a decision if it is unclear.';
         }
+      }
+      if (!task.kind && !task.reverts && !proposalId) {
+        const available = new Set((await this.listNotes(project)).filter(note => enabledNote(p, note)).map(note => contextList(note.file)));
+        const assignment = assignContextLists(await contextTrialState(this, project), available);
+        if (Object.keys(assignment).length) task.context_trial = assignment;
       }
       const dir = await this.path('projects', project, 'tasks', `${id}-${slug(task.title)}`);
       return withLock(join(this.root, id), async () => {
@@ -823,7 +829,7 @@ export class ForemanStore {
       const evidence = recordMapUsage(saved);
       receipt.notes_index_chars = evidence.notes_index_chars;
       if (saved.transcript.trim()) receipt.notes_opened = evidence.notes_opened;
-      if (receipt.step !== 'chat' && receipt.step !== 'research') {
+      if (receipt.step !== 'research' && (receipt.step !== 'chat' || receipt.budget_epoch && (receipt.chat_step === 'plan' || receipt.chat_step === 'code'))) {
         receipt.map_index = evidence.map_index;
         if (saved.transcript.trim()) Object.assign(receipt, evidence);
       }
