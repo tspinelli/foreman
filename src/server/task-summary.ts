@@ -3,13 +3,14 @@ import type { Task } from '../core/types.ts';
 // Board and project rows use these fields for status, dependencies and actions.
 export function taskSummary(t: Readonly<Task>) {
   const { id, project, title, state, kind, needs_you, declined, created, updated, unlanded } = t;
-  const row = { id, project, title, state, kind, needs_you, declined, created, updated, unlanded };
+  const row = { id, project, feature: t.feature, feature_work: t.feature_work?.action, title, state, kind, needs_you, declined, created, updated, unlanded };
   if (!needs_you && (state === 'done' || state === 'cancelled')) {
     return { ...row, build: t.build, undone: Boolean(t.undone), reverts: Boolean(t.reverts) };
   }
   const { after, backlog, rank, lane, started_at, overlap, worker, trying, batch } = t;
   const active = {
     ...row, after, backlog, rank, lane, started_at, overlap,
+    can_move_to_feature: !t.feature_work && ['inbox', 'queued', 'plan-ready'].includes(state) && !t.worktree && !t.worker && !t.from_branch && t.kind !== 'batch',
     has_plan: Boolean(t.plan?.trim()), replan: Boolean(t.replan),
     trying: trying && { running: trying.running },
     worker: worker?.pause && { pause: { reason: worker.pause.reason, until: worker.pause.until } },

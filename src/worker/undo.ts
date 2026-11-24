@@ -26,7 +26,8 @@ export async function undoBase(project: Project, commit: string, signal: AbortSi
 export async function undoPreview(project: Project, task: Task, tasks: Task[]) {
   const commit = task.landed_commit;
   const blocked = (reason: string, manual = false) => ({ allowed: false, reason, manual });
-  if (task.build) return blocked(`This went out in build ${task.build}, so it can't be undone here.`, true);
+  if (task.feature) return blocked('Undo the whole feature from its finish review.');
+  if (task.build && task.feature_work?.action !== 'finish') return blocked(`This went out in build ${task.build}, so it can't be undone here.`, true);
   if (task.state !== 'done' || !commit || task.undone || task.reverts) return blocked('Only a landed change that still needs to ship can be undone here.');
   const existing = tasks.find(t => t.reverts?.task === task.id && t.state !== 'cancelled');
   if (existing) return { ...blocked('An undo task already exists. Open it to see its progress.'), existing: existing.id };

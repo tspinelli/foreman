@@ -1,3 +1,4 @@
+import { waitingForBase } from '../core/features.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,7 +56,7 @@ Tasks: ${JSON.stringify(evidence)}`;
 const caches = new WeakMap<ForemanStore, Map<string, { key: string; draft: ReturnType<typeof writeNotes> }>>();
 
 export async function draftReleaseNotes(store: ForemanStore, id: string, fresh = false) {
-  const project = await store.getProject(id), waiting = (await store.listTasks(id)).filter(t => !t.kind && t.state === 'done' && !t.build && !t.undone && !t.reverts);
+  const project = await store.getProject(id), waiting = waitingForBase(await store.listTasks(id));
   if (!waiting.length) return { notes: '', left_out: [] };
   const style = (project.release_style ?? '').slice(0, 2000), key = JSON.stringify([waiting.map(t => t.id).sort(), style]);
   let cache = caches.get(store);

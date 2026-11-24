@@ -5,6 +5,7 @@ import { mountChat, chatEvent, isOpen, fitText, imagePreview } from "./chat.js";
 import { setupProject, mountSetup, buildStorageHtml, retentionField } from "./setup.js";
 import { buildErrorHtml } from "./build-errors.js";
 import { outcomeText, suggestionKey, ruleText } from "./insights.js";
+import { featureSection, showFeatures, bindFeatureForm } from "./features.js";
 
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
@@ -255,8 +256,8 @@ function md(src) {
 // Re-render a region without losing what the owner is typing.
 function showUndo(host, task) {
   const stuck = task.state === "stuck" && task.reverts;
-  const visible = stuck || task.state === "done" && (task.undone || !task.reverts && (task.landed_commit || task.build));
-  const key = JSON.stringify([task.id, task.state, task.undone, task.build, task.needs_you_reason]);
+  const visible = stuck || !task.feature && task.state === "done" && (task.undone || !task.reverts && (task.landed_commit || task.build));
+  const key = JSON.stringify([task.id, task.state, task.undone, task.build, task.feature, task.needs_you_reason]);
   if (!host || host.dataset.key === key) return;
   host.dataset.key = key;
   host.replaceChildren();
@@ -665,9 +666,11 @@ function actionsFor(t) {
     { key: "approve-later", action: "approve-later", label: "Approve and save to backlog", busy: "Saving…", quiet: true },
     { key: "change-plan", action: "change-plan", label: "Change the plan", busy: "Sending…", note: "What should change in the plan?", send: "Send changes" },
   ];
+  if (t.feature_work?.action === "try") return t.state === "ready" ? [{ key: "cancel", action: "cancel", label: "Close feature Try it", busy: "Closing…", quiet: true }] : [];
+  if (t.feature_work && t.state === "done") return [];
   if (t.state === "ready") return [
     { key: "accept", action: "accept", label: "Accept", busy: "Accepting…", primary: true, ...buildBox(t) },
-    { key: "request-changes", action: "request-changes", label: "Request changes", busy: "Sending…", note: "What should be different?", send: "Send it back" },
+    ...(!t.feature_work ? [{ key: "request-changes", action: "request-changes", label: "Request changes", busy: "Sending…", note: "What should be different?", send: "Send it back" }] : []),
     { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
   ];
   if (t.state === "stuck") {
@@ -1042,7 +1045,7 @@ document.addEventListener("toggle", (e) => {
   gateLogs.set(k, "Loading…");
   api(`/api/tasks/${encodeURIComponent(d.dataset.task)}/log?file=${encodeURIComponent(d.dataset.gateLog)}`).then((r) => gateLogs.set(k, r.text || "The check printed nothing.")).catch((ex) => gateLogs.set(k, ex.message)).finally(() => current.paint());
 }, true);
-const buildBox = (t) => (t.jira_key && !store.overview?.projects?.find((p) => p.id === t.project)?.release ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept, merge and push", optional: true, field: "build", oneLine: true } : {});
+const buildBox = (t) => (!t.feature && t.jira_key && !store.overview?.projects?.find((p) => p.id === t.project)?.release ? { note: `Build number where ${t.jira_key} is resolved (optional)`, send: "Accept, merge and push", optional: true, field: "build", oneLine: true } : {});
 
 function questionsHtml(t) {
   const busy = store.pending.get(t.id), answers = store.answers.get(t.id) || [];
@@ -1701,6 +1704,7 @@ const views = {
       this.p = p; this.data = null; this.files = [];
       view.innerHTML = `
         <div class="page-head pinned">${trail()}<h1 class="pc-title">${pmark(p, "small")}<span id="p-name">${esc(projectName(p))}</span></h1></div><div id="p-tools"></div>
+        ${featureSection()}
         <form class="composer" id="composer" autocomplete="off">
           <h2>Start a new task</h2><fieldset class="task-kind"><legend>I'd like to</legend><div class="task-kind-options"><label><input type="radio" name="c-kind" value="change" checked> Change something</label><label><input type="radio" name="c-kind" value="research"> Research a question</label></div></fieldset>
           <p class="hint" id="c-kind-hint">Describe what should change and how you will check it.</p><div class="composer-fields"><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" maxlength="140" aria-describedby="c-title-hint"><p class="hint" id="c-title-hint">Leave the title empty and Foreman will write one from the details.</p></div>
@@ -1715,6 +1719,9 @@ const views = {
                 <div class="multi-list" id="c-after-list" role="group" aria-labelledby="c-after-label"><p class="empty">Loading…</p></div>
               </details>
               <p class="hint" id="c-after-hint">This task waits until the chosen tasks land.</p></div>
+            <div><label for="c-feature">Feature</label>
+              <select id="c-feature" aria-describedby="c-feature-hint"><option value="">Project base</option></select>
+              <p class="hint" id="c-feature-hint">Choose a feature to start and land this task on its branch.</p></div>
             <div><label for="c-from">Start from the work on a branch</label>
               <select id="c-from" aria-describedby="c-from-hint" disabled><option value="">None</option></select>
               <p class="hint" id="c-from-hint">Foreman copies that branch's commits into this task before the agent starts. If they clash, or the branch has merge commits, the task stops and says why.</p>
@@ -1737,6 +1744,12 @@ const views = {
       this.finishedBusy = false;
       this.finishedError = null;
       this.tickets = null; this.loadingTickets = false; this.ticketError = null; this.openTicket = null; this.picked = new Set(); this.batchPicks = new Set(); this.batchNext = ""; this.batchError = "";
+      bindFeatureForm(name => api(`/api/projects/${encodeURIComponent(p)}/features`, { method: "POST", body: { name } }), () => this.p === p && current === this && this.refresh(),
+        (id, feature) => api(`/api/tasks/${encodeURIComponent(id)}`, { method: "PUT", body: { feature } }),
+        async (branch, action) => {
+          const { task } = await api(`/api/projects/${encodeURIComponent(p)}/features/${action}`, { method: "POST", body: { branch } });
+          if (task) go(`/t/${encodeURIComponent(task.id)}`);
+        });
       this.wireComposer();
       await this.refresh();
       const jira = document.getElementById("p-jira");
@@ -1827,6 +1840,8 @@ const views = {
       form.addEventListener("dragover", (e) => { e.preventDefault(); form.classList.add("drag"); });
       form.addEventListener("dragleave", () => form.classList.remove("drag"));
       form.addEventListener("drop", (e) => { e.preventDefault(); form.classList.remove("drag"); add([...e.dataTransfer.files]); });
+      const feature = document.getElementById("c-feature");
+      feature.addEventListener("change", () => this.paint());
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         const title = document.getElementById("c-title"), req = document.getElementById("c-req"), btn = document.getElementById("c-go");
@@ -1834,10 +1849,10 @@ const views = {
         btn.disabled = true; document.getElementById("c-backlog").disabled = true; btn.textContent = "Adding…"; err.hidden = true;
         try {
           const from = document.getElementById("c-from");
-          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { ...(from.value ? { from_branch: from.value } : {}), title: title.value.trim(), request: req.value, lane: researchSelected() ? undefined : form.querySelector("#c-lane").value || undefined, attachments: this.files.map(({ name, base64 }) => ({ name, base64 })), backlog: e.submitter?.id === "c-backlog", after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
+          await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: { feature: feature.value || undefined, ...(from.value && !feature.value ? { from_branch: from.value } : {}), title: title.value.trim(), request: req.value, lane: researchSelected() ? undefined : form.querySelector("#c-lane").value || undefined, attachments: this.files.map(({ name, base64 }) => ({ name, base64 })), backlog: e.submitter?.id === "c-backlog", after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"), ...(researchSelected() ? { kind: "research" } : {}) } });
           selectedAfter().forEach(input => { input.checked = false; });
           updateAfter(); after.open = false;
-          from.value = ""; title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles(); title.focus();
+          feature.value = ""; from.value = ""; title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles(); title.focus();
           form.querySelector("details.adv").open = false;
           await this.refresh();
         } catch (ex) { err.textContent = ex.message; err.hidden = false; }
@@ -1965,7 +1980,11 @@ const views = {
       const body = document.getElementById("p-body"); if (!body) return;
       if (this.error) return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`);
       if (!this.data) return;
-      const { project, tasks } = this.data; remember(tasks);
+      const { project, tasks, features = [] } = this.data; remember(tasks);
+      showFeatures(features, tasks, esc, patch);
+      const feature = document.getElementById("c-feature"), selectedFeature = feature.value;
+      patch(feature, '<option value="">Project base</option>' + features.filter(item => ["open", "updating"].includes(item.state)).map(item => `<option value="${esc(item.branch)}">${esc(item.name)}</option>`).join(""));
+      if ([...feature.options].some(option => option.value === selectedFeature)) feature.value = selectedFeature;
       const laneSelect = document.getElementById("c-lane");
       laneSelect.querySelector('[value="fast"]').disabled = Boolean(project.fast_lane?.off);
       if (project.fast_lane?.off && laneSelect.value === "fast") laneSelect.value = "";
@@ -1973,10 +1992,10 @@ const views = {
       const tool = (href, name, about, count = 0, countWord = "ready") => `<a class="proj tool" href="${href}"><strong>${name}${count ? `<span class="state tone-wait">${count} ${countWord}</span>` : ""}</strong><span class="soft">${about}</span></a>`;
       const ownerItems = (store.overview.waiting || []).filter(item => item.project === this.p);
       patch(document.getElementById("p-tools"), `${ownerItems.length ? `<ul class="rows">${ownerItems.map(item => waitingRow(item, true)).join("")}</ul>` : ""}${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">
-        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", this.data.release_count ?? tasks.filter((t) => !t.kind && t.state === "done" && !t.build && !t.undone && !t.reverts).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`);
+        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", this.data.release_count ?? tasks.filter((t) => !t.kind && !t.feature_work && (!t.feature || features.some(f => f.branch === t.feature && f.state === "finished")) && t.state === "done" && !t.build && !t.undone && !t.reverts).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`);
       const by = (f) => tasks.filter((t) => !t.declined && f(t)).sort((a, b) => b.updated.localeCompare(a.updated));
       const afterList = document.getElementById("c-after-list");
-      const candidates = by((t) => !["done", "cancelled", "declined"].includes(t.state));
+      const candidates = by((t) => (t.feature || "") === feature.value && !["done", "cancelled", "declined"].includes(t.state));
       const candidateIds = candidates.map(t => t.id).sort().join(" ");
       if (afterList.dataset.ids !== candidateIds) {
         const selected = new Set([...afterList.querySelectorAll("input:checked")].map(input => input.value));
@@ -2246,8 +2265,9 @@ const views = {
           ${activeRounds?.length ? reviewFindings(activeRounds, reviewGate, t.id, true) : ""}${agentNote(t, this.data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${backlogControls(t)}</div>
         ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Each card shows this task's version, the newer work on main, and the proposed result. Highlights show where each part came from. Nothing is merged until you choose.</p><div id="merge-diff-host" data-diff-host></div></details>` : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
-        ${t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
+        ${t.feature ? `<p class="hint">Feature branch ${esc(t.feature)}.</p>` : t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
+        ${t.feature_work?.action === "finish" && t.state === "ready" ? `<details class="adv"><summary>Stories in this feature</summary><div class="prose">${md(t.request)}</div></details><p class="hint">Open Changes to review the complete feature diff before you accept.</p>` : ""}
         ${buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
         ${tryHtml(t, this.project)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
@@ -2932,7 +2952,7 @@ const views = {
       } catch (e) { if (this.p !== p || this.pendingRefresh !== refresh) return; this.error = e.message; }
       if (document.getElementById("release-storage")?.open) void this.loadStorage();
       this.paint(); clearTimeout(this.timer);
-      if (this.data?.state?.running || this.data?.made?.running) this.timer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
+      if (this.data?.state?.running || this.data?.feature_state?.running || this.data?.made?.running) this.timer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
     },
     async loadStorage() {
       if (current !== this || this.storageRequest) return;
@@ -2943,15 +2963,16 @@ const views = {
       catch (error) { this.storageError = error.message; }
       finally { this.storageRequest = null; this.paint(); }
     },
-    async act(stop, anyway) {
+    async act(stop, anyway, feature) {
       this.error = null; this.busy = true; this.paint();
-      try { await api(`/api/projects/${encodeURIComponent(this.p)}/release${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : { anyway, notes: document.getElementById("rel-notes")?.value || "" } }); } catch (e) { this.error = e.message; if (e.checks) this.checks = e.checks; }
+      try { await api(`/api/projects/${encodeURIComponent(this.p)}/release${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : { anyway, feature, notes: (feature ? document.getElementById("feature-release-notes") : document.getElementById("rel-notes"))?.value || "" } }); } catch (e) { this.error = e.message; if (e.checks) this.checks = e.checks; }
       this.busy = false; await this.refresh();
     },
     paint() {
       const el = document.getElementById("rel"); if (!el) return;
       if (!this.data) return patch(el, this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : `<p class="empty">Loading…</p>`);
       const { command, next_build: n, waiting, state: s } = this.data;
+      const fs = this.data.feature_state, features = this.data.features || [];
       const pending = this.data.jira_pending || [];
       const jira = pending.length ? section("Jira update pending", pending.length, `<ul class="rows">${pending.map((t) => `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.jira_key)}: ${esc(t.title)}</a><p>${esc(t.jira_pending.reason)}</p><div class="actions"><button data-sync="${esc(t.id)}" data-build="${esc(t.jira_pending.build)}">Try the Jira update again</button></div></li>`).join("")}</ul>`) : "";
       if (!command) return patch(el, `<p class="empty">This project has no release command yet. <a href="/p/${esc(this.p)}/settings">Add one in Project settings, under Advanced</a>.</p>${jira}`);
@@ -2962,15 +2983,22 @@ const views = {
       const failed = this.checks?.some(c => c.status === "fail"), warned = !failed && this.checks?.some(c => c.status === "warn");
       const checksCard = `<section class="card form"><h2>Checks before you cut</h2><ul class="rows">${(this.checks || []).map(c => `<li><strong>${esc(c.title)}</strong> <span class="state tone-${{pass:"good",warn:"wait",fail:"bad"}[c.status]}">${{pass:"Pass",warn:"Warning",fail:"Fail"}[c.status]}</span><p>${esc(c.detail)}</p>${c.fix ? `<p class="hint">${esc(c.fix)}</p>` : ""}${c.output ? `<details class="adv"><summary>Command output</summary><pre class="log">${esc(c.output)}</pre></details>` : ""}</li>`).join("")}</ul><p class="hint" role="status">${this.checking ? "Checking release readiness…" : failed ? "Fix the failed checks, then check again." : warned ? "Review the warnings before choosing Cut anyway." : this.checks ? "Ready to cut. Foreman checks again when you start." : "Choose Check again to check release readiness."}</p><button class="quiet" data-release-check ${this.checking || this.busy ? "disabled" : ""}>Check again</button></section>`;
       const unpushed = s?.ok && s.unpushed;
+      const featureBuild = features.length || fs ? `<details class="adv"><summary>Feature builds</summary>
+        ${fs ? `<p role="status">${esc(fs.result || "Cutting a build from " + fs.feature + " (" + fs.branch + ").")}</p>${fs.running ? '<button data-release-stop>Stop feature build</button>' : ""}${fs.output ? `<details class="adv"><summary>Build output</summary><pre class="log">${esc(fs.output)}</pre></details>` : ""}` : ""}
+        ${features.length ? `<form id="feature-release" class="stack">
+          <label>Feature branch <select name="branch" required><option value="">Choose a feature</option>${features.map(f => `<option value="${esc(f.branch)}">${esc(f.name)}</option>`).join("")}</select></label>
+          <label>Notes for testers <textarea id="feature-release-notes" data-keep="feature-release-notes" rows="3"></textarea></label>
+          <p class="hint">Runs the release command on the chosen branch. The base release list and Jira tickets stay as they are.</p>
+          <div><button type="submit" ${this.busy || this.checking || !this.checks || failed || fs?.running || s?.running || this.data.made?.running ? "disabled" : ""}>${warned ? "Cut feature build anyway" : "Cut feature build"}</button></div></form>` : '<p class="empty">Create a feature on the project page to cut another feature build.</p>'}</details>` : "";
       let body;
       if (s?.running) body = `<div class="card tone-card tone-info"><h2>Release in progress</h2><p><strong>Cutting ${esc(s.build ? "build " + s.build : "the release")}.</strong> ${s.result ? esc(s.result) + ". " : ""}A full build and upload takes a while. You can leave this page.</p><div class="actions"><button data-release-stop ${this.busy ? "disabled" : ""}>Stop</button></div>${log}</div>`;
-      else body = `${s?.result ? `<div class="card tone-card ${unpushed ? "tone-wait" : s.ok ? "tone-good" : "tone-bad"}"><h2>${unpushed ? `Build ${esc(s.build)} went out, but its version commit is not on ${esc(this.data.base)}` : s.ok ? `Previous release: build ${esc(s.build)}` : "Release needs attention"}</h2>${s.ok ? `<p>Finished ${when(s.finished || s.since)}</p><p>${(s.carried || s.tasks).length ? (s.carried || s.tasks).map((id) => `<a href="/t/${esc(id)}">${tnum(id)}</a>`).join(", ") : "No tasks"}</p>${skipped}` : ""}${unpushed ? `<p>Push the version commit before cutting another release.</p><pre class="log"><code>${esc(s.unpushed)}</code></pre><div class="actions"><button data-release-push ${this.busy ? "disabled" : ""}>Push it now</button></div>` : ""}<p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : `${log}<div class="actions"><button data-release-ask>Ask an agent what went wrong</button></div><p class="hint">Opens this project's chat with the failure filled in. The agent reads the code and the output and tells you what to change. Nothing is sent until you press Send.</p>`}</div>` : ""}
+      else body = `${s?.result ? `<div class="card tone-card ${unpushed ? "tone-wait" : s.ok ? "tone-good" : "tone-bad"}"><h2>${unpushed ? `Build ${esc(s.build)} went out, but its version commit is not on ${esc(this.data.base)}` : s.ok ? `Previous release: build ${esc(s.build)} from ${esc(s.branch || this.data.base)}` : "Release needs attention"}</h2>${s.ok ? `<p>Finished ${when(s.finished || s.since)}</p><p>${(s.carried || s.tasks).length ? (s.carried || s.tasks).map((id) => `<a href="/t/${esc(id)}">${tnum(id)}</a>`).join(", ") : "No tasks"}</p>${skipped}` : ""}${unpushed ? `<p>Push the version commit before cutting another release.</p><pre class="log"><code>${esc(s.unpushed)}</code></pre><div class="actions"><button data-release-push ${this.busy ? "disabled" : ""}>Push it now</button></div>` : ""}<p ${s.ok ? "" : 'class="inline-error" role="alert"'}>${esc(s.result)}</p>${s.ok ? "" : `${log}<div class="actions"><button data-release-ask>Ask an agent what went wrong</button></div><p class="hint">Opens this project's chat with the failure filled in. The agent reads the code and the output and tells you what to change. Nothing is sent until you press Send.</p>`}</div>` : ""}
           <div class="card form"><h2>Cut the release</h2><div><label for="rel-notes">Notes for testers</label><textarea id="rel-notes" data-keep="rel-notes" rows="${Math.max(3, waiting.length + 1)}">${esc(this.notes ?? waiting.map((t) => "- " + t.title + (t.jira_key ? ` (${t.jira_key})` : "")).join("\n"))}</textarea><p class="hint">Handed to the release command as the notes for this build.</p></div>
           ${waiting.length ? `<div><button class="quiet" data-rewrite-notes ${this.drafting ? "disabled" : ""}>Rewrite the notes</button><p class="hint">An agent writes one plain line per change testers will notice, grouped as New, Improved and Fixed. Rewrite replaces what is in the box, including your edits.</p>
           ${this.drafting ? '<p class="hint" role="status">Writing notes for testers… You can edit the notes meanwhile. Your edits are kept.</p>' : ""}
           ${this.draftError ? `<p class="hint" role="alert">Couldn't write tester notes: ${esc(this.draftError)} ${this.edits.has(this.p) ? "Your edits are kept." : "The box shows the task titles instead."} Edit the notes or press Rewrite to try again.</p>` : ""}</div>` : ""}
           ${this.draft?.left_out.length ? `<details class="adv" id="rel-left-out"><summary>Not mentioned to testers (${this.draft.left_out.length})</summary><p class="hint">These tasks are waiting for the build and have nothing testers would notice.</p><ul class="rows">${this.draft.left_out.map(t => `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><p>${esc(t.why)}</p></li>`).join("")}</ul></details>` : ""}
-          <div class="actions"><button class="primary" data-release-start="${warned ? "anyway" : ""}" ${this.busy || this.checking || !this.checks || failed || unpushed ? "disabled" : ""}>${this.busy ? "Starting…" : warned ? "Cut anyway" : "Cut " + esc(build)}</button></div>
+          <div class="actions"><button class="primary" data-release-start="${warned ? "anyway" : ""}" ${this.busy || this.checking || !this.checks || failed || fs?.running || unpushed ? "disabled" : ""}>${this.busy ? "Starting…" : warned ? "Cut anyway" : "Cut " + esc(build)}</button></div>
           ${unpushed ? `<p class="hint">Push build ${esc(s.build)}'s version commit first, so the next build gets a new number and includes newly accepted tasks.</p>` : ""}
           <p class="hint">Runs this project's release command in Foreman's own copy of the code; your checkout isn't touched. When it finishes, each task above is marked with the build, and its Jira ticket gets the done status, the assignee and the build note.</p></div>`;
       const m = this.data.made, names = this.data.exports || [];
@@ -2997,10 +3025,14 @@ const views = {
         ? `<p class="inline-error" role="alert">${esc(this.storageError)} Close and reopen this section to try again.</p>`
         : `<p class="hint" role="status">Loading storage…</p>`;
       const storage = `<section class="sheet"><details class="adv" id="release-storage"><summary>Kept on this Mac</summary>${kept}</details></section>`;
-      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${checksCard}${preflight}${body}${jira}${share}${storage}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
+      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${checksCard}${preflight}${body}${featureBuild}${jira}${share}${storage}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
       el.querySelector("#release-storage").ontoggle = ({ target }) => {
         if (target.open && !this.storage) void this.loadStorage();
       };
+      bind(el.querySelector("#feature-release"), "submit", event => {
+        event.preventDefault();
+        void this.act(false, warned, event.currentTarget.elements.namedItem("branch").value);
+      });
       el.querySelector("[data-release-check]").onclick = () => this.checkRelease();
       el.querySelectorAll("[data-preflight-share]").forEach((button) => bind(button, "click", async () => {
         const p = this.p, path = button.dataset.preflightShare; this.sharing = true; this.error = null; this.paint();

@@ -9,6 +9,7 @@ import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
 import { alreadyDoneDecision, isCodeTask, processOnlyDecision, choicesFromNote, parseDecision, sandboxReport, usableChoices } from '../core/decision.ts';
 import { buildProblems, pushProblem } from './build-errors.ts';
+import { storyProject } from '../core/types.ts';
 import { keepLocalBase } from './local-base.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeChange, nativeFingerprint, nativeBuilds } from './build-copy.ts';
 import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } from './cleanup.ts';
@@ -32,7 +33,7 @@ import { dirname, join, resolve, relative, basename, isAbsolute, sep } from 'nod
 import { aborted, promisify, stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
-import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
+import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
@@ -48,12 +49,13 @@ import { chatSources, taskButtons } from './chat-context.ts';
 import { reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
 import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
 import { captureTaskPage, screenshotPage } from './screenshot.ts';
-import { firstLine, Interrupted, landBatch, landingOrder, landingQueuedAt } from './landing.ts';
+import { firstLine, Interrupted, landBatch, landingKey, landingOrder, landingQueuedAt } from './landing.ts';
+import { queueFeatureUpdates } from './feature-updates.ts';
 import { expectedMinutes, overlapHold, overlapShared } from './overlap.ts';
-import { baseHead, resolveBase, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, changedFilesFrom, forkPoint, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
+import { baseHead, featureHead, resolveBase, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, changedFilesFrom, forkPoint, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
-import { frontMatter, safePath } from '../core/files.ts';
+import { frontMatter, safePath, withLock } from '../core/files.ts';
 class MissingProvider extends Error {}
 async function runAvailableAgent(store: ForemanStore, settings: Settings, options: Parameters<typeof runAgent>[0]) {
   try { return await runAgent(options); }
@@ -282,14 +284,20 @@ export class Worker {
     if (type === 'cleanup-failed' && (await this.store.readEvents(id)).at(-1)?.text === text) return;
     await this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data });
   }
+  #nextFeaturePoll = 0;
   async #pump(): Promise<void> {
     if (this.#closed || this.#paused || this.#pumping) return;
     this.#pumping = true;
     try {
-      const [tasks, settings] = await Promise.all([this.store.listTasks(), this.store.readSettings()]);
+      let [tasks, settings] = await Promise.all([this.store.listTasks(), this.store.readSettings()]);
       if (Date.now() >= this.#nextSample) {
         this.#nextSample = Date.now() + 60000;
         await sample(this.store).catch(error => this.store.changes.emit('warning', firstLine(error)));
+      }
+      if (Date.now() >= this.#nextFeaturePoll) {
+        this.#nextFeaturePoll = Date.now() + 5000;
+        await queueFeatureUpdates(this.store, tasks, settings);
+        tasks = await this.store.listTasks();
       }
       const waiting = new Set<string>();
       for (const task of tasks) if (this.#recovering.has(task.id)) {
@@ -317,7 +325,7 @@ export class Worker {
           this.#unlandedChecked.set(task.id, task.state);
           try {
             const project = await this.store.getProject(task.project), signal = AbortSignal.timeout(20000);
-            const base = task.landed_commit ?? await baseHead(project.repo, signal, project.base);
+            const base = task.landed_commit ?? await this.#taskBase(project, task, signal);
             const count = await unlandedFiles(project.repo, base, task, signal);
             if (count !== (task.unlanded ?? 0)) {
               const newlyFound = !task.unlanded;
@@ -409,13 +417,16 @@ export class Worker {
       const eligible = new Set<string>();
       const nextLanding = new Map<string, string>();
       for (const task of tasks.filter(task => task.state === 'landing').sort(landingOrder)) {
-        if (!nextLanding.has(task.project)) nextLanding.set(task.project, task.id);
+        if (!nextLanding.has(landingKey(task))) nextLanding.set(landingKey(task), task.id);
       }
       // Priority, then oldest first; a paused CLI never occupies a slot needed by the other CLI.
       for (const task of [...tasks].reverse().sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity))) {
         if (this.#closed || this.#paused) break;
         if (task.backlog && ['inbox', 'queued'].includes(task.state) || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
-        if (task.state === 'landing' && (this.#landings.has(task.project) || nextLanding.get(task.project) !== task.id)) continue;
+        if (task.feature && !task.worktree && tasks.some(update => update.project === task.project &&
+            update.feature_work?.action === 'sync' && update.feature_work.branch === task.feature &&
+            ['landing', 'stuck'].includes(update.state))) continue;
+        if (task.state === 'landing' && (this.#landings.has(landingKey(task)) || nextLanding.get(landingKey(task)) !== task.id)) continue;
         if (task.after?.length && ['inbox', 'queued'].includes(task.state)) {
           const states = task.after.map(id => tasks.find(other => other.id === id)?.state);
           const cancelled = task.after.filter((_, i) => !states[i] || states[i] === 'cancelled');
@@ -594,7 +605,7 @@ export class Worker {
     let temporary: string | undefined;
     if (task && !task.worktree) {
       temporary = await temporaryCopy(this.store, project, 'chat-read');
-      await git(project.repo, ['worktree', 'add', '--detach', temporary, task.base ?? await baseHead(project.repo, signal, project.base)], signal);
+      await git(project.repo, ['worktree', 'add', '--detach', temporary, task.base ?? await this.#taskBase(project, task, signal)], signal);
     }
     const root = task?.worktree ?? temporary ?? session!.worktree;
     // Checks and Try it may still be using shared files in an existing task copy.
@@ -632,7 +643,7 @@ export class Worker {
       }
       if (task?.worktree) {
         const path = join(root, '.foreman-chat', 'changes.diff');
-        await writeFile(path, Buffer.from(await diff(task, project.base, signal)).subarray(0, 200_000));
+        await writeFile(path, Buffer.from(await diff(task, task.feature ?? project.base, signal)).subarray(0, 200_000));
         prompt += `\nTask diff (first 200 KB): ${path}\n`;
       }
       for (const attachment of message.attachments ?? []) {
@@ -766,7 +777,7 @@ export class Worker {
       let resume = next === 're-plan-with-answers' && response?.data.action === 'answer';
       // Only committed work counts: Foreman's check step commits everything in the copy, so uncommitted changes never take this default.
       if (prepareReport && next === 'checks' && response?.data.action === 'choose' && head && !dirty && task.base) {
-        const files = await changedFiles(task, await this.store.getProject(task.project), AbortSignal.timeout(10000));
+        const files = await changedFiles(task, storyProject(await this.store.getProject(task.project), task), AbortSignal.timeout(10000));
         const planned = task.files?.filter(file => !task.lockfiles?.includes(file) && !/(^|\/)(Podfile\.lock|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(file));
         resume = Boolean(planned?.length && planned.every(file => files.includes(file)));
       }
@@ -798,7 +809,7 @@ export class Worker {
   }
   async #launch(task: Task, admitWaitMs?: number, parallel: string[] = []): Promise<void> {
     const current = await this.store.updateTask(task.id, latest => {
-      if (latest.state !== task.state || (latest.backlog || latest.after?.length) && ['inbox', 'queued'].includes(latest.state) || !activeStates.includes(latest.state)) throw new Interrupted('Task changed before starting.');
+      if (latest.state !== task.state || latest.feature !== task.feature || (latest.backlog || latest.after?.length) && ['inbox', 'queued'].includes(latest.state) || !activeStates.includes(latest.state)) throw new Interrupted('Task changed before starting.');
       if (latest.state === 'landing') latest.landing_queued_at ??= landingQueuedAt(task);
       latest.worker ??= { epoch: randomUUID(), spent_ms: 0, tokens: 0 };
       return latest;
@@ -869,10 +880,14 @@ export class Worker {
     }
     await this.#event(ctx.id, 'setup-started', reused ? 'Reused npm records.' : `Fetched ${new Set(task.npm.packages).size} npm records.`);
   }
+  #taskBase(project: Project, task: Task, signal: AbortSignal) {
+    return task.feature ? featureHead(project.repo, task.feature, signal) : baseHead(project.repo, signal, project.base);
+  }
   async #freshStart(ctx: Context, project: Project, task: Task): Promise<Task> {
     const tree = task.worktree!, signal = ctx.controller.signal;
     if (!task.base || await git(tree, ['rev-parse', 'HEAD'], signal) !== task.base) return task;
-    const latest = await resolveBase(project.repo, signal, project.base, true);
+    const latest = task.feature ? { name: task.feature, commit: await featureHead(project.repo, task.feature, signal) }
+      : await resolveBase(project.repo, signal, project.base, true);
     if (latest.commit === task.base || await git(tree, ['status', '--porcelain', '--untracked-files=all'], signal)) return task;
     try { await git(tree, ['merge-base', '--is-ancestor', task.base, latest.commit], signal); }
     catch { signal.throwIfAborted(); return task; }
@@ -906,7 +921,7 @@ export class Worker {
   }
   async #dependsOn(ctx: Context, project: Project, task: Task, ids: unknown, canRetry: boolean) {
     if (!dependencyIds(ids)) throw new Error('The agent returned invalid task dependencies.');
-    const named = (await this.store.listTasks()).filter(other => other.id !== task.id && ids.includes(other.id));
+    const named = (await this.store.listTasks()).filter(other => other.id !== task.id && ids.includes(other.id) && (!(task.feature || other.feature) || landingKey(task) === landingKey(other)));
     const open = named.filter(other => other.state !== 'done' && other.state !== 'cancelled').map(other => other.id);
     if (open.length) {
       await this.#save(ctx, current => ({ ...current, after: [...new Set([...(current.after ?? []), ...open])] }));
@@ -922,7 +937,7 @@ export class Worker {
   }
   async #flow(ctx: Context): Promise<void> {
     let task = await this.#task(ctx);
-    const project = await this.store.getProject(task.project);
+    const project = storyProject(await this.store.getProject(task.project), task);
     const attempt = task.snapshot_update;
     if (attempt?.state === 'started') {
       // The artifact list is written immediately before commit. Recover that commit or drop the uncommitted evidence.
@@ -951,11 +966,11 @@ export class Worker {
     }
     if (task.kind) { await this.#research(ctx, project, task); return; }
     if (task.state === 'landing') {
-      const release = await this.#landingSlot(ctx, project);
+      const release = await this.#landingSlot(ctx, landingKey(task));
       try {
         if (task.reverts) {
           const original = await this.store.getTask(task.reverts.task);
-          if (original.build || original.undone || original.landed_commit !== task.reverts.commit) {
+          if (original.build && original.feature_work?.action !== 'finish' || original.undone || original.landed_commit !== task.reverts.commit) {
             await this.#move(ctx, 'stuck', 'The original landing changed or went out in a build. Make a new task to prepare the undo.');
             return;
           }
@@ -984,7 +999,7 @@ export class Worker {
       // (which can hold uncommitted work the task branch won't have).
       if (!task.worktree || !task.base || !task.branch) {
         const settings = await this.store.readSettings();
-        const base = task.base ?? await baseHead(project.repo, ctx.controller.signal, project.base);
+        const base = task.base ?? await this.#taskBase(project, task, ctx.controller.signal);
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
       await ensureWorktree(project, task, ctx.controller.signal);
@@ -1051,7 +1066,7 @@ export class Worker {
       const npmItems = value.npm ? [...value.npm.packages, ...(value.npm.files ?? [])] : [];
       const npmSection = npmItems.length ? '\n\n## npm metadata\n\n' + npmItems.map(id => `- \`${id}\``).join('\n') : '';
       const mentioned = task.after?.length ? [] : mentionedWaits(task.request, task.project);
-      const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done') : [];
+      const open = mentioned.length ? (await this.store.listTasks()).filter(other => other.id !== task.id && other.state !== 'done' && (!(task.feature || other.feature) || landingKey(task) === landingKey(other))) : [];
       const hints = mentioned.filter(id => open.some(other => other.id === id)).slice(0, 10);
       task = await this.#save(ctx, task => ({ ...task, ...plannedCategory(task, value.category), replan: task.replan && { ...task.replan, same_scope: !changes.length }, outcome, stages: value.stages, gates: undefined, managed_write: undefined, plan_version: PLAN_VERSION, plan_stale: undefined, after_hint: hints.length ? hints : undefined, options: value.options?.length ? value.options.map((o: any) => ({ title: o.title.trim(), request: o.request.trim(), size: o.size })) : undefined, files, areas: value.areas, lockfiles: value.lockfiles, npm: value.npm, requested_gates: [...new Set([...(value.gates ?? []), ...(value.steps.includes('security') ? ['security'] : [])])] as string[], size: value.size, steps: outcome === 'decision' ? ['code'] : outcome === 'research' ? ['research'] : [...new Set([...value.steps, 'code', 'check'])] as Task['steps'], plan_findings: findings.length ? findings : undefined, plan: `${beforeApproval}## Outcome\n\n${description}\n\n${value.plan_markdown}${npmSection}${lockSection}${podSection}${fileSection}\n\n## Done when\n\n${value.done_when}` }));
       if (changes.length) await this.#event(ctx.id, 'plan-changed', 'Please review the new plan: ' + changes.join('; '));
@@ -1081,13 +1096,13 @@ export class Worker {
     if (task.state === 'running') {
       if (!task.worktree || !task.base || !task.branch) {
         const settings = await this.store.readSettings();
-        const base = task.base ?? await baseHead(project.repo, ctx.controller.signal, project.base);
+        const base = task.base ?? await this.#taskBase(project, task, ctx.controller.signal);
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
       try {
         await ensureWorktree(project, task, ctx.controller.signal);
         if (task.stopping) {
-          const base = task.landed_commit ?? await baseHead(project.repo, ctx.controller.signal, project.base);
+          const base = task.landed_commit ?? await this.#taskBase(project, task, ctx.controller.signal);
           if (!await unlandedFiles(project.repo, base, task, ctx.controller.signal)) {
             await this.#move(ctx, 'nothing-to-land');
             return;
@@ -1254,7 +1269,7 @@ export class Worker {
   }
   async #prepareProposal(ctx: Context, project: Project, task: Task): Promise<Task> {
     const settings = await this.store.readSettings();
-    const base = task.base ?? await baseHead(project.repo, ctx.controller.signal, project.base);
+    const base = task.base ?? await this.#taskBase(project, task, ctx.controller.signal);
     const candidate = { ...task, base, branch: `foreman/${task.id}`, worktree: join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) };
     await this.#save(ctx, task => ({ ...task, base, branch: candidate.branch, worktree: candidate.worktree }));
     await ensureWorktree(project, candidate, ctx.controller.signal);
@@ -1275,13 +1290,13 @@ export class Worker {
     if (staged.length) await git(candidate.worktree, ['commit', '-m', task.title], ctx.controller.signal);
     return this.#save(ctx, task => ({ ...task, base, branch: candidate.branch, worktree: candidate.worktree, proposal_applied: true }));
   }
-  async #landingSlot(ctx: Context, project: Project) {
-    const previous = this.#landings.get(project.id);
+  async #landingSlot(ctx: Context, key: string) {
+    const previous = this.#landings.get(key);
     const { promise, resolve } = Promise.withResolvers<void>();
     const tail = previous ? previous.tail.then(() => promise) : promise;
-    this.#landings.set(project.id, { holder: ctx.id, tail });
+    this.#landings.set(key, { holder: ctx.id, tail });
     void tail.then(() => {
-      if (this.#landings.get(project.id)?.tail === tail) this.#landings.delete(project.id);
+      if (this.#landings.get(key)?.tail === tail) this.#landings.delete(key);
     });
     try {
       if (previous) {
@@ -1297,11 +1312,13 @@ export class Worker {
   }
   async #land(ctx: Context, project: Project, task: Task): Promise<void> {
     const signal = ctx.controller.signal;
+    const feature = task.feature_work;
+    const syncing = feature?.action === 'sync', finishing = feature?.action === 'finish';
     let base = project.base ?? '';
     const isolate = Boolean(task.landing?.isolate);
     const stop = async (reason: string) => { await this.#move(ctx, 'stuck', reason); };
     const checkStopped = async (check: Check, baseCommit: string) => {
-      if (!task.kind && !task.reverts && !task.proposal_id && check.sorted) {
+      if (!feature && !task.kind && !task.reverts && !task.proposal_id && check.sorted) {
         const extra = `The check failed after merging newer work.\n${check.command}\n${check.sorted}`;
         await this.#save(ctx, current => ({ ...current, landing: { checks_pending: true,
           isolate, failed_check: { gate: check.gate, failure: check.output, extra, base: baseCommit } } }));
@@ -1321,7 +1338,10 @@ export class Worker {
       const remotes = (await git(task.worktree!, ['remote'], signal)).split('\n').filter(Boolean);
       let remote = '';
       try { remote = await git(task.worktree!, ['config', '--get', `branch.${base}.remote`], signal); } catch {}
-      if (!remotes.includes(remote)) remote = remotes.includes('origin') ? 'origin' : remotes[0] ?? '';
+      if (task.feature || feature || task.reverts && (await this.store.getTask(task.reverts.task)).feature_work?.action === 'finish') {
+        if (!remotes.includes('origin')) throw new Error('The feature needs its branch on origin');
+        remote = 'origin';
+      } else if (!remotes.includes(remote)) remote = remotes.includes('origin') ? 'origin' : remotes[0] ?? '';
       if (remote) {
         await this.#event(ctx.id, 'landing-merge', `Merging with the latest ${base}.`);
         const run = (args: string[]) => git(task.worktree!, args, signal);
@@ -1365,36 +1385,79 @@ export class Worker {
         let merging = false;
         try { await git(task.worktree!, ['rev-parse', '--verify', 'MERGE_HEAD'], signal); merging = true; } catch {}
         if (merging) await git(task.worktree!, ['commit', '--no-edit'], signal);
+        const target = syncing ? feature.branch : base;
+        if (feature && target === (syncing ? base : feature.branch)) throw new Error('The feature and base must be different branches');
+        if (syncing) {
+          const tip = await featureHead(project.repo, target, signal);
+          if (tip !== task.base) {
+            await run(['merge', '--ff-only', tip]).catch(async error => {
+              const common = await run(['merge-base', tip, 'HEAD']);
+              if (common !== tip) throw error;
+            });
+            task = await this.#save(ctx, current => ({ ...current, base: tip }));
+          }
+        }
         let previousBase: string | undefined;
         for (let attempt = 1; attempt <= 3; attempt++) {
-          await git(task.worktree!, ['fetch', '--no-tags', remote, `refs/heads/${base}`], signal);
-          const fetched = await git(task.worktree!, ['rev-parse', 'FETCH_HEAD'], signal);
+          const fetched = feature ? await featureHead(project.repo, base, signal) : await (async () => {
+            await run(['fetch', '--no-tags', remote, `refs/heads/${base}`]);
+            return run(['rev-parse', 'FETCH_HEAD']);
+          })();
+          if (finishing) {
+            if (task.landed_commit && await run(['merge-base', task.landed_commit, fetched]) === task.landed_commit) break;
+            if (await featureHead(project.repo, feature.branch, signal) !== feature.tip) {
+              await stop('The feature branch moved while finishing. Cancel this review and choose Finish feature again.');
+              return;
+            }
+          }
           let changes = false;
-          try { await git(task.worktree!, ['merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD'], signal); } catch { changes = true; }
+          try { await git(task.worktree!, ['merge-base', '--is-ancestor', fetched, 'HEAD'], signal); } catch { changes = true; }
           // Persist before merging: checks must still run after a conflict or a restart.
           if (changes) task = await this.#save(ctx, task => ({ ...task, landing: { checks_pending: true, isolate } }));
-          try { await git(task.worktree!, ['merge', '--no-edit', 'FETCH_HEAD'], signal); }
+          try { await git(task.worktree!, ['merge', '--no-edit', fetched], signal); }
           catch (error) {
             const files = (await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U', '-z'], signal)).split('\0').filter(Boolean);
             if (!files.length) { await stop(`Couldn't merge: ${firstLine(error)}.`); return; }
             if (!await this.#resolveConflict(ctx, project, task, base, files)) return;
             await this.#event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). An agent merged both changes; checks are running again.`);
           }
-          if (isolate || task.landing?.checks_pending || fullSuite(project)) {
+          if (feature || isolate || task.landing?.checks_pending || fullSuite(project)) {
             const files = previousBase ? (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', previousBase, fetched], signal))
               .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file)) : undefined;
-            const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', task.landing?.checks_pending ? files : [], { strict: isolate });
+            const checks = await this.#checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', task.landing?.checks_pending ? files : [], { strict: Boolean(feature) || isolate });
             const failed = checks.find(check => check.exit);
             if (failed) { await checkStopped(failed, fetched); return; }
             task = await this.#save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate } }));
           }
           await this.#task(ctx);
-          // One commit per task on the base branch: collapse the task's working commits onto the latest base.
-          await git(task.worktree!, ['reset', '--soft', fetched], signal);
-          let staged = true;
-          try { await git(task.worktree!, ['diff', '--cached', '--quiet'], signal); staged = false; } catch {}
-          if (staged) await git(task.worktree!, ['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`, '-m', `Foreman task ${task.id}`], signal);
-          try { await git(task.worktree!, ['push', remote, `HEAD:refs/heads/${base}`], signal); }
+          if (finishing) {
+            const tree = await run(['rev-parse', 'HEAD^{tree}']);
+            if (await run(['write-tree']) !== tree) throw new Error('The checks left staged changes in the feature copy');
+            if (feature.reviewed_base !== fetched || feature.reviewed_tree !== tree || changes) {
+              await this.#save(ctx, current => ({ ...current,
+                feature_work: { ...feature, reviewed_base: fetched, reviewed_tree: tree },
+                base: fetched, landed_commit: undefined,
+                result: 'Full checks passed. Review the complete diff and the stories listed in the request, then Accept to land one commit on ' + base + '.'
+              }));
+              await this.#move(ctx, 'ready');
+              return;
+            }
+          }
+          if (!syncing) {
+            // One commit per accepted task or feature on the destination branch.
+            await run(['reset', '--soft', fetched]);
+            let staged = true;
+            try { await run(['diff', '--cached', '--quiet']); staged = false; } catch {}
+            if (staged || finishing) await run(['commit', ...(finishing ? ['--allow-empty'] : []), '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`,
+              '-m', finishing ? task.request + '\n\nForeman task ' + task.id : 'Foreman task ' + task.id]);
+          }
+          try {
+            if (finishing) {
+              const commit = await run(['rev-parse', 'HEAD']);
+              task = await this.#save(ctx, current => ({ ...current, landed_commit: commit }));
+            }
+            await git(task.worktree!, ['-c', 'push.followTags=false', 'push', remote, `HEAD:refs/heads/${target}`], signal);
+          }
           catch (error) {
             signal.throwIfAborted();
             const output = error instanceof Error ? error.message : String(error);
@@ -1409,10 +1472,10 @@ export class Worker {
           }
           break;
         }
-        await this.#event(ctx.id, 'landing-pushed', `Pushed to ${base}.`);
+        await this.#event(ctx.id, 'landing-pushed', `Pushed to ${target}.`);
         // Updating the owner's branch is best-effort and cannot fail the landing.
         try {
-          const local = await keepLocalBase(this.store, project, base, await git(task.worktree!, ['rev-parse', 'HEAD'], signal), signal);
+          const local = syncing ? { status: 'off' as const, reason: undefined } : await keepLocalBase(this.store, project, base, await git(task.worktree!, ['rev-parse', 'HEAD'], signal), signal);
           if (local.status === 'updated' || local.status === 'skipped') await this.#event(ctx.id, 'landing-local', local.reason ?? `Your local ${base} now includes this.`);
         } catch {}
       } else {
@@ -1435,8 +1498,9 @@ export class Worker {
       } catch { /* Recording plan accuracy cannot block a landing. */ }
       const landed = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
       task = await this.#save(ctx, task => ({ ...task, landed_commit: landed }));
-      await refreshNativeNote(this.store, project, task).catch(error => this.store.changes.emit('warning', `Could not refresh Native dependencies for ${project.name}: ${firstLine(error)}`));
+      if (!syncing) await refreshNativeNote(this.store, project, task).catch(error => this.store.changes.emit('warning', `Could not refresh Native dependencies for ${project.name}: ${firstLine(error)}`));
       await this.#move(ctx, 'landed');
+      if (!task.feature && !syncing) this.#nextFeaturePoll = 0;
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof Paused || error instanceof Interrupted || error instanceof SandboxBlocked) throw error;
@@ -1448,7 +1512,7 @@ export class Worker {
     const run = (args: string[]) => git(cwd, args, signal);
     const unmerged = () => run(['diff', '--name-only', '--diff-filter=U']);
     const merging = async () => { try { await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']); return true; } catch { return false; } };
-    const log = await run(['--literal-pathspecs', 'log', '--format=%B', 'HEAD..FETCH_HEAD', '--', ...files]);
+    const log = await run(['--literal-pathspecs', 'log', '--format=%B', 'HEAD..MERGE_HEAD', '--', ...files]);
     const collision = log.match(/^Foreman task ([a-z0-9]+-\d{4})$/m)?.[1];
     if (task.reverts) {
       await run(['merge', '--abort']);
@@ -1464,7 +1528,7 @@ export class Worker {
     const otherEntries = async () => (await run(['ls-files', '-s'])).split('\n').filter(line => !files.includes(line.slice(line.indexOf('\t') + 1)));
     const entries = await otherEntries();
     const untracked = (await run(['ls-files', '--others', '--exclude-standard'])).split('\n');
-    const titles = await run(['log', '--format=%s', '-30', 'HEAD..FETCH_HEAD']);
+    const titles = await run(['log', '--format=%s', '-30', 'HEAD..MERGE_HEAD']);
     const index = sensitive ? digest(await run(['ls-files', '-s', '-z'])) : '';
     const incoming = await run(['rev-parse', 'MERGE_HEAD']);
     const reviewDir = sensitive ? await safePath(dirname(await this.store.taskFile(task.id)), 'merge-review') : '';
@@ -1678,7 +1742,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (task.state !== 'running') return;
     if (!task.worktree) {
       const settings = await this.store.readSettings();
-      const base = await baseHead(project.repo, ctx.controller.signal, project.base);
+      const base = await this.#taskBase(project, task, ctx.controller.signal);
       const tree = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id);
       await mkdir(dirname(tree), { recursive: true });
       await git(project.repo, ['worktree', 'add', '--detach', tree, base], ctx.controller.signal);
@@ -1715,7 +1779,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   }
   async #agentTurn(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false, dependencyRetry = false): Promise<any> {
     let task = await this.#task(ctx);
-    project = await this.store.getProject(project.id);
+    project = storyProject(await this.store.getProject(project.id), task);
     const settings = await this.store.readSettings();
     const judging = step === 'arbiter' || step === 'critic';
     const configuredStep = step === 'arbiter' || step === 'critic' ? 'plan' : step === 'fix' ? 'code' : step;
@@ -1813,7 +1877,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (task.worktree && step !== 'research' && independence !== 'fresh-session') await prepareSkills(this.store, project, task.worktree);
     const extraRead = await this.#troubleshootDirectories(project);
     const context_bytes: Record<string, number> = {};
-    const promptTask = step === 'review' || step === 'security' ? { ...task, base: await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal) } : task;
+    const promptTask = step === 'review' || step === 'security' ? { ...task, base: await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal, task.feature) } : task;
     if (independence === 'fresh-session') {
       if (step === 'critic') extra = extra.split('\nConfigured checks:')[0];
       else extra = task.decision && task.state === 'running' ? '' : await diffBetween(task, project, promptTask.base!, ctx.controller.signal);
@@ -1923,7 +1987,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const claimed = String(value?.summary ?? '') + '\n' + String(value?.how_to_test ?? '');
         for (const path of claimedWritePaths(claimed)) edited.add(path);
         const warnings: string[] = [];
-        const fork = await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal);
+        const fork = await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal, task.feature);
         for (const claimedPath of edited) {
           const file = relative(task.worktree!, resolve(cwd, claimedPath));
           if (!file || file === '..' || file.startsWith('../')) continue;
@@ -2068,7 +2132,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const task = candidate ?? await this.#task(ctx);
     const files = await changedFilesFrom(task, task.base!, project.subdir, ctx.controller.signal);
     const runs = await this.store.readRuns(ctx.id);
-    for (const gate of requiredGates(project, strict ? { ...task, lane: undefined } : task, strict ? files : newFiles ?? files).filter(g => g.key !== 'review' && g.key !== 'security' && g.key !== 'build')) {
+    for (const gate of requiredGates(project, strict ? { ...task, lane: undefined } : task, strict ? files : newFiles ?? files).filter(g => g.key !== 'review' && g.key !== 'security' && (g.key !== 'build' || Boolean(task.feature_work)))) {
       const full = gate.key === 'tests' && fullSuite(project);
       const recorded = task.gates?.some(g => g.key === gate.key);
       if (full && !task.landing?.checks_pending && task.gates?.some(g => g.key === 'tests' && g.status === 'overridden')) continue;
@@ -2090,12 +2154,15 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#event(ctx.id, 'gate-started', `Running ${full ? 'the full test suite' : gate.name.toLowerCase()} at landing.`, event);
       await this.#prepareTaskCopy(ctx, project, task, origin);
       const tree = tests?.full && await cleanTree(cwd, signal);
-      const result = await this.#runCheck(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), origin, undefined, tests);
+      const logPath = join(dirname(await this.store.taskFile(ctx.id)), 'runs', log);
+      const result = gate.key === 'build'
+        ? { ...await this.#shell(ctx, command, cwd, logPath, origin, undefined, true), detail: '', load_related: undefined }
+        : await this.#runCheck(ctx, command, cwd, logPath, origin, undefined, tests);
       if (tree && fullSuitePassed(result) && tree === await cleanTree(cwd, signal)) await passedTree(this.store, project, tree, true);
       // Same rule as the gates: only problems that are not already on the newer base count.
       let sorted: string | undefined;
       let exit = result.exit, output = result.output, known = 0, flaky = 0, knownTests = '', retryNote = '';
-      if (exit && result.load_related?.retried !== false && !cannotRun(output)) {
+      if (exit && !task.feature_work && result.load_related?.retried !== false && !cannotRun(output)) {
         const problems = problemLines(output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)]);
         let newBase = task.base!;
         // The batch fetch pins its base without updating the shared FETCH_HEAD.
@@ -2187,7 +2254,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       return;
     }
     const extra = pending.kind === 'review'
-      ? pending.extra + '\nDiff against the base commit:\n' + await diffBetween(task, project, await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal), ctx.controller.signal)
+      ? pending.extra + '\nDiff against the base commit:\n' + await diffBetween(task, project, await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal, task.feature), ctx.controller.signal)
       : pending.extra;
     const result = await this.#codingResult(ctx, project, 'fix', cwd, extra);
     await this.#prepareTaskCopy(ctx, project, task);
@@ -2277,7 +2344,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   }
   async #checkLane(ctx: Context, project: Project, task: Task) {
     if (task.lane !== 'fast') return task;
-    const fork = await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal);
+    const fork = await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal, task.feature);
     const reason = fastLaneExit(project, task, await diffStats(task, project.subdir, ctx.controller.signal, fork));
     if (!reason) return task;
     const updated = await this.#save(ctx, t => ({ ...t, lane: 'full', lane_exit: reason }));
@@ -2432,7 +2499,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
             failure = detail;
           } else {
             const problems = problemLines(output.output, roots);
-            const baseline = await this.#baselineProblems(ctx, project, task, gate, files, log, 'task-check', await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal), tests);
+            const baseline = await this.#baselineProblems(ctx, project, task, gate, files, log, 'task-check', await forkPoint(task.worktree!, 'HEAD', project.base, ctx.controller.signal, task.feature), tests);
             const added = problems.filter(line => !baseline.problems.includes(line));
             unrelated ||= problems.length > added.length;
             if (baseline.unusable) {

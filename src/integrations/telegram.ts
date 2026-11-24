@@ -18,6 +18,7 @@ import type { Transport } from './http.ts';
 type Connection = TelegramConnection & TelegramBot & { project: string };
 interface Draft {
   lane?: Task['lane'];
+  feature?: string;
   text: string; backlog: boolean; research: boolean; title: string; questions: string[];
   source: number; links: string[]; photo?: any[]; document?: any; mediaReplies?: { message_id: number; photo?: any[]; document?: any }[];
 }
@@ -882,7 +883,7 @@ export class Telegram {
   async #command(connection: Connection, message: any, command: string, args: string) {
     const project = await this.store.getProject(connection.project);
     if (command === 'help' || command === 'start') {
-      await this.#send(connection, [`<b>Foreman${connection.is_forum && message.message_thread_id && connection.thread === message.message_thread_id ? ' for ' + html(project.name) : ''}. What you can send here:</b>`, ...COMMANDS.map(item => `• /${html(item.command)} — ${html(item.description)}`), 'When a task needs you, the message has buttons to approve, accept or answer. A plain message that replies to one of those is sent as your note.'].join('\n'), message.message_thread_id);
+      await this.#send(connection, [`<b>Foreman${connection.is_forum && message.message_thread_id && connection.thread === message.message_thread_id ? ' for ' + html(project.name) : ''}. What you can send here:</b>`, ...COMMANDS.map(item => `• /${html(item.command)} — ${html(item.description)}`), 'To add a story to an open feature, put its branch before the description, for example /new feature/background-assets Add a loading indicator.', 'When a task needs you, the message has buttons to approve, accept or answer. A plain message that replies to one of those is sent as your note.'].join('\n'), message.message_thread_id);
       return;
     }
     if (command === 'task') {
@@ -903,7 +904,7 @@ export class Telegram {
     }
   }
   async #replace(task: Task, action: string, version: string) {
-    const replacement = await this.store.createTask(task.project, { title: task.title, request: task.request, links: task.links, after: task.after, backlog: true, kind: action === 'research' ? 'research' : undefined });
+    const replacement = await this.store.createTask(task.project, { title: task.title, request: task.request, feature: task.feature, links: task.links, after: task.after, backlog: true, kind: action === 'research' ? 'research' : undefined });
     try {
       for (const { name } of task.attachments) await this.store.writeAttachment(replacement.id, { name, base64: (await this.store.readAttachment(task.id, name)).toString('base64') }, 15 * 1024 * 1024);
       const stopped = await this.store.transition(task.id, 'cancel', undefined, { state: task.state, event: version });
@@ -922,13 +923,17 @@ export class Telegram {
     return id;
   }
   async #intake(candidates: Connection[], message: any, args: string, research: boolean) {
-    const { text, backlog, lane } = parseLane(args);
+    const parsed = parseLane(args);
+    const match = parsed.text.match(/^(feature\/[a-z0-9]+(?:-[a-z0-9]+)*)(?:\s+|$)/);
+    const feature = match?.[1];
+    const { backlog, lane } = parsed;
+    const text = match ? parsed.text.slice(match[0].length) : parsed.text;
     if (!text.trim()) throw new ForemanError('Describe the task after the command.');
     const projects = (await this.store.listProjects()).filter(p => candidates.some(c => c.project === p.id)).map(({ id, name }) => ({ id, name }));
     const inference = this.#infer(this.store, candidates[0].project, text, projects);
     const timeout = new AbortController();
     const result = await Promise.race([inference.catch(() => null), delay(20000, null, { signal: timeout.signal })]).finally(() => timeout.abort());
-    const draft: Draft = { text, backlog, lane, research: research || !lane && guessKind(text) === 'research', title: result?.title || fallbackTitle(text), questions: result?.questions ?? [],
+    const draft: Draft = { text, feature, backlog, lane, research: research || !lane && guessKind(text) === 'research', title: result?.title || fallbackTitle(text), questions: result?.questions ?? [],
       source: message.message_id, photo: message.photo, document: message.document, links: messageLinks(message) };
     const connection = candidates.length === 1 ? candidates[0] : candidates.find(c => c.project === result?.project);
     if (!connection) {
@@ -954,7 +959,7 @@ export class Telegram {
       await this.#prompt(connection, thread, draft.questions.map((q, i) => (i + 1) + '. ' + html(q)).join('\n') + '\nReply with your answers and I’ll create the task.', { draft });
       return;
     }
-    const task = await this.store.createTask(connection.project, { title: draft.title, request: draft.text, backlog: draft.backlog, lane: draft.lane, links: draft.links, kind: draft.research ? 'research' : undefined });
+    const task = await this.store.createTask(connection.project, { title: draft.title, request: draft.text, feature: draft.feature, backlog: draft.backlog, lane: draft.lane, links: draft.links, kind: draft.research ? 'research' : undefined });
     if (draft.photo?.length || draft.document) await this.#photo(connection, { ...draft, message_id: draft.source }, task.id);
     for (const media of draft.mediaReplies ?? []) await this.#photo(connection, media, task.id);
     await this.#confirm(connection, thread, task);

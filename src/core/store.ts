@@ -1,3 +1,4 @@
+import { featuresFor, featureFinish } from './features.ts';
 import { looksSecret } from './secrets.ts';
 import { isCategory } from './task-kinds.ts';
 import { baseHead } from '../worker/git.ts';
@@ -332,7 +333,16 @@ export class ForemanStore {
     const { request, plan, result, owner_notes, attachments, ...header } = task;
     await this.#write(path, markdown(header, taskBody({ request, plan, result, owner_notes })));
   }
-  async createTask(project: string, input: { title: string; request: string; lane?: Task['lane']; from_branch?: string; category?: Task['category']; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'] }, prepare?: (task: Task) => Task): Promise<Task> {
+  async openFeature(project: string, branch: unknown): Promise<string> {
+    await this.getProject(project);
+    const features = await featuresFor(this, project);
+    if (typeof branch !== 'string' || !features.some(feature => feature.branch === branch && feature.state === 'open')) {
+      throw new ForemanError('Choose an open feature in this project.');
+    }
+    if (featureFinish(await this.listTasks(project), branch)) throw new ForemanError('This feature is finishing or has finished.', 409);
+    return branch;
+  }
+  async createTask(project: string, input: { title: string; request: string; lane?: Task['lane']; feature?: string; from_branch?: string; category?: Task['category']; kind?: Task['kind']; backlog?: boolean; after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira'; proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'] }, prepare?: (task: Task) => Task): Promise<Task> {
     if (input.lane !== undefined && !['fast', 'full'].includes(input.lane)) throw new ForemanError('Choose Quick change or Full process.');
     if (input.category !== undefined && !isCategory(input.category)) throw new ForemanError('Choose a task category.');
     if (input.kind !== undefined && input.kind !== 'research' && !(input.kind === 'batch' && prepare)) throw new ForemanError('Choose a task kind.');
@@ -341,7 +351,7 @@ export class ForemanStore {
     if (input.jira_key !== undefined && (typeof input.jira_key !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(input.jira_key))) throw new ForemanError('Enter a Jira issue key.');
     const links = this.#links(input.links ?? []);
     const attachments = this.#attachments(input.attachments ?? []);
-    return withLock(join(this.root, 'task-ids'), async () => {
+    const create = () => withLock(join(this.root, 'task-ids'), async () => {
       const p = await this.getProject(project); const settings = await this.readSettings();
       const short = project.split('-')[0];
       const all = await this.listTasks();
@@ -352,9 +362,13 @@ export class ForemanStore {
         source: input.source ?? 'direct', ...(input.jira_key ? { jira_key: input.jira_key } : {}), size: 'medium', steps: ['plan', 'code', 'check'], agent: p.agent, model: '', budget: { ...settings.budget },
         created: now, updated: now, request: input.request, plan: '', result: '', owner_notes: '', attachments: [] };
       if (input.category) { task.category = input.category; task.category_source = 'owner'; }
+      if (input.feature !== undefined) {
+        if (input.from_branch || input.reverts || input.kind === 'batch') throw new ForemanError('Choose a feature without copying another branch.');
+        task.feature = await this.openFeature(project, input.feature);
+      }
       if (input.from_branch) task.from_branch = input.from_branch;
       task.links = links;
-      const after = this.#after(input.after === undefined ? [] : input.after, all, project, id);
+      const after = this.#after(input.after === undefined ? [] : input.after, all, project, id, task.feature);
       if (after.length) task.after = after;
       if (input.backlog) { task.backlog = true; task.rank = Math.max(0, ...all.filter(t => t.project === project).map(t => t.rank ?? 0)) + 1; }
       if (input.kind === 'batch') task = { ...task, kind: 'batch', steps: ['plan'] };
@@ -389,14 +403,17 @@ export class ForemanStore {
         return this.#readTask(dir);
       });
     });
+    return input.feature === undefined ? create() : withLock(await this.path('features', project + '.json'), create);
   }
-  #after(input: string[], all: Task[], project: string, self: string): string[] {
+  #after(input: string[], all: Task[], project: string, self: string, feature?: string): string[] {
     if (!Array.isArray(input) || input.length > 10 || input.some(id => typeof id !== 'string')) throw new ForemanError('Enter up to ten task numbers to wait for.');
     return [...new Set(input.map(entry => {
       const number = entry.trim();
       const id = /^\d{1,4}$/.test(number) ? project.split('-')[0] + '-' + number.padStart(4, '0') : number;
       if (id === self) throw new ForemanError('A task cannot wait for itself.');
       if (!/^[a-z0-9]+-\d{4}$/.test(id) || !all.some(task => task.id === id)) throw new ForemanError('Unknown task number: ' + number);
+      const dependency = all.find(task => task.id === id)!;
+      if ((feature || dependency.feature) && (dependency.project !== project || dependency.feature !== feature)) throw new ForemanError('Choose a task on the same branch to wait for.');
       return id;
     }))];
   }
@@ -426,11 +443,11 @@ export class ForemanStore {
       backlog: true, rank: Math.max(0, ...all.filter(t => t.project === task.project).map(t => t.rank ?? 0)) + 1,
       worker: undefined, overlap: undefined, overlap_ok: undefined, questions: undefined, needs_you: false, needs_you_reason: '' };
   }
-  async editTask(id: string, { stop_running, ...input }: { stop_running?: boolean; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; overlap_ok?: boolean }): Promise<Task> {
-    const all = input.after !== undefined || input.backlog === true ? await this.listTasks() : [];
+  async editTask(id: string, { stop_running, ...input }: { stop_running?: boolean; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; feature?: string; overlap_ok?: boolean }): Promise<Task> {
+    const all = input.after !== undefined || input.backlog === true || input.feature !== undefined ? await this.listTasks() : [];
     let from: Task['state'] | undefined;
     let released = false;
-    const task = await this.updateTask(id, async task => {
+    const edit = () => this.updateTask(id, async task => {
       if (input.category !== undefined) {
         if (!isCategory(input.category)) throw new ForemanError('Choose a task category.');
         if (['done', 'cancelled'].includes(task.state)) throw new ForemanError('This task is finished.', 409);
@@ -443,6 +460,18 @@ export class ForemanStore {
         from = task.state;
         return this.#toBacklog(task, all, stop_running);
       }
+      if (input.feature !== undefined) {
+        if (Object.keys(input).length !== 1 || !['inbox', 'queued', 'plan-ready'].includes(task.state) ||
+            task.worktree || task.worker || task.from_branch || task.kind === 'batch') {
+          throw new ForemanError('Move an unstarted task with no working copy into a feature.', 409);
+        }
+        const feature = await this.openFeature(task.project, input.feature);
+        this.#after(task.after ?? [], all, task.project, id, feature);
+        if (all.some(other => other.after?.includes(id) && (other.feature !== feature || other.project !== task.project))) {
+          throw new ForemanError('Remove waits from tasks on other branches before moving this task.', 409);
+        }
+        return { ...task, feature, after_hint: undefined, overlap: undefined };
+      }
       if (input.overlap_ok !== undefined) {
         if (task.state !== 'queued' || input.overlap_ok !== true || Object.keys(input).length !== 1 || !task.overlap) throw new ForemanError('Only a task waiting for overlapping files can start anyway.', 409);
         return { ...task, overlap_ok: true, overlap: undefined };
@@ -451,7 +480,7 @@ export class ForemanStore {
       if (input.title !== undefined) { required(input.title, 'a title'); task.title = input.title.trim(); }
       if (input.request !== undefined) { string(input.request, 'request'); task.request = input.request; }
       if (input.after !== undefined) {
-        const after = this.#after(input.after, all, task.project, id);
+        const after = this.#after(input.after, all, task.project, id, task.feature);
         task.after = after.length ? after : undefined;
         if (task.kind === 'research' && task.state === 'inbox' && after.length) task.state = 'queued';
         delete task.after_hint;
@@ -467,6 +496,8 @@ export class ForemanStore {
       }
       return task;
     });
+    const task = input.feature === undefined ? await edit() :
+      await withLock(await this.path('features', (await this.getTask(id)).project + '.json'), edit);
     await this.appendEvent(id, { t: new Date().toISOString(), type: from ? 'backlogged' : released ? 'released' : 'edited', text: from ? 'Moved back to the backlog.' : input.overlap_ok ? 'The owner chose Start anyway.' : released ? 'Started the backlog task.' : 'Edited the task.', data: from ? { from, to: task.state } : {} });
     return task;
   }
@@ -518,10 +549,16 @@ export class ForemanStore {
   async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; answers?: string[]; waive?: string[]; block_only?: string; landed?: { commit: string; text: string; members: string[]; test_ms: number } } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
+    const landingAction = ['accept', 'accept-anyway', 'use-resolution', 'retry', 'more-budget'].includes(action);
     for (const listener of this.changes.listeners('before-transition')) await (listener as any)(id, action);
-    return withLock(join(this.root, id), async () => {
+    const apply = () => withLock(join(this.root, id), async (): Promise<TransitionResult> => {
       const task = await this.getTask(id);
       if (guard && (guard.review !== undefined && guard.review !== JSON.stringify(task.merge_review) || guard.after && guard.after.join() !== task.after?.join() || guard.epoch !== undefined && task.worker?.epoch !== guard.epoch || guard.state !== undefined && task.state !== guard.state || guard.event !== undefined && transitionStamp(await this.readEvents(id)) !== guard.event)) return { ok: false, error: { code: 'INVALID_ACTION', message: 'The owner has changed this task.' } };
+      const featureBranch = task.feature ?? (task.feature_work?.action === 'sync' ? task.feature_work.branch : undefined);
+      if (featureBranch && landingAction &&
+          !(await featuresFor(this, task.project)).some(feature => feature.branch === featureBranch && feature.state === 'open')) {
+        return { ok: false, error: { code: 'INVALID_ACTION', message: 'This feature is closed.' } };
+      }
       if (input.ask?.default === 'checks' || input.ask?.default === 're-plan-with-answers') {
         const event = { t: new Date().toISOString(), type: 'ask-default',
           text: input.ask.default === 'checks' ? 'You already answered this and nothing changed since, so Foreman took the default: checking the work on the branch.' : 'Planning again with your earlier answers.',
@@ -576,7 +613,7 @@ export class ForemanStore {
         });
       }
       if (action === 'accept' || action === 'accept-anyway') {
-        result.task.build = input.build?.trim() || undefined;
+        result.task.build = task.feature || task.feature_work ? undefined : input.build?.trim() || undefined;
         if (result.task.build) await withLock(join(this.root, 'project-input'), async () => {
           await this.writeProject({ ...await this.getProject(task.project), last_build: result.task.build });
         });
@@ -594,6 +631,11 @@ export class ForemanStore {
       this.changes.emit('transition', saved, result.event);
       return { ...result, task: saved };
     });
+    if (landingAction) {
+      const task = await this.getTask(id);
+      if (task.feature || task.feature_work?.action === 'sync') return withLock(await this.path('features', task.project + '.json'), apply);
+    }
+    return apply();
   }
   async chatPath(scope: 'task' | 'project', id: string, ...parts: string[]): Promise<string> {
     if (scope === 'task') return this.#insideTask(id, ...parts);

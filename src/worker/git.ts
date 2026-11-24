@@ -34,6 +34,12 @@ export async function buildNumber(repo: string, ref: string, signal: AbortSignal
   return Number.isFinite(current) ? current : undefined;
 }
 
+export async function featureHead(repo: string, branch: string, signal: AbortSignal): Promise<string> {
+  const tracking = 'refs/remotes/origin/' + branch;
+  await git(repo, ['fetch', '--no-tags', '--no-write-fetch-head', 'origin', 'refs/heads/' + branch + ':' + tracking], signal);
+  return git(repo, ['rev-parse', '--verify', tracking + '^{commit}'], signal);
+}
+
 export async function baseHead(repo: string, signal: AbortSignal, preferred = ''): Promise<string> {
   return (await resolveBase(repo, signal, preferred)).commit;
 }
@@ -41,19 +47,19 @@ export async function baseHead(repo: string, signal: AbortSignal, preferred = ''
 export class TaskRangeError extends Error {}
 
 /** Find the best ancestor shared with either current tip of the configured base. */
-async function reviewRange(repo: string, preferred: string | undefined, signal: AbortSignal, head = 'HEAD') {
+async function reviewRange(repo: string, preferred: string | undefined, signal: AbortSignal, head = 'HEAD', feature?: string) {
   const run = (args: string[]) => git(repo, args, signal);
-  let name = preferred || '';
+  let name = feature ?? (preferred || '');
   const problem = (why: string) => new TaskRangeError(`Foreman can't tell where this task's work starts on ${name || 'the project base'}. ${why} Check that the configured base exists and the task branch has the intended history, then choose Try again.`);
   try {
     if (!name) name = (await resolveBase(repo, signal, '', true)).name;
     const local = 'refs/heads/' + name, remote = 'refs/remotes/origin/' + name;
-    const refs = await run(['for-each-ref', '--format=%(refname) %(objectname)', local, remote]);
+    const refs = await run(['for-each-ref', '--format=%(refname) %(objectname)', ...(feature ? [remote] : [local, remote])]);
     const tips = refs.split('\n').flatMap(line => {
       const [ref, sha] = line.split(' ');
       return ref === local || ref === remote ? [sha] : [];
     });
-    if (!tips.length) throw problem(`Neither ${name} nor origin/${name} exists in this repository.`);
+    if (!tips.length) throw problem(feature ? `origin/${name} is missing.` : `Neither ${name} nor origin/${name} exists in this repository.`);
     const bases = await run(['merge-base', '--all', head, ...tips]);
     if (bases.includes('\n')) throw problem('The branch and base have multiple possible fork points.');
     if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(bases)) return { fork: bases, tips, name };
@@ -67,8 +73,8 @@ async function reviewRange(repo: string, preferred: string | undefined, signal: 
   }
 }
 
-export async function forkPoint(cwd: string, head: string, baseName: string | undefined, signal: AbortSignal) {
-  return (await reviewRange(cwd, baseName, signal, head)).fork;
+export async function forkPoint(cwd: string, head: string, baseName: string | undefined, signal: AbortSignal, feature?: string) {
+  return (await reviewRange(cwd, baseName, signal, head, feature)).fork;
 }
 
 /** Stream each range through Git so binary patches and large histories stay out of JS memory. */
@@ -205,7 +211,7 @@ export async function hasChanges(task: Task, signal: AbortSignal, base = task.ba
   return head !== base || Boolean(status);
 }
 export async function taskHasChanges(task: Task, project: Project, signal: AbortSignal): Promise<boolean> {
-  const fork = await forkPoint(task.worktree!, 'HEAD', project.base, signal);
+  const fork = await forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
   return hasChanges(task, signal, fork);
 }
 export async function unlandedFiles(repo: string, base: string, task: Task, signal: AbortSignal): Promise<number> {
@@ -249,7 +255,7 @@ export async function snapshot(task: Task, signal: AbortSignal): Promise<string>
 export async function reviewFingerprint(task: Task, baseName: string | undefined, signal: AbortSignal) {
   const repo = task.worktree!;
   const commit = await git(repo, ['rev-parse', 'HEAD'], signal);
-  const range = await reviewRange(repo, baseName, signal, commit);
+  const range = await reviewRange(repo, baseName, signal, commit, task.feature);
   const tree = await git(repo, ['rev-parse', commit + '^{tree}'], signal);
   const hash = createHash('sha256').update(range.fork + '\0' + tree + '\0');
   const result = await runProcess('git', ['diff', '--no-ext-diff', '--binary', range.fork, commit, '--'], {
@@ -275,7 +281,7 @@ export async function diffBetween(task: Task, project: Project, from: string, si
 }
 
 export async function reviewRoundChanges(task: Task, project: Project, previous: string, current: string, fork: string, signal: AbortSignal) {
-  const previousFork = await forkPoint(task.worktree!, previous, project.base, signal).catch(error => {
+  const previousFork = await forkPoint(task.worktree!, previous, project.base, signal, task.feature).catch(error => {
     if (error instanceof TaskRangeError) return undefined;
     throw error;
   });
@@ -307,7 +313,7 @@ export async function reviewRoundChanges(task: Task, project: Project, previous:
 }
 
 export async function diff(task: Task, baseName: string | undefined, signal: AbortSignal): Promise<string> {
-  const from = await forkPoint(task.worktree!, 'HEAD', baseName, signal);
+  const from = await forkPoint(task.worktree!, 'HEAD', baseName, signal, task.feature);
   let output = '';
   const result = await runProcess('git', ['diff', from, '--'], { cwd: task.worktree!, signal, stdout: chunk => { output += chunk; } });
   if (result.exit) throw new Error(result.output);
@@ -320,7 +326,7 @@ export async function changedFilesFrom(task: Task, from: string, subdir: string,
 }
 
 export async function changedFiles(task: Task, project: Project, signal: AbortSignal, subdir = project.subdir) {
-  const fork = await forkPoint(task.worktree!, 'HEAD', project.base, signal);
+  const fork = await forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
   return changedFilesFrom(task, fork, subdir, signal);
 }
 

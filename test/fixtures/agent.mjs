@@ -220,6 +220,7 @@ if (step === 'research') {
     if (step === 'fix' && request.includes('fix-skip') && !request.includes('omit-reason')) {
       appendFileSync('optional.test.js', "test('service fallback', () => {});\n");
     }
+    if (step === 'code' && request.includes('feature-second-story')) writeFileSync('feature.txt', 'Second story.\n');
     if (step === 'code' && request.includes('db-0008')) writeFileSync('client/screen.css', '.screen { display: grid; }\n');
     if (request.includes('sensitive-order')) writeFileSync("auth's $(touch injected).js", 'export const enabled = true;\n');
     const answer = request.includes('always-wrong') || request.includes('fix-round') && step === 'code' ? 1 : 42;

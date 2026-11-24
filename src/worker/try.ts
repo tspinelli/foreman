@@ -1,5 +1,5 @@
 import { detectBuildGate, setupSource } from '../core/repositories.ts';
-import { registerCleanupStop } from './cleanup.ts';
+import { registerCleanupStop, removeCopy, temporaryCopy } from './cleanup.ts';
 import { stripVTControlCharacters } from 'node:util';
 import { dirname, join } from 'node:path';
 import { mkdir, writeFile, appendFile } from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Task, Action, Project } from '../core/index.ts';
 import { tryPort } from '../core/repositories.ts';
 import { shareFiles } from '../core/shared.ts';
-import { workdir, git } from './git.ts';
+import { workdir, git, featureHead, ensureWorktree } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
@@ -20,6 +20,7 @@ export { nativeDefaults } from './build-copy.ts';
 interface Trying {
   id: string; pid?: number; value: NonNullable<Task['trying']>; buffer: string; stopping: boolean;
   controller: AbortController; own?: boolean;
+  dispose?: () => Promise<void>;
   release?: BuildRelease; untrack?: () => void;
   timer?: ReturnType<typeof setTimeout>; launching?: Promise<void>; done: Promise<void>; pending: Promise<void>;
 }
@@ -84,7 +85,7 @@ export class TryManager {
             ctx.value.running = false;
             ctx.buffer += '\nThe command stopped after Foreman restarted. Press Try again if needed.';
             await this.#save(ctx);
-          } finally { this.#finish(ctx); }
+          } finally { await this.#finish(ctx); }
         })();
       } else if (owned === undefined) {
         throw new ForemanError('Foreman could not verify the Try-it command. It may still be running.', 409);
@@ -92,7 +93,9 @@ export class TryManager {
     }
   }
   get alive() { return Boolean(this.#starting || this.#commands.size); }
-  #finish(ctx: Trying) {
+  async #finish(ctx: Trying) {
+    const dispose = ctx.dispose; ctx.dispose = undefined;
+    await dispose?.();
     ctx.release?.();
     ctx.untrack?.();
     if (this.#commands.get(ctx.id) === ctx && !ctx.stopping) this.#commands.delete(ctx.id);
@@ -118,7 +121,8 @@ export class TryManager {
     this.#starting++;
     return this.#serial(async () => {
       if (this.#closed) throw new ForemanError('Foreman is shutting down.', 409);
-      const task = await this.store.getTask(id), project = await this.store.getProject(task.project);
+      let task = await this.store.getTask(id);
+      const project = await this.store.getProject(task.project);
       const own = typeof input.command === 'string' ? input.command.trim() : ''; // a command the owner typed, run in this task's copy
       if (!own && !project.try?.length) throw new ForemanError('Set a Try-it command in Project settings first.', 409);
       if (!['ready', 'stuck'].includes(task.state)) throw new ForemanError('Try it is available when this task is ready or stuck.', 409);
@@ -128,40 +132,62 @@ export class TryManager {
       if (!target) throw new ForemanError('Choose a Try-it target from Project settings.', 409);
       if (input.mode !== undefined && !['fast', 'full'].includes(input.mode)) throw new ForemanError('Choose fast or full for the Try-it mode.');
       if (input.mode === 'fast' && !target.fast) throw new ForemanError('This target has no fast command. Choose a full build.', 409);
-      let cwd: string;
-      try { cwd = await workdir(task.worktree, project.subdir); } catch { throw new ForemanError('This task needs an existing worktree before you can try it.', 409); }
-      let native: string | undefined;
-      if (input.mode !== 'full' && target.fast) {
-        if (!task.base) throw new ForemanError('This task needs its base revision before choosing a Try-it mode.', 409);
-        native = await nativeChange(project, task, cwd, target.native, AbortSignal.timeout(20000));
-      }
-      let mode: 'fast' | 'full' = input.force === true || input.mode === 'full' ? 'full' : target.fast && !native ? 'fast' : 'full';
-      let reason = own ? `Running "${own.length > 80 ? own.slice(0, 77) + '…' : own}" in this task's copy of the code.` : mode === 'fast' ? "Loading this task's code into the app already on the simulator." : input.mode === 'full' ? 'Building the app because you asked for a full build.' : native ? `Building the app because this task changed native files (${native}).` : 'Building the app because this target has no fast command.';
-      if (!own && target.fast && input.mode !== 'fast' && input.force !== true) {
-        const fingerprint = await nativeFingerprint(project, target, task.worktree, AbortSignal.timeout(30000));
-        const installed = (await nativeBuilds(this.store, project))[target.name];
-        if (installed?.hash === fingerprint.hash) {
-          mode = 'fast'; reason = `This task changes nothing native since the app on ${target.name} was built; loading its code into that app`;
-        } else if (installed) {
-          mode = 'full'; const paths = fingerprintDifferences(installed, fingerprint);
-          reason = `Building because native inputs differ from the app on ${target.name}: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` (+${paths.length - 3} more)` : ''}`;
+      let dispose: Trying['dispose'];
+      try {
+        if (task.feature) {
+          const signal = AbortSignal.timeout(60_000);
+          const tip = await featureHead(project.repo, task.feature, signal);
+          const common = await git(task.worktree, ['merge-base', tip, 'HEAD'], signal);
+          if (common !== tip) {
+            if (await git(task.worktree, ['status', '--porcelain'], signal)) throw new ForemanError('Save the story changes before trying it with the latest feature branch.', 409);
+            const head = await git(task.worktree, ['rev-parse', 'HEAD'], signal);
+            const copy = await temporaryCopy(this.store, project, 'feature-try');
+            dispose = async () => { await removeCopy(this.store, project, { worktree: copy, force: true }).catch(() => {}); };
+            await git(project.repo, ['worktree', 'add', '--detach', copy, head], signal);
+            try { await git(copy, ['merge', '--no-edit', tip], signal); }
+            catch { throw new ForemanError('The story conflicts with the latest feature branch. Resolve the conflict before trying the combined code.', 409); }
+            task = { ...task, worktree: copy, base: tip };
+          }
+        } else if (task.feature_work?.action === 'try') {
+          await ensureWorktree(project, task, AbortSignal.timeout(60_000));
         }
-      }
-      await shareFiles(project, task.worktree, text => this.#event(id, text));
-      for (const ctx of this.#commands.values()) {
-        if (ctx.id === id || ctx.value.mode === 'fast') {
-          await this.#stop(ctx, ctx.id === id ? 'Stopped the previous Try-it command.' : 'Stopped trying this because you started trying another task.');
+        const tree = task.worktree!;
+        let cwd: string;
+        try { cwd = await workdir(tree, project.subdir); } catch { throw new ForemanError('This task needs an existing worktree before you can try it.', 409); }
+        let native: string | undefined;
+        if (input.mode !== 'full' && target.fast) {
+          if (!task.base) throw new ForemanError('This task needs its base revision before choosing a Try-it mode.', 409);
+          native = await nativeChange(project, task, cwd, target.native, AbortSignal.timeout(20000));
         }
-      }
-      let command = mode === 'fast' ? target.fast! : target.full;
-      if (command.includes('{port}')) command = command.replaceAll('{port}', String(await tryPort()));
-      const log = join(dirname(await this.store.taskFile(id)), 'try.log');
-      const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
-      this.#commands.set(id, ctx);
-      const waiting = Promise.withResolvers<void>();
-      ctx.launching = this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve);
-      // Return the first persisted wait or the started command, outside the manager lock.
-      return { response: Promise.race([waiting.promise, ctx.launching]) };
+        let mode: 'fast' | 'full' = input.force === true || input.mode === 'full' ? 'full' : target.fast && !native ? 'fast' : 'full';
+        let reason = own ? `Running "${own.length > 80 ? own.slice(0, 77) + '…' : own}" in this task's copy of the code.` : mode === 'fast' ? "Loading this task's code into the app already on the simulator." : input.mode === 'full' ? 'Building the app because you asked for a full build.' : native ? `Building the app because this task changed native files (${native}).` : 'Building the app because this target has no fast command.';
+        if (!own && target.fast && input.mode !== 'fast' && input.force !== true) {
+          const fingerprint = await nativeFingerprint(project, target, tree, AbortSignal.timeout(30000));
+          const installed = (await nativeBuilds(this.store, project))[target.name];
+          if (installed?.hash === fingerprint.hash) {
+            mode = 'fast'; reason = `This task changes nothing native since the app on ${target.name} was built; loading its code into that app`;
+          } else if (installed) {
+            mode = 'full'; const paths = fingerprintDifferences(installed, fingerprint);
+            reason = `Building because native inputs differ from the app on ${target.name}: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` (+${paths.length - 3} more)` : ''}`;
+          }
+        }
+        await shareFiles(project, tree, text => this.#event(id, text));
+        for (const ctx of this.#commands.values()) {
+          if (ctx.id === id || ctx.value.mode === 'fast') {
+            await this.#stop(ctx, ctx.id === id ? 'Stopped the previous Try-it command.' : 'Stopped trying this because you started trying another task.');
+          }
+        }
+        let command = mode === 'fast' ? target.fast! : target.full;
+        if (command.includes('{port}')) command = command.replaceAll('{port}', String(await tryPort()));
+        const log = join(dirname(await this.store.taskFile(id)), 'try.log');
+        const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
+        ctx.dispose = dispose; dispose = undefined;
+        this.#commands.set(id, ctx);
+        const waiting = Promise.withResolvers<void>();
+        ctx.launching = this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve);
+        // Return the first persisted wait or the started command, outside the manager lock.
+        return { response: Promise.race([waiting.promise, ctx.launching]) };
+      } finally { await dispose?.(); }
     }).then(async ({ response }) => { await response; return this.store.getTask(id); }).finally(() => { this.#starting--; });
   }
   async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void) {
@@ -268,8 +294,8 @@ export class TryManager {
           if (code === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, clean, fingerprint);
           if (ctx.value.mode === 'full') await this.store.writeProject({ ...await this.store.getProject(project.id), last_full_build_ms: ctx.value.duration_ms });
           if (!ctx.stopping) await this.#event(ctx.id, `Try it stopped: ${ctx.value.output.split('\n').filter(Boolean).at(-1) ?? 'The command exited.'}`);
-        }).finally(() => {
-          this.#finish(ctx);
+        }).finally(async () => {
+          await this.#finish(ctx);
           resolve();
         }).catch(() => {});
       }));
@@ -290,7 +316,7 @@ export class TryManager {
           await appendFile(ctx.value.log!, ctx.buffer);
           await this.#save(ctx);
         }
-      } finally { this.#finish(ctx); }
+      } finally { await this.#finish(ctx); }
     }
   }
   async #stop(ctx: Trying, text: string) {

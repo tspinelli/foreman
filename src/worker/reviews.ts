@@ -58,7 +58,7 @@ export async function taskPodReport(task: Task, project: Project, signal: AbortS
   if (!task.worktree || !task.base) return '';
   const run = (args: string[]) => git(task.worktree!, args, signal);
   const head = await run(['rev-parse', 'HEAD']);
-  const from = await forkPoint(task.worktree, head, project.base, signal);
+  const from = await forkPoint(task.worktree, head, project.base, signal, task.feature);
   return podReport(await gitPodChanges(run, from, head));
 }
 
@@ -116,9 +116,9 @@ async function findingTask(host: ReviewHost, ctx: Context, key: ReviewGate, proj
     if (saved) return saved;
     const backlink = 'Follow-up from [' + task.id + '](/t/' + task.id + '): ' + finding.text;
     const assigned = Object.values(task.arbitration ?? {}).flatMap(a => Object.values(a.created));
-    const existing = (await host.store.listTasks()).find(t => t.project === project && t.title === title && t.links?.includes(task.id)
+    const existing = (await host.store.listTasks()).find(t => t.project === project && t.feature === task.feature && t.title === title && t.links?.includes(task.id)
       && !assigned.includes(t.id) && t.request.endsWith(backlink));
-    const child = existing ?? await host.store.createTask(project, { backlog: true, links: [task.id], title,
+    const child = existing ?? await host.store.createTask(project, { backlog: true, feature: task.feature, links: [task.id], title,
       request: request + '\n\n' + backlink });
     await host.save(ctx, t => { t.arbitration![key]!.created[finding.id] = child.id; return t; });
     return child.id;

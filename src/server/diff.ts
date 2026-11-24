@@ -36,7 +36,8 @@ export async function taskDiff(store: ForemanStore, task: Task, opts: { full?: b
       if (opts.since && /^[0-9a-f]{7,64}$/.test(opts.since)) {
         try { await run('git', ['merge-base', '--is-ancestor', opts.since, head], options); from = opts.since; } catch {}
       }
-      from ??= await forkPoint(cwd, head, project.base, AbortSignal.timeout(5000));
+      from ??= task.feature_work?.reviewed_base;
+      from ??= await forkPoint(cwd, head, project.base, AbortSignal.timeout(5000), task.feature);
       const { stdout } = await run('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-color', ...(opts.full ? ['-U100000'] : []), from, head, '--'], options);
       const read = async (args: string[]) => (await run('git', args, options)).stdout;
       const pods = await gitPodChanges(read, from, head);

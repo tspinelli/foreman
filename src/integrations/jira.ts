@@ -213,6 +213,12 @@ export class Jira {
     const jira = flowFor(project, key);
     if (!jira) throw new ForemanError('That ticket is not in this project.', 404);
     if (!jira.done_status && !jira.done_assignee) throw new ForemanError('Choose what Foreman changes on a finished ticket in Project settings first.', 409);
+    const story = (await this.store.listTasks(projectId)).find(task =>
+      task.feature && task.state !== 'cancelled' && task.jira_key?.toUpperCase() === key.toUpperCase());
+    if (story) {
+      await this.syncDone(story.id, build);
+      return { key };
+    }
     await this.#done(project, credentials, key, build?.trim() ?? '');
     return { key };
   }
@@ -282,6 +288,9 @@ export class Jira {
   async syncDone(taskId: string, build?: string): Promise<Task> {
     let task = await this.store.getTask(taskId);
     if (task.state !== 'done' || !task.jira_key) throw new ForemanError('Only a finished task that is linked to a Jira ticket can update Jira.', 409);
+    if (task.feature && (!task.build || build?.trim() && build.trim() !== task.build)) {
+      throw new ForemanError('This story can update Jira only for the base build that included it.', 409);
+    }
     if (build?.trim()) task = await this.store.updateTask(taskId, t => ({ ...t, build: build.trim() }));
     try {
       const { project, credentials } = await this.#context(task.project);
@@ -306,6 +315,7 @@ export class Jira {
   };
   async #sync(task: Task, event: TaskEvent) {
     if (!task.jira_key || !['running', 'done'].includes(task.state) || event.data.from === task.state) return;
+    if (task.feature && task.state === 'done') return;
     if (task.state === 'running') {
       if ((await this.store.readEvents(task.id)).some(e => e.type === 'jira-started')) return;
       await this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'jira-started', text: 'Recorded the first start for Jira.', data: {} });

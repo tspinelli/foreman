@@ -1,3 +1,4 @@
+import { featuresFor, featureFinish, waitingForBase } from '../core/features.ts';
 import { withHeavy } from './machine.ts';
 import { markBuildPid, type BuildRelease } from './build-queue.ts';
 import { keepLocalBase } from './local-base.ts';
@@ -11,17 +12,18 @@ import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { atomicWrite, safePath } from '../core/files.ts';
 import { shareFiles } from '../core/shared.ts';
-import { git, workdir, buildNumber, nextBuild, ensureWorktree } from './git.ts';
+import { git, workdir, buildNumber, nextBuild, ensureWorktree, featureHead } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 import type { Jira } from '../integrations/jira.ts';
 
-export interface ReleaseState { cleanup_error?: string; disk_used?: number; running: boolean; since: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
+export interface ReleaseState { branch?: string; feature?: string; cleanup_error?: string; disk_used?: number; running: boolean; since: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
 const signal = () => AbortSignal.timeout(120000);
 export interface MadeFile { name: string; file: string; build: string; at: string }
 /** Cuts one release at a time: runs the project's release command in Foreman's own copy of the base branch. */
 export class ReleaseManager {
   #state = new Map<string, ReleaseState>();
+  #feature = new Map<string, ReleaseState>();
   #made = new Map<string, ReleaseState>(); // the latest "thing to make" per project
   #sizes = new Map<string, { at: number; bytes?: number }>();
   #starting = false;
@@ -32,7 +34,7 @@ export class ReleaseManager {
   #controller = new AbortController();
   #signal() { return AbortSignal.any([signal(), this.#controller.signal]); }
   #checkStopped() { if (this.#stopped) throw new Error('You stopped this.'); }
-  #record(id: string, state: ReleaseState, made = false) { return this.#file(id, made ? 'export.json' : 'release.json').then(file => atomicWrite(file, JSON.stringify(state, null, 2))); }
+  #record(id: string, state: ReleaseState, made = false) { return this.#file(id, made ? 'export.json' : state?.feature ? 'feature-release.json' : 'release.json').then(file => atomicWrite(file, JSON.stringify(state, null, 2))); }
   #track(job: Promise<void>) { this.#jobs.add(job); void job.finally(() => this.#jobs.delete(job)); }
   #filesPath(id: string) { return this.#file(id, 'made-files.json'); }
   async #files(id: string): Promise<MadeFile[]> { try { return JSON.parse(await readFile(await this.#filesPath(id), 'utf8')); } catch { return []; } }
@@ -63,7 +65,7 @@ export class ReleaseManager {
     this.#starting = true;
     try {
     await this.#recover();
-    if ([...this.#state.values(), ...this.#made.values()].some(state => state.running)) throw new ForemanError('Wait for the release or the file being made to finish first.', 409);
+    if ([...this.#state.values(), ...this.#made.values(), ...this.#feature.values()].some(state => state.running)) throw new ForemanError('Wait for the release or the file being made to finish first.', 409);
     const project = await this.store.getProject(id), copy = await this.#copy(id);
     try { await stat(copy); } catch { return this.storage(id); }
     await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}` } as Task, signal());
@@ -101,7 +103,7 @@ export class ReleaseManager {
     try {
       await this.#recover();
       const state = this.#state.get(id);
-      if ([...this.#state.values(), ...this.#made.values()].some(s => s.running) || !state?.ok || state.unpushed) throw new ForemanError('Finish the release and push its version commit first.', 409);
+      if ([...this.#state.values(), ...this.#made.values(), ...this.#feature.values()].some(s => s.running) || !state?.ok || state.unpushed) throw new ForemanError('Finish the release and push its version commit first.', 409);
       const removed = await this.#clean(id, state, options);
       await this.#record(id, state);
       if (state.cleanup_error) throw new Error(state.cleanup_error);
@@ -109,16 +111,16 @@ export class ReleaseManager {
     } finally { this.#starting = false; }
   }
   #file(id: string, name = 'release.json') { return this.store.path('projects', id, name); }
-  get alive() { return this.#starting || [...this.#state.values(), ...this.#made.values()].some(state => state.running); }
-  async #waiting(id: string): Promise<Task[]> { return (await this.store.listTasks(id)).filter(task => !task.kind && task.state === 'done' && !task.build && !task.undone && !task.reverts); }
+  get alive() { return this.#starting || [...this.#state.values(), ...this.#made.values(), ...this.#feature.values()].some(state => state.running); }
+  async #waiting(id: string): Promise<Task[]> { return waitingForBase(await this.store.listTasks(id)); }
   #recover(): Promise<void> {
     return this.#recovering ??= this.#load().finally(() => { this.#recovering = undefined; });
   }
   async #load() {
-    for (const project of await this.store.listProjects()) for (const [map, made] of [[this.#state, false], [this.#made, true]] as const) {
+    for (const project of await this.store.listProjects()) for (const [map, made] of [[this.#state, false], [this.#made, true], [this.#feature, false]] as const) {
       let state = map.get(project.id);
       if (!state) {
-        try { state = JSON.parse(await readFile(await this.#file(project.id, made ? 'export.json' : 'release.json'), 'utf8')); } catch { continue; }
+        try { state = JSON.parse(await readFile(await this.#file(project.id, made ? 'export.json' : map === this.#feature ? 'feature-release.json' : 'release.json'), 'utf8')); } catch { continue; }
         map.set(project.id, state!);
         if (state!.running) this.#recovered.add(state!);
       }
@@ -139,12 +141,15 @@ export class ReleaseManager {
     const builds = [state?.sent_build, state?.ok ? state.build : undefined].filter(build => build !== undefined && /^\d+$/.test(build)).map(Number);
     return builds.length ? Math.max(...builds) : undefined;
   }
+  #buildFloor(id: string) {
+    const base = this.#sentBuild(this.#state.get(id)), feature = this.#sentBuild(this.#feature.get(id));
+    return base === undefined ? feature : feature === undefined ? base : Math.max(base, feature);
+  }
   async nextBuild(id: string) {
     const project = await this.store.getProject(id);
     const fromBase = await nextBuild(project.repo, project.base);
     await this.#recover();
-    const previous = this.#state.get(id);
-    const recorded = this.#sentBuild(previous);
+    const recorded = this.#buildFloor(id);
     return recorded === undefined ? fromBase : String(Math.max(Number(fromBase) || 0, recorded + 1));
   }
   async #push(copy: string, base: string) {
@@ -164,7 +169,7 @@ export class ReleaseManager {
     this.#starting = true; this.#controller = new AbortController();
     try {
       await this.#recover();
-      if ([...this.#state.values(), ...this.#made.values()].some(state => state.running)) throw new ForemanError('Wait for the release or the file being made to finish first.', 409);
+      if ([...this.#state.values(), ...this.#made.values(), ...this.#feature.values()].some(state => state.running)) throw new ForemanError('Wait for the release or the file being made to finish first.', 409);
       const state = this.#state.get(id);
       if (!state?.unpushed) throw new ForemanError('There is no version commit waiting to be pushed.', 409);
       const project = await this.store.getProject(id), copy = await this.#copy(id);
@@ -188,48 +193,62 @@ export class ReleaseManager {
     const project = await this.store.getProject(id);
     await this.#recover();
     const tasks = await this.store.listTasks(id);
-    return { exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()), next_build: await this.nextBuild(id), waiting: tasks.filter(task => !task.kind && task.state === 'done' && !task.build && !task.undone && !task.reverts), jira_pending: tasks.filter(task => task.jira_pending), state: this.#state.get(id) };
+    return { exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()), next_build: await this.nextBuild(id), feature_state: this.#feature.get(id), features: (await featuresFor(this.store, id)).filter(feature => feature.state === 'open' && featureFinish(tasks, feature.branch)?.state !== 'done'), waiting: waitingForBase(tasks), jira_pending: tasks.filter(task => task.jira_pending), state: this.#state.get(id) };
   }
-  async start(id: string, notes = ''): Promise<ReleaseState> {
+  async start(id: string, notes = '', branch?: string): Promise<ReleaseState> {
     if (this.alive) throw new ForemanError('A release is already being cut.', 409);
     this.#starting = true; this.#stopped = false; this.#controller = new AbortController();
     let started!: () => void; this.#startup = new Promise(done => { started = done; });
     try {
     await this.#recover();
-    if ([...this.#state.values(), ...this.#made.values()].some(state => state.running)) throw new ForemanError('A release is already being cut.', 409);
+    if ([...this.#state.values(), ...this.#made.values(), ...this.#feature.values()].some(state => state.running)) throw new ForemanError('A release is already being cut.', 409);
     const project = await this.store.getProject(id);
     if (!project.release?.trim()) throw new ForemanError('Set a release command in Project settings first.', 409);
     if (!project.base) throw new ForemanError('Set the base branch in Project settings first.', 409);
-    const previous = this.#state.get(id);
+    const feature = branch === undefined ? undefined : (await featuresFor(this.store, id)).find(item => item.branch === branch);
+    if (branch !== undefined && (feature?.state !== 'open' || branch === project.base ||
+        featureFinish(await this.store.listTasks(id), branch)?.state === 'done')) {
+      throw new ForemanError('Choose an unfinished feature branch.', 409);
+    }
+    const previous = feature ? undefined : this.#state.get(id);
     if (previous?.ok && previous.unpushed) throw new ForemanError(`Build ${previous.build}'s version commit is not on ${project.base} yet. Push it first (Push it now on the Release page).`, 409);
-    const tasks = previous && !previous.ok && previous.commits ? previous.tasks : (await this.#waiting(id)).map(task => task.id);
+    const waiting = feature ? [] : await this.#waiting(id);
+    const tasks = previous && !previous.ok && previous.commits ? previous.tasks : waiting.map(task => task.id);
     const commits: Record<string, string> = previous && !previous.ok && previous.commits ? { ...previous.commits } : {};
     for (const taskId of tasks) if (!(previous && !previous.ok && previous.commits)) {
-      const task = await this.store.getTask(taskId);
+      const task = waiting.find(task => task.id === taskId)!;
       if (task.landed_commit) commits[taskId] = task.landed_commit;
       else if (task.branch) try { commits[taskId] = await git(project.repo, ['rev-parse', '--verify', `refs/heads/${task.branch}^{commit}`], signal()); } catch {}
     }
-    const state: ReleaseState = { running: true, disk_used: previous?.disk_used, since: new Date().toISOString(), build: '', sent_build: this.#sentBuild(previous)?.toString(), tasks, commits, output: 'Getting a clean copy of ' + project.base + '…' };
+    const state: ReleaseState = { running: true, disk_used: previous?.disk_used, since: new Date().toISOString(), build: '',
+      branch: feature?.branch ?? project.base, ...(feature ? { feature: feature.name } : {}),
+      sent_build: (feature ? this.#sentBuild(this.#feature.get(id)) : this.#sentBuild(previous))?.toString(),
+      tasks, commits, output: 'Getting a clean copy of ' + (feature?.branch ?? project.base) + '…' };
     this.#checkStopped();
-    await atomicWrite(await this.#file(id), JSON.stringify(state, null, 2)); // reserve durably before running the command
-    this.#state.set(id, state);
-    this.#track(withHeavy(this.store, 'release', 'a release for ' + id, this.#controller.signal, slot => this.#run(id, state, notes, slot, previous), async reason => { state.output = reason; await this.#record(id, state); }).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(async () => { state.finished = new Date().toISOString(); this.#pid = undefined; try { await atomicWrite(await this.#file(id), JSON.stringify(state, null, 2)); } catch {} }));
+    await this.#record(id, state); // reserve durably before running the command
+    (feature ? this.#feature : this.#state).set(id, state);
+    this.#track(withHeavy(this.store, 'release', 'a release for ' + id, this.#controller.signal, slot => this.#run(id, state, notes, slot, previous), async reason => { state.output = reason; await this.#record(id, state); }).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(async () => { state.finished = new Date().toISOString(); this.#pid = undefined; try { await this.#record(id, state); } catch {} }));
     return state;
     } finally { this.#starting = false; started(); this.#startup = undefined; }
   }
   async #run(id: string, state: ReleaseState, notes: string, slot: BuildRelease, previous?: ReleaseState) {
-    const project = await this.store.getProject(id), base = project.base!;
+    const project = await this.store.getProject(id), base = state.branch ?? project.base!;
     const settings = await this.store.readSettings();
-    const copy = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), id, '_release');
-    await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}`, base: `refs/remotes/origin/${base}` } as Task, this.#signal());
-    await git(copy, ['fetch', 'origin', base], this.#signal());
+    const copy = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), id, state.feature ? '_feature-release' : '_release');
+    const tip = state.feature ? await featureHead(project.repo, base, this.#signal()) : `refs/remotes/origin/${base}`;
+    await ensureWorktree(project, { worktree: copy, branch: `foreman/${state.feature ? 'feature-' : ''}release-${id}`, base: tip } as Task, this.#signal());
+    // Use an immutable SHA for feature builds; FETCH_HEAD is shared by linked worktrees.
+    if (!state.feature) await git(copy, ['fetch', 'origin', base], this.#signal());
+    const source = state.feature ? tip : await git(copy, ['rev-parse', 'FETCH_HEAD'], this.#signal());
     // A release that failed after its version commit is left as it is, so the command can pick up where it stopped.
-    const resuming = previous?.ok === false && (await git(copy, ['rev-list', '--count', 'FETCH_HEAD..HEAD'], this.#signal())) !== '0';
-    if (!resuming) await git(copy, ['reset', '--hard', 'FETCH_HEAD'], this.#signal());
-    const before = await buildNumber(copy, 'FETCH_HEAD', this.#signal());
-    const recorded = this.#sentBuild(state);
+    const resuming = previous?.ok === false && (await git(copy, ['rev-list', '--count', source + '..HEAD'], this.#signal())) !== '0';
+    if (!resuming) await git(copy, ['reset', '--hard', source], this.#signal());
+    const onBranch = await buildNumber(copy, source, this.#signal());
+    const onBase = state.feature ? await nextBuild(project.repo, project.base) : undefined;
+    const before = onBase === undefined ? onBranch : Math.max(onBranch ?? 0, Number(onBase) - 1);
+    const recorded = this.#buildFloor(id);
     state.build = before === undefined && recorded === undefined ? '' : String(Math.max(before === undefined ? 0 : before + 1, recorded === undefined ? 0 : recorded + 1));
-    const notesFile = await this.#file(id, 'release-notes.md');
+    const notesFile = await this.#file(id, state.feature ? 'feature-release-notes.md' : 'release-notes.md');
     await atomicWrite(notesFile, notes.trim() + '\n');
     await shareFiles(project, copy);
     state.output = '';
@@ -238,7 +257,7 @@ export class ReleaseManager {
     const available = () => statfs(cwd).then(s => s.bavail * s.bsize).catch(() => undefined);
     const startBytes = await available();
     this.#checkStopped();
-    const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' });
+    const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BRANCH: base, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' });
     this.#pid = child.pid;
     let buffer = '';
     const output = (chunk: string) => { buffer = (buffer + chunk).slice(-262144); state.output = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-300).join('\n'); };
@@ -252,11 +271,18 @@ export class ReleaseManager {
     if (code !== 0 || this.#stopped) { state.running = false; state.ok = false; state.result = this.#stopped ? 'You stopped this release.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.'; return; }
     const endBytes = await available();
     if (startBytes !== undefined && endBytes !== undefined) state.disk_used = Math.max(0, startBytes - endBytes);
-    const built = await buildNumber(copy, 'HEAD', signal());
-    state.commit = await git(copy, ['rev-parse', 'HEAD'], signal());
+    const builtCommit = await git(copy, ['rev-parse', 'HEAD'], signal());
+    const built = await buildNumber(copy, builtCommit, signal());
+    state.commit = builtCommit;
     if (built !== undefined) state.build = String(built);
+    if (state.feature) {
+      state.running = false; state.ok = true;
+      state.sent_build = this.#sentBuild(state)?.toString();
+      state.result = `Build ${state.build || '(number unknown)'} went out from ${state.feature} (${base}).`;
+      return;
+    }
     const problems: string[] = [];
-    if ((await git(copy, ['rev-list', '--count', 'FETCH_HEAD..HEAD'], signal())) !== '0') {
+    if ((await git(copy, ['rev-list', '--count', source + '..HEAD'], signal())) !== '0') {
       try { state.commit = await this.#push(copy, base); await keepLocalBase(this.store, project, base, state.commit!, signal()).catch(() => {}); } catch (error) { state.unpushed = (error as Error).message; }
     }
     let tickets = 0, shipped = 0;
@@ -267,7 +293,7 @@ export class ReleaseManager {
       if (task.undone || task.reverts) continue;
       const commit = state.commits?.[taskId];
       if (!commit) { skipped.push({ id: taskId, reason: 'no-commit' }); continue; }
-      try { await git(copy, ['merge-base', '--is-ancestor', commit, state.commit!], signal()); } catch { skipped.push({ id: taskId, reason: 'not-in-release' }); continue; }
+      try { await git(copy, ['merge-base', '--is-ancestor', commit, builtCommit], signal()); } catch { skipped.push({ id: taskId, reason: 'not-in-release' }); continue; }
       shipped++; carried.push(taskId);
       await this.store.updateTask(taskId, task => ({ ...task, build: state.build || undefined }));
       if (!task.jira_key) continue;
@@ -291,7 +317,7 @@ export class ReleaseManager {
     let started!: () => void; this.#startup = new Promise(done => { started = done; });
     try {
     await this.#recover();
-    if ([...this.#state.values(), ...this.#made.values()].some(state => state.running)) throw new ForemanError('Wait for the release or the file being made to finish first.', 409);
+    if ([...this.#state.values(), ...this.#made.values(), ...this.#feature.values()].some(state => state.running)) throw new ForemanError('Wait for the release or the file being made to finish first.', 409);
     const project = await this.store.getProject(id), item = project.exports?.find(entry => entry.name === name);
     if (!item) throw new ForemanError('That is not set up in Project settings.', 404);
     if (!project.base) throw new ForemanError('Set the base branch in Project settings first.', 409);
@@ -347,7 +373,7 @@ export class ReleaseManager {
     this.#stopped = true; this.#controller.abort(new Error('You stopped this.'));
     await this.#startup;
     await this.#recover();
-    for (const [map, made] of [[this.#state, false], [this.#made, true]] as const) for (const [id, state] of map) if (state.running && this.#recovered.has(state)) {
+    for (const [map, made] of [[this.#state, false], [this.#made, true], [this.#feature, false]] as const) for (const [id, state] of map) if (state.running && this.#recovered.has(state)) {
       if (await ownsCommand(state.pid, state.identity)) await stopCommand(state.pid!);
       else if (state.pid && processGroupAlive(state.pid)) throw new ForemanError('Foreman could not verify this command. It is still running.', 409);
       state.running = false; state.ok = false; state.result = 'You stopped this.'; await this.#record(id, state, made);

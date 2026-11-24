@@ -131,6 +131,10 @@ export interface Arbitration {
   at: string; review_id: string; agent: Agent; model: string; distinct: boolean;
   rulings: Ruling[]; created: Record<string, string>; scoped_review_id?: string;
 }
+export function storyProject(project: Project, task: Pick<Task, 'feature'>): Project {
+  return task.feature ? { ...project, base: task.feature, keep_local_base: false } : project;
+}
+
 export interface Task {
   arbitration?: Partial<Record<ReviewGate, Arbitration>>;
   lane?: 'fast' | 'full';
@@ -162,6 +166,8 @@ export interface Task {
   request: string; plan: string; result: string; owner_notes: string; attachments: Attachment[];
   /** Worker records git metadata here as well as in the owner-readable Result. */
   branch?: string; base?: string; worktree?: string;
+  feature?: string;
+  feature_work?: { branch: string; action: 'sync' | 'finish' | 'try'; tip?: string; reviewed_base?: string; reviewed_tree?: string };
   from_branch?: string;
   from_branch_copied?: { branch: string; head: string; commits: number };
   unlanded?: number; stopping?: true;

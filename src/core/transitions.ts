@@ -1,3 +1,4 @@
+import { featureReviewDefault } from './owner-asks.ts';
 import { stuckReason } from './stuck-reasons.ts';
 import { arbitrationChoice } from './arbitration.ts';
 import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
@@ -77,6 +78,13 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (action === 'accept' && task.state === 'stuck' && !task.kind && task.needs_you_reason === 'The agent finished without changing anything.' && !task.mismatch && !task.landing && (task.gates || []).every(g => ['passed', 'skipped'].includes(g.status))) state = 'landing';
   if (action === 'plan-ready' && task.state === 'planning' && !task.after_hint?.length && !task.plan_findings?.length && (task.replan ? task.replan.same_scope : task.size === 'small' && !task.jira_key && !task.from_research || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
   if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (task.state === 'decision' ? task.decision?.gate === g.key : g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || task.needs_you_reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || task.landing && task.needs_you_reason.startsWith('The checks failed after merging newer work:')))) state = undefined;
+  if (task.feature_work) {
+    const allowed = task.feature_work.action === 'try' ? ['cancel'] :
+      ['stuck', 'landed', 'retry', 'more-budget', 'use-resolution', 'resolve-myself', 'cancel',
+        ...(task.feature_work.action === 'finish' ? ['accept', 'ready'] : [])];
+    if (!allowed.includes(action) || task.state === 'done' || action === 'accept' && task.state !== 'ready') state = undefined;
+    if (task.feature_work.action === 'finish' && action === 'ready' && task.state === 'landing') state = 'ready';
+  }
   if (state === 'ready' && !task.kind && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
   if (['resolve-myself', 'use-resolution'].includes(action) && (!task.merge_review || action === 'use-resolution' && task.merge_review.approved)) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
@@ -85,7 +93,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const now = new Date().toISOString();
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
   const resolution = action === 'resolve-myself' ? `${copy[action]}\n1. Open the working folder shown below using Copy path or Open in Terminal.\n2. Fix the conflicts in: ${task.merge_review!.files.join(', ')}.\n3. Press Mark resolved and try again, or stage them with git add and press Try again.` : '';
-  const reason = state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.kind === 'batch' ? 'Review the batch plan.' : task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (resolution || note?.trim() || copy.stuck) : '';
+  const reason = state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.feature_work?.action === 'finish' ? featureReviewDefault : task.kind === 'batch' ? 'Review the batch plan.' : task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (resolution || note?.trim() || copy.stuck) : '';
   const reviewGate = action === 'choose' ? task.decision?.gate : undefined;
   const waive = Array.isArray(input.waive) && input.waive.every(id => typeof id === 'string') ? input.waive : [];
   const scopedChoice = (reviewGate === 'review' || reviewGate === 'security') && (input.block_only === 'P1' || waive.length > 0);

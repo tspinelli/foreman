@@ -22,7 +22,13 @@ export class Interrupted extends Error {}
 export const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
 export const landingQueuedAt = (task: Task) => task.landing_queued_at ?? task.updated;
 export const landingOrder = (a: Task, b: Task) => landingQueuedAt(a).localeCompare(landingQueuedAt(b)) || a.id.localeCompare(b.id);
-const batchEligible = (task: Task) => !task.reverts && !task.proposal_id && !task.merge_review &&
+// Tasks land one at a time per target: the project base, or a feature branch.
+export function landingKey(task: Task) {
+  const branch = task.feature ?? (task.feature_work?.action === 'sync' ? task.feature_work.branch : undefined);
+  return branch ? task.project + ':' + branch : task.project;
+}
+// A batch lands on the project base, so feature stories and feature work land one by one.
+const batchEligible = (task: Task) => !task.reverts && !task.feature && !task.feature_work && !task.proposal_id && !task.merge_review &&
   !task.landing?.review_head && !task.landing?.isolate && !task.landing?.conflict && !task.landing?.batch &&
   !task.gates?.some(gate => gate.status === 'overridden') && !task.trying?.running &&
   Boolean(task.base && task.branch && task.worktree);
@@ -30,7 +36,7 @@ const batchEligible = (task: Task) => !task.reverts && !task.proposal_id && !tas
 export async function landBatch(host: LandingHost, ctx: Context, project: Project, first: Task): Promise<boolean> {
   const limit = (await host.store.readSettings()).landing_batch_size ?? 5;
   if (!first.landing?.batch && (limit < 2 || !batchEligible(first))) return false;
-  const queue = (await host.store.listTasks()).filter(task => task.project === project.id && task.state === 'landing').sort(landingOrder);
+  const queue = (await host.store.listTasks()).filter(task => landingKey(task) === landingKey(first) && task.state === 'landing').sort(landingOrder);
   if (queue[0]?.id !== first.id || !first.landing?.batch && queue.length < 2) return false;
 
   const signal = ctx.controller.signal;

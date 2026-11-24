@@ -1,3 +1,4 @@
+import { createFeature, listFeatures, featureAction } from './features.ts';
 import { taskSummary } from './task-summary.ts';
 import { reviewRounds, formatFindings, suggestSplit } from '../core/review-rounds.ts';
 import { usagePeriod } from '../core/store.ts';
@@ -395,7 +396,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/preflight$/)) && method === 'GET') return send(res, await releasePreflight(store, match[1], url.searchParams.get('refresh') === '1'));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/checks$/)) && method === 'GET') return send(res, await releaseChecks(store, releases, match[1], { trying }));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release$/)) && method === 'POST') {
-      const project = match[1], { notes, anyway } = await body(req);
+      const project = match[1], { notes, anyway, feature } = await body(req);
       return await withLock('release-or-undo:' + project, async () => {
         const tasks = await store.listTasks(project);
         if (tasks.some(task => task.reverts && (task.state === 'landing' || task.state === 'done' && !tasks.find(t => t.id === task.reverts!.task)?.undone))) {
@@ -406,7 +407,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         if (failures.length || anyway !== true && result.checks.some(c => c.status === 'warn')) {
           return send(res, { ...result, error: failures.length ? failures.map(c => c.title + ': ' + c.detail).join(' ') : 'Review the warnings before choosing Cut anyway.' }, 409);
         }
-        return send(res, { state: await releases.start(project, notes) });
+        return send(res, { state: await releases.start(project, notes, feature) });
       });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/release\/push$/)) && method === 'POST') return send(res, { state: await releases.pushNow(match[1]) });
@@ -461,6 +462,14 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/done$/)) && method === 'POST') return send(res, await jira.markDone(match[1], match[2], (await body(req)).build));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req)).auto_plan === true) }, 201);
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/features\/(finish|abandon|try)$/)) && method === 'POST') {
+      const project = await store.getProject(match[1]);
+      const { branch } = await body(req);
+      return send(res, await featureAction(store, project, branch, match[2] as 'finish' | 'abandon' | 'try'));
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/features$/)) && method === 'POST') {
+      return send(res, { feature: await createFeature(store, await store.getProject(match[1]), (await body(req)).name) }, 201);
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
       const id = match[1];
@@ -497,10 +506,10 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       };
       if (view === 'branches') return send(res, { branches: await branchesFor() });
       if (view === 'project') {
-        const [rows, local_base] = await Promise.all([projectRows(), localBaseNotice(store, project).catch(() => null)]);
-        return send(res, { project: { name: project.name, release: Boolean(project.release), fast_lane: project.fast_lane, checks: project.checks, gates: project.gates, jira: project.jira }, ...rows, local_base });
+        const [rows, local_base, features] = await Promise.all([projectRows(), localBaseNotice(store, project).catch(() => null), listFeatures(store, project)]);
+        return send(res, { project: { name: project.name, release: Boolean(project.release), fast_lane: project.fast_lane, checks: project.checks, gates: project.gates, jira: project.jira }, ...rows, local_base, features });
       }
-      const [branches, share_access, local_base, build_speed, shared, taskRows, next_build] = await Promise.all([
+      const [branches, share_access, local_base, build_speed, shared, taskRows, next_build, features] = await Promise.all([
         view === 'settings' ? undefined : branchesFor().catch(() => []),
         fileAccess(project).catch(() => null),
         view === 'settings' ? undefined : localBaseNotice(store, project).catch(() => null),
@@ -508,14 +517,15 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         sharedRules({ ...project, shared_rules: undefined }).catch(() => null),
         view === 'settings' ? undefined : tasks(),
         view === 'settings' ? undefined : releases.nextBuild(id),
+        view === 'settings' ? undefined : listFeatures(store, project),
       ]);
-      return send(res, { project, branches, share_access, local_base, build_speed, shared_rules_default: shared?.path ?? null, tasks: taskRows, next_build });
+      return send(res, { project, branches, share_access, local_base, build_speed, shared_rules_default: shared?.path ?? null, tasks: taskRows, next_build, features });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
       const infer = (input.title == null || typeof input.title === 'string' && !input.title.trim()) && typeof input.request === 'string' && input.request.trim();
       const projectId = match[1];
-      const create = () => store.createTask(projectId, { title: infer ? fallbackTitle(input.request) : input.title, request: input.request ?? '', attachments: input.attachments, lane: input.lane, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links, after: input.after, from_branch: input.from_branch });
+      const create = () => store.createTask(projectId, { title: infer ? fallbackTitle(input.request) : input.title, request: input.request ?? '', attachments: input.attachments, lane: input.lane, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links, after: input.after, from_branch: input.from_branch, feature: input.feature });
       const task = input.review_follow_up && input.backlog === true && input.after?.length === 1
         ? await withLock('review-follow-up:' + projectId, async () => (await store.listTasks(projectId)).find(t => t.after?.includes(input.after[0]) && t.title === input.title && t.request === input.request && t.state !== 'cancelled') ?? await create())
         : await create();
@@ -597,7 +607,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         const created: Task[] = [];
         for (const i of new Set<number>(input.indexes)) {
           const p = report.proposals[i];
-          const child = await store.createTask(task.project, { title: p.title, request: `${p.request}\n\nFrom research: ${task.title} (${task.id})`, backlog: true, attachments: [{ name: 'research-report.md', base64: Buffer.from(content).toString('base64') }] }, t => ({ ...t, size: p.size, from_research: id }));
+          const child = await store.createTask(task.project, { title: p.title, feature: task.feature, request: `${p.request}\n\nFrom research: ${task.title} (${task.id})`, backlog: true, attachments: [{ name: 'research-report.md', base64: Buffer.from(content).toString('base64') }] }, t => ({ ...t, size: p.size, from_research: id }));
           created.push(child);
           await store.updateTask(id, t => ({ ...t, research: { ...t.research, created: [...(t.research?.created ?? []), child.id] } }));
         }
@@ -610,7 +620,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         const task = await store.getTask(id), o = task.options?.[input.index];
         if (!Number.isInteger(input.index) || input.index < 0 || !o) throw new ForemanError('Choose an option from this task.');
         if (o.task) throw new ForemanError('A task has already been created for this option.', 409);
-        const child = await store.createTask(task.project, { title: o.title, request: `${o.request}\n\nChosen option from: ${task.title} (${task.id})`, backlog: true, attachments: [{ name: 'options-source-plan.md', base64: Buffer.from(task.plan).toString('base64') }] }, t => ({ ...t, size: o.size }));
+        const child = await store.createTask(task.project, { title: o.title, feature: task.feature, request: `${o.request}\n\nChosen option from: ${task.title} (${task.id})`, backlog: true, attachments: [{ name: 'options-source-plan.md', base64: Buffer.from(task.plan).toString('base64') }] }, t => ({ ...t, size: o.size }));
         await store.updateTask(id, t => ({ ...t, options: t.options?.map((option, index) => index === input.index ? { ...option, task: child.id } : option) }));
         return { task: child };
       }));
@@ -645,7 +655,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const note = typeof input.note === 'string' ? input.note.trim() : '';
       if (!note) throw new ForemanError('Describe what is wrong now.');
       const request = `${note}\n\nThis came back after ${task.id} ("${task.title}") was done${task.landed_commit ? `, landed in ${task.landed_commit}` : ''}.\n\n${task.request}`;
-      return send(res, { task: await store.createTask(task.project, { title: `Fix again: ${task.title}`, request, jira_key: task.jira_key, attachments: input.attachments }) }, 201);
+      return send(res, { task: await store.createTask(task.project, { title: `Fix again: ${task.title}`, feature: task.feature, request, jira_key: task.jira_key, attachments: input.attachments }) }, 201);
     }
     if (method === 'POST' && path === '/api/terminal') {
       const { path: folder } = await body(req);

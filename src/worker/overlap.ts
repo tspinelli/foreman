@@ -3,7 +3,7 @@ import { sensitivePath } from './config.ts';
 
 // Overlap holds and expected waiting times, moved intact from src/worker/index.ts.
 function sharedFiles(task: Task, other: Task, now: number) {
-  if (task.state !== 'queued' || other.id === task.id || other.project !== task.project ||
+  if (task.state !== 'queued' || other.id === task.id || other.project !== task.project || other.feature !== task.feature ||
       !['running', 'checking', 'landing'].includes(other.state) || (other.worker?.pause?.until ?? 0) > now) return [];
   return task.files?.filter(file => other.files?.includes(file)) ?? [];
 }

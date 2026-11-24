@@ -110,8 +110,10 @@ test('board and project render statuses, actions and backlog from task summaries
     for (const key of ['request', 'plan', 'result', 'owner_notes']) assert.ok(!(key in row));
   }
   const node = { innerHTML: '', dataset: {}, querySelector: () => ({}), querySelectorAll: () => [], dispatchEvent() {} };
+  const featureSelect = { ...node, value: '', options: [{ value: '' }] };
   const nodes = new Map<string, typeof node>();
   const getElementById = (id: string) => {
+    if (id === 'c-feature') return featureSelect;
     if (!nodes.has(id)) nodes.set(id, { ...node, dataset: {} });
     return nodes.get(id);
   };
@@ -127,7 +129,7 @@ test('board and project render statuses, actions and backlog from task summaries
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
-    bind() {}, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
+    bind() {}, showFeatures() {}, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, _: number, html: string) => `<section><h2>${name}</h2>${html}</section>`,
     when: String, esc: String, tnum: String,
     patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event,
@@ -215,7 +217,7 @@ test('cancel buttons resolve to a runnable action', async () => {
 test('task kind updates the composer wording without clearing the owner question', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const listeners = new Map<string, () => void>();
-  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options', 'c-from', 'c-from-empty'].map(id => [id, { value: '', textContent: '', placeholder: '', hidden: false, addEventListener() {} }]));
+  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options', 'c-from', 'c-from-empty', 'c-feature'].map(id => [id, { value: '', textContent: '', placeholder: '', hidden: false, addEventListener() {} }]));
   const titleLabel = { textContent: 'Title' };
   let kind = 'change';
   const form = {
@@ -249,14 +251,20 @@ test('opened research reports remain reachable on the project page until finishe
   const projectSource = source.slice(source.indexOf('\n  project: {'), source.indexOf('\n  task: {'));
   const recentRows = runInNewContext(source.slice(source.indexOf('function recentRows('), source.indexOf('// Where you are')) + '; recentRows');
   const afterList = { dataset: { ids: '' }, innerHTML: '', querySelectorAll: () => [], dispatchEvent() {} };
+  const featureSelect = { value: '', options: [{ value: '' }] };
   const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  },')) + '}).paint', {
-    document: { getElementById: (id: string) => id === 'c-after-list' ? afterList : { querySelector: () => ({}), querySelectorAll: () => [] }, title: '' },
+    document: { getElementById: (id: string) => {
+      if (id === 'c-after-list') return afterList;
+      if (id === 'c-feature') return featureSelect;
+      return { querySelector: () => ({}), querySelectorAll: () => [] };
+    }, title: '' },
     Event,
     hasPlan: (t: { plan?: string }) => Boolean(t.plan?.trim()),
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
     ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,
     finishedRow: (t: { id: string }) => t.id, recentRows, steady: (tasks: unknown[]) => tasks,
+    showFeatures() {},
     patch: (element: unknown, html: string) => { if (element === afterList) afterList.innerHTML = html; else rendered = html; },
   });
   let rendered = '';

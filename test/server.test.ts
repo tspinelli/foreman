@@ -646,3 +646,32 @@ test('a details-only task gets a fallback title and can be renamed after plannin
   assert.equal(renamed.data.task.title, 'Choose agents');
   assert.equal(renamed.data.task.request, request);
 });
+
+test('creating a feature branches from the remote base without moving the checkout', async t => {
+  const { dir, store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  const repo = join(dir, 'feature-repo'), remote = join(dir, 'feature-origin.git');
+  const run = promisify(execFile);
+  const git = (...args: string[]) => run('git', ['-C', repo, ...args]);
+  await run('git', ['init', '-q', '--bare', remote]);
+  await run('git', ['init', '-q', '-b', 'main', repo]);
+  const commit = () => git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Test change');
+  await git('remote', 'add', 'origin', remote);
+  await commit();
+  await git('push', 'origin', 'main');
+  const base = (await git('rev-parse', 'HEAD')).stdout.trim();
+  await commit();
+  const local = (await git('rev-parse', 'HEAD')).stdout.trim();
+  await store.writeProject({ ...await store.getProject('ibird-react'), repo, base: 'main' });
+
+  const projectUrl = '/api/projects/ibird-react';
+  const create = (name: string) => json(projectUrl + '/features', 'POST', { name });
+  assert.equal((await create('Background Assets')).status, 201);
+  assert.equal((await create('Background assets')).status, 409);
+  const remoteHeads = (await git('ls-remote', '--heads', 'origin')).stdout.trim().split('\n').sort();
+  assert.deepEqual(remoteHeads, [base + '\trefs/heads/feature/background-assets', base + '\trefs/heads/main']);
+  assert.equal((await git('rev-parse', 'HEAD')).stdout.trim(), local);
+  assert.equal((await git('branch', '--show-current')).stdout.trim(), 'main');
+  assert.deepEqual((await json(projectUrl)).data.features, [
+    { name: 'Background Assets', branch: 'feature/background-assets', state: 'open', ahead: 0, behind: 0 },
+  ]);
+});

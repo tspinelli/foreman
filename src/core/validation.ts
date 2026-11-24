@@ -156,6 +156,12 @@ export function taskFile(value: any): asserts value is Task {
   const prior = value.replan;
   validFile(prior === undefined || object(prior) && ['small', 'medium', 'large'].includes(prior.size) && (prior.outcome === undefined || ['code', 'decision', 'research', 'staged'].includes(prior.outcome)) && (prior.files === undefined || fileList(prior.files)) && typeof prior.plan === 'string' && (prior.same_scope === undefined || typeof prior.same_scope === 'boolean'), 'previous plan');
   validFile(plannedAreas(value.areas, value.files), 'planned areas');
+  validFile(value.feature === undefined || typeof value.feature === 'string' && /^feature\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.feature), 'feature branch');
+  const featureWork = value.feature_work;
+  validFile(featureWork === undefined || object(featureWork) && value.feature === undefined &&
+    typeof featureWork.branch === 'string' && /^feature\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(featureWork.branch) &&
+    ['sync', 'finish', 'try'].includes(featureWork.action) &&
+    [featureWork.tip, featureWork.reviewed_base, featureWork.reviewed_tree].every(ref => ref === undefined || typeof ref === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(ref)), 'feature work');
   validFile(value.overlap_ran === undefined || strings(value.overlap_ran), 'parallel tasks');
   validFile(value.overlap === undefined || object(value.overlap) && typeof value.overlap.task === 'string' && fileList(value.overlap.files)
     && (value.overlap.why === undefined || typeof value.overlap.why === 'string')

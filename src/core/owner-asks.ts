@@ -12,6 +12,7 @@ export const defaults = {
     snapshots: 'circling', budget: 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
   },
 } as const;
+export const featureReviewDefault = 'Wait for Accept on the checked feature diff.';
 export type AskKind = keyof typeof defaults;
 export const askActions = Object.keys(defaults) as AskKind[];
 export const ownerResponses: Action[] = ['answer', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'choose', 'resolve-myself', 'use-resolution', 'accept-anyway'];

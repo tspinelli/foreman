@@ -25,6 +25,6 @@ export async function canRetryChecks(store: ForemanStore, task: Task, events: Ta
   if (chat.some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) return false;
   if (await git(task.worktree, ['status', '--porcelain'], signal)) return false;
   const { base } = await store.getProject(task.project);
-  const fork = await forkPoint(task.worktree, 'HEAD', base, signal);
+  const fork = await forkPoint(task.worktree, 'HEAD', base, signal, task.feature);
   return Boolean(await git(task.worktree, ['diff', '--name-only', fork, 'HEAD', '--'], signal));
 }

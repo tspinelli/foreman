@@ -1,3 +1,4 @@
+import { createFeature } from '../src/server/features.ts';
 import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { ForemanStore } from '../src/core/index.ts';
 import { ReleaseManager } from '../src/worker/release.ts';
 import { fixture as serverFixture } from './server-fixture.ts';
-import type { Jira } from '../src/integrations/jira.ts';
+import { Jira, adfMarkdown } from '../src/integrations/jira.ts';
 
 process.env.FOREMAN_WORKER = 'off';
 
@@ -297,4 +298,81 @@ for (const succeeds of [true, false]) test('release output cleanup after a ' + (
     const exists = await stat(join(f.copy, name)).then(() => true, () => false);
     assert.equal(exists, !succeeds || ['latest.xcarchive', 'ios/fastlane/DerivedData'].includes(name), name);
   }
+});
+
+
+test('feature builds leave the base release alone and Jira resolves only in the base build', async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'),
+    jira: { project: 'HELP', start_status: 'In Progress', done_status: 'Resolved', done_assignee: 'owner' },
+    release: 'test -f story.txt && printf "%s" "$FOREMAN_BRANCH" && sed "s/= 1;/= $FOREMAN_BUILD;/" app.pbxproj > version.tmp && mv version.tmp app.pbxproj && git commit -qam version' };
+  await f.store.writeProject(project);
+  const { branch } = await createFeature(f.store, project, 'Background Assets');
+  const base = f.git(f.repo, 'rev-parse', 'HEAD');
+  const baseTask = await f.store.createTask('trial', { title: 'Accepted base work', request: '' },
+    task => ({ ...task, state: 'done', landed_commit: base }));
+  const writes: { path: string; body: any }[] = [];
+  const jira = new Jira(f.store, { fetch: async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (init?.method && init.method !== 'GET') writes.push({ path, body: JSON.parse(String(init.body)) });
+    return Response.json(path.endsWith('/transitions') ? { transitions: [
+      { id: '1', to: { name: 'In Progress' } }, { id: '2', to: { name: 'Resolved' } },
+    ] } : path.endsWith('/comment') ? { comments: [], total: 0 } : { accountId: 'owner' });
+  } });
+  jira.start(); t.after(() => jira.stop());
+  await jira.connect('trial', { site: 'https://jira.example', email: 'test@example.com', token: 'fixture-only' });
+  const story = await f.store.createTask('trial', { title: 'Background story', request: '', feature: branch, jira_key: 'HELP-1' });
+  await f.store.updateTask(story.id, task => ({ ...task, state: 'queued' }));
+  assert.ok((await f.store.transition(story.id, 'start')).ok);
+  await jira.idle();
+  assert.deepEqual(writes.map(write => write.body), [{ transition: { id: '1' } }]);
+  assert.ok((await f.store.transition(story.id, 'check')).ok);
+  assert.ok((await f.store.transition(story.id, 'ready')).ok);
+  assert.ok((await f.store.transition(story.id, 'accept')).ok);
+
+  const draft = join(f.root, 'story-copy');
+  f.git(f.repo, 'worktree', 'add', '--detach', draft, base);
+  await writeFile(join(draft, 'story.txt'), 'Feature code.\n');
+  f.git(draft, 'add', 'story.txt'); f.git(draft, 'commit', '-qm', 'Story');
+  f.git(draft, 'push', '-q', 'origin', 'HEAD:refs/heads/' + branch);
+  const storyCommit = f.git(draft, 'rev-parse', 'HEAD');
+  await f.store.updateTask(story.id, task => ({ ...task, landed_commit: storyCommit }));
+  assert.ok((await f.store.transition(story.id, 'landed')).ok);
+  await jira.idle();
+  await assert.rejects(jira.syncDone(story.id, '2'), /only for the base build/);
+
+  const releases = new ReleaseManager(f.store, jira);
+  t.after(() => releases.close());
+  await releases.start('trial', '', branch);
+  await until(async () => !releases.alive);
+  const featureBuild = await releases.view('trial');
+  assert.equal(featureBuild.feature_state?.ok, true, featureBuild.feature_state?.result);
+  assert.equal(featureBuild.feature_state?.output, branch);
+  assert.equal(featureBuild.state, undefined);
+  assert.deepEqual(featureBuild.waiting.map(task => task.id), [baseTask.id]);
+  assert.equal(f.git(f.repo, 'rev-parse', 'origin/main'), base);
+  assert.equal(f.git(f.repo, 'rev-parse', 'origin/' + branch), storyCommit);
+  assert.equal((await f.store.getTask(story.id)).build, undefined);
+  assert.equal(writes.length, 1);
+
+  const finished = f.git(draft, 'commit-tree', 'HEAD^{tree}', '-p', base, '-m', 'Finish Background Assets');
+  f.git(draft, 'push', '-q', 'origin', finished + ':refs/heads/main');
+  await f.store.createTask('trial', { title: 'Finish Background Assets', request: story.id }, task => ({
+    ...task, state: 'done', landed_commit: finished, feature_work: { branch, action: 'finish' },
+  }));
+  assert.deepEqual(new Set((await releases.view('trial')).waiting.map(task => task.id)), new Set([story.id, baseTask.id]));
+  assert.equal(writes.length, 1);
+  await releases.start('trial');
+  await until(async () => !releases.alive);
+  const shipped = (await releases.view('trial')).state!;
+  assert.equal(shipped.ok, true, shipped.result);
+  assert.deepEqual(new Set(shipped.carried), new Set([story.id, baseTask.id]));
+  assert.equal((await f.store.getTask(story.id)).build, shipped.build);
+  assert.deepEqual(writes.slice(1).map(write => write.path.split('/').at(-1)), ['transitions', 'assignee', 'comment']);
+  assert.deepEqual(writes[1].body, { transition: { id: '2' } });
+  assert.deepEqual(writes[2].body, { accountId: 'owner' });
+  assert.equal(adfMarkdown(writes[3].body.body), 'Resolved in build ' + shipped.build + '.');
+  assert.equal(writes[3].body.properties[0].value.internal, true);
+  await jira.syncDone(story.id, shipped.build);
+  assert.equal(writes.length, 4);
 });
