@@ -107,7 +107,7 @@ p { margin: 0; }
 
 main { margin: 0 auto; padding: var(--s6) var(--s4) var(--s7); max-width: calc(var(--measure) + 2 * var(--s4)); outline: none; }
 @media (min-width: 80rem) { main { padding-inline: var(--s6); max-width: calc(var(--measure) + 2 * var(--s6)); } }
-main > * + *, .stack > * + * { margin-top: var(--s6); }
+main > * + *, .stack > * + * { margin-top: var(--s5); }
 
 /* Page head */
 .crumb { font-size: 0.92rem; color: var(--soft); }
@@ -131,18 +131,18 @@ main > * + *, .stack > * + * { margin-top: var(--s6); }
 section > .sec-head + * { margin-top: var(--s3); }
 .empty { color: var(--soft); padding: var(--s2) 0; }
 .card, .panel, .composer, .rows, .log, .table-wrap, .sheet { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-lg); min-width: 0; }
-.sheet { padding: var(--s5); }
+.sheet { padding: var(--s4) var(--s5); }
 .sheet > .sec-head { margin-bottom: var(--s4); }
 .sheet > :is(.card, .rows, .prose, .table-wrap) { border: 0; border-radius: 0; box-shadow: none; padding: 0; }
 .sheet > .card:not(.tone-card), .sheet > .rows { background: transparent; }
 .sheet > .prose { margin-top: 0; }
 .card > .rows, .sheet > .card > .rows { border: 0; background: transparent; padding: 0; box-shadow: none; }
 .sheet > .card.tone-card { padding: var(--s4); border: 1px solid color-mix(in srgb, var(--tone) 32%, var(--sheet)); border-radius: var(--r-md); }
-.panel, .card { padding: var(--s5); }
+.panel, .card { padding: var(--s4) var(--s5); }
 
 /* Ticket: something that needs the owner */
-.ticket { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--s5); box-shadow: var(--shadow); }
-.ticket + .ticket { margin-top: var(--s4); }
+.ticket { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--s4); box-shadow: var(--shadow); }
+.ticket + .ticket { margin-top: var(--s3); }
 .ticket .where { font-size: 0.86rem; color: var(--soft); }
 .ticket .where a { color: inherit; }
 .ticket .where .tnum { color: var(--accent); }
@@ -185,6 +185,7 @@ input:hover, textarea:hover, select:hover, details.multi > summary:hover { borde
 textarea { resize: vertical; min-height: 5.5rem; line-height: 1.5; }
 input.path, textarea.code { font: 0.9rem/1.5 var(--mono); }
 .composer { padding: var(--s5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+.composer-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: var(--s3); }
 .composer .title-input { font: 600 1.1rem/1.4 var(--display); }
 .task-kind { border: 0; padding: 0; margin: 0; min-width: 0; }
 .task-kind legend { font-size: 0.9rem; font-weight: 600; padding: 0; margin-bottom: var(--s2); }
@@ -482,7 +483,7 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 .actions.flush, .attach-button { margin: 0; }
 .push-end { margin-left: auto; }
 .short-field { max-width: 14rem; }
-.notice { padding: var(--s4) var(--s5); }
+.notice { padding: var(--s3) var(--s4); overflow-wrap: anywhere; }
 .meta-line { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); align-items: baseline; }
 #task .page-head .meta-line { align-items: center; }
 #task .page-head .chip { padding-inline: var(--s2); }
@@ -520,7 +521,8 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
   .rows li > .state, .rows li > .meta { justify-self: start; white-space: normal; }
   .rows .sub { margin: 0; }
   .field-row > button { flex: 1 1 auto; }
-  .filters > div, .filters select { width: 100%; min-width: 0; }
+  .filters > div { flex: 1 1 8rem; min-width: 0; }
+  .filters select { width: 100%; min-width: 0; }
   .grid { grid-template-columns: minmax(0, 1fr); }
   .summary .rows.two-col { grid-template-columns: minmax(0, 1fr); }
   .tool { min-height: 0; }

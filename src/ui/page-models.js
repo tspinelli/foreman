@@ -1,13 +1,10 @@
 // Shared category settings for the global and project Settings pages.
-import { api, esc, patch } from "/app.js";
-import { changeSentence } from "/insights.js";
+import { api, esc, patch } from "./app.js";
+import { changeSentence, ruleText as sharedRuleText } from "./insights.js";
 
 const steps = { plan: "Planning", execute: "Coding", review: "Review" };
-export function ruleText(rule) {
-  if (!rule) return "No rule";
-  if (rule === "inherited") return "Inherited setting";
-  const effort = rule.effort === "auto" ? "automatic effort" : rule.effort ? rule.effort + " effort" : "agent default effort";
-  return [rule.agent === "codex" ? "Codex" : "Claude", rule.model || "default", effort].join(", ");
+function ruleText(rule) {
+  return sharedRuleText(rule).replace(/^(Claude|Codex) · (.*) · (.*)$/s, "$1, $2, $3");
 }
 
 function actions(key) {

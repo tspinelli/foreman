@@ -62,6 +62,20 @@ test('saving a passing health result refreshes the board without a task change',
   } finally { clearTimeout(timeout); abort.abort(); }
 });
 
+test('health warns at the board response time and idle CPU limits', async t => {
+  const { store } = await fixture(t);
+  const health = new HealthCheck(store, { enabled: false, idle: async () => true, run: async () => 'CLI unavailable' });
+  for (const [ms, cpu, status] of [[299, 4.9, 'pass'], [300, 5, 'warn']] as const) {
+    health.recordOverview(ms, 300_000);
+    // Supply the sampler's reading without waiting a minute or depending on machine load.
+    Object.assign(health, { idleCorePercent: cpu });
+    const { items } = await health.view();
+    for (const id of ['overview-duration', 'idle-cpu']) {
+      assert.equal(items.find(item => item.id === id)?.status, status, id);
+    }
+  }
+});
+
 test('remote errors distinguish host, trust, access and network problems', () => {
   assert.match(classifyGitError('Could not resolve hostname').message, /host moved/);
   assert.match(classifyGitError('Host key verification failed').fix!, /ssh-keygen/);

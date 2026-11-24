@@ -1,6 +1,6 @@
 import { buildTime } from "./setup.js";
-import { view, store, esc, api, patch, pc, pdot, projectName, wireTuningCards, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks } from "/app.js";
-import { outcomeText, insightsHtml, suggestionKey } from "/insights.js";
+import { view, store, esc, api, patch, pc, pdot, projectName, wireTuningCards, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks } from "./app.js";
+import { outcomeText, insightsHtml, suggestionKey } from "./insights.js";
 
 function reviewsHtml(report) {
   const labels = { fixed: "Fixed", overruled: "Overruled", "arbiter-overruled": "Overruled by arbiter", withdrawn: "Withdrawn", foreman: "Foreman-caused", accepted: "Accepted", unresolved: "Unresolved" };
@@ -24,7 +24,7 @@ export const usage = {
       view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">Tokens used by every agent run. Cached input is context the model had already seen, which costs far less.</p></div>
         <div class="card filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
         <div><label for="u-d">Period</label><select id="u-d"><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option><option value="0">All time</option></select></div></div>
-        <div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div>`;
+        <p id="usage-progress" class="hint" role="status" hidden></p><div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div>`;
       document.title = "Usage — Foreman";
       document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; this.tuningStates.clear(); this.appliedSuggestions.clear(); history.replaceState(null, "", this.project ? `/usage?project=${this.project}` : "/usage"); this.refresh(); });
       document.getElementById("u-d").addEventListener("change", (e) => { this.days = Number(e.target.value); this.tuningStates.clear(); this.appliedSuggestions.clear(); this.refresh(); });
@@ -32,12 +32,15 @@ export const usage = {
     },
     async refresh() {
       const version = this.version = (this.version || 0) + 1;
+      const progress = document.getElementById("usage-progress");
+      if (progress) { progress.textContent = "Updating usage…"; progress.hidden = false; }
       const q = new URLSearchParams(); if (this.project) q.set("project", this.project);
       if (this.days) {
         const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - this.days + 1);
         q.set("from", start.toISOString());
       }
       try { const [data, insights] = await Promise.all([api(`/api/usage?${q}`), api(`/api/insights?${new URLSearchParams({ project: this.project, days: String(this.days) })}`)]); if (version !== this.version) return; this.data = data; this.insights = insights; this.error = null; } catch (e) { if (version !== this.version) return; this.error = e.message; }
+      if (progress) progress.hidden = true;
       this.paint();
     },
     paint() {

@@ -1,14 +1,10 @@
 // Foreman board. No build step: one ES module, server-sent events for live updates.
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
-import { mountDiff, commentsNote, clearComments } from "/diff.js";
-import { mountChat, chatEvent, isOpen, fitText, imagePreview } from "/chat.js";
-import { mountGraph } from "/graph.js";
-import { setupProject, mountSetup, buildStorageHtml, retentionField } from "/setup.js";
-import { buildErrorHtml } from "/build-errors.js";
-import { outcomeText, suggestionKey } from "/insights.js";
-import { mountKindModels, ruleText } from "/page-models.js";
-import { usage } from "/page-usage.js";
+import { mountChat, chatEvent, isOpen, fitText, imagePreview } from "./chat.js";
+import { setupProject, mountSetup, buildStorageHtml, retentionField } from "./setup.js";
+import { buildErrorHtml } from "./build-errors.js";
+import { outcomeText, suggestionKey, ruleText } from "./insights.js";
 
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
@@ -30,6 +26,23 @@ rail.addEventListener("keydown", e => {
   toggleRailSearch(false);
   searchToggle.focus();
 });
+
+let diffModule;
+function mountDiff(host, options) {
+  if (diffModule) return diffModule.mountDiff(host, options);
+  host.innerHTML = '<p class="hint" role="status">Loading changes…</p>';
+  let viewer;
+  const load = async () => {
+    try {
+      diffModule = await import("./diff.js");
+      if (host.isConnected) viewer = diffModule.mountDiff(host, options);
+    } catch (error) {
+      host.innerHTML = `<p class="inline-error" role="alert">${esc(error.message)} Reload the page and open the changes again.</p>`;
+    }
+  };
+  void load();
+  return { reload: () => viewer ? viewer.reload() : undefined };
+}
 
 const store = {
   overview: { needs_you: [], waiting: [], running: [], recent: [], projects: [] },
@@ -807,6 +820,17 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest?.("[data-drop-file]"); if (!b) return;
   store.drafts.get(b.dataset.dropFile)?.files?.splice(Number(b.dataset.i), 1); current.paint();
 });
+function pollWhenVisible(run, delay) {
+  return setTimeout(() => {
+    if (!document.hidden) return run();
+    const resume = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", resume);
+      run();
+    };
+    document.addEventListener("visibilitychange", resume);
+  }, delay);
+}
 // A check's full output, fetched the first time its fold is opened.
 let consolePoll;
 document.addEventListener("toggle", ({ target }) => {
@@ -830,7 +854,7 @@ document.addEventListener("toggle", ({ target }) => {
         }
         current.console = result;
         current.paint();
-        setTimeout(poll, 2500);
+        pollWhenVisible(poll, 2500);
         return;
       }
     }
@@ -981,7 +1005,7 @@ document.addEventListener("change", event => {
   const input = event.target.closest("[data-review-pick]");
   if (!input) return;
   const taskId = input.dataset.reviewTask;
-  const rounds = current.data?.task?.id === taskId ? current.data.review_rounds : knownTasks.get(taskId)?.review_rounds;
+  const rounds = current.data?.task?.id === taskId ? current.data.review_rounds : current.ticketReviews?.get(taskId)?.review_rounds;
   const item = rounds?.[input.dataset.reviewGate]?.at(-1)?.findings[Number(input.dataset.reviewPick)];
   if (!item) return;
   const omitted = reviewOmissions.get(taskId) || new Set();
@@ -995,7 +1019,7 @@ document.addEventListener("click", async event => {
   const task = knownTasks.get(taskId);
   button.disabled = true;
   try {
-    const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId));
+    const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId) + "?view=review");
     const item = detail.review_rounds[button.dataset.reviewGate].at(-1).notes[Number(button.dataset.reviewNote)];
     const result = await reviewFollowUp(task, [item]);
     go("/t/" + result.task.id);
@@ -1203,7 +1227,7 @@ async function act(taskId, key) {
   let selection;
   if (["review", "security"].includes(gate) && (key === "retry-note" || t.decision?.gate && a.answer)) {
     try {
-      const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId));
+      const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId) + "?view=review");
       const round = detail.review_rounds?.[gate]?.at(-1);
       if (round) {
         const keep = round.findings.filter(f => !reviewOmissions.get(taskId)?.has(f.id));
@@ -1214,10 +1238,10 @@ async function act(taskId, key) {
   }
   if (a.note && (!draft || draft.key !== key)) {
     store.drafts.set(taskId, { key, text: selection?.note || "" }); store.errors.delete(taskId); current.paint(); document.getElementById("note-" + taskId)?.focus();
-    if (a.field === "build") api(`/api/projects/${encodeURIComponent(t.project)}`).then((d) => { const dr = store.drafts.get(taskId); if (dr && dr.key === key && !dr.text && (d.next_build || d.project.last_build)) { dr.text = String(d.next_build || d.project.last_build); current.paint(); } }).catch(() => {});
+    if (a.field === "build") api(`/api/projects/${encodeURIComponent(t.project)}?view=task&release=1`).then((d) => { const dr = store.drafts.get(taskId); if (dr && dr.key === key && !dr.text && (d.next_build || d.project.last_build)) { dr.text = String(d.next_build || d.project.last_build); current.paint(); } }).catch(() => {});
     return;
   }
-  const lineNotes = a.key === "request-changes" ? commentsNote(taskId) : "";
+  const lineNotes = a.key === "request-changes" ? diffModule?.commentsNote(taskId) : "";
   const files = (a.note && draft.files) || [];
   const seeFiles = files.length ? `See the attached image${files.length > 1 ? "s" : ""}: ${files.map((f) => f.name).join(", ")}` : "";
   if (a.note && !a.optional && !draft.text.trim() && !lineNotes && !files.length) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
@@ -1245,7 +1269,7 @@ async function act(taskId, key) {
       }
     }
     const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: reviewBody ?? (a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.answer ? { note: a.answer } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {}) });
-    store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) clearComments(taskId);
+    store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) diffModule?.clearComments(taskId);
   } catch (e) { store.errors.set(taskId, e.message); }
   store.pending.delete(taskId);
   await refreshAll();
@@ -1268,7 +1292,14 @@ document.addEventListener("click", async (e) => {
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
   const tabBtn = e.target.closest("[data-tab]");
-  if (tabBtn && current === views.task) { current.tab = tabBtn.dataset.tab; current.paint(); return; }
+  if (tabBtn && current === views.task) {
+    if (current.tab === tabBtn.dataset.tab && !current.tabError) return;
+    current.tab = tabBtn.dataset.tab;
+    current.tabError = null;
+    current.paint();
+    if (["checks", "history"].includes(current.tab) && current.detailTab !== current.tab) void current.refresh(true, true);
+    return;
+  }
   const buildRepair = e.target.closest("[data-build-repair]"), buildDiagnose = e.target.closest("[data-build-diagnose]"), buildFinish = e.target.closest("[data-build-finish]"), buildCopy = e.target.closest("[data-build-copy]");
   if (buildCopy) { const d = views.task.buildDetails; navigator.clipboard?.writeText(d?.[buildCopy.dataset.buildCopy] || "").then(() => { buildCopy.textContent = "Copied"; }).catch(() => {}); return; }
   if (buildRepair || buildDiagnose || buildFinish) {
@@ -1413,15 +1444,29 @@ document.addEventListener("input", (e) => {
   if (qa) { const list = store.answers.get(qa) || []; list[Number(e.target.dataset.index)] = e.target.value; store.answers.set(qa, list); }
 });
 
+document.addEventListener("toggle", async ({ target }) => {
+  const id = target.dataset?.ticketReview;
+  if (!id || !target.open || !target.isConnected) return;
+  const page = current, reviews = page.ticketReviews ||= new Map();
+  const previous = reviews.get(id);
+  if (previous && !previous.error) return;
+  reviews.set(id, {});
+  page.paint();
+  try { reviews.set(id, await api(`/api/tasks/${encodeURIComponent(id)}?view=review`)); }
+  catch (error) { reviews.set(id, { error: error.message }); }
+  if (current === page) page.paint();
+}, true);
+
 // ---------- shared pieces ----------
-function ticket(t, { move = false, where = true } = {}) {
+function ticket(t, { move = false, where = true, review } = {}) {
   const gate = t.decision?.gate || t.gates?.find(g => g.status === "failed")?.key;
-  const rounds = gate && (t.review_rounds || store.overview?.needs_you.find(item => item.id === t.id)?.review_rounds)?.[gate];
+  const rounds = review?.review_rounds?.[gate];
+  const findings = ["review", "security"].includes(gate) ? `<details class="adv" id="ticket-review-${esc(t.id)}" data-ticket-review="${esc(t.id)}"${review?.review_rounds ? "" : " data-loading"}><summary>Review findings</summary>${review?.error ? `<p class="inline-error" role="alert">${esc(review.error)} Close and reopen to retry.</p>` : review?.review_rounds ? rounds?.length ? reviewFindings(rounds, gate, t.id, true) : '<p class="empty">No findings were saved for this check. Open the task to see its status.</p>' : '<p class="hint" role="status">Loading review findings…</p>'}</details>` : "";
   return `<article data-key="${esc(t.id)}" class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
     ${t.state === "decision" ? '<span class="state wait tone-wait">Needs your decision</span>' : ""}
     <p class="where">${where ? `<a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a> ` : ""}<a class="tnum" href="/t/${esc(t.id)}">${esc(t.id)}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>
     <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>${replyMarker(t.id)}
-    <p class="why">${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${rounds?.length ? reviewFindings(rounds, gate, t.id, true) : ""}${agentNote(t)}
+    <p class="why">${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${findings}${agentNote(t)}
     ${actionsHtml(t, { showCancelOnly: false })}${move ? backlogAction(t) : ""}
   </article>`;
 }
@@ -1594,12 +1639,26 @@ const views = {
         ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
         ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
         ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
-        ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t)).join("")}${waiting.length ? `<ul class="rows">${waiting.map(item => waitingRow(item, false)).join("")}</ul>` : ""}</section>` : ""}
+        ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t, { review: this.ticketReviews?.get(t.id) })).join("")}${waiting.length ? `<ul class="rows">${waiting.map(item => waitingRow(item, false)).join("")}</ul>` : ""}</section>` : ""}
         ${!updateNeedsRecovery && ["available", "restart-pending", "applied"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
         ${this.summaryCard()}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t, { move: true })).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}
         ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><span aria-hidden="true">📁</span><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
-        ${section("Recently finished", null, o.recent.length ? recentRows(o.recent, (t) => finishedRow(t), "rows", "recent-more") : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
+        ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${[...o.recent, ...(this.recentExtra?.tasks || []).filter(task => !o.recent.some(row => row.id === task.id))].map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button class="quiet" type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
+      const more = document.getElementById("recent-more");
+      if (more) more.onclick = async () => {
+        if (this.recentBusy) return;
+        const tasks = this.recentExtra?.tasks || [];
+        this.recentBusy = more.disabled = true;
+        more.textContent = "Loading finished tasks…";
+        this.recentError = null;
+        try {
+          const after = (tasks.at(-1) || o.recent.at(-1)).id;
+          const page = await api(`/api/recent-tasks?after=${encodeURIComponent(after)}`);
+          this.recentExtra = { tasks: [...tasks, ...page.tasks], more: page.more };
+        } catch (error) { this.recentError = error.message; }
+        finally { this.recentBusy = false; this.paint(); }
+      };
       document.querySelectorAll("[data-dismiss-notice]").forEach((b) => bind(b, "click", async () => {
         try { await api("/api/models/seen", { method: "POST" }); store.overview.notices = store.overview.notices.filter(x => x.kind !== "models"); this.paint(); }
         catch (e) { alert(e.message); }
@@ -1644,10 +1703,10 @@ const views = {
         <div class="page-head pinned">${trail()}<h1 class="pc-title">${pmark(p, "small")}<span id="p-name">${esc(projectName(p))}</span></h1></div><div id="p-tools"></div>
         <form class="composer" id="composer" autocomplete="off">
           <h2>Start a new task</h2><fieldset class="task-kind"><legend>I'd like to</legend><div class="task-kind-options"><label><input type="radio" name="c-kind" value="change" checked> Change something</label><label><input type="radio" name="c-kind" value="research"> Research a question</label></div></fieldset>
-          <p class="hint" id="c-kind-hint">Describe what should change and how you will check it.</p><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" maxlength="140" aria-describedby="c-title-hint"><p class="hint" id="c-title-hint">Leave the title empty and Foreman will write one from the details.</p></div>
-          <div id="c-lane-field"><label for="c-lane">How to run it</label><select id="c-lane" aria-describedby="c-lane-hint"><option value="">Automatic</option><option value="fast">Quick change</option><option value="full">Full process</option></select><p id="c-lane-hint" class="hint">Automatic follows the project setting. Quick change starts coding immediately and adds full checks if the finished change exceeds the limits. Full process starts with a plan.</p></div>
+          <p class="hint" id="c-kind-hint">Describe what should change and how you will check it.</p><div class="composer-fields"><div><label for="c-title">Title</label><input class="title-input" id="c-title" type="text" placeholder="What needs doing?" maxlength="140" aria-describedby="c-title-hint"><p class="hint" id="c-title-hint">Leave the title empty and Foreman will write one from the details.</p></div>
+          <div id="c-lane-field"><label for="c-lane">How to run it</label><select id="c-lane" aria-describedby="c-lane-hint"><option value="">Automatic</option><option value="fast">Quick change</option><option value="full">Full process</option></select><p id="c-lane-hint" class="hint">Automatic follows the project setting. Quick change starts coding immediately and adds full checks if the finished change exceeds the limits. Full process starts with a plan.</p></div></div>
           <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
-          <details class="adv">
+          <details class="adv" id="c-options">
             <summary>Starts after, branch and links</summary>
             <p class="hint">Optional. Wait for other tasks, copy work from a branch, or add websites the agent should look at.</p>
             <div><label id="c-after-label">Starts after</label>
@@ -1657,7 +1716,7 @@ const views = {
               </details>
               <p class="hint" id="c-after-hint">This task waits until the chosen tasks land.</p></div>
             <div><label for="c-from">Start from the work on a branch</label>
-              <select id="c-from" aria-describedby="c-from-hint"><option value="">None</option></select>
+              <select id="c-from" aria-describedby="c-from-hint" disabled><option value="">None</option></select>
               <p class="hint" id="c-from-hint">Foreman copies that branch's commits into this task before the agent starts. If they clash, or the branch has merge commits, the task stops and says why.</p>
               <p class="empty" id="c-from-empty" hidden>No other branches in this project.</p></div>
             <div><label for="c-links">Links</label><textarea id="c-links" rows="2"></textarea><p class="hint">One website link or task ID per line, up to 20.</p></div>
@@ -1673,14 +1732,42 @@ const views = {
         </form>
         <div id="p-body" class="stack"><p class="empty">Loading…</p></div>
         <div id="p-jira"></div>`;
-      this.tickets = null; this.ticketError = null; this.openTicket = null; this.picked = new Set(); this.batchPicks = new Set(); this.batchNext = ""; this.batchError = "";
+      this.backlogLimit = 20;
+      this.finishedLimit = 5;
+      this.finishedBusy = false;
+      this.finishedError = null;
+      this.tickets = null; this.loadingTickets = false; this.ticketError = null; this.openTicket = null; this.picked = new Set(); this.batchPicks = new Set(); this.batchNext = ""; this.batchError = "";
       this.wireComposer();
       await this.refresh();
-      if (current === this && this.data?.project.jira?.project) await this.loadTickets();
+      const jira = document.getElementById("p-jira");
+      if (current === this && jira && this.data?.project.jira?.project) {
+        jira.innerHTML = '<details class="adv card"><summary>Jira tickets</summary><div id="p-jira-body"><p class="hint" role="status">Loading tickets…</p></div></details>';
+        jira.firstElementChild.addEventListener("toggle", ({ target }) => {
+          if (target.open && !this.tickets && !this.loadingTickets) void this.loadTickets();
+        });
+      }
     },
     wireComposer() {
       const form = document.getElementById("composer"), err = document.getElementById("c-err"), filesEl = document.getElementById("c-files");
       const after = document.getElementById("c-after"), afterList = document.getElementById("c-after-list");
+      const options = document.getElementById("c-options");
+      const branch = document.getElementById("c-from"), branchStatus = document.getElementById("c-from-empty");
+      let branchesLoaded = false, branchesLoading = false;
+      options.addEventListener("toggle", async () => {
+        if (!options.open || branchesLoaded || branchesLoading) return;
+        branchesLoading = true;
+        branchStatus.hidden = false;
+        branchStatus.textContent = "Loading branches…";
+        try {
+          const { branches } = await api(`/api/projects/${encodeURIComponent(this.p)}?view=branches`);
+          branch.innerHTML = '<option value="">None</option>' + branches.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join("");
+          branch.disabled = false;
+          branchStatus.hidden = branches.length > 0;
+          branchStatus.textContent = "No other branches in this project.";
+          branchesLoaded = true;
+        } catch (error) { branchStatus.textContent = error.message + " Close and reopen this section to try again."; }
+        finally { branchesLoading = false; }
+      });
       const selectedAfter = () => [...afterList.querySelectorAll("input:checked")];
       const updateAfter = () => {
         const selected = selectedAfter();
@@ -1757,23 +1844,31 @@ const views = {
         btn.disabled = false; document.getElementById("c-backlog").disabled = false; updateKind();
       });
     },
-    async refresh(tasksOnly = false) {
+    async refresh(tasksOnly = false, loadingMore = false) {
+      const partial = tasksOnly && this.data;
+      const request = this.projectRequest = api(`/api/projects/${encodeURIComponent(this.p)}?view=${partial ? "project-tasks" : "project"}&finished=${this.finishedLimit}`);
       try {
-        const partial = tasksOnly && this.data;
-        const data = await api(`/api/projects/${encodeURIComponent(this.p)}${partial ? "?tasks_only=1" : ""}`);
+        const data = await request;
+        if (this.projectRequest !== request) return;
         this.data = partial ? { ...this.data, ...data } : data;
         await rememberDependencies(this.data.tasks, this.data.tasks);
-        this.error = null;
-      } catch (e) { this.error = e.message; }
+        this.error = this.finishedError = null;
+      } catch (e) {
+        if (this.projectRequest !== request) return;
+        if (loadingMore) this.finishedError = e.message;
+        else this.error = e.message;
+      }
       this.paint();
     },
     async loadTickets(refresh) {
+      this.loadingTickets = true;
       try { this.tickets = (await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets${refresh ? "?refresh=1" : ""}`)).tickets; this.ticketError = null; }
       catch (e) { this.ticketError = e.message; }
+      finally { this.loadingTickets = false; }
       if (current === this) holdAnchor(() => this.paintTickets());
     },
     paintTickets() {
-      const el = document.getElementById("p-jira"); if (!el || !this.data?.project?.jira?.project) return;
+      const el = document.getElementById("p-jira-body"); if (!el || !this.data?.project?.jira?.project) return;
       const jira = this.data.project.jira, key = jiraKeys(jira).join(", ");
       const doneStatuses = new Set([jira, ...(jira.also || [])].map((flow) => flow.done_status?.toLowerCase()).filter(Boolean));
       this.openGroups ||= new Set();
@@ -1849,6 +1944,8 @@ const views = {
     async startBatch(fromJira) {
       if (this.startingBatch) return;
       this.startingBatch = true;
+      const button = document.getElementById(fromJira ? "q-batch" : "batch-start");
+      if (button) { button.disabled = true; button.textContent = "Starting batch…"; }
       try {
         const body = !fromJira && this.batchNext ? { next: Number(this.batchNext) } : { tasks: [...this.batchPicks], jira: [...this.picked] };
         const { task } = await api(`/api/projects/${encodeURIComponent(this.p)}/batches`, { method: "POST", body });
@@ -1856,7 +1953,13 @@ const views = {
       } catch (error) {
         if (fromJira) { this.queueError = error.message; this.paintTickets(); }
         else { this.batchError = error.message; this.paint(); }
-      } finally { this.startingBatch = false; }
+      } finally {
+        this.startingBatch = false;
+        if (button?.isConnected) {
+          button.disabled = false;
+          button.textContent = fromJira ? "Plan these as a batch" : "Plan these together";
+        }
+      }
     },
     paint() {
       const body = document.getElementById("p-body"); if (!body) return;
@@ -1870,11 +1973,8 @@ const views = {
       const tool = (href, name, about, count = 0, countWord = "ready") => `<a class="proj tool" href="${href}"><strong>${name}${count ? `<span class="state tone-wait">${count} ${countWord}</span>` : ""}</strong><span class="soft">${about}</span></a>`;
       const ownerItems = (store.overview.waiting || []).filter(item => item.project === this.p);
       patch(document.getElementById("p-tools"), `${ownerItems.length ? `<ul class="rows">${ownerItems.map(item => waitingRow(item, true)).join("")}</ul>` : ""}${store.overview.self_update?.self_project === this.p ? "<p>This is the Foreman you are using</p>" : ""}<div class="grid tools">
-        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", tasks.filter((t) => !t.kind && t.state === "done" && !t.build && !t.undone && !t.reverts).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`);
+        ${project.release ? tool(`/p/${esc(this.p)}/release`, "Release", "Cut a build with everything accepted since the last one", this.data.release_count ?? tasks.filter((t) => !t.kind && t.state === "done" && !t.build && !t.undone && !t.reverts).length) : ""}${tool(`/p/${esc(this.p)}/chat`, "Chat", "Ask about the code or make a small change", unreadFor("project", this.p), "new")}${tool(`/p/${esc(this.p)}/notes`, "Notes", "What this project has learned")}${tool(`/p/${esc(this.p)}/context`, "Context", "Review rules, skills and suggested changes", (store.overview.proposals || []).filter((p) => p.project === this.p).length, "waiting")}${tool(`/p/${esc(this.p)}/graph`, "Graph", "How notes, tasks and files connect")}${tool(`/usage?project=${esc(this.p)}`, "Usage", "Tokens used by this project")}${tool(`/p/${esc(this.p)}/settings`, "Settings", "Checks, try-it buttons, Jira")}</div>`);
       const by = (f) => tasks.filter((t) => !t.declined && f(t)).sort((a, b) => b.updated.localeCompare(a.updated));
-      const branches = this.data.branches || [];
-      patch(document.getElementById("c-from"), '<option value="">None</option>' + branches.map(name => `<option data-key="${esc(name)}" value="${esc(name)}">${esc(name)}</option>`).join(""));
-      document.getElementById("c-from-empty").hidden = branches.length > 0;
       const afterList = document.getElementById("c-after-list");
       const candidates = by((t) => !["done", "cancelled", "declined"].includes(t.state));
       const candidateIds = candidates.map(t => t.id).sort().join(" ");
@@ -1892,14 +1992,25 @@ const views = {
       patch(body, `
         ${this.data.local_base ? `<div class="card notice tone-card tone-info" role="status">${esc(this.data.local_base.text)}</div>` : ""}
         ${!project.checks?.length && !["types", "lint", "tests"].some(key => project.gates?.[key]) ? `<p class="hint">This project has no checks, so tasks land without being tested. <a href="/p/${esc(this.p)}/settings#pf-setup-review">Set them up</a></p>` : ""}
-        ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false, move: true })).join(""), "section-group") : ""}
+        ${needs.length ? section("Needs you", needs.length, needs.map((t) => ticket(t, { where: false, move: true, review: this.ticketReviews?.get(t.id) })).join(""), "section-group") : ""}
         ${section("Working now", working.length || null, working.length ? `<ul class="rows">${steady(working).map((t) => row(t, { where: false, move: true })).join("")}</ul>` : `<p class="empty">Add a task above to see its progress here.</p>`)}
         <section class="card form"><h2>Plan a batch</h2><p class="hint">Tick 2 to 10 backlog items or Jira tickets, or choose how many to take from the top of the backlog. One agent plans them together. Work starts after you approve the batch.</p>
           <label for="batch-next">Next N by priority</label><select id="batch-next"><option value="">Use ticked items</option>${Array.from({ length: 9 }, (_, i) => i + 2).map(n => `<option value="${n}" ${this.batchNext === String(n) ? "selected" : ""}>Next ${n}</option>`).join("")}</select>
           <button id="batch-start" class="primary">Plan these together</button>${this.batchError ? `<p class="inline-error" role="alert">${esc(this.batchError)}</p>` : ""}</section>
-        ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.map((t, i) => `<li data-key="${esc(t.id)}">${!t.kind && (!hasPlan(t) || t.lane === "fast" && !t.started_at) && !reserved.has(t.id) ? `<label class="pick"><input type="checkbox" data-batch-pick="${esc(t.id)}" aria-label="Include ${esc(t.title)} in batch" ${this.batchPicks.has(t.id) ? "checked" : ""}> Include</label>` : ""}<a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}" ${reserved.has(t.id) ? "disabled" : ""}>${reserved.has(t.id) ? "In a batch" : "Start"}</button></div></li>`).join("")}</ul>` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
+        ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.slice(0, this.backlogLimit ?? 20).map((t, i) => `<li data-key="${esc(t.id)}">${!t.kind && (!hasPlan(t) || t.lane === "fast" && !t.started_at) && !reserved.has(t.id) ? `<label class="pick"><input type="checkbox" data-batch-pick="${esc(t.id)}" aria-label="Include ${esc(t.title)} in batch" ${this.batchPicks.has(t.id) ? "checked" : ""}> Include</label>` : ""}<a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}" ${reserved.has(t.id) ? "disabled" : ""}>${reserved.has(t.id) ? "In a batch" : "Start"}</button></div></li>`).join("")}</ul>${backlog.length > (this.backlogLimit ?? 20) ? '<button class="quiet" type="button" data-more-backlog>Show more backlog tasks</button>' : ""}` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
         ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true }), "rows", "waiting-more")) : ""}
-        ${finished.length ? section("Finished", finished.length, recentRows(finished, (t) => finishedRow(t, { where: false }), "rows", "finished-more")) : ""}`);
+        ${finished.length ? section("Finished", this.data.finished_count ?? finished.length, `<ul class="rows">${finished.map(t => finishedRow(t, { where: false })).join("")}</ul>${this.data.finished_count > finished.length ? `<button class="quiet" type="button" data-more-finished ${this.finishedBusy ? "disabled" : ""}>${this.finishedBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.finishedError ? `<p class="inline-error" role="alert">${esc(this.finishedError)} Try Show more finished tasks again.</p>` : ""}`) : ""}`);
+      const moreFinished = body.querySelector("[data-more-finished]");
+      if (moreFinished) moreFinished.onclick = async () => {
+        this.finishedBusy = moreFinished.disabled = true;
+        moreFinished.textContent = "Loading finished tasks…";
+        this.finishedError = null;
+        this.finishedLimit = finished.length + 5;
+        try { await this.refresh(true, true); }
+        finally { this.finishedBusy = false; this.paint(); }
+      };
+      const moreBacklog = body.querySelector("[data-more-backlog]");
+      if (moreBacklog) moreBacklog.onclick = () => { this.backlogLimit = (this.backlogLimit ?? 20) + 20; this.paint(); };
       body.querySelector("#batch-start").onclick = () => this.startBatch(false);
       body.querySelector("#batch-next").onchange = e => { this.batchNext = e.target.value; };
       body.querySelectorAll("[data-batch-pick]").forEach(c => c.onchange = () => { c.checked ? this.batchPicks.add(c.dataset.batchPick) : this.batchPicks.delete(c.dataset.batchPick); });
@@ -1935,9 +2046,22 @@ const views = {
       this.conflictPanel = panel;
       this.paint();
     },
-    async load({ id }) { this.id = id; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; consolePoll = null; this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.researchPicks = new Set(); this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
-    async refresh(taskOnly = false) {
-      try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
+    async load({ id }) { this.id = id; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; consolePoll = null; this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.researchPicks = new Set(); this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
+    async refresh(taskOnly = false, tabOnly = false) {
+      const tab = ["checks", "history"].includes(this.tab) ? this.tab : "overview";
+      const request = this.detailRequest = api(`/api/tasks/${encodeURIComponent(this.id)}?view=${tab}`);
+      try {
+        const data = await request;
+        if (current !== this || this.detailRequest !== request) return;
+        this.data = data;
+        this.detailTab = tab;
+        this.tabError = this.error = null;
+      } catch (e) {
+        if (current !== this || this.detailRequest !== request) return;
+        if (tabOnly) this.tabError = e.message;
+        else this.error = e.message;
+      }
+      if (tabOnly) { this.paint(); return; }
       const t = this.data?.task;
       if (t?.jira_key && t.kind !== "research" && t.id === this.id) {
         const request = this.jiraRequest = api(`/api/tasks/${encodeURIComponent(t.id)}/jira/status`);
@@ -1947,8 +2071,30 @@ const views = {
           if (this.jiraRequest === request) { this.jira = null; this.jiraError = error.message; this.paint(); }
         });
       }
-      if (this.data && (!taskOnly || !this.project)) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = { ...d.project, build_speed: d.build_speed }; this.nextBuild = d.next_build; this.children = d.tasks; remember(d.tasks); await rememberDependencies([this.data.task], d.tasks); } catch {}
-      if (taskOnly && t) await rememberDependencies([t], this.children);
+      if (t) {
+        const related = [...new Set([...(t.batch?.items || []), ...(t.research?.created || [])])];
+        await Promise.all([
+          (async () => {
+            const flags = new URLSearchParams({ view: "task" });
+            if (!t.kind && (["ready", "stuck"].includes(t.state) || t.trying?.running)) flags.set("try", "1");
+            if (!t.kind && t.state === "done" && !t.undone && !t.reverts && (!t.build || t.jira_key)) flags.set("release", "1");
+            const key = flags.toString();
+            if (taskOnly && this.project && this.projectKey === key) return;
+            if (flags.size === 1) return;
+            try {
+              const d = await api(`/api/projects/${encodeURIComponent(t.project)}?${key}`);
+              this.project = { ...d.project, build_speed: d.build_speed };
+              this.projectKey = key;
+              this.nextBuild = d.next_build;
+            } catch {}
+          })(),
+          Promise.all(related.map(async id => {
+            try { return (await api(`/api/tasks/${encodeURIComponent(id)}?summary=related`)).task; }
+            catch { return null; }
+          })).then(children => { this.children = children.filter(Boolean); }),
+          rememberDependencies([t], []),
+        ]);
+      }
       if (this.data?.task && (this.data.task.state === "stuck" && !this.data.task.mismatch || this.data.task.trying?.exit)) {
         try { const d = await api(`/api/tasks/${encodeURIComponent(this.id)}/build`); this.buildDetails = { ...d, search: this.buildDetails?.search || "", ...(this.buildDetails?.actionError ? { actionError: this.buildDetails.actionError } : {}), ...(this.buildDetails?.diagnosis ? { diagnosis: this.buildDetails.diagnosis } : {}) }; } catch {}
       } else this.buildDetails = null;
@@ -2049,7 +2195,7 @@ const views = {
           ${(t.research?.created || []).length ? `<section class="card"><h2>Tasks from this research</h2><ul>${t.research.created.map(id => { const child = this.children?.find(c => c.id === id); return `<li><a href="/t/${esc(id)}">${tnum(id)}${esc(child?.title || "Task")}</a> — ${esc(child ? stateWord(child) : "Loading")}</li>`; }).join("")}</ul></section>` : ""}`);
         wireCategory();
         patch(document.getElementById("task-rest"), history);
-        document.getElementById("chat-host").innerHTML = "";
+        document.getElementById("conversation").hidden = true;
         document.getElementById("diff-host").hidden = true;
         root.querySelectorAll("[data-research-pick]").forEach(c => bind(c, "change", () => { this.researchPicks ||= new Set(); c.checked ? this.researchPicks.add(Number(c.dataset.researchPick)) : this.researchPicks.delete(Number(c.dataset.researchPick)); }));
         bind(document.getElementById("research-create"), "click", async e => {
@@ -2138,13 +2284,20 @@ const views = {
       }));
       updatePinHeight();
       // Conversation with the agent: steer it while it works, or ask about a plan or result.
-      if (!this.chatView && !["done", "cancelled"].includes(t.state)) {
+      const conversation = document.getElementById("conversation");
+      conversation.hidden = ["done", "cancelled"].includes(t.state);
+      const mountConversation = () => {
+        if (conversation.hidden || !conversation.open || this.chatView) return;
         const now = () => this.data.task.state;
-        this.chatView = openChat(document.getElementById("chat-host"), { scope: "task", id: t.id, project: t.project, api, md,
+        this.chatView = openChat(conversation.querySelector("#chat-host"), { scope: "task", id: t.id, project: t.project, api, md,
           title: () => (LIVE.has(now()) ? "Message the agent" : "Ask the agent"),
           hint: () => (LIVE.has(now()) ? "It gets your message at its next step and keeps working." : ["inbox", "queued"].includes(now()) ? "Your message is saved as a note for when work starts." : "Ask about this plan or result. Nothing changes until you use a button above."),
           onSuggest: (action, text) => { store.drafts.set(t.id, { key: action === "retry" ? "retry-note" : action, text }); this.paint(); scrollTo(0, 0); } });
-      } else this.chatView?.repaint();
+      };
+      conversation.ontoggle = () => { mountConversation(); if (conversation.open) seenOpenChats(); };
+      if (location.hash === "#conversation" && !this.chatView) conversation.open = true;
+      mountConversation();
+      if (conversation.open) this.chatView?.repaint();
       const hasCode = !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state);
       const reviews = this.data.reviews ?? [];
       const earlierFindings = reviews.filter(record => {
@@ -2154,18 +2307,18 @@ const views = {
         return !shown || (latest.reused_from ?? latest.id) !== record.id;
       });
       const pages = {
-        overview: `${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
+        overview: () => `${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
           ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${taskLinks(t)}${taskEditor(t)}
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
           ${t.owner_notes?.trim() ? section("Your notes", null, `<div class="prose">${md(t.owner_notes)}</div>`) : ""}`,
-        checks: `${section("Checks", null, t.gates?.length ? (`<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
+        checks: () => `${section("Checks", null, t.gates?.length ? (`<ul class="rows">${t.gates.map((g) => `<li><span class="t">${esc(g.name)}</span>
           <span class="state tone-${g.status === "passed" ? "good" : g.status === "failed" ? "bad" : g.status === "overridden" ? "wait" : g.status === "running" ? "info" : "quiet"}">${esc({ pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", skipped: "Not needed", overridden: "Accepted anyway" }[g.status] || g.status)}</span>
           <span class="sub">${esc(g.why || "")} ${(g.detail || "").length > 220 ? `<details id="gate-${esc(g.key)}" class="more"><summary>${esc(g.detail.slice(0, 180))}…</summary>${esc(g.detail)}</details>` : esc(g.detail || "")}${g.log ? gateLogHtml(t.id, g) : ""}</span>${g.tests_ran?.length ? `<details class="adv sub" id="test-files-${esc(g.key)}"><summary>Test files at the gate (${g.tests_ran.length})</summary><ul class="rows">${g.tests_ran.map(file => `<li><code>${esc(file)}</code></li>`).join("")}</ul></details>` : ""}${g.landing_tests ? `<p class="hint">${esc(g.landing_tests)}</p>` : ""}<div class="sub">${gateReviewHtml(g, this.data.reviews)}${activeRounds && reviewGate === g.key ? "" : reviewFindings(this.data.review_rounds?.[g.key], g.key, t.id, false)}</div></li>`).join("")}</ul>`) : `<p class="empty">Checks appear here when the task runs its verification.</p>`)}`,
-        plan: `${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
-        history: history + (earlierFindings.length ? `<details class="adv" id="earlier-findings"><summary>Earlier review findings</summary>
+        plan: () => `${section("Plan", null, t.plan?.trim() ? `<div class="prose">${md(t.plan)}</div>` : `<p class="empty">The plan appears here after Foreman reads the request.</p>`)}`,
+        history: () => history + (earlierFindings.length ? `<details class="adv" id="earlier-findings"><summary>Earlier review findings</summary>
           ${earlierFindings.map(r => gateReviewHtml({ key: r.gate, commit: r.commit }, [r])).join("")}</details>` : ""),
-        changes: `${t.worktree ? `<p class="hint">This task’s code is in this folder.</p>${folderPath(t.worktree)}` : ""}
+        changes: () => `${t.worktree ? `<p class="hint">This task’s code is in this folder.</p>${folderPath(t.worktree)}` : ""}
           ${t.test_weakening?.length ? `<section class="card"><details class="adv" id="test-weakening" open><summary>This change weakens ${t.test_weakening.length} test${t.test_weakening.length === 1 ? "" : "s"}</summary>
           <p class="hint">Foreman spotted test or check changes that could make a failing test pass without fixing the code. The reviewer must explain each one, or the task is blocked until it is fixed.</p>
           <ul class="rows">${t.test_weakening.map(f => `<li><span class="t">${esc(f.kind)}</span><span class="sub">${esc(f.key)}, ${esc(f.file)}<br><code>${esc(f.line)}</code></span></li>`).join("")}</ul></details></section>` : ""}
@@ -2179,7 +2332,10 @@ const views = {
           ${testUpdates.length ? `<section class="card"><details class="adv" id="test-updates" open><summary>Tests this change updated</summary>
             <ul class="rows">${testUpdates.map(update => `<li><div class="sub"><strong class="t">${esc(update.key)}, ${esc(update.test)}</strong><br><code>${esc(update.file)}</code></div><p class="sub">${esc(update.reason?.trim() || "No reason given")}</p></li>`).join("")}</ul></details></section>` : ""}`.trim(),
       };
-      patch(document.getElementById("task-rest"), pages[tab]);
+      const waitingForTab = ["checks", "history"].includes(tab) && this.detailTab !== tab;
+      patch(document.getElementById("task-rest"), waitingForTab
+        ? this.tabError ? `<p class="inline-error" role="alert">${esc(this.tabError)} Select the tab again to retry.</p>` : loadingLine
+        : pages[tab]());
       document.querySelectorAll("#task [data-wrong-finding], #task-rest [data-wrong-finding]").forEach(button => {
         button.onclick = async () => {
           button.disabled = true;
@@ -2210,7 +2366,7 @@ const views = {
       this.reviewKey = reviewKey;
       if ((review || this.diffView) && typeof scrollTo === "function" && scrollY !== keepY) scrollTo(0, keepY);
       if (hasCode && tab === "changes" && !this.diffView) { this.diffView = mountDiff(document.getElementById("diff-host"), { taskId: t.id, api }); this.diffState = t.state; }
-      else if (this.diffView && this.diffState !== t.state) { this.diffState = t.state; this.diffView.reload(); }
+      else if (tab === "changes" && this.diffView && this.diffState !== t.state) { this.diffState = t.state; this.diffView.reload(); }
     },
   },
 
@@ -2218,7 +2374,9 @@ const views = {
     async load({ p }) {
       document.title = "Graph — " + projectName(p);
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Graph</h1><p class="lede">How notes, tasks and files connect.</p></div><div id="graph-host">${loadingLine}</div>`;
-      this.graph = mountGraph(document.getElementById("graph-host"), { project: p, api, go });
+      const host = document.getElementById("graph-host");
+      const { mountGraph } = await import("./graph.js");
+      if (host.isConnected) this.graph = mountGraph(host, { project: p, api, go });
     },
     async refresh() { this.graph?.reload(); },
     unmount() { this.graph?.unmount(); },
@@ -2266,7 +2424,7 @@ const views = {
         }
       } catch (e) { if (current !== this || this.p !== p) return; this.fetchError = e.message; }
       this.paint();
-      if (this.status?.running || this.proposals.some((p) => p.status === "applying")) this.timer = setTimeout(() => { if (current === this && this.p === p) this.refresh(); }, 3000);
+      if (this.status?.running || this.proposals.some((p) => p.status === "applying")) this.timer = pollWhenVisible(() => { if (current === this && this.p === p) this.refresh(); }, 3000);
     },
     async act(action, id, enabled) {
       if (this.busy) return;
@@ -2501,7 +2659,7 @@ const views = {
       this.paint();
       clearTimeout(this.summaryTimer);
       if (this.list?.some(n => n.source?.summary === "pending")) {
-        this.summaryTimer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
+        this.summaryTimer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
       }
     },
     paint() {
@@ -2546,7 +2704,7 @@ const views = {
       for (const control of body.querySelectorAll("#source-search, #source-tag")) control.onblur = () => {
         if (list.some(n => n.source?.summary === "pending")) {
           clearTimeout(this.summaryTimer);
-          this.summaryTimer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
+          this.summaryTimer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
         }
       };
       body.querySelector("#source-search").oninput = e => { this.query = e.target.value; filter(); };
@@ -2587,7 +2745,14 @@ const views = {
     },
   },
 
-  usage,
+  usage: {
+    async load(params) {
+      this.module = (await import("./page-usage.js")).usage;
+      if (current === this) await this.module.load.call(this, params);
+    },
+    async refresh() { if (this.module && document.getElementById("usage-body")) await this.module.refresh.call(this); },
+    paint() { this.module?.paint.call(this); },
+  },
 
   projectNew: {
     async load() {
@@ -2655,7 +2820,7 @@ const views = {
     async load({ p }) {
       this.p = p; document.title = "Project settings — Foreman";
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1></div><div id="pe" class="stack"><p class="empty">Loading…</p></div>`;
-      let project; try { const data = await api(`/api/projects/${encodeURIComponent(p)}`); project = { ...data.project, share_access: data.share_access, shared_rules_default: data.shared_rules_default }; } catch (e) { document.getElementById("pe").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
+      let project; try { const data = await api(`/api/projects/${encodeURIComponent(p)}?view=settings`); project = { ...data.project, share_access: data.share_access, shared_rules_default: data.shared_rules_default }; } catch (e) { document.getElementById("pe").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
       document.getElementById("pe").innerHTML = `<form class="form project-form" id="pf" autocomplete="off">
         <div class="card form"><h2>Project folder</h2><div class="prose actions flush">${folderPath(project.repo + (project.subdir ? "/" + project.subdir : ""))}<button type="button" class="quiet" data-open-folder="${esc(p)}" data-folder="project">Open in Finder</button></div><p class="hint">Open in Finder shows this folder on this Mac.</p></div>
         <section class="card form" id="pf-setup-review"></section>
@@ -2709,7 +2874,11 @@ const views = {
         ${replySettings()}
         <div id="set" class="stack"><p class="empty">Loading…</p></div><section id="kind-models" class="card form"></section>`;
       await this.fetch();
-      this.refreshKinds = await mountKindModels(document.getElementById("kind-models"));
+      if (current !== this) return;
+      const host = document.getElementById("kind-models");
+      const { mountKindModels } = await import("./page-models.js");
+      if (!host.isConnected) return;
+      this.refreshKinds = await mountKindModels(host);
       if (["#health", "#providers"].includes(location.hash)) document.getElementById(location.hash.slice(1))?.scrollIntoView();
     },
     async fetch() {
@@ -2880,6 +3049,7 @@ const views = {
       this.chat = openChat(document.getElementById("pc-chat"), { scope: "project", id: p, project: p, api, md, title: "Conversation", hint: "Message the agent", onChange: () => this.refresh() });
     },
     async refresh() {
+      if (document.hidden) { liveReconnect = true; return; }
       let d; try { d = await api(`/api/projects/${encodeURIComponent(this.p)}/chat`); } catch { return; }
       const el = document.getElementById("pc-actions"); if (!el) return;
       el.innerHTML = d.messages.length ? `<div class="card"><h2>Continue this work</h2><div class="actions"><button class="primary" id="pc-task">${d.changes ? "Turn these changes into a task" : "Turn this into a task"}</button><button id="pc-reset">Start a new conversation</button></div><p class="inline-error" id="pc-err" role="alert" hidden></p></div>` : "";
@@ -2896,6 +3066,7 @@ const views = {
   release: {
     edits: new Map(),
     async load({ p }) {
+      this.storage = null; this.storageRequest = null; this.storageError = null;
       this.p = p; this.data = null; this.preflight = null; this.checks = null; this.checking = false; this.notes = null; this.batch = null; this.draft = null; this.draftError = null; this.drafting = null; this.error = null; document.title = "Release — " + projectName(p);
       view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1><p class="lede">Everything accepted since the last build goes out together.</p></div><div id="rel" class="stack"><p class="empty">Loading…</p></div>`;
       await this.refresh();
@@ -2950,9 +3121,18 @@ const views = {
           if (data.command && data.waiting.length && !data.state?.running) this.writeNotes(false);
         }
       } catch (e) { if (this.p !== p || this.pendingRefresh !== refresh) return; this.error = e.message; }
-      api(`/api/projects/${encodeURIComponent(this.p)}/release/storage`).then((st) => { this.storage = st; if (current === this) this.paint(); }).catch(() => {});
+      if (document.getElementById("release-storage")?.open) void this.loadStorage();
       this.paint(); clearTimeout(this.timer);
-      if (this.data?.state?.running || this.data?.made?.running) this.timer = setTimeout(() => { if (current === this) this.refresh(); }, 3000);
+      if (this.data?.state?.running || this.data?.made?.running) this.timer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
+    },
+    async loadStorage() {
+      if (current !== this || this.storageRequest) return;
+      this.storageError = null;
+      const request = this.storageRequest = api(`/api/projects/${encodeURIComponent(this.p)}/release/storage`);
+      this.paint();
+      try { this.storage = await request; }
+      catch (error) { this.storageError = error.message; }
+      finally { this.storageRequest = null; this.paint(); }
     },
     async act(stop, anyway) {
       this.error = null; this.busy = true; this.paint();
@@ -2997,15 +3177,21 @@ const views = {
         <p>You can still cut this build. Sharing these files adds them to Foreman's copies.</p>
         <ul class="rows">${problems.map((problem) => `<li><span class="t">${esc(problem.path)}</span><span class="sub">Mentioned in ${problem.mentioned_in.map(esc).join(", ")}</span><div class="actions"><button data-preflight-share="${esc(problem.path)}" ${this.sharing ? "disabled" : ""}>Share it</button></div></li>`).join("")}</ul>
         ${this.preflight.partial ? `<p class="hint">The check reached its time limit. There may be more files.</p>` : ""}</section>` : "";
-      const kept = !st ? "" : section("Kept on this Mac", null, `<div class="card">
+      const kept = st ? `<div class="card">
         ${buildStorageHtml(this.p, st.builds, folderPath)}
         ${st.prepared ? `<p>Prepared files: <strong>${esc(size(st.prepared.bytes))}</strong>. Build folder: <strong>${esc(size(st.prepared.build_bytes))}</strong>. Build copy: <strong>${esc(size(st.prepared.copy_bytes || 0))}</strong>.</p><button data-clear-prepared="${esc(this.p)}">Clear prepared files</button><button data-clear-build="${esc(this.p)}">Clear this project’s build folder</button>` : ""}
         ${st.files.length ? recentRows(st.files, (f) => `<li><span class="t">${esc(f.file.split("/").at(-1))}</span>
           <span class="actions flush">${f.exists ? `<button class="quiet" data-reveal data-file="${esc(f.file)}">Show in Finder</button>` : ""}<button class="quiet" data-kept-delete="${esc(f.file)}">${f.exists ? "Delete" : "Forget"}</button></span><span class="sub meta-line"><span>${esc(f.name)}${f.build ? ", build " + esc(f.build) : ""}</span><span>Made ${esc(when(f.at))}</span><span>${f.exists ? esc(size(f.bytes)) : "No longer on disk"}</span></span></li>`, "rows", "kept-more") : `<p class="soft">No made files are being kept.</p>`}
         ${st.copy ? `<p class="inset-top">Foreman's release copy takes <strong>${esc(size(st.copy.bytes))}</strong>. It holds the installed packages and build leftovers that make the next release faster, and the files above.</p>${folderPath(st.copy.path)}
           <div class="actions"><button data-kept-copy ${s?.running || m?.running ? "disabled" : ""}>Remove the release copy</button></div>
-          <p class="hint">Removing it also deletes the files above. Nothing in your checkout or on Develop changes, and Foreman rebuilds the copy the next time you cut a build, which makes that build slower. The size counts large asset folders in full even though they share disk space with your checkout.</p>` : ""}</div>`);
-      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${checksCard}${preflight}${body}${jira}${share}${kept}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
+          <p class="hint">Removing it also deletes the files above. Nothing in your checkout or on Develop changes, and Foreman rebuilds the copy the next time you cut a build, which makes that build slower. The size counts large asset folders in full even though they share disk space with your checkout.</p>` : ""}</div>` : this.storageError
+        ? `<p class="inline-error" role="alert">${esc(this.storageError)} Close and reopen this section to try again.</p>`
+        : `<p class="hint" role="status">Loading storage…</p>`;
+      const storage = `<section class="sheet"><details class="adv" id="release-storage"><summary>Kept on this Mac</summary>${kept}</details></section>`;
+      patch(el, `${section("Going out in " + build, waiting.length || null, list)}${checksCard}${preflight}${body}${jira}${share}${storage}${this.error ? `<p class="inline-error" role="alert">${esc(this.error)}</p>` : ""}`);
+      el.querySelector("#release-storage").ontoggle = ({ target }) => {
+        if (target.open && !this.storage) void this.loadStorage();
+      };
       el.querySelector("[data-release-check]").onclick = () => this.checkRelease();
       el.querySelectorAll("[data-preflight-share]").forEach((button) => bind(button, "click", async () => {
         const p = this.p, path = button.dataset.preflightShare; this.sharing = true; this.error = null; this.paint();
@@ -3152,6 +3338,8 @@ async function mountProjectTuning(project) {
     for (const agent of ["claude", "codex"]) if (catalog?.agents?.[agent]?.some(model => model.id)) MODELS[agent] = catalog.agents[agent];
     [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl)]);
   } catch (e) { host.innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
+  if (!host.isConnected) return;
+  const { mountKindModels } = await import("./page-models.js");
   if (!host.isConnected) return;
   const refreshKinds = await mountKindModels(document.getElementById("kind-models"), p, data, state => {
     data = state;
@@ -3492,7 +3680,7 @@ async function render() {
   openChats.splice(0).forEach((c) => c.unmount());
   current.unmount?.();
   // A late fetch keeps its old receiver, even on navigation between two task URLs.
-  const page = views[name] = { ...views[name] };
+  const page = views[name] = { ...views[name], ticketReviews: new Map(), recentExtra: null, recentBusy: false, recentError: null };
   current = page;
   view.innerHTML = loadingLine;
   const paint = page.originalPaint ||= page.paint || (() => {});
@@ -3603,7 +3791,7 @@ function onChatReply({ scope, id, message }) {
   if (isOpen(scope, id) && chatFocused()) { markSeen(scope, id, [message]); return; }
   const title = scope === "project" ? "Project chat, " + projectName(id) : id + ": " + (knownTasks.get(id)?.title || "Task");
   const preview = message.text.replace(/!?(\[([^\]]*)\])\([^)]*\)/g, "$2").replace(/[`*_#>~]/g, "").replace(/\s+/g, " ").slice(0, 120);
-  const url = scope === "project" ? `/p/${encodeURIComponent(id)}/chat` : `/t/${encodeURIComponent(id)}`;
+  const url = scope === "project" ? `/p/${encodeURIComponent(id)}/chat` : `/t/${encodeURIComponent(id)}#conversation`;
   const entry = { t: message.t, scope, id, title, preview, n: unreadFor(scope, id) + 1, messageId: message.id, messageIds: [...(chatUnread[key]?.messageIds || [chatUnread[key]?.messageId].filter(Boolean)), message.id], url };
   chatUnread[key] = entry; saveChatState(); paintNav(); current.paint?.(); replyTitle();
   if (!alertsOn()) return;
@@ -3728,9 +3916,10 @@ const liveTasks = new Map();
 const liveProjects = new Set();
 let liveOverview = false, liveReconnect = false, liveRunning = false, liveReady = false, liveLast = 0;
 function refreshSoon() {
-  if (!liveReady || refreshTimer || liveRunning) return;
+  if (!liveReady || refreshTimer || liveRunning || document.hidden) return;
   refreshTimer = setTimeout(async () => {
     refreshTimer = null;
+    if (document.hidden) return;
     const wait = scrollWait();
     if (wait) { refreshTimer = setTimeout(() => { refreshTimer = null; refreshSoon(); }, wait); return; }
     const page = current, changes = [...liveTasks.values()], projects = new Set(liveProjects), overview = liveOverview, reconnect = liveReconnect;
@@ -3741,6 +3930,7 @@ function refreshSoon() {
       const refreshOverview = reconnect || overview || listChanges.length > 0;
       if (refreshOverview) await loadOverview();
       if (current !== page) return;
+      if (document.hidden) { liveReconnect = true; return; }
       if (page === views.home) {
         if (!refreshOverview) return;
         if (reconnect || overview) await page.refresh();
@@ -3791,7 +3981,8 @@ function connect() {
   es.addEventListener("provider-notices", e => {
     const notices = JSON.parse(e.data);
     store.overview.notices = [...(store.overview.notices || []).filter(row => row.kind !== "provider"), ...notices];
-    if (current === views.home) current.paint();
+    if (document.hidden) liveOverview = true;
+    else if (current === views.home) current.paint();
   });
   es.addEventListener("overview", (e) => {
     try {
@@ -3816,16 +4007,24 @@ function connect() {
   es.addEventListener("error", () => { linkState.textContent = "Reconnecting to Foreman…"; linkState.classList.add("off"); });
 }
 
-connect();
-const taskOrProject = /^\/(?:p|t)\/[^/]+$/.test(location.pathname);
-if (!taskOrProject && location.pathname !== "/") await loadOverview();
-const initialPage = render();
-const startingPage = current;
-if (taskOrProject) void loadOverview().then(() => {
-  if (current === startingPage && (startingPage === views.project || startingPage === views.task) && startingPage.data) startingPage.paint();
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && (liveTasks.size || liveOverview || liveReconnect)) refreshSoon();
 });
-liveReady = true;
-if (liveTasks.size || liveOverview || liveReconnect) refreshSoon();
-await initialPage;
+
+async function start() {
+  loadedUi = /\/assets\/([a-f0-9]{12})\/app\.js$/.exec(new URL(import.meta.url).pathname)?.[1];
+  connect();
+  const taskOrProject = /^\/(?:p|t)\/[^/]+$/.test(location.pathname);
+  if (!taskOrProject && location.pathname !== "/") await loadOverview();
+  const initialPage = render();
+  const startingPage = current;
+  if (taskOrProject) void loadOverview().then(() => {
+    if (current === startingPage && (startingPage === views.project || startingPage === views.task) && startingPage.data) startingPage.paint();
+  });
+  liveReady = true;
+  if (liveTasks.size || liveOverview || liveReconnect) refreshSoon();
+  await initialPage;
+}
+void start();
 
 export { view, store, esc, folderPath, api, patch, pc, pdot, projectName, wireTuningCards, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks };

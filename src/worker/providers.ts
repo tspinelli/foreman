@@ -54,7 +54,7 @@ async function inspect(store: ForemanStore, settings: Settings, agent: Agent) {
 }
 
 const pending = new Map<string, Promise<Saved>>();
-export async function providerState(store: ForemanStore, settings: Settings, refresh = false, knownTasks?: Task[]): Promise<ProviderState> {
+export async function providerState(store: ForemanStore, settings: Settings, refresh = false, knownTasks?: readonly { worker?: Pick<NonNullable<Task['worker']>, 'pause'> }[]): Promise<ProviderState> {
   const [saved, pauses, tasks, readings] = await Promise.all([
     readSaved(await store.path('providers-state.json')), store.chatPauses(), knownTasks ?? store.listTasks(), store.readAllowance(),
   ]);

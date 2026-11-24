@@ -163,27 +163,14 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   async function taskList(project?: string) {
     return store.listTaskSummaries(project, taskSummary);
   }
-  async function withReview(task: ReturnType<typeof taskSummary>) {
-    const gate = task.decision?.gate ?? task.gates?.find(g => g.status === 'failed')?.key;
-    if (!task.needs_you || gate !== 'review' && gate !== 'security') return task;
-    const [events, runs] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id)]);
-    return { ...task, review_rounds: { [gate]: reviewView(events, runs)[gate].map(round => ({
-      model: round.model, round: round.round, fixed: round.fixed, repeated: round.repeated, new: round.new, split: round.split,
-      repeatedIds: round.repeatedIds,
-      findings: round.findings.map(({ id, priority, file, text, line }) => ({ id, priority, file, text, line })),
-      notes: round.notes.map(({ priority, file, text }) => ({ priority, file, text })),
-      fixedFindings: round.fixedFindings.map(({ text }) => ({ text })),
-    })) } };
-  }
   async function readOverview() {
     const [waiting, overview, notices, providers] = await Promise.all([
       waitingItems(store), store.overview(taskSummary), models.notices(),
-      store.readSettings().then(settings => providerState(store, settings)),
+      Promise.all([store.readSettings(), store.listTaskSummaries(undefined, ({ worker }) => ({ worker: worker?.pause && { pause: worker.pause } }))])
+        .then(([settings, tasks]) => providerState(store, settings, false, tasks)),
     ]);
-    const [{ checked_at, items }, needs_you] = await Promise.all([
-      health.view(waiting), Promise.all(overview.needs_you.map(withReview)),
-    ]);
-    return { ...overview, needs_you, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
+    const { checked_at, items } = await health.view(waiting);
+    return { ...overview, recent: overview.recent.slice(0, 5), recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -198,7 +185,11 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (!path.startsWith('/api/') && path !== '/api') {
       if (method !== 'GET' && method !== 'HEAD') throw new ForemanError('Use GET to read this page.', 405);
       const notePage = /^\/p\/[a-z0-9-]+\/notes\/(?:research\/|map\/)?[^/]+\.md$/.test(path);
-      return staticFile(res, uiDir, notePage ? '/index.html' : path, method === 'HEAD');
+      const asset = /^\/assets\/([a-f0-9]{12})\/([a-z][a-z0-9-]*\.(?:js|css))$/.exec(path);
+      if (asset && asset[1] !== ui_version) throw new ForemanError('Foreman was updated. Reload to use the new version.', 404);
+      return staticFile(res, uiDir, asset ? '/' + asset[2] : notePage ? '/index.html' : path, {
+        head: method === 'HEAD', version: ui_version, immutable: Boolean(asset), acceptEncoding: req.headers['accept-encoding'],
+      });
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
     if (method === 'GET' && path === '/api/providers') {
@@ -220,9 +211,15 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (method === 'GET' && path === '/api/overview') {
       const start = performance.now();
       const data = await (overviewRequest ??= readOverview().finally(() => { overviewRequest = undefined; }));
-      send(res, data);
-      health.recordOverview(performance.now() - start);
+      send(res, data, 200, bytes => health.recordOverview(performance.now() - start, bytes));
       return;
+    }
+    if (method === 'GET' && path === '/api/recent-tasks') {
+      const after = url.searchParams.get('after');
+      const rows = (await taskList()).filter(task => ['done', 'cancelled'].includes(task.state) && !task.declined).slice(0, 20);
+      const offset = rows.findIndex(task => task.id === after) + 1;
+      if (!offset) throw new ForemanError('The finished list changed. Reload the board to continue.', 409);
+      return send(res, { tasks: rows.slice(offset, offset + 5), more: rows.length > offset + 5 });
     }
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
@@ -454,21 +451,50 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
       const id = match[1];
-      const tasks = () => taskList(id).then(rows => Promise.all(rows.map(withReview)));
+      const tasks = () => taskList(id);
+      const finishedParam = Number(url.searchParams.get('finished'));
+      const finishedLimit = Number.isSafeInteger(finishedParam) && finishedParam >= 5 ? finishedParam : 5;
+      const projectRows = async () => {
+        const rows = await tasks();
+        const finished = rows.filter(task => !task.declined && ['done', 'cancelled'].includes(task.state));
+        const shown = new Set(finished.slice(0, finishedLimit).map(task => task.id));
+        return {
+          tasks: rows.filter(task => !['done', 'cancelled'].includes(task.state) || shown.has(task.id)),
+          finished_count: finished.length,
+          release_count: rows.filter(task => !task.kind && task.state === 'done' && !task.build && !task.undone && !task.reverts).length,
+        };
+      };
+      if (url.searchParams.get('view') === 'project-tasks') return send(res, await projectRows());
       if (url.searchParams.get('tasks_only') === '1') return send(res, { tasks: await tasks() });
       const project = await store.getProject(id);
-      const signal = AbortSignal.timeout(5000);
-      const [branches, share_access, local_base, build_speed, shared, taskRows, next_build] = await Promise.all([
-        Promise.all([
+      if (url.searchParams.get('view') === 'task') {
+        const [build_speed, next_build] = await Promise.all([
+          url.searchParams.get('try') === '1' ? buildSpeed(store, project) : undefined,
+          url.searchParams.get('release') === '1' ? releases.nextBuild(id) : undefined,
+        ]);
+        return send(res, { project: { try: project.try?.map(({ name }) => ({ name })), release: Boolean(project.release), last_build: project.last_build }, build_speed, next_build });
+      }
+      const view = url.searchParams.get('view');
+      const branchesFor = () => {
+        const signal = AbortSignal.timeout(5000);
+        return Promise.all([
           git(project.repo, ['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'], signal),
           project.base || resolveBase(project.repo, signal).then(base => base.name),
-        ]).then(([refs, base]) => refs.split('\n').filter(name => name !== base && safeBranch(name)), () => []),
+        ]).then(([refs, base]) => refs.split('\n').filter(name => name !== base && safeBranch(name)));
+      };
+      if (view === 'branches') return send(res, { branches: await branchesFor() });
+      if (view === 'project') {
+        const [rows, local_base] = await Promise.all([projectRows(), localBaseNotice(store, project).catch(() => null)]);
+        return send(res, { project: { name: project.name, release: Boolean(project.release), fast_lane: project.fast_lane, checks: project.checks, gates: project.gates, jira: project.jira }, ...rows, local_base });
+      }
+      const [branches, share_access, local_base, build_speed, shared, taskRows, next_build] = await Promise.all([
+        view === 'settings' ? undefined : branchesFor().catch(() => []),
         fileAccess(project).catch(() => null),
-        localBaseNotice(store, project).catch(() => null),
-        buildSpeed(store, project),
+        view === 'settings' ? undefined : localBaseNotice(store, project).catch(() => null),
+        view === 'settings' ? undefined : buildSpeed(store, project),
         sharedRules({ ...project, shared_rules: undefined }).catch(() => null),
-        tasks(),
-        releases.nextBuild(id),
+        view === 'settings' ? undefined : tasks(),
+        view === 'settings' ? undefined : releases.nextBuild(id),
       ]);
       return send(res, { project, branches, share_access, local_base, build_speed, shared_rules_default: shared?.path ?? null, tasks: taskRows, next_build });
     }
@@ -674,15 +700,36 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       await store.orderBacklog(match[1], (await body(req)).order); return send(res, { ok: true });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'GET') {
-      if (url.searchParams.get('summary') === '1') {
-        const task = await store.getTaskSummary(match[1], ({ id, title, state, backlog }) => ({ id, title, state, backlog: Boolean(backlog) }));
+      const summaryMode = url.searchParams.get('summary');
+      if (summaryMode === '1' || summaryMode === 'related') {
+        const task = await store.getTaskSummary(match[1], ({ id, title, state, backlog, kind, unlanded }) => ({
+          id, title, state, backlog: Boolean(backlog), ...(summaryMode === 'related' ? { kind, unlanded } : {}),
+        }));
         return send(res, { task });
       }
-      const task = await store.getTask(match[1]); const [events, runs, reviews] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id), store.readReviews(task.id)]);
-      const review_rounds = reviewView(events, runs);
-      const latest = review_rounds[task.decision?.gate ?? task.gates?.find(g => g.status === 'failed')?.key ?? '']?.at(-1);
+      const view = url.searchParams.get('view');
+      if (view === 'review') {
+        const id = await store.getTaskSummary(match[1], task => task.id);
+        const [events, runs] = await Promise.all([store.readEvents(id), store.readRuns(id)]);
+        return send(res, { review_rounds: reviewView(events, runs) });
+      }
+      const task = await store.getTask(match[1]);
+      const gate = task.decision?.gate ?? task.gates?.find(g => g.status === 'failed')?.key ?? '';
+      const history = view === null || view === 'history' || task.kind === 'research' || task.kind === 'batch';
+      const checks = view === null || view === 'checks';
+      const active = ['stuck', 'decision'].includes(task.state) && Boolean(gate);
+      const [events, runs, reviews] = await Promise.all([
+        store.readEvents(task.id),
+        history || checks || active ? store.readRuns(task.id) : [],
+        history || checks || ['decision', 'done'].includes(task.state) ? store.readReviews(task.id) : [],
+      ]);
+      const rounds = checks || active ? reviewView(events, runs) : {};
+      const latest = rounds[gate]?.at(-1);
+      const review_rounds = checks ? rounds : active && rounds[gate] ? { [gate]: rounds[gate] } : {};
+      const visibleEvents = history ? events : events.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
+      const visibleReviews = history || checks ? reviews : reviews.filter(r => r.gate === 'report');
       const review_note = latest ? 'Fix these:\n' + formatFindings(latest.findings) + '\n\nLeave these for a follow-up:\n' + formatFindings(latest.notes) : '';
-      return send(res, { task, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events, runs, reviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

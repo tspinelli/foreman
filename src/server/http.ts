@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { readFile, realpath, stat } from 'node:fs/promises';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { ForemanError } from '../core/index.ts';
 import { object } from '../core/validation.ts';
 
@@ -13,9 +15,11 @@ export const contentType = (name: string): string => ({
   '.avif': 'image/avif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.wasm': 'application/wasm',
 }[extname(name).toLowerCase()] || 'application/octet-stream');
 
-export function send(res: ServerResponse, value: unknown, status = 200): void {
+export function send(res: ServerResponse, value: unknown, status = 200, measure?: (bytes: number) => void): void {
+  const json = JSON.stringify(value);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(value));
+  res.end(json);
+  if (measure) measure(json === undefined ? 0 : Buffer.byteLength(json));
 }
 
 export async function body(req: IncomingMessage): Promise<Record<string, any>> {
@@ -45,7 +49,11 @@ export function guardHost(req: IncomingMessage): void {
   }
 }
 
-export async function staticFile(res: ServerResponse, root: string, pathname: string, head = false): Promise<void> {
+const compress = promisify(gzip);
+
+export async function staticFile(res: ServerResponse, root: string, pathname: string, { head, version, immutable, acceptEncoding }: {
+  head: boolean; version: string; immutable: boolean; acceptEncoding?: string;
+}): Promise<void> {
   const candidate = resolve(root, '.' + pathname);
   const rel = relative(root, candidate);
   if (rel === '..' || rel.startsWith('..' + sep) || pathname.includes('\\') || pathname.includes('\0') || pathname.split('/').some(part => part.startsWith('.'))) throw new ForemanError('That file could not be found.', 404);
@@ -59,8 +67,23 @@ export async function staticFile(res: ServerResponse, root: string, pathname: st
   try {
     const actual = await realpath(file); const realRoot = await realpath(root); const inside = relative(realRoot, actual);
     if (inside === '..' || inside.startsWith('..' + sep)) throw new ForemanError('That file could not be found.', 404);
-    const bytes = await readFile(actual);
-    res.writeHead(200, { 'Content-Type': contentType(actual), 'Cache-Control': 'no-cache', 'Content-Length': bytes.length });
+    let bytes = await readFile(actual);
+    const extension = extname(actual);
+    if (extension === '.html') {
+      bytes = Buffer.from(bytes.toString('utf8').replaceAll('/assets/UI_VERSION/', `/assets/${version}/`));
+    }
+    const compressible = ['.html', '.js', '.css'].includes(extension);
+    const encodings = (acceptEncoding ?? '').toLowerCase().split(',').map(value => value.trim().split(/\s*;\s*/));
+    const encoding = encodings.find(([name]) => name === 'gzip') ?? encodings.find(([name]) => name === '*');
+    const zipped = compressible && encoding && (!encoding[1] || Number(encoding[1].replace(/^q=/, '')) > 0);
+    if (zipped) bytes = await compress(bytes);
+    res.writeHead(200, {
+      'Content-Type': contentType(actual),
+      'Cache-Control': immutable && (extension === '.js' || extension === '.css') ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'Content-Length': bytes.length,
+      ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
+      ...(zipped ? { 'Content-Encoding': 'gzip' } : {}),
+    });
     res.end(head ? undefined : bytes);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new ForemanError('The UI files are not available yet.', 404);

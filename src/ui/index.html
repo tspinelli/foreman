@@ -8,7 +8,7 @@
     // Apply the chosen theme before first paint. "system" means no attribute.
     try { var t = localStorage.getItem("foreman-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}
   </script>
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/assets/UI_VERSION/styles.css">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233157d5'/%3E%3Cpath d='M10 9h13v4H14v3h7v4h-7v4h-4z' fill='%23fff'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -30,6 +30,6 @@
   <div id="update-notice" class="card notice meta-line" role="status" hidden><span>Foreman was updated. Reload to use the new version.</span><button type="button" class="primary" data-reload>Reload</button></div>
   <p id="test-copy-notice" role="status" hidden>Test copy of Foreman. Agents will not run here. New tasks stay waiting.</p>
   <main id="view" tabindex="-1"><p class="empty" role="status">Loading…</p></main>
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/assets/UI_VERSION/app.js"></script>
 </body>
 </html>

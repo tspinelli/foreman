@@ -46,11 +46,12 @@ test('page modules are imported by the shell and use exported helpers', async ()
   const shell = await readFile(new URL('app.js', ui), 'utf8');
   const names = (list: string) => list.split(',').map(name => name.trim()).filter(Boolean);
   const exports = new Set(names(shell.match(/^export\s*\{([^}]*)\}/m)![1]));
-  const imports = [...shell.matchAll(/^import\s*\{[^}]*\}\s*from\s*["']\/([^"']+)["']/gm)].map(match => match[1]);
+  const imports = [...shell.matchAll(/import\(["']\.\/([^"']+)["']\)/g)].map(match => match[1]);
   for (const file of (await readdir(ui)).filter(file => /^page-.*\.js$/.test(file))) {
-    assert.ok(imports.includes(file), `app.js must import ${file}`);
+    assert.ok(imports.includes(file), `app.js must import ${file} on demand`);
+    assert.ok(!shell.split("\n").some(line => line.startsWith("import ") && line.includes(file)));
     const page = await readFile(new URL(file, ui), 'utf8');
-    for (const match of page.matchAll(/^import\s*\{([^}]*)\}\s*from\s*["']\/app\.js["']/gm)) {
+    for (const match of page.matchAll(/^import\s*\{([^}]*)\}\s*from\s*["']\.\/app\.js["']/gm)) {
       for (const name of names(match[1])) assert.ok(exports.has(name), `${file} needs app.js to export ${name}`);
     }
   }
@@ -145,7 +146,8 @@ test('live task changes update the shared overview without refreshing unrelated 
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const code = source.slice(source.indexOf('const liveTasks ='), source.indexOf('function connect()'));
   const calls: string[] = [];
-  let scheduled: () => Promise<void>;
+  let scheduled: (() => Promise<void>) | undefined;
+  const document = { hidden: false };
   const views = {
     task: { id: 'demo-0001', refresh: () => calls.push('task') },
     project: { p: 'demo', paint: () => calls.push('project paint'), refresh: () => calls.push('project fetch') },
@@ -158,7 +160,11 @@ test('live task changes update the shared overview without refreshing unrelated 
       refreshSoon();
       await flush();
     }`, {
-    views, current: null, flush: () => scheduled(), scrollWait: () => 0,
+    views, current: null, document, flush: () => {
+      const callback = scheduled;
+      scheduled = undefined;
+      return callback?.();
+    }, scrollWait: () => 0,
     loadOverview: () => calls.push('overview'),
     setTimeout(callback: () => Promise<void>) { scheduled = callback; return 1; },
   });
@@ -168,7 +174,14 @@ test('live task changes update the shared overview without refreshing unrelated 
   await run(views.project, change);
   assert.deepEqual(calls.splice(0), ['overview', 'project paint']);
   await run(views.task, { id: 'demo-0001', project: 'demo', detail_only: true });
-  assert.deepEqual(calls, ['task']);
+  assert.deepEqual(calls.splice(0), ['task']);
+  document.hidden = true;
+  await run(views.project, { id: 'demo-0002', project: 'demo' });
+  await run(views.project, { id: 'demo-0003', project: 'demo' });
+  assert.deepEqual(calls, []);
+  document.hidden = false;
+  await run(views.project);
+  assert.deepEqual(calls, ['overview', 'project fetch']);
 });
 
 test('cancel buttons resolve to a runnable action', async () => {
@@ -202,7 +215,7 @@ test('cancel buttons resolve to a runnable action', async () => {
 test('task kind updates the composer wording without clearing the owner question', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const listeners = new Map<string, () => void>();
-  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list'].map(id => [id, { value: '', textContent: '', placeholder: '', hidden: false, addEventListener() {} }]));
+  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options', 'c-from', 'c-from-empty'].map(id => [id, { value: '', textContent: '', placeholder: '', hidden: false, addEventListener() {} }]));
   const titleLabel = { textContent: 'Title' };
   let kind = 'change';
   const form = {
@@ -574,7 +587,7 @@ test('research page uses task styling, live history and usage without note metad
   const cacheUsage = runInNewContext(source.slice(source.indexOf('const PRICES ='), source.indexOf('const projectName =')) + '\ncacheUsage');
   const start = source.indexOf('    paint() {', source.indexOf('\n  task: {'));
   const end = source.indexOf('\n  graph: {', start);
-  const elements = Object.fromEntries(['task', 'task-rest', 'chat-host', 'diff-host', 'research-create'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] }]));
+  const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host', 'research-create'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n({' + source.slice(start, source.lastIndexOf('\n  },', end)) + '}).paint', {
     bind() {}, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,

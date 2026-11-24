@@ -87,3 +87,10 @@ export function insightsHtml(data, options = {}) {
     ${projectMapHtml(data.project_map)}
     <h2>Suggestions</h2>${data.suggestions.length ? `<div class="ins-suggestions">${data.suggestions.map((s, i) => suggestionHtml(s, i, options.states?.get(suggestionKey(s)), options.projectChip?.(s) || '', options.allowDismiss)).join('')}</div>` : '<p class="empty">Suggestions appear here once agent runs provide enough evidence.</p>'}</section>`;
 }
+
+export function ruleText(rule) {
+  if (!rule) return "No rule";
+  if (rule === "inherited") return "Inherited setting";
+  const effort = rule.effort === "auto" ? "automatic effort" : rule.effort ? rule.effort + " effort" : "agent default effort";
+  return [rule.agent === "codex" ? "Codex" : "Claude", rule.model || "default", effort].join(" · ");
+}

@@ -59,7 +59,7 @@ export function mountSetup(host, { api, folder, project, initial, adding = false
     }
   }
   if (project) api(`/api/projects/${encodeURIComponent(project)}/preparation`).then(async info => {
-    const { folderPath } = await import("/app.js");
+    const { folderPath } = await import("./app.js");
     const out = host.querySelector('[data-preparation-info]'); if (!out || !host.isConnected) return;
     testPickers(info.test_files);
     const gate = host.closest('form')?.querySelector('[data-build-gate]');

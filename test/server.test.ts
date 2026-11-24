@@ -7,6 +7,7 @@ import { resolveTarget, terminalFolderAllowed } from '../src/server/folders.ts';
 import { uiVersion } from '../src/server/app.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 import { fixture } from './server-fixture.ts';
 import { Jira } from '../src/integrations/jira.ts';
 import { chatSuggestions } from '../src/server/chat-suggestions.ts';
@@ -414,6 +415,95 @@ test('overview identifies a copy with agents disabled', async t => {
   assert.equal((await json('/api/overview')).data.worker_enabled, false);
 });
 
+test('task overview leaves review files and run receipts for Checks or History', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  const task = await store.createTask('ibird-react', { title: 'Task history', request: '' });
+  await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'activity', text: 'Reading task history.', data: {} });
+  const runs = t.mock.method(store, 'readRuns');
+  const reviews = t.mock.method(store, 'readReviews');
+  const path = `/api/tasks/${task.id}`;
+  const overview = await json(path + '?view=overview');
+  assert.equal(overview.status, 200);
+  assert.equal(overview.data.events.length, 0);
+  assert.equal(runs.mock.callCount(), 0);
+  assert.equal(reviews.mock.callCount(), 0);
+  const history = await json(path + '?view=history');
+  assert.ok(history.data.events.some(event => event.text === 'Reading task history.'));
+  assert.equal(runs.mock.callCount(), 1);
+  assert.equal(reviews.mock.callCount(), 1);
+});
+
+test('board and project views defer review receipts until a review is requested', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  // The live stream can read events in response to filesystem notifications independently of HTTP.
+  store.close();
+  const task = await store.createTask('ibird-react', { title: 'Stopped at review', request: '' }, row => ({
+    ...row, state: 'stuck', needs_you: true, needs_you_reason: 'Review found a blocker.',
+    gates: [{ key: 'review', name: 'Review', why: '', detail: '', rounds: 1, status: 'failed' }],
+  }));
+  const events = t.mock.method(store, 'readEvents');
+  const runs = t.mock.method(store, 'readRuns');
+  const reviews = t.mock.method(store, 'readReviews');
+  const project = '/api/projects/ibird-react';
+  const overview = await json('/api/overview');
+  assert.equal(overview.data.needs_you[0].id, task.id);
+  const page = await json(project + '?view=project');
+  assert.equal(page.data.tasks[0].id, task.id);
+  assert.ok(!('branches' in page.data));
+  assert.ok(!('share_access' in page.data));
+  assert.equal(events.mock.callCount(), 0);
+  assert.equal(runs.mock.callCount(), 0);
+  const detail = await json(`/api/tasks/${task.id}?view=review`);
+  assert.equal(detail.status, 200);
+  assert.ok(Array.isArray(detail.data.review_rounds.review));
+  assert.equal(events.mock.callCount(), 1);
+  assert.equal(runs.mock.callCount(), 1);
+  assert.equal(reviews.mock.callCount(), 0);
+});
+
+test('board sends five finished rows and continues from the last shown task', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  for (let i = 0; i < 11; i++) {
+    await store.createTask('ibird-react', { title: `Finished ${i + 1}`, request: '' },
+      row => ({ ...row, state: 'done' }));
+  }
+  const { data } = await json('/api/overview');
+  assert.equal(data.recent.length, 5);
+  assert.equal(data.recent_more, true);
+  const project = '/api/projects/ibird-react?view=';
+  const initial = (await json(project + 'project')).data;
+  assert.equal(initial.finished_count, 11);
+  assert.equal(initial.tasks.length, 5);
+  assert.equal((await json(project + 'project-tasks&finished=10')).data.tasks.length, 10);
+  const more = (after: string) => json(`/api/recent-tasks?after=${after}`);
+  const second = (await more(data.recent.at(-1).id)).data;
+  assert.equal(second.tasks.length, 5);
+  assert.equal(second.more, true);
+  const third = (await more(second.tasks.at(-1).id)).data;
+  assert.equal(third.tasks.length, 1);
+  assert.equal(third.more, false);
+  assert.equal(new Set([...data.recent, ...second.tasks, ...third.tasks].map(row => row.id)).size, 11);
+});
+
+test('a 250-task board fits the overview response time and size budgets', async t => {
+  const { store, fetch, base, json } = await fixture(t, () => ({ workerEnabled: false }));
+  for (let i = 0; i < 250; i++) {
+    await store.createTask('ibird-react', { title: `Task ${i + 1}`, request: 'Task details. '.repeat(300) },
+      task => ({ ...task, state: 'queued', plan: 'Make the requested change.' }));
+  }
+  const started = performance.now();
+  const response = await fetch(base + '/api/overview');
+  assert.equal(response.status, 200);
+  const payload = await response.text();
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 300, `250-task overview took ${elapsed.toFixed(1)} ms (budget: under 300 ms)`);
+  assert.equal(JSON.parse(payload).running.length, 250);
+  assert.ok(Buffer.byteLength(payload) <= 300_000);
+  const { data } = await json('/api/health');
+  assert.equal(data.items.find(item => item.id === 'overview-duration')?.status, 'pass');
+  assert.equal(data.items.find(item => item.id === 'overview-size')?.status, 'pass');
+});
+
 test('chat images, suggestions and task amendments use stored owner actions', async t => {
   const { store, json, fetch, base } = await fixture(t);
   const sent = await json('/api/projects/ibird-react/chat', 'POST', { text: '', attachments: [{ name: 'screen.png', base64: Buffer.from('image bytes').toString('base64') }] });
@@ -504,7 +594,7 @@ test('manual cleanup is refused when the worker is disabled', async t => {
 test('overview caches the served UI version and notifies open pages after an in-place self-update', async t => {
   const uiDir = await mkdtemp(join(tmpdir(), 'foreman-ui-'));
   t.after(() => rm(uiDir, { recursive: true, force: true }));
-  await writeFile(join(uiDir, 'index.html'), '<main>Foreman</main>');
+  await writeFile(join(uiDir, 'index.html'), '<script type="module" src="/assets/UI_VERSION/app.js"></script>');
   await writeFile(join(uiDir, 'app.js'), '// first version');
   const version = uiVersion(uiDir);
   assert.match(version, /^[a-f0-9]{12}$/);
@@ -512,6 +602,15 @@ test('overview caches the served UI version and notifies open pages after an in-
   const response = await json('/api/overview');
   assert.equal(response.status, 200);
   assert.equal(response.data.ui_version, version);
+  const assetPath = '/assets/' + version + '/app.js';
+  assert.ok((await (await fetch(base + '/')).text()).includes(assetPath));
+  const asset = await fetch(base + assetPath, { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(asset.headers.get('content-encoding'), 'gzip');
+  assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(gunzipSync(Buffer.from(await asset.arrayBuffer())).toString(), '// first version');
+  const head = await fetch(base + assetPath, { method: 'HEAD', headers: { 'Accept-Encoding': 'gzip;q=0' } });
+  assert.equal(head.headers.get('content-encoding'), null);
+  assert.equal(await head.text(), '');
   const abort = new AbortController();
   beforeClose(() => abort.abort());
   const stream = await fetch(base + '/api/stream', { signal: abort.signal });
@@ -523,6 +622,8 @@ test('overview caches the served UI version and notifies open pages after an in-
   // SelfUpdate saves and emits this change after applying UI-only updates without restarting.
   store.changes.emit('change', { path: join(store.root, 'self-update.json') });
   assert.equal((await json('/api/overview')).data.ui_version, updatedVersion);
+  assert.equal((await fetch(base + assetPath)).status, 404);
+  assert.equal(await (await fetch(base + '/assets/' + updatedVersion + '/app.js')).text(), '// next version');
   const timeout = setTimeout(() => abort.abort(), 5000);
   try {
     const decoder = new TextDecoder(); let buffer = '';

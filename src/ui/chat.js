@@ -18,7 +18,7 @@ export function fitText(t) {
 // Called by the board for every `chat` event from the server.
 export function chatEvent(data) { for (const m of mounted) if (m.scope === data.scope && m.id === data.id) m.receive(data.message); }
 
-export function isOpen(scope, id) { return [...mounted].some((m) => m.scope === scope && m.id === id && m.host.isConnected); }
+export function isOpen(scope, id) { return [...mounted].some((m) => m.scope === scope && m.id === id && m.host.isConnected && !m.host.closest?.("details:not([open]), details[hidden]")); }
 
 export function mountChat(host, { scope, id, project, api, title, hint, md, onSuggest, onChange, onSeen, patch = (el, html) => { el.innerHTML = html; } }) {
   const base = scope === "task" ? `/api/tasks/${encodeURIComponent(id)}/chat` : `/api/projects/${encodeURIComponent(id)}/chat`;

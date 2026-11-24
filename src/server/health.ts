@@ -157,22 +157,29 @@ export class HealthCheck {
   private controller = new AbortController();
   private pending = Promise.resolve();
   private requests = new Map<Group | undefined, Promise<Result>>();
-  private overviewMs?: number;
+  private overviewSample?: { ms: number; bytes: number };
   private cpuTimer?: ReturnType<typeof setInterval>;
   private cpuStart?: { at: number; usage: NodeJS.CpuUsage };
   private idleCorePercent?: number;
-  recordOverview(ms: number) { this.overviewMs = ms; }
+  recordOverview(ms: number, bytes: number) { this.overviewSample = { ms, bytes }; }
   async view(waiting?: Awaited<ReturnType<typeof waitingItems>>) {
     const result = await readHealth(this.store, waiting);
-    if (this.overviewMs !== undefined) result.items.push({
-      group: 'performance', id: 'overview-duration', title: 'Board response time',
-      status: this.overviewMs > 500 ? 'warn' : 'pass',
-      message: `The last board overview took ${Math.round(this.overviewMs)} ms on the server. The warning threshold is 500 ms.`,
-    });
+    if (this.overviewSample) {
+      const { ms, bytes } = this.overviewSample;
+      result.items.push({
+        group: 'performance', id: 'overview-duration', title: 'Board response time',
+        status: ms >= 300 ? 'warn' : 'pass',
+        message: `The last board overview took ${ms.toFixed(1)} ms on the server. The warning threshold is 300 ms.`,
+      }, {
+        group: 'performance', id: 'overview-size', title: 'Board response size',
+        status: bytes > 300_000 ? 'warn' : 'pass',
+        message: `The last board overview sent ${(bytes / 1000).toFixed(1)} KB of JSON. The limit is 300 KB.`,
+      });
+    }
     if (this.idleCorePercent !== undefined) result.items.push({
       group: 'performance', id: 'idle-cpu', title: 'Server CPU while idle',
-      status: this.idleCorePercent > 50 ? 'warn' : 'pass',
-      message: `Foreman averaged ${Math.round(this.idleCorePercent)}% of one CPU core over an idle minute. The warning threshold is 50%.`,
+      status: this.idleCorePercent >= 5 ? 'warn' : 'pass',
+      message: `Foreman averaged ${this.idleCorePercent.toFixed(1)}% of one CPU core over an idle minute. The warning threshold is 5%.`,
     });
     return result;
   }
