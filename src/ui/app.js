@@ -15,6 +15,21 @@ const nav = document.getElementById("nav");
 const linkState = document.getElementById("link-state");
 const updatePinHeight = () => view.style.setProperty("--pin-h", `${view.querySelector("#task .page-head.pinned")?.offsetHeight || 0}px`);
 window.addEventListener("resize", updatePinHeight);
+const rail = document.querySelector(".rail");
+new ResizeObserver(() => document.documentElement.style.setProperty("--rail-h", `${rail.offsetHeight}px`)).observe(rail);
+
+const searchToggle = document.getElementById("rail-search-toggle");
+function toggleRailSearch(open) {
+  searchToggle.setAttribute("aria-expanded", String(open));
+  if (open) document.getElementById("goto-id").focus();
+}
+searchToggle.onclick = () => toggleRailSearch(searchToggle.getAttribute("aria-expanded") !== "true");
+rail.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || searchToggle.getAttribute("aria-expanded") !== "true" || !searchToggle.offsetWidth) return;
+  e.preventDefault();
+  toggleRailSearch(false);
+  searchToggle.focus();
+});
 
 const store = {
   overview: { needs_you: [], waiting: [], running: [], recent: [], projects: [] },
@@ -69,7 +84,7 @@ document.getElementById("goto").addEventListener("submit", async (e) => {
 async function loadGotoList() {
   try {
     const { tasks } = await api("/api/tasks");
-    document.getElementById("goto-list").innerHTML = tasks.map(t => `<option value="${esc(t.id)}">${esc(t.title)} · ${esc(projectName(t.project))}</option>`).join("");
+    document.getElementById("goto-list").innerHTML = tasks.map(t => `<option value="${esc(t.id)}">${esc(t.title)}, ${esc(projectName(t.project))}</option>`).join("");
   } catch {}
 }
 document.getElementById("goto-id").addEventListener("focus", loadGotoList);
@@ -119,7 +134,7 @@ const STATE_WORDS = {
   running: "Working", checking: "Checking the work", ready: "Ready for you", landing: "Merging and pushing", decision: "Needs your decision", questions: "Has questions for you", stuck: "Stuck", done: "Done", cancelled: "Cancelled",
 };
 const LIVE = new Set(["planning", "running", "checking", "landing"]);
-const stateWord = (t) => t.state === "done" && t.unlanded ? "Done · Code not landed" : (t.kind === "batch" && { running: "Planning the batch", ready: "Batch plan ready" }[t.state]) || (t.kind === "research" ? { running: "Researching", ready: "Report ready" }[t.state] : "") || STATE_WORDS[t.state] || t.state;
+const stateWord = (t) => t.state === "done" && t.unlanded ? "Done (code not landed)" : (t.kind === "batch" && { running: "Planning the batch", ready: "Batch plan ready" }[t.state]) || (t.kind === "research" ? { running: "Researching", ready: "Report ready" }[t.state] : "") || STATE_WORDS[t.state] || t.state;
 const stateClass = (t) => (LIVE.has(t.state) ? "live tone-info" : t.state === "stuck" ? "bad tone-bad" : t.needs_you || t.state === "done" && t.unlanded ? "wait tone-wait" : t.state === "done" ? "tone-good" : "tone-quiet");
 function statusSentence(t) {
   if (t.state === "done" && t.unlanded) return `Code not landed: ${t.unlanded} changed ${t.unlanded === 1 ? "file remains" : "files remain"} on branch ${t.branch} or in the task copy. Land it now checks the changes and gets them ready to accept.`;
@@ -275,12 +290,52 @@ function showUndo(host, task) {
   };
 }
 
-const queued = new Map(), pending = new Map();
-let frame, userTurn = false, turnTimer, above, aboveTarget;
+const queued = new Map(), pending = new Map(), newItems = new Map(), revealItems = new Set();
+let frame, userTurn = false, turnTimer, above, aboveTarget, updateNotice, showItems;
+function updatesNotice() {
+  if (!updateNotice) {
+    updateNotice = document.createElement("div");
+    updateNotice.className = "hint updates-above";
+    updateNotice.setAttribute("role", "status");
+    document.body.append(updateNotice);
+  }
+  return updateNotice;
+}
+function retryPending() {
+  for (const [el, retry] of [...pending]) {
+    if (el.isConnected) retry();
+    else { pending.delete(el); newItems.delete(el); revealItems.delete(el); }
+  }
+  updateNewItems();
+}
+function updateNewItems() {
+  let count = 0;
+  for (const groups of newItems.values()) for (const n of groups.values()) count += n;
+  if (count && !showItems) {
+    showItems = document.createElement("button");
+    showItems.type = "button";
+    showItems.className = "quiet";
+    showItems.onclick = () => {
+      for (const el of newItems.keys()) revealItems.add(el);
+      queuePaint(pending, retryPending);
+    };
+    updatesNotice().append(showItems);
+  }
+  if (showItems) {
+    const label = `${count} new item${count === 1 ? "" : "s"}, show`;
+    if (showItems.textContent !== label) showItems.textContent = label;
+    showItems.hidden = !count;
+  }
+}
 // Live repaints wait until the owner stops scrolling. A page that changes under a scroll in progress reads as a jump, and Safari drops the scroll's momentum.
 let scrolledAt = 0, scrollBegan = 0;
 if (typeof addEventListener === "function") for (const type of ["scroll", "wheel", "touchmove"]) {
-  addEventListener(type, () => { const now = Date.now(); if (now - scrolledAt > 250) scrollBegan = now; scrolledAt = now; }, { passive: true, capture: true });
+  addEventListener(type, () => {
+    const now = Date.now();
+    if (now - scrolledAt > 250) scrollBegan = now;
+    scrolledAt = now;
+    if (type === "scroll" && newItems.size && !scrollY) queuePaint(pending, retryPending);
+  }, { passive: true, capture: true });
 }
 // Milliseconds left to wait, or 0. A scroll that never pauses stops holding updates back after 8 seconds.
 const scrollWait = () => { const now = Date.now(); return now - scrollBegan > 8000 ? 0 : Math.max(0, 250 - (now - scrolledAt)); };
@@ -319,11 +374,7 @@ function showAbove(target) {
     above.className = "quiet";
     above.textContent = "New updates above. Show them";
     above.onclick = () => { aboveTarget?.scrollIntoView(); above.hidden = true; };
-    const notice = document.createElement("div");
-    notice.className = "hint updates-above";
-    notice.setAttribute("role", "status");
-    notice.append(above);
-    document.body.append(notice);
+    updatesNotice().append(above);
     addEventListener("scroll", () => {
       if (!above.hidden && (!aboveTarget?.isConnected || aboveTarget.getBoundingClientRect().top >= 0 || !scrollY)) above.hidden = true;
     }, { passive: true });
@@ -332,12 +383,16 @@ function showAbove(target) {
 }
 
 let anchoring = false, changedAbove;
+function readingTop() {
+  const railBottom = rail.getBoundingClientRect().bottom;
+  const pinned = view.querySelector(".page-head.pinned")?.getBoundingClientRect();
+  return Math.max(0, railBottom, pinned?.top <= railBottom + 4 ? pinned.bottom : 0);
+}
+
 function holdAnchor(write) {
   if (anchoring || !scrollY) return write();
   // Sample below the sticky header. Keep nearby fallbacks if the first row disappears.
-  const rail = document.querySelector(".rail"), pinned = view.querySelector(".page-head.pinned");
-  const top = Math.max(0, rail?.getBoundingClientRect().bottom || 0,
-    pinned && pinned.getBoundingClientRect().top < (rail?.offsetHeight || 0) + 4 ? pinned.getBoundingClientRect().bottom : 0);
+  const top = readingTop();
   const x = Math.min(innerWidth - 1, view.getBoundingClientRect().left + view.clientWidth / 2);
   const anchors = [];
   for (const y of [top + 1, top + 32, top + 96]) {
@@ -390,7 +445,7 @@ function nodeKey(node) {
 }
 
 // Plan the edits before applying them so a protected ancestor can veto a structural change.
-function morph(root, fresh, protectedNodes, userAction = false, reading = []) {
+function morph(root, fresh, protectedNodes, userAction = false, reading = [], deferInsert) {
   const edits = [];
   let deferred = false;
   const held = node => protectedNodes.some(active => node.contains(active));
@@ -470,6 +525,7 @@ function morph(root, fresh, protectedNodes, userAction = false, reading = []) {
         if (child.localName === "input" && match.defaultChecked !== child.defaultChecked && match.checked !== checked) edits.push(() => { match.checked = checked; });
       }
     }
+    if (deferInsert?.(parent, order, used)) { deferred = true; return; }
     const removed = old.filter(node => !used.has(node));
     // A user action can dismiss a protected subtree, for example by switching tabs.
     if (!userAction && removed.some(occupied)) throw blocked;
@@ -496,6 +552,27 @@ function morph(root, fresh, protectedNodes, userAction = false, reading = []) {
   return !deferred;
 }
 
+function visibleInsertions(parent, order, used, top, bottom, alreadyWaiting = false) {
+  const cards = ".card, .ticket, .proj:not(.add), li[data-key]";
+  const insertions = order.flatMap((node, i) => {
+    if (used.has(node) || node.nodeType !== 1) return [];
+    const count = node.matches(cards) ? 1 : node.querySelectorAll(cards).length;
+    return count ? [{ i, count }] : [];
+  });
+  if (!insertions.length || !parent.getClientRects().length || parent.closest("details:not([open]), [data-loading]")) return 0;
+  const existing = node => used.has(node) && node.nodeType === 1 && node.getClientRects().length;
+  // Use surviving siblings as markers for where the next paint would put each card.
+  const visible = alreadyWaiting || insertions.some(({ i }) => {
+    const next = order.slice(i + 1).find(existing);
+    const previous = order.slice(0, i).findLast(existing);
+    const start = previous?.getBoundingClientRect().bottom ?? parent.getBoundingClientRect().top;
+    const end = next?.getBoundingClientRect().top ?? start;
+    // A card can land in the visible gap even if its next sibling is below the viewport.
+    return Math.max(start, end) >= top && Math.min(start, end) < bottom;
+  });
+  return visible ? insertions.reduce((total, { count }) => total + count, 0) : 0;
+}
+
 const blockedPaint = Symbol();
 let paintingPage;
 function patch(el, html, repaint) {
@@ -516,8 +593,21 @@ function patch(el, html, repaint) {
     return bottom > 0 && top < innerHeight;
   });
   const logs = [...el.querySelectorAll("pre[data-log]")].map(p => [p, p.scrollTop, p.scrollTop + p.clientHeight >= p.scrollHeight - 4]);
+  const reveal = revealItems.delete(el);
+  const waitingItems = new Map();
+  const deferCards = !userTurn && !reveal && scrollY && view.contains(el) && el.childElementCount;
+  const top = deferCards ? readingTop() : 0;
+  const deferInsert = deferCards ? (parent, order, used) => {
+    const count = visibleInsertions(parent, order, used, top, innerHeight, newItems.get(el)?.has(parent));
+    if (count) waitingItems.set(parent, count);
+    return count > 0;
+  } : undefined;
   holdAnchor(() => {
-    const result = protectedNodes.includes(el) ? null : morph(el, template.content, protectedNodes, userTurn, reading);
+    const result = protectedNodes.includes(el) ? null : morph(el, template.content, protectedNodes, userTurn, reading, deferInsert);
+    if (waitingItems.size) newItems.set(el, waitingItems);
+    else if (result !== null || !scrollY) newItems.delete(el);
+    else if (reveal) revealItems.add(el);
+    updateNewItems();
     if (result) pending.delete(el);
     else {
       pending.set(el, paintingPage?.paint || repaint || (() => patch(el, html)));
@@ -533,9 +623,7 @@ function patch(el, html, repaint) {
 
 for (const event of ["focusout", "selectionchange", "pointerleave", "toggle"]) {
   document.addEventListener(event, () => {
-    if (pending.size) queuePaint(pending, () => {
-      for (const [el, retry] of [...pending]) { if (el.isConnected) retry(); else pending.delete(el); }
-    });
+    if (pending.size) queuePaint(pending, retryPending);
   }, true);
 }
 
@@ -767,9 +855,9 @@ function machineSettings(report, settings) {
   const gib = n => (n / 1024 ** 3).toFixed(1) + " GB";
   const list = (items, state) => items.length ? `<ul class="rows">${items.map(item => `<li>${esc(item)}</li>`).join("")}</ul>` : `<p class="hint">No jobs ${state}.</p>`;
   return `<section class="card form"><h2>This Mac</h2>${r ? `
-    <p>${r.cores} cores · ${gib(r.memory)} memory · Load over 1, 5 and 15 minutes: ${r.load.map(n => n.toFixed(1)).join(", ")}</p>
-    <p>Swap: ${r.swapUsed != null && r.swapTotal != null ? gib(r.swapUsed) + " of " + gib(r.swapTotal) + " used" : "unavailable"} · Memory pressure: ${esc(r.pressure ?? "unavailable")}</p>
-    ${["heavy", "light"].map(key => `<details class="adv"><summary>${key === "heavy" ? "Heavy" : "Light"} work · ${report[key].running.length} running, ${report[key].waiting.length} waiting</summary>
+    <p>${r.cores} cores, ${gib(r.memory)} memory. Load over 1, 5 and 15 minutes: ${r.load.map(n => n.toFixed(1)).join(", ")}</p>
+    <p>Swap: ${r.swapUsed != null && r.swapTotal != null ? gib(r.swapUsed) + " of " + gib(r.swapTotal) + " used" : "unavailable"}. Memory pressure: ${esc(r.pressure ?? "unavailable")}</p>
+    ${["heavy", "light"].map(key => `<details class="adv"><summary>${key === "heavy" ? "Heavy" : "Light"} work, ${report[key].running.length} running, ${report[key].waiting.length} waiting</summary>
       <h3>Running</h3>${list(report[key].running, "running")}<h3>Waiting</h3>${list(report[key].waiting, "waiting")}</details>`).join("")}
     <p class="hint">${report.samples ? "Suggested from this week’s measurements" : "Starting suggestion until Foreman records measurements"}: ${report.suggestion.heavy_at_once} heavy, ${report.suggestion.concurrency} tasks at once. Apply suggestion saves both values.</p>` : '<p class="empty">Mac readings are unavailable. Refresh the readings to try again.</p>'}
     <div class="actions"><button type="button" class="quiet" id="machine-refresh">Refresh readings</button></div>
@@ -782,7 +870,7 @@ function healthCard(health, openGroup) {
   const items = health?.items || [], labels = { info: "Info", pass: "Pass", warn: "Warning", fail: "Fail" };
   const waiting = items.filter(i => i.group === "waiting");
   const timings = items.filter(i => i.group === "performance");
-  const row = i => `<li><span class="t">${i.group === "waiting" ? esc(projectName(i.project)) + " · " : ""}${esc(i.title)} · <span class="state ${{ info: "info", pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
+  const row = i => `<li><span class="t">${i.group === "waiting" ? esc(projectName(i.project)) + ", " : ""}${esc(i.title)}, <span class="state ${{ info: "info", pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
     <p>${esc(i.message)}</p>${i.href ? `<a href="${esc(i.href)}">Review it</a>` : ""}${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
     ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
     ${i.id === "space" && i.status !== "pass" ? '<p class="hint">To free space, open a project below and choose Clean up now in its settings.</p>' : ""}
@@ -790,12 +878,12 @@ function healthCard(health, openGroup) {
     ${i.group === "disk" && i.project ? `<a href="/p/${encodeURIComponent(i.project)}/settings#pf-setup-review">Open project settings for cleanup</a>` : ""}</li>`;
   return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh all three.</p>
     ${health?.checked_at ? `<p>Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
-    <details class="adv" id="health-waiting"><summary>Waiting on you · ${waiting.length}</summary>${waiting.length ? `<ul class="rows">${waiting.map(row).join("")}</ul>` : '<p class="empty">Nothing is waiting on you.</p>'}</details>
-    <details class="adv" id="health-performance"><summary>Server performance${timings.some(i => i.status === "warn") ? " · Warning" : ""}</summary>${timings.length ? `<ul class="rows">${timings.map(row).join("")}</ul>` : '<p class="empty">Open the board to record its response time. CPU results appear after Foreman has been idle for a minute.</p>'}</details>
+    <details class="adv" id="health-waiting"><summary>Waiting on you (${waiting.length})</summary>${waiting.length ? `<ul class="rows">${waiting.map(row).join("")}</ul>` : '<p class="empty">Nothing is waiting on you.</p>'}</details>
+    <details class="adv" id="health-performance"><summary>Server performance${timings.some(i => i.status === "warn") ? " (Warning)" : ""}</summary>${timings.length ? `<ul class="rows">${timings.map(row).join("")}</ul>` : '<p class="empty">Open the board to record its response time. CPU results appear after Foreman has been idle for a minute.</p>'}</details>
     ${Object.entries({ remote: "Remotes", cli: "Agent CLIs", disk: "Disk space", secrets: "Secret files" }).map(([key, name]) => {
       const group = items.filter(i => i.group === key), worst = ["fail", "warn", "pass", "info"].find(status => group.some(i => i.status === status));
       const checked = health?.checked?.[key] ?? health?.checked_at;
-      return `<details class="adv"${key === openGroup ? " open" : ""}><summary>${name} · ${labels[worst] || "No results"}${checked ? " · " + esc(when(checked)) : ""}</summary>${group.length ? `<ul class="rows">${group.map(row).join("")}</ul>` : '<p class="empty">No results for this group yet. Use the button below to check.</p>'}
+      return `<details class="adv"${key === openGroup ? " open" : ""}><summary>${name}, ${labels[worst] || "No results"}${checked ? ", " + esc(when(checked)) : ""}</summary>${group.length ? `<ul class="rows">${group.map(row).join("")}</ul>` : '<p class="empty">No results for this group yet. Use the button below to check.</p>'}
         <button type="button" class="quiet" data-health-check="${key}">${buttons[key]}</button><p class="hint">${hints[key]}</p></details>`;
     }).join("")}<button type="button" data-health-check="">Check everything</button><p class="hint" role="status"></p></section>`;
 }
@@ -819,8 +907,8 @@ function cliUpdatesCard(updates, open) {
   return `<details class="adv" id="cli-updates" ${open ? "open" : ""}><summary>Claude and Codex updates</summary><section class="form"><p class="hint">${updates.enabled ? "Foreman checks daily when work is idle. Check now to look for updates and test any upgraded CLI with your subscription." : "Automatic and manual CLI updates are off in this test copy. Open Settings on your main board to check for updates."}</p>
     ${["claude", "codex"].map(agent => {
       const row = updates.agents[agent] || {}, name = agent === "claude" ? "Claude" : "Codex";
-      return `<details class="adv" id="cli-${agent}"><summary>${name} · ${esc(row.version || "Version unknown")}${row.state === "waiting" || row.state === "needs-owner" || row.state === "failed" ? " · " + esc(row.message) : ""}</summary>
-        <p>${esc(row.message || "No check recorded.")}</p><p class="hint">Installed with ${esc(row.method || "unknown method")} · Latest version ${esc(row.latest || "unknown")}${row.at ? " · Checked " + esc(when(row.at)) : ""}</p>
+      return `<details class="adv" id="cli-${agent}"><summary>${name}, ${esc(row.version || "Version unknown")}${row.state === "waiting" || row.state === "needs-owner" || row.state === "failed" ? ", " + esc(row.message) : ""}</summary>
+        <p>${esc(row.message || "No check recorded.")}</p><p class="hint">Installed with ${esc(row.method || "unknown method")}. Latest version ${esc(row.latest || "unknown")}${row.at ? ", checked " + esc(when(row.at)) : ""}</p>
         ${box("Error", row.error)}${box("Rollback command", row.rollback)}${box("Owner command", row.owner_command)}
         ${row.state === "failed" ? `<p class="hint">After correcting the problem, test your subscription again to resume ${name} runs.</p><button data-cli-action="test" data-agent="${agent}">Test again</button>` : ""}</details>`;
     }).join("")}
@@ -880,7 +968,7 @@ function reviewFindings(rounds, gate, taskId, selectable) {
     ${rows.length ? `<ul class="rows">${rows.slice(0,5).join("")}</ul>${rows.length > 5 ? `<details class="adv"><summary>Show all ${rows.length} findings</summary><ul class="rows">${rows.slice(5).join("")}</ul></details>` : ""}
     ${selectable ? '<p class="hint">Keep findings ticked to fix them here. Untick the ones to move to a follow-up.</p>' : ""}` : '<p class="empty">This round passed with no blocking findings.</p>'}
     ${last.notes.length ? `<details class="adv"><summary>Notes, not blocking: ${last.notes.length}</summary><p class="hint">These can wait. Create a backlog task to address a note after this task.</p><ul class="rows">${last.notes.map((f,i) => row(f,i,true)).join("")}</ul></details>` : ""}
-    <details class="adv"><summary>Review history: ${rounds.length} rounds</summary><ul class="rows">${rounds.map(r => `<li><details class="adv"><summary>Round ${r.round} · ${esc(r.model)} · ${r.findings.length} blocking · ${r.fixed} fixed · ${r.repeated} repeated · ${r.new} new</summary><ul>${r.findings.map(f => `<li>${r.repeatedIds.includes(f.id) ? "Repeated" : "New"} · ${esc(f.line)}</li>`).join("")}${r.fixedFindings.map(f => `<li>Fixed · ${esc(f.text)}</li>`).join("")}</ul></details></li>`).join("")}</ul>${rounds.length > 1 && rounds.every(r => !r.repeated && r.new) ? '<p class="hint">Each round reported different findings. Use the task actions to choose what to fix.</p>' : ""}</details>
+    <details class="adv"><summary>Review history: ${rounds.length} rounds</summary><ul class="rows">${rounds.map(r => `<li><details class="adv"><summary>Round ${r.round}, ${esc(r.model)}, ${r.findings.length} blocking, ${r.fixed} fixed, ${r.repeated} repeated, ${r.new} new</summary><ul>${r.findings.map(f => `<li>${r.repeatedIds.includes(f.id) ? "Repeated" : "New"}: ${esc(f.line)}</li>`).join("")}${r.fixedFindings.map(f => `<li>Fixed: ${esc(f.text)}</li>`).join("")}</ul></details></li>`).join("")}</ul>${rounds.length > 1 && rounds.every(r => !r.repeated && r.new) ? '<p class="hint">Each round reported different findings. Use the task actions to choose what to fix.</p>' : ""}</details>
     ${rounds[0].split ? '<p class="hint">The first review found defects across several files. Consider splitting this work.</p>' : ""}</div>`;
 }
 async function reviewFollowUp(task, items) {
@@ -1365,7 +1453,7 @@ function recentRows(items, render, cls, id, limit = 5, label) {
   return list(items.slice(0, limit)) + (items.length > limit ? `<details class="adv" id="${id}"><summary>${label || `Show ${items.length - limit} more`}</summary>${list(items.slice(limit))}</details>` : "");
 }
 function waitingRow(item, onProject) {
-  return `<li data-key="${esc(item.id)}"><div class="prose"><a href="${esc(item.href)}">${onProject ? "" : esc(projectName(item.project)) + " · "}${esc(item.title)}</a> ${esc(item.blocked)} <span class="soft">${esc(item.wait)}</span>
+  return `<li data-key="${esc(item.id)}"><div class="prose"><a href="${esc(item.href)}">${esc(item.title)}</a>${onProject ? "" : ` <span class="soft">(${esc(projectName(item.project))})</span>`} ${esc(item.blocked)} <span class="soft">${esc(item.wait)}</span>
     ${onProject && item.stale ? `<p class="hint">This draft is out of date. Its source is ${item.stale.behind} ${item.stale.behind === 1 ? "commit" : "commits"} and ${item.stale.days} ${item.stale.days === 1 ? "day" : "days"} behind the base. Refresh it to prepare a new draft for your approval.</p><button type="button" class="quiet" data-refresh-map="${esc(item.id)}">${esc(item.action.label)}</button><span class="inline-error" role="alert"></span>` : ""}</div></li>`;
 }
 // Where you are, as a trail of sheets you can step back through.
@@ -1427,7 +1515,7 @@ async function showKnowledge(host, q, project) {
     const { groups } = await api("/api/knowledge?" + params);
     if (host.dataset.query !== params.toString()) return;
     const count = Object.values(groups).reduce((sum, items) => sum + items.length, 0);
-    const rows = items => `<ul class="rows">${items.map(item => `<li><div><a href="${esc(item.href)}">${esc(item.heading)}</a> <span class="soft">${esc(({ note: "Note", map: "Project map", research: "Research", task: "Finished task" })[item.kind])} · ${esc(item.doc)}</span><p>${esc(item.snippet)}</p></div></li>`).join("")}</ul>`;
+    const rows = items => `<ul class="rows">${items.map(item => `<li><div><a href="${esc(item.href)}">${esc(item.heading)}</a> <span class="soft">${esc(({ note: "Note", map: "Project map", research: "Research", task: "Finished task" })[item.kind])}, ${esc(item.doc)}</span><p>${esc(item.snippet)}</p></div></li>`).join("")}</ul>`;
     host.innerHTML = count ? `<p class="hint">${count} matching passage${count === 1 ? "" : "s"} shown.</p>` + Object.entries(groups).map(([id, items]) =>
       (project ? "" : `<h2>${esc(projectName(id))}</h2>`) + rows(items.slice(0, 5)) +
       (items.length > 5 ? `<details class="adv"><summary>Show ${items.length - 5} more passages</summary>${rows(items.slice(5))}</details>` : "")).join("")
@@ -1875,8 +1963,9 @@ const views = {
       if (!this.data) return;
       const keepY = typeof scrollY === "number" ? scrollY : 0; // a repaint must not move a diff the owner is reading
       const { task: t, events, runs } = this.data; remember([t]); document.title = t.id + ": " + t.title + " — Foreman";
+      const taskBar = `<div class="page-head pinned task-bar" id="task-bar"><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite" title="${esc(t.id)}">${esc(t.id)}</button><span class="task-bar-title" title="${esc(t.title)}">${esc(t.title)}</span><span class="state ${stateClass(t)}" title="${esc(stateWord(t))}">${esc(stateWord(t))}</span></div>`;
       const categoryControls = this.data.category_info ? `<div class="meta-line task-category"><label for="task-category">Kind of task</label><select id="task-category" ${this.data.category_info.source === "guess" ? 'aria-describedby="category-hint"' : ""} ${["done", "cancelled"].includes(t.state) ? "disabled" : ""}>${Object.entries(this.data.categories || {}).map(([id, label]) => `<option value="${esc(id)}" ${this.data.category_info.category === id ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>${this.data.category_info.source === "guess" ? '<span class="hint" id="category-hint">Guessed from the task. Choose a kind to correct it.</span>' : ""}</div><p id="category-status" role="status"></p>` : "";
-      const trialBadge = t.trial_arm ? `<span class="state">Model comparison · ${t.trial_arm.arm ? "Candidate" : "Control"} · ${esc(ruleText(t.trial_arm.rule))}</span>` : "";
+      const trialBadge = t.trial_arm ? `<span class="state">Model comparison (${t.trial_arm.arm ? "candidate" : "control"}): ${esc(ruleText(t.trial_arm.rule))}</span>` : "";
       const wireCategory = () => {
         if (!this.data.category_info) return;
         const category = root.querySelector("#task-category");
@@ -1899,7 +1988,7 @@ const views = {
         const steps = ["jira-updated", "jira-error"].includes(e.type) ? Object.entries(e.data?.steps || {}) : [];
         const details = steps.length ? `<details class="adv"><summary>What Foreman changed in Jira</summary>
           <p class="hint">Foreman lists the changes that apply to this finished ticket. Already done means Jira already matched or Foreman recorded success for this build earlier.</p>
-          ${steps.map(([name, step]) => `<p><strong>${esc(stepLabels[name] || name)}</strong> · ${step.result === "failed" ? "Failed: " + esc(step.reason) : step.result === "already" ? "Already done, nothing changed" : "Done"}</p>`).join("")}</details>` : "";
+          ${steps.map(([name, step]) => `<p><strong>${esc(stepLabels[name] || name)}</strong>, ${step.result === "failed" ? "Failed: " + esc(step.reason) : step.result === "already" ? "Already done, nothing changed" : "Done"}</p>`).join("")}</details>` : "";
         return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time>${details ? `<div><span>${esc(e.text)}</span>${details}</div>` : `<span>${esc(e.text)}</span>`}</li>`;
       }).join("") +
         (live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "");
@@ -1917,12 +2006,12 @@ const views = {
         const order = b.approved || this.batchOrder || b.order || b.items;
         const child = id => this.children.find(c => c.id === id);
         const title = id => child(id)?.title || id;
-        patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1>${categoryControls}${trialBadge}</div>
+        patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1>${esc(t.title)}</h1>${categoryControls}${trialBadge}</div>${taskBar}
           <section class="card stack"><h2>${esc(stateWord(t))}</h2><p class="hint">${ready ? "Untick items to leave them in the backlog. Move kept items into your preferred order, then approve once." : esc(statusSentence(t))}</p>
           <ol class="stack">${order.map((id, i) => {
             const p = b.plans?.find(p => p.task === id);
-            return `<li class="card" data-key="${esc(id)}"><a href="/t/${esc(id)}">${esc(title(id))}</a> · ${esc(child(id) ? stateWord(child(id)) : id)}
-              ${p ? `<p>Size: ${esc(p.size)} · Starts after: ${esc(p.after.filter(dep => order.includes(dep) && !(ready && this.batchDrops.has(dep))).map(title).join(", ") || "No other batch item")}</p><details class="adv" id="plan-${esc(id)}"><summary>Plan and files</summary><div class="prose">${md(p.plan)}</div></details>` : ""}
+            return `<li class="card" data-key="${esc(id)}"><a href="/t/${esc(id)}">${esc(title(id))}</a>, ${esc(child(id) ? stateWord(child(id)) : id)}
+              ${p ? `<p>Size: ${esc(p.size)}. Starts after: ${esc(p.after.filter(dep => order.includes(dep) && !(ready && this.batchDrops.has(dep))).map(title).join(", ") || "No other batch item")}</p><details class="adv" id="plan-${esc(id)}"><summary>Plan and files</summary><div class="prose">${md(p.plan)}</div></details>` : ""}
               ${ready ? `<div class="actions"><label class="pick"><input type="checkbox" data-keep-item="${esc(id)}" aria-label="Keep ${esc(title(id))}" ${this.batchDrops.has(id) ? "" : "checked"}> Keep</label>${[-1, 1].map(d => `<button class="quiet" data-move="${i}" data-by="${d}" aria-label="Move ${esc(title(id))} ${d < 0 ? "up" : "down"}" ${!order[i+d] ? "disabled" : ""}>Move ${d < 0 ? "up" : "down"}</button>`).join("")}</div>` : ""}</li>`;
           }).join("")}</ol>
           ${b.notes ? `<details class="adv" id="batch-notes"><summary>Planning notes</summary><div class="prose">${md(b.notes)}</div></details>` : ""}
@@ -1948,7 +2037,7 @@ const views = {
       }
       if (t.kind === "research") {
         const r = t.research?.report;
-        patch(root, `<div class="page-head pinned">${trail([`/p/${t.project}`, projectName(t.project)])}<h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>${categoryControls}${trialBadge}</div>
+        patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>${categoryControls}${trialBadge}</div>${taskBar}
           <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${agentNote(t)}${actionsHtml(t)}${backlogControls(t)}</div>
 
           ${section("Your question and details", null, `<div class="prose"><h3>${esc(t.title)}</h3>${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
@@ -1994,9 +2083,9 @@ const views = {
         ? `<p class="hint">This change updated ${counts}. <button type="button" class="quiet" data-tab="changes">Review in Changes</button>${t.state === "ready" ? " before Accept." : ""}</p>` : "";
       const tabBar = `<nav class="tabs" aria-label="Task sections">${tabList.map(([k, name]) => `<button type="button" data-tab="${k}" aria-pressed="${k === tab}">${name}${k === "checks" && failing ? ` <span class="count bad">${failing}</span>` : ""}</button>`).join("")}</nav>`;
       patch(root, `
-        <div class="page-head pinned">
+        <div class="page-head">
           ${trail([`/p/${t.project}`, projectName(t.project)])}
-          <h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(this.data.research_title || "Research")}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite">${esc(t.id)}</button>${t.jira_key ? `<span class="soft" aria-live="polite">${esc(t.jira_key)}${this.jira ? " · In Jira: " + esc(this.jira.status) : this.jiraError ? "" : " · Checking Jira…"}</span>` : ""}${!t.kind ? `<span class="chip">${t.lane === "fast" ? "Quick change" : "Full process · Plan first, then code and check"}</span>` : ""}</div>
+          <h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1>${t.from_research ? `<p>From research: <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(this.data.research_title || "Research")}</a></p>` : ""}<div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft" aria-live="polite">${esc(t.jira_key)}${this.jira ? ", in Jira: " + esc(this.jira.status) : this.jiraError ? "" : ", checking Jira…"}</span>` : ""}${!t.kind ? `<span class="chip">${t.lane === "fast" ? "Quick change" : "Full process (plan, code and check)"}</span>` : ""}</div>
           ${t.lane_exit ? `<p class="hint">Left the quick lane: ${esc(t.lane_exit)}.</p>` : ""}
           ${t.screenshots_missing ? `<p class="hint">${esc(t.screenshots_missing)} Attach before.png and after.png or choose to approve without them.</p>` : ""}
           ${categoryControls}${trialBadge}
@@ -2004,6 +2093,7 @@ const views = {
           ${t.jira_key ? this.jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(this.jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
           ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && this.jira?.done_status && this.jira.status !== this.jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(this.jira.done_status)}”, but Jira now shows “${esc(this.jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
         </div>
+        ${taskBar}
         <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : t.resolve_files?.length ? esc(statusSentence(t)).replaceAll("\n", "<br>") : this.buildDetails?.may_be_fixed ? esc(this.buildDetails.may_be_fixed.reason) : esc(statusSentence(t))}</p>
           ${t.state === "stuck" && t.worktree ? folderPath(t.worktree) : ""}
           ${t.state === "stuck" && t.resolve_files?.length ? `<div id="conflict-status"${this.conflictPanel ? "" : " data-loading"}>${this.conflictPanel || '<p class="hint">Checking the conflicted files…</p>'}</div>` : ""}
@@ -2078,16 +2168,16 @@ const views = {
         changes: `${t.worktree ? `<p class="hint">This task’s code is in this folder.</p>${folderPath(t.worktree)}` : ""}
           ${t.test_weakening?.length ? `<section class="card"><details class="adv" id="test-weakening" open><summary>This change weakens ${t.test_weakening.length} test${t.test_weakening.length === 1 ? "" : "s"}</summary>
           <p class="hint">Foreman spotted test or check changes that could make a failing test pass without fixing the code. The reviewer must explain each one, or the task is blocked until it is fixed.</p>
-          <ul class="rows">${t.test_weakening.map(f => `<li><span class="t">${esc(f.kind)}</span><span class="sub">${esc(f.key)} · ${esc(f.file)}<br><code>${esc(f.line)}</code></span></li>`).join("")}</ul></details></section>` : ""}
+          <ul class="rows">${t.test_weakening.map(f => `<li><span class="t">${esc(f.kind)}</span><span class="sub">${esc(f.key)}, ${esc(f.file)}<br><code>${esc(f.line)}</code></span></li>`).join("")}</ul></details></section>` : ""}
           ${screenshots.length ? `<section class="card"><details class="adv" id="snapshot-updates" open><summary>Foreman updated ${screenshots.length} screenshot${screenshots.length === 1 ? "" : "s"}</summary>
             <p class="hint">Compare each pair before Accept. Screenshots the plan didn’t mention appear first.</p>
             <ul class="rows">${[...screenshots].sort((a, b) => Number(a.expected) - Number(b.expected)).map(shot => {
-              return `<li><div class="sub"><strong class="t">${esc(shot.key)} · ${esc(shot.test)}</strong>${shot.expected ? "" : " · <strong>Changed but not expected</strong>"}<br><code>${esc(shot.path)}</code></div>
+              return `<li><div class="sub"><strong class="t">${esc(shot.key)}, ${esc(shot.test)}</strong>${shot.expected ? "" : " <strong>(unexpected change)</strong>"}<br><code>${esc(shot.path)}</code></div>
                 <div class="snapshot-pair sub">${[["Before", shot.before], [shot.current === undefined ? "After" : "After later edits", shot.current === undefined ? shot.after : shot.current]].map(([label, file]) =>
                   `<figure><figcaption>${label}</figcaption>${file ? imagePreview(imageUrl(file), `${label} screenshot for ${shot.test}`) : label === "Before" ? "<p>No previous screenshot</p>" : "<p>The task removed this screenshot.</p>"}</figure>`).join("")}</div></li>`;
             }).join("")}</ul></details></section>` : ""}
           ${testUpdates.length ? `<section class="card"><details class="adv" id="test-updates" open><summary>Tests this change updated</summary>
-            <ul class="rows">${testUpdates.map(update => `<li><div class="sub"><strong class="t">${esc(update.key)} · ${esc(update.test)}</strong><br><code>${esc(update.file)}</code></div><p class="sub">${esc(update.reason?.trim() || "No reason given")}</p></li>`).join("")}</ul></details></section>` : ""}`.trim(),
+            <ul class="rows">${testUpdates.map(update => `<li><div class="sub"><strong class="t">${esc(update.key)}, ${esc(update.test)}</strong><br><code>${esc(update.file)}</code></div><p class="sub">${esc(update.reason?.trim() || "No reason given")}</p></li>`).join("")}</ul></details></section>` : ""}`.trim(),
       };
       patch(document.getElementById("task-rest"), pages[tab]);
       document.querySelectorAll("#task [data-wrong-finding], #task-rest [data-wrong-finding]").forEach(button => {
@@ -2233,7 +2323,7 @@ const views = {
       const open = this.proposals.filter((p) => p.status === "open"), applying = this.proposals.filter((p) => p.status === "applying");
       const bulk = open.length > 1 ? `<div class="actions"><button class="primary" data-context-action="approve-selected" ${this.busy || !this.picked.size ? "disabled" : ""}>Approve selected (${this.picked.size})</button><button class="quiet" data-context-action="pick-all" data-keep="pick-all" ${this.busy ? "disabled" : ""}>${this.picked.size === open.length ? "Clear selection" : "Select all"}</button></div><p class="hint">Tick the changes you want, then choose Approve selected. Ticked rule suggestions for the same file are combined into one change. Selected repository file changes are combined into one commit and merged once. Shared rules and shared skills are saved in place. Changes you leave unticked stay here.</p>` : "";
       const waiting = `<p class="hint">Approve to apply a change. Reject to leave it out. Shared rules are saved in place with a local commit when the folder is a git repository. Other repository changes use the usual task landing steps.</p>${bulk}${open.length ? `<div class="stack">${open.map((p) => `<div class="card prose tone-card tone-wait"><h3>${esc(p.title)}</h3><p>${esc(p.why)}</p>${p.evidence?.length ? `<ul>${p.evidence.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}<p>File: <code>${esc(p.path)}</code></p>${this.companionFiles(p.files, "proposal:" + p.id, `/api/proposals/${encodeURIComponent(p.id)}/files`)}${p.cautions?.length ? `<p><strong>Cautions</strong></p><ul>${p.cautions.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}<details class="adv" id="proposal-diff-${esc(p.id)}"><summary>Read the proposed edits</summary><p class="hint">Green lines are added, red lines are removed.</p>${p.kind.startsWith("rule-") ? '<p class="hint">This change merges into your current rules when it lands, keeping other approved rules.</p>' : ""}${p.before == null ? '<p class="hint">This file does not exist yet.</p>' : ""}${p.after == null ? `<p class="hint">${p.kind === "skill-promote" ? "Copy this skill to shared skills. Keep the project file." : "Remove this file."}</p>` : ""}<div data-proposal-diff="${esc(p.id)}" data-diff-host></div></details>${p.kind.startsWith("rule-") && rules.claude_warning ? '<p class="hint">Approving also adds the line @AGENTS.md to the end of CLAUDE.md so Claude reads these rules. The rest of CLAUDE.md is kept as it is.</p>' : ""}<div class="actions">${open.length > 1 ? `<label class="pick"><input type="checkbox" data-pick-proposal="${esc(p.id)}" data-keep="pick-${esc(p.id)}" ${this.picked.has(p.id) ? "checked" : ""} ${this.busy ? "disabled" : ""}> Include in “Approve selected”</label>` : ""}<button class="primary" data-context-action="approve" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Approve</button><button data-context-action="reject" data-id="${esc(p.id)}" ${this.busy ? "disabled" : ""}>Reject</button></div></div>`).join("")}</div>` : `<p class="empty">Suggested changes appear here after a project review; request one below.</p>`}${applying.length ? `<ul class="rows">${applying.map((p) => `<li><strong>${esc(p.title)}</strong><span class="sub">Approved. <a href="/t/${esc(p.task)}">${tnum(p.task)}Follow the file change</a> to see its progress or any problem landing it.</span></li>`).join("")}</ul>` : ""}`;
-      const ruleBlock = `<div class="stack"><div class="card prose"><h3>What every run is given</h3><ul class="rows">${receives.map(r => `<li><strong>${esc(r.label)}</strong><span class="sub"><code>${esc(r.path || "Turned off")}</code></span><span class="sub">${esc(r.lines)} lines · about ${Math.round(r.bytes / 4).toLocaleString()} tokens now${r.avg_bytes_30d == null ? "" : ` · about ${Math.round(r.avg_bytes_30d / 4).toLocaleString()} tokens per run over the last 30 days`}</span><span class="sub">${esc(r.note)}</span></li>`).join("")}</ul>${receives.every(r => r.avg_bytes_30d == null) ? '<p class="hint">No runs recorded yet. Sizes appear after the next task runs.</p>' : ""}<details class="adv"><summary>See which repository rules are included</summary><ul class="rows">${(this.data.rule_files || []).map(f => `<li><span class="sub"><code>${esc(f.path)}</code></span><span class="sub">${esc(f.note)}</span></li>`).join("")}</ul></details><details class="adv"><summary>Read the Notes index</summary><div class="source-text">${esc(this.data.notesIndex || "No notes are available to agents yet.")}</div></details><p class="hint">Hand-off files are never given to Foreman’s agents and must not be read or followed.</p></div>
+      const ruleBlock = `<div class="stack"><div class="card prose"><h3>What every run is given</h3><ul class="rows">${receives.map(r => `<li><strong>${esc(r.label)}</strong><span class="sub"><code>${esc(r.path || "Turned off")}</code></span><span class="sub">${esc(r.lines)} lines, about ${Math.round(r.bytes / 4).toLocaleString()} tokens now${r.avg_bytes_30d == null ? "" : `, about ${Math.round(r.avg_bytes_30d / 4).toLocaleString()} tokens per run over the last 30 days`}</span><span class="sub">${esc(r.note)}</span></li>`).join("")}</ul>${receives.every(r => r.avg_bytes_30d == null) ? '<p class="hint">No runs recorded yet. Sizes appear after the next task runs.</p>' : ""}<details class="adv"><summary>See which repository rules are included</summary><ul class="rows">${(this.data.rule_files || []).map(f => `<li><span class="sub"><code>${esc(f.path)}</code></span><span class="sub">${esc(f.note)}</span></li>`).join("")}</ul></details><details class="adv"><summary>Read the Notes index</summary><div class="source-text">${esc(this.data.notesIndex || "No notes are available to agents yet.")}</div></details><p class="hint">Hand-off files are never given to Foreman’s agents and must not be read or followed.</p></div>
         <div class="card prose"><h3>Shared rules</h3>${shared_rules ? `<p><code>${esc(shared_rules.path)}</code></p><p>${esc(shared_rules.lines)} lines. Used by ${shared_rules.projects.map(p => esc(p.name)).join(", ")}.</p>${this.fileEditor("shared", shared_rules.content, "Shared rules")}<p class="hint">Approval writes this file in place and commits only this file in its workspace repository, without pushing; outside git it just saves the file.</p>` : `<p class="hint">No shared rules are loaded. Choose a file or use the detected workspace file in <a href="/p/${esc(this.p)}/settings">Project settings</a>.</p>`}</div>
         <div class="card prose"><h3>Your rules</h3><p class="hint">These are saved in Foreman and included in agents' instructions. Edits save at once, as they do in Project settings.</p>${this.fileEditor("managed", rules.managed, "Your rules")}</div>
         <div class="card prose"><h3>The whole file agents read</h3><p>File: <code>${esc(rules.path)}</code> on the base branch. ${esc(rules.whole_lines)} lines.</p>${rules.over_budget ? `<p class="hint">This file has ${esc(rules.whole_lines)} lines. Aim for 150 or fewer so agents can find the rules that matter.</p>` : ""}${rules.read_error ? `<p class="inline-error">${esc(rules.read_error)}</p>` : ""}${rules.claude_warning ? `<p class="hint">${esc(rules.claude_warning)}</p>` : ""}<p class="hint">Saving an edit creates a proposal under Waiting for you; it lands through the usual task steps after approval. Keep Foreman's managed markers unchanged.</p>${this.fileEditor("whole", rules.whole, "The whole rules file", Boolean(rules.read_error))}</div></div>`;
@@ -2435,9 +2525,9 @@ const views = {
       else if (cur.source) {
         const h = cur.source, endpoint = `/api/projects/${encodeURIComponent(this.p)}/sources/${encodeURIComponent(cur.file.slice(8, -3))}`;
         main = `<section class="card editor"><h2>${esc(h.title)}</h2>
-          <p>${h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noreferrer">Open web page</a> · Fetched ${esc(when(h.fetched))}` : `Added ${esc(when(h.added))}`} · <a href="${endpoint}/original" download>Download ${esc(h.original)}</a></p>
+          <p>${h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noreferrer">Open web page</a> <span class="soft">(fetched ${esc(when(h.fetched))})</span>` : `Added ${esc(when(h.added))}`}<br><a href="${endpoint}/original" download>Download ${esc(h.original)}</a></p>
           <p role="status">${h.summary === "done" ? esc(h.description) : h.summary === "pending" ? "Writing summary and tags…" : esc(h.error)}</p>
-          ${h.tags.length ? `<p>Tags · ${esc(h.tags.join(", "))}</p>` : ""}
+          ${h.tags.length ? `<p>Tags: ${esc(h.tags.join(", "))}</p>` : ""}
           <details class="adv" id="source-text"><summary>Read extracted text</summary><div class="source-text">${esc(cur.content)}</div></details>
           <label><input id="source-agents" type="checkbox" ${h.agents ? "checked" : ""}> Use for agents</label><p class="hint">Include this reference in the Notes index for future agent runs.</p>
           <details class="adv" id="source-rename"><summary>Rename</summary><form class="form"><label>Source title <input required maxlength="200" value="${esc(h.title)}"></label><button>Save title</button></form></details>
@@ -2585,7 +2675,7 @@ const views = {
               : state.status === "review" ? "Open each section below to read it, then choose Use this map so agents can use it."
               : "Map this project has an agent describe the project's layout, assets, database and how to work in it. It runs in the background, so you can leave this page and come back."}</p>
             ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}
-            ${Object.entries(state.notes || {}).map(([key, note]) => `<p>${esc(titles[key])}${note.refreshed ? ` · ${esc(when(note.refreshed))} · <code>${esc(note.commit.slice(0, 9))}</code>` : ""}${note.error ? ` <span class="inline-error">${esc(note.error)}</span>` : ""}</p>`).join("")}
+            ${Object.entries(state.notes || {}).map(([key, note]) => `<p>${esc(titles[key])}${note.refreshed ? `, ${esc(when(note.refreshed))}, <code>${esc(note.commit.slice(0, 9))}</code>` : ""}${note.error ? ` <span class="inline-error">${esc(note.error)}</span>` : ""}</p>`).join("")}
             ${Object.entries(state.drafts || {}).map(([key, body]) => `<details class="adv" id="map-draft-${esc(key)}"><summary>${esc(titles[key])}</summary><div class="prose">${md(body)}</div></details>`).join("")}
             ${state.status === "review" && enabled ? `<button type="button" class="primary" data-map="/approve" ${draft}>Use this map</button>` : ""}`);
         } catch (e) { patch(mapPanel, `<p class="inline-error" role="alert">${esc(e.message)} Reload the page to try again.</p>`); }
@@ -2972,9 +3062,9 @@ function providerRows(info, ceilings) {
       row.model_count + " listed models", row.allowance?.percent != null && row.allowance.percent + "% of allowance used"].filter(Boolean);
     return `<li><div class="form"><div class="sec-head"><h3>${name}</h3><label><input type="checkbox" aria-label="I have this provider, ${name}" data-provider-toggle="${agent}" ${row.on ? "checked" : ""} ${last ? "disabled" : ""}> Use ${name}</label></div>
       ${last ? '<p class="hint">Keep one provider on. Turn on the other provider first to switch.</p>' : ""}
-      <p class="hint">${esc(row.why)} ${esc(info.join(" · "))}</p>
+      <p class="hint">${esc(row.why)} ${esc(info.join(", "))}</p>
       <div class="actions flush"><label>Stop using ${name} above (%) <input id="ceiling-${agent}" data-provider-ceiling="${agent}" type="number" class="short-field" min="1" max="100" step="1" value="${esc(ceilings?.[agent] ?? "")}" aria-describedby="provider-limit-hint"></label><button type="button" class="quiet" data-provider-test="${agent}" aria-label="Test ${name} now">Test now</button></div>
-      <p class="hint" role="status" data-provider-status="${agent}">${row.last_test ? esc(when(row.last_test.at) + " · " + row.last_test.message) : "No test yet."}</p></div></li>`;
+      <p class="hint" role="status" data-provider-status="${agent}">${row.last_test ? esc(when(row.last_test.at) + ", " + row.last_test.message) : "No test yet."}</p></div></li>`;
   }).join("")}</ul>`;
 }
 
@@ -2986,7 +3076,7 @@ function routingRows(info) {
 }
 
 function fallbackText(fallback, run) {
-  return fallback.reason === "ceiling" ? `${fallback.from.startsWith("codex") ? "Codex" : "Claude"} is at its ceiling (${fallback.percent}% used, limit ${fallback.ceiling}%); using ${run.model || run.agent} instead of the recommended ${fallback.from}.` : `${({ limit: "Subscription limit", missing: "CLI missing", off: "Provider turned off", auth: "Sign-in needed", upgrade: "Upgrade check failed" })[fallback.reason] || "Provider unavailable"} · switched from ${fallback.from}`;
+  return fallback.reason === "ceiling" ? `${fallback.from.startsWith("codex") ? "Codex" : "Claude"} is at its ceiling (${fallback.percent}% used, limit ${fallback.ceiling}%); using ${run.model || run.agent} instead of the recommended ${fallback.from}.` : `${({ limit: "Subscription limit", missing: "CLI missing", off: "Provider turned off", auth: "Sign-in needed", upgrade: "Upgrade check failed" })[fallback.reason] || "Provider unavailable"}, switched from ${fallback.from}`;
 }
 
 function allowanceSection(data) {
@@ -2994,12 +3084,12 @@ function allowanceSection(data) {
     const codex = agent === "codex", name = codex ? "Codex" : "Claude";
     const limit = reading.ceiling == null ? "No limit" : `Limit ${reading.ceiling}%`;
     const unknown = codex ? "Foreman checks before the next Codex step when its limit is on. Until a reading is available, Codex can run." : "Updates after each Claude task run.";
-    return `<li><div><strong>${name}</strong> · ${limit}
+    return `<li><div><strong>${name}</strong>, ${limit}
       ${reading.percent != null ? `<p>${esc(reading.percent)}% used</p><div class="allowance-bar"><span class="bar" style="width:${Number(reading.percent)}%"></span>${reading.ceiling != null ? `<i style="left:${Number(reading.ceiling)}%"></i>` : ""}</div>` : `<p class="empty">${esc(reading.error || (reading.checked ? "No current reading." : "Not read yet."))} ${unknown}</p>`}
       <p class="hint">${reading.resets_at ? "Allowance reset " + esc(new Date(reading.resets_at).toLocaleString()) + ". " : ""}${reading.checked ? "Checked " + esc(new Date(reading.checked).toLocaleString()) + "." : ""} ${esc(reading.executable || "")}</p></div></li>`;
   }).join("");
   const runs = data.usage.filter(r => r.fallback);
-  return section("Allowance", null, `<ul class="rows allowance">${rows}</ul><details class="adv"><summary>Fallback runs (${runs.length})</summary>${runs.length ? runs.map(r => `<p><a href="/t/${esc(r.task)}">${esc(data.titles?.[r.task] || r.task)}</a> · ${esc(r.step === "critic" ? "Plan check" : r.step)} · ${esc(fallbackText(r.fallback, r))}${r.fallback.reason === "ceiling" ? "" : " → " + esc(r.agent) + " " + esc(r.model)}</p>`).join("") : '<p class="empty">No steps switched agents in this period. Choose a longer period to see earlier runs.</p>'}</details>`);
+  return section("Allowance", null, `<ul class="rows allowance">${rows}</ul><details class="adv"><summary>Fallback runs (${runs.length})</summary>${runs.length ? runs.map(r => `<p><a href="/t/${esc(r.task)}">${esc(data.titles?.[r.task] || r.task)}</a> <span class="soft">(${esc(r.step === "critic" ? "Plan check" : r.step)})</span><br>${esc(fallbackText(r.fallback, r))}${r.fallback.reason === "ceiling" ? "" : " to " + esc(r.agent) + " " + esc(r.model)}</p>`).join("") : '<p class="empty">No steps switched agents in this period. Choose a longer period to see earlier runs.</p>'}</details>`);
 }
 
 function modelRuleFields(prefix, step, rule, inherited, inheritLabel = "Same as above") {
@@ -3082,8 +3172,8 @@ async function mountProjectTuning(project) {
       <details class="adv" id="project-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`ps-${step}`, step, own.small[step], own.general[step] || data.global?.small?.[step] || globalRule(step))).join("")}</div></details>
       <div class="actions"><button class="primary" id="project-models-save" ${saving ? "disabled" : ""}>${saving ? "Saving…" : "Save models"}</button><span role="status" class="ok-line">${esc(saved)}</span></div></form>
       ${data.trial?.category ? "" : `<section class="card form"><h3>Effort trial for small tasks</h3><p class="hint">Choose one step and effort for new small tasks. Planning trials apply when a task is already sized small before its first plan, such as a small follow-up created from research or a small option chosen from a plan. Foreman checks hourly and stops the trial if acceptance falls or fix rounds rise beyond the allowed margin.</p>
-      ${data.trial ? `<strong>${esc(data.trial.step)} · ${esc(data.trial.effort)} effort</strong>
-        <ul class="rows"><li>Trial · ${outcomeText(data.trial.evaluation.trial)}</li><li>Normal · ${outcomeText(data.trial.evaluation.normal)}</li></ul>
+      ${data.trial ? `<strong>${esc(data.trial.step)}, ${esc(data.trial.effort)} effort</strong>
+        <ul class="rows"><li>Trial: ${outcomeText(data.trial.evaluation.trial)}</li><li>Normal: ${outcomeText(data.trial.evaluation.normal)}</li></ul>
         <p class="hint">Normal counts comparable small tasks whose first run for this step used the regular setting during the trial.</p>
         <p class="hint">${data.trial.evaluation.verdict === "not-enough" ? "Not enough evidence yet (needs 5 finished tasks each); the current setting stays." : data.trial.evaluation.verdict === "worse" ? "Quality fell outside the margin. Foreman will stop this trial at its next check." : "Quality is within the margin. Keep this effort to use it for small tasks."} Stop trial returns new runs to the normal setting.</p>
         <div class="actions"><button type="button" data-trial="stop">Stop trial</button>${data.trial.evaluation.verdict === "ok" ? '<button type="button" data-trial="keep">Keep this effort</button>' : ""}</div>` :
@@ -3165,7 +3255,7 @@ function projectFields(pr, branches) {
     <div><label for="pf-build-dir">Build folder inside this project's Foreman cache</label><input id="pf-build-dir" class="path" value="${esc(pr.prepare?.build_dir || "")}" placeholder="Use this project's cache folder"><p class="hint">A relative folder inside Foreman's cache. Full commands can use FOREMAN_BUILD_DIR for incremental builds. Direct xcodebuild commands receive -derivedDataPath automatically.</p></div>
     <div><label for="pf-share">Local files each task needs</label><textarea id="pf-share" class="code" rows="3" placeholder=".env&#10;assets/db">${esc((pr.share || []).join("\n"))}</textarea><p class="hint">Files and folders git ignores that the app needs to run, one per line. Foreman copies them from your checkout into each task's copy. It never changes your originals.</p></div>
     <label for="pf-protected">Other files to protect</label><textarea id="pf-protected" class="code" rows="2"></textarea><p class="hint">Enter a path relative to the project folder on each line to protect a file with an ordinary name.</p>
-    <details class="adv"><summary>Agent file access</summary><p class="hint">Clear a box to withhold a shared file from the agent’s task copy. Foreman restores shared files for preparation, checks, Try it and release. If Git contains a protected file, agents can still edit the copy, but Git history is restricted. Save new shared paths to see them here.</p>${pr.share_access?.length ? `<ul class="rows">${pr.share_access.map(({path, readable}) => `<li><label><input type="checkbox" data-agent-path="${esc(path)}" ${readable ? "checked" : ""}> Agents may read this · ${esc(path)}</label></li>`).join("")}</ul>` : `<p class="empty">${pr.share_access === null ? "Could not list files. Check the repository and shared paths." : "No shared or protected files listed."}</p>`}</details>
+    <details class="adv"><summary>Agent file access</summary><p class="hint">Clear a box to withhold a shared file from the agent’s task copy. Foreman restores shared files for preparation, checks, Try it and release. If Git contains a protected file, agents can still edit the copy, but Git history is restricted. Save new shared paths to see them here.</p>${pr.share_access?.length ? `<ul class="rows">${pr.share_access.map(({path, readable}) => `<li><label><input type="checkbox" data-agent-path="${esc(path)}" ${readable ? "checked" : ""}> Allow agents to read ${esc(path)}</label></li>`).join("")}</ul>` : `<p class="empty">${pr.share_access === null ? "Could not list files. Check the repository and shared paths." : "No shared or protected files listed."}</p>`}</details>
     </section><section class="card form"><h2>Checks</h2><p class="hint">A task cannot be marked ready until these pass.</p>
     <div class="two"><div><label for="pf-g-types">Type check</label><input id="pf-g-types" class="path" type="text" value="${esc(pr.gates?.types || "")}" placeholder="npx tsc --noEmit"></div><div><label for="pf-g-lint">Lint</label><input id="pf-g-lint" class="path" type="text" value="${esc(pr.gates?.lint || "")}" placeholder="npx eslint {files}"></div></div>
     <div><label for="pf-g-tests">Related tests</label><input id="pf-g-tests" class="path" type="text" value="${esc(pr.gates?.tests || "")}" placeholder="npx jest --findRelatedTests {files} --passWithNoTests"><p class="hint">Include {files} to select related tests. Jest and Vitest receive changed source files. Other runners receive test files.</p></div>
@@ -3392,6 +3482,10 @@ async function render() {
   queued.clear();
   pending.clear();
   if (above) above.hidden = true;
+  newItems.clear();
+  revealItems.clear();
+  updateNewItems();
+  toggleRailSearch(false);
   const path = location.pathname;
   let name = "missing", params = {};
   for (const [re, v, keys] of routes) { const m = re.exec(path); if (m) { name = v; keys.forEach((k, i) => (params[k] = m[i + 1] && decodeURIComponent(m[i + 1]))); break; } }

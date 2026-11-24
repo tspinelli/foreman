@@ -6,7 +6,7 @@ const one = (n) => Number(n || 0).toLocaleString(undefined, { maximumFractionDig
 const stepName = (s) => ({ code: 'Coding', plan: 'Planning', critic: 'Plan check', check: 'Checks', review: 'Review', security: 'Security review', research: 'Research', chat: 'Chat' })[s] || s;
 export function outcomeText(group) {
   if (!group.tasks) return '0 finished tasks. Waiting for results.';
-  return `${number(group.tasks)} finished tasks · ${share(group.accepted)} accepted · ${group.fixes.toFixed(2)} fix rounds per task · ${number(group.median_tokens)} median tokens per task`;
+  return `${number(group.tasks)} finished tasks, ${share(group.accepted)} accepted, ${group.fixes.toFixed(2)} fix rounds per task, ${number(group.median_tokens)} median tokens per task`;
 }
 function bars(rows, steps = false) {
   return `<ul class="ins-bars">${rows.map(r => `<li><div><span>${esc(steps ? stepName(r.label) : r.label)}</span><span>${share(r.share)}, ${number(r.new_tokens)} tokens</span></div><div class="ins-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, r.share * 100))}%"></span></div></li>`).join('')}</ul>`;
@@ -68,13 +68,13 @@ function reworkHtml(r) {
     ${r.operator_repairs ? `<p>Automatic repair attempts: ${number(r.operator_repairs)}. Tasks recovered without you: ${number(r.operator_recovered)}.</p><p class="hint">A task counts once when it reaches ready, landing or done after an automatic repair in this period, before it gets stuck again.</p>` : '<p class="empty">No automatic repairs in this period. Select a longer period to see earlier repairs.</p>'}
     ${r.stuck_events ? '' : '<p class="empty">No task got stuck in this period.</p>'}
     ${r.reasons.length ? '<h3>Reasons for rework</h3>' + rows(r.reasons.map(row => `${esc(row.label)}: ${number(row.count)}${row.previous === null ? '' : ` (last period: ${number(row.previous)}, ${row.count > row.previous ? 'up' : row.count < row.previous ? 'down' : 'same'})`}`)) : ''}
-    ${r.review_counts ? `<h3>Review rounds</h3><p>${number(r.review_counts.rounds)} rounds · ${number(r.review_counts.new)} new findings · ${number(r.review_counts.repeated)} repeated findings</p><p class="hint">Each finding is compared with the previous round of the same review.</p><p>${number(r.review_counts.stalled.length)} non-converging tasks</p><p class="hint">Open a task where the blocking count stayed level or rose.</p>${rows(r.review_counts.stalled.map(id => `<a href="/t/${encodeURIComponent(id)}">${esc(id)}</a>`))}` : ''}
-    ${r.reviews_by_independence ? `<h3>Review independence</h3>${rows([['Different provider', 'other-provider'], ['Different model on the same provider', 'other-model'], ['Same model in a fresh session', 'fresh-session']].map(([label, key]) => label + ' · ' + number(r.reviews_by_independence[key])))}` : ''}
+    ${r.review_counts ? `<h3>Review rounds</h3><p>${number(r.review_counts.rounds)} rounds, ${number(r.review_counts.new)} new findings, ${number(r.review_counts.repeated)} repeated findings</p><p class="hint">Each finding is compared with the previous round of the same review.</p><p>${number(r.review_counts.stalled.length)} non-converging tasks</p><p class="hint">Open a task where the blocking count stayed level or rose.</p>${rows(r.review_counts.stalled.map(id => `<a href="/t/${encodeURIComponent(id)}">${esc(id)}</a>`))}` : ''}
+    ${r.reviews_by_independence ? `<h3>Review independence</h3>${rows([['Different provider', 'other-provider'], ['Different model on the same provider', 'other-model'], ['Same model in a fresh session', 'fresh-session']].map(([label, key]) => label + ': ' + number(r.reviews_by_independence[key])))}` : ''}
     ${r.test_weakening ? `<p>${number(r.test_weakening.hits)} test weakenings were flagged in ${number(r.test_weakening.tasks)} tasks (${number(r.test_weakening.in_fix_rounds)} came from fix rounds, ${number(r.test_weakening.manual)} from changes you made yourself).</p>` : ''}
     <h3>Fix rounds by gate</h3><p class="hint">Each round is a coding run following a failed check or review.</p>
     ${gates.length ? rows(gates.map(([gate, count]) => esc(gate) + ': ' + number(count))) : '<p class="empty">No fix rounds in this period.</p>'}
     <h3>Time from first stop to done</h3><p>${r.median_hours_to_done === null ? 'No previously stuck task finished in this period.' : `Median: ${Number(r.median_hours_to_done.toFixed(1))} hours. This is the middle time among previously stuck tasks that finished in this period.`}</p>
-    ${r.worst.length ? '<h3>Tasks with the most stops</h3><p class="hint">Open a task to see its history.</p>' + rows(r.worst.map(t => `<a href="/t/${encodeURIComponent(t.id)}">${esc(t.title)}</a> · ${number(t.stuck)} stops · ${esc(t.top_reason)}`)) : ''}
+    ${r.worst.length ? '<h3>Tasks with the most stops</h3><p class="hint">Open a task to see its history.</p>' + rows(r.worst.map(t => `<a href="/t/${encodeURIComponent(t.id)}">${esc(t.title)}</a><span class="sub">${number(t.stuck)} stops, ${esc(t.top_reason)}</span>`)) : ''}
     </details></section>`;
 }
 export function insightsHtml(data, options = {}) {

@@ -276,7 +276,7 @@ test('opened research reports remain reachable on the project page until finishe
 
 test('live edits retain keyed rows, open details, focused inputs and selected logs', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const morph = runInNewContext(source.slice(source.indexOf('function nodeKey('), source.indexOf('const blockedPaint')) + '\nmorph', { anchoring: false });
+  const { morph, visibleInsertions } = runInNewContext(source.slice(source.indexOf('function nodeKey('), source.indexOf('const blockedPaint')) + '\n({ morph, visibleInsertions })', { anchoring: false });
   class Element {
     nodeType = 1;
     nodeName: string;
@@ -297,7 +297,11 @@ test('live edits retain keyed rows, open details, focused inputs and selected lo
     getAttribute(name: string) { return this.attrs[name] ?? null; }
     setAttribute(name: string, value: string) { this.attrs[name] = value; }
     removeAttribute(name: string) { delete this.attrs[name]; }
-    matches(selector: string) { return selector.split(", ").includes(this.localName); }
+    matches(selector: string) { return selector.split(", ").includes(this.localName) || selector.includes(".ticket") && this.hasAttribute("data-ticket"); }
+    closest() { return null; }
+    getClientRects() { return [this.getBoundingClientRect()]; }
+    getBoundingClientRect() { return { top: 280, bottom: 400 }; }
+    querySelectorAll(): Element[] { return []; }
     isEqualNode(other: Element) { return JSON.stringify(this.attrs) === JSON.stringify(other.attrs); }
     remove() {
       if (this.parentNode) this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1);
@@ -328,6 +332,29 @@ test('live edits retain keyed rows, open details, focused inputs and selected lo
   assert.equal(root.childNodes.length, 3);
   assert.equal(morph(root, new Element('div'), []), true);
   assert.equal(root.childNodes.length, 0);
+
+  const currentCard = new Element('article', 'current'), list = new Element('section', '', currentCard);
+  const cards = () => {
+    const incoming = new Element('article', 'incoming');
+    incoming.attrs['data-ticket'] = '';
+    return new Element('section', '', incoming, new Element('article', 'current'));
+  };
+  const waitForCards = (top: number, bottom: number, alreadyWaiting = false) =>
+    (parent: Element, order: Element[], used: Set<Element>) => visibleInsertions(parent, order, used, top, bottom, alreadyWaiting);
+  assert.equal(morph(list, cards(), [], false, [], waitForCards(80, 650)), false);
+  assert.deepEqual(list.childNodes, [currentCard], 'a card is held when it would push visible content down');
+  assert.equal(morph(list, cards(), [], false, [], waitForCards(300, 650, true)), false, 'scrolling farther down keeps a waiting card held');
+  assert.equal(morph(list, cards(), [], false, [], waitForCards(300, 650)), true, 'a fresh card above the reading area can use scroll anchoring');
+  assert.equal(list.childNodes[1], currentCard);
+
+  const nextCard = new Element('article', 'next');
+  nextCard.getBoundingClientRect = () => ({ top: 420, bottom: 540 });
+  const spacedList = new Element('section', '', currentCard, nextCard);
+  const incomingCard = new Element('article', 'incoming');
+  incomingCard.attrs['data-ticket'] = '';
+  const withNewCard = new Element('section', '', new Element('article', 'current'), incomingCard, new Element('article', 'next'));
+  assert.equal(morph(spacedList, withNewCard, [], false, [], waitForCards(80, 410)), false, 'a card in a visible gap waits even when the next card is below the viewport');
+  assert.deepEqual(spacedList.childNodes, [currentCard, nextCard]);
 
   const checkbox = Object.assign(new Element('input'), { defaultChecked: false, checked: true });
   const textarea = Object.assign(new Element('textarea'), { defaultValue: '', value: 'Edited' });
@@ -501,7 +528,8 @@ test('scroll anchoring uses a surviving reading position and leaves the page top
   const scope = {
     scrollY: 50, innerWidth: 800, scrollBy: (_x: number, y: number) => movements.push(y), showAbove() {},
     view: { contains: () => true, clientWidth: 800, getBoundingClientRect: () => ({ left: 0 }), querySelector: () => null },
-    document: { querySelector: () => null, elementsFromPoint: (_x: number, y: number) => [y < 32 ? first : second] },
+    rail: { getBoundingClientRect: () => ({ bottom: 0 }) },
+    document: { elementsFromPoint: (_x: number, y: number) => [y < 32 ? first : second] },
   };
   const hold = runInNewContext(source.slice(source.indexOf('let anchoring'), source.indexOf('// A surviving control')) + '\nholdAnchor', scope);
   hold(() => { offset += 20; });
@@ -558,7 +586,8 @@ test('research page uses task styling, live history and usage without note metad
   });
   paint.call({ data: { task: { id: 'r', kind: 'research', project: 'trial', title: 'Question', state: 'running', result: '---\ndescription: private metadata\n---\n## Short answer\nAnswer\n## Sources\nDuplicate URL\n\n## Follow-up: More\nMore answer\n## Sources\nOther duplicate', research: { report: { flags: [], findings: [], proposals: [{ title: 'Next', request: 'Do it', size: 'small', finding: 1 }] } } }, events: [{ t: 'today', text: 'Started' }], runs: [{ step: 'research', tokens: { input: 10 } }] } });
   assert.match(elements.task.innerHTML, /status-panel tone-card tone-info/);
-  assert.match(elements.task.innerHTML, /meta-line/);
+  assert.match(elements.task.innerHTML, /class="page-head pinned task-bar"[^>]*><button.*Copy task number.*task-bar-title.*Researching<\/span><\/div>/);
+  assert.match(elements.task.innerHTML, /class="page-head"[^>]*><h1[^>]*>Question<\/h1><div class="meta-line"/);
   assert.match(elements.task.innerHTML, /class="primary" id="research-create"/);
   assert.match(elements.task.innerHTML, /class="dv-check"/);
   assert.match(elements.task.innerHTML, /id="research-error" role="alert" hidden/);
@@ -607,7 +636,7 @@ test('research pages keep the original question, details and attachments visible
   let rendered = '';
   runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n' + source.slice(start, end) + '\n}', {
     t: { kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial', attachments: [{ name: 'context.txt', url: '/attachment' }] },
-    categoryControls: '', trialBadge: '', wireCategory() {},
+    categoryControls: '', trialBadge: '', taskBar: '', wireCategory() {},
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
     stateClass: () => '', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => '', actionsHtml: () => '',
     section: (title: string, _count: unknown, body: string) => `${title}:${body}`,

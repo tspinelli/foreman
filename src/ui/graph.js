@@ -84,7 +84,7 @@ export function mountGraph(host, { project, api, go }) {
       <div class="graph-hover" role="tooltip" hidden></div><section class="graph-panel" tabindex="-1" aria-label="Selected item" hidden></section>
       <div class="graph-caption" aria-hidden="true"><span class="graph-live-dot"></span><span data-caption>A map of your project</span></div>
     </div>
-    <p class="graph-help" id="graph-help">Drag to turn in 3D or pan in Flat · Shift-drag, right-drag or two fingers to pan · Scroll or pinch to zoom · Double-click empty space to fit and face front. Drag an item to pin it; double-click it to release. Keyboard: + / − to zoom, 0 to fit, arrows to turn, Shift+arrows to pan, Esc to clear.</p>
+    <p class="graph-help" id="graph-help">Drag to turn in 3D or pan in Flat. Shift-drag, right-drag or use two fingers to pan. Scroll or pinch to zoom. Double-click empty space to fit and face front. Drag an item to pin it; double-click it to release. Keyboard: + / − to zoom, 0 to fit, arrows to turn, Shift+arrows to pan, Esc to clear.</p>
     <details class="graph-list"><summary>Browse items <span data-count></span></summary><ul data-list></ul></details>
   </section>`;
   const root = host.querySelector('.project-graph'), canvas = root.querySelector('canvas'), ctx = canvas.getContext('2d');
@@ -134,7 +134,7 @@ export function mountGraph(host, { project, api, go }) {
     if (hovered && !shown.some(i => i.id === hovered)) { hovered = null; tooltip.hidden = true; }
     root.querySelector('.graph-local').hidden = !localRoot;
     root.querySelector('[data-local-name]').textContent = localRoot ? `Around ${byId.get(localRoot)?.label ?? 'this item'}` : '';
-    status.textContent = `${shown.length} of ${items.length} items · ${shownLinks.length} connections${items.length ? '' : ' · Add a note or a task to begin.'}`;
+    status.textContent = `${shown.length} of ${items.length} items, ${shownLinks.length} connections${items.length ? '' : '. Add a note or a task to begin.'}`;
     canvas.setAttribute('aria-label', `Project map: ${shown.length} items and ${shownLinks.length} connections. Use the Browse items list for names, selection and Open links.`);
     if (refreshList) browse(); requestDraw();
   }
@@ -142,7 +142,7 @@ export function mountGraph(host, { project, api, go }) {
     const focusedItem = list.contains(document.activeElement) ? document.activeElement.dataset.item : null;
     const filtered = shown.filter(matches).sort((a, b) => b.degree - a.degree || a.label.localeCompare(b.label));
     root.querySelector('[data-count]').textContent = `(${filtered.length})`;
-    list.innerHTML = filtered.length ? filtered.map(i => `<li><button type="button" data-item="${esc(i.id)}" aria-pressed="${i.id === selected}"><b class="graph-${i.kind}" aria-hidden="true">${kinds[i.kind][1]}</b> ${esc(i.label)}<span class="soft">${esc(kinds[i.kind][2])} · ${i.degree} connections${i.state ? ` · ${esc(stateName(i))}` : ''}</span></button>${i.href ? `<a data-open href="${esc(i.href)}" aria-label="Open ${esc(i.label)}">Open</a>` : ''}</li>`).join('') : '<li class="soft">No items match this view.</li>';
+    list.innerHTML = filtered.length ? filtered.map(i => `<li><button type="button" data-item="${esc(i.id)}" aria-pressed="${i.id === selected}"><b class="graph-${i.kind}" aria-hidden="true">${kinds[i.kind][1]}</b> ${esc(i.label)}<span class="soft">${esc(kinds[i.kind][2])}, ${i.degree} connections${i.state ? `, ${esc(stateName(i))}` : ''}</span></button>${i.href ? `<a data-open href="${esc(i.href)}" aria-label="Open ${esc(i.label)}">Open</a>` : ''}</li>`).join('') : '<li class="soft">No items match this view.</li>';
     if (focusedItem) [...list.querySelectorAll('[data-item]')].find(b => b.dataset.item === focusedItem)?.focus({ preventScroll: true });
   }
   function stateName(i) {
@@ -158,7 +158,7 @@ export function mountGraph(host, { project, api, go }) {
       if (!groups.has(c.why)) groups.set(c.why, new Set());
       groups.get(c.why).add(byId.get(c.from === selected ? c.to : c.from));
     }
-    panel.innerHTML = `<div class="graph-panel-top"><span class="graph-eyebrow graph-${item.kind}">${esc(kinds[item.kind][2])}</span><button type="button" data-clear aria-label="Clear selection">×</button></div><h2>${esc(item.label)}</h2>${item.detail ? `<p class="soft">${esc(item.detail)}</p>` : ''}${item.state ? `<p class="graph-state">${esc(stateName(item))}</p>` : ''}<p>${item.degree} connections${item.pinned ? ' · Pinned' : ''}</p><div class="graph-panel-actions">${item.href ? `<a data-open href="${esc(item.href)}">Open</a>` : ''}<button type="button" data-local>Focus on this item</button></div><h3>Connections</h3>${groups.size ? [...groups].map(([why, others]) => `<h4>${esc(why)}</h4><ul>${[...others].map(i => `<li><button type="button" class="graph-connection" data-item="${esc(i.id)}">${esc(i.label)}</button>${i.href ? `<a data-open href="${esc(i.href)}" aria-label="Open ${esc(i.label)}">Open</a>` : ''}</li>`).join('')}</ul>`).join('') : '<p class="soft">No recorded connections yet.</p>'}`;
+    panel.innerHTML = `<div class="graph-panel-top"><span class="graph-eyebrow graph-${item.kind}">${esc(kinds[item.kind][2])}</span><button type="button" data-clear aria-label="Clear selection">×</button></div><h2>${esc(item.label)}</h2>${item.detail ? `<p class="soft">${esc(item.detail)}</p>` : ''}${item.state ? `<p class="graph-state">${esc(stateName(item))}</p>` : ''}<p>${item.degree} connections${item.pinned ? ', pinned' : ''}</p><div class="graph-panel-actions">${item.href ? `<a data-open href="${esc(item.href)}">Open</a>` : ''}<button type="button" data-local>Focus on this item</button></div><h3>Connections</h3>${groups.size ? [...groups].map(([why, others]) => `<h4>${esc(why)}</h4><ul>${[...others].map(i => `<li><button type="button" class="graph-connection" data-item="${esc(i.id)}">${esc(i.label)}</button>${i.href ? `<a data-open href="${esc(i.href)}" aria-label="Open ${esc(i.label)}">Open</a>` : ''}</li>`).join('')}</ul>`).join('') : '<p class="soft">No recorded connections yet.</p>'}`;
   }
   function choose(id, focus = false) {
     const item = byId.get(id); if (!item) return;
@@ -464,7 +464,7 @@ export function mountGraph(host, { project, api, go }) {
     ctx.globalAlpha = 1;
     const scaleLabel = root.querySelector('[data-scale]'), percentage = `${Math.round(view.k * 100)}%`;
     if (scaleLabel.textContent !== percentage) scaleLabel.textContent = percentage;
-    const caption = root.querySelector('[data-caption]'), captionText = !shown.length ? 'No items in this view' : idle ? (settings.flat ? 'A little life between the lines' : 'Turning slowly · Drag to turn') : localRoot ? `A closer look · ${depth} ${depth === 1 ? 'step' : 'steps'}` : settings.flat ? 'A map of your project' : 'A map in 3D · Drag to turn';
+    const caption = root.querySelector('[data-caption]'), captionText = !shown.length ? 'No items in this view' : idle ? (settings.flat ? 'A little life between the lines' : 'Turning slowly. Drag to turn') : localRoot ? `A closer look, ${depth} ${depth === 1 ? 'step' : 'steps'}` : settings.flat ? 'A map of your project' : 'A map in 3D. Drag to turn';
     if (caption.textContent !== captionText) caption.textContent = captionText;
     root.classList.toggle('graph-is-idle', idle);
   }
@@ -533,7 +533,7 @@ export function mountGraph(host, { project, api, go }) {
     if (!item) return;
     if (changed || tooltip.dataset.item !== item.id) {
       tooltip.dataset.item = item.id;
-      tooltip.innerHTML = `<strong>${esc(item.label)}</strong><span>${esc(kinds[item.kind][2])}${item.state ? ` · ${esc(stateName(item))}` : ''}</span><span>${item.degree} connections${item.pinned ? ' · Pinned' : ''}</span>`;
+      tooltip.innerHTML = `<strong>${esc(item.label)}</strong><span>${esc(kinds[item.kind][2])}${item.state ? `, ${esc(stateName(item))}` : ''}</span><span>${item.degree} connections${item.pinned ? ', pinned' : ''}</span>`;
     }
     const w = tooltip.offsetWidth, h = tooltip.offsetHeight;
     tooltip.style.left = `${clamp(p.x + 16, 8, Math.max(8, width - w - 8))}px`;
