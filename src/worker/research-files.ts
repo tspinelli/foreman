@@ -44,22 +44,24 @@ export async function researchFiles(roots: string[], tool: string, input: { path
   if (tool === 'search_files' && (typeof input.query !== 'string' || !input.query)) throw new Error('Supply search text.');
   const output: string[] = [];
   let visited = 0;
+  const file = async (path: string) => {
+    if (tool === 'list_files') output.push(path);
+    else if ((await stat(path)).size <= 5_000_000) {
+      const bytes = await readFile(path);
+      if (!bytes.includes(0)) bytes.toString('utf8').split('\n').forEach((line, i) => { if (output.length < 1000 && line.includes(input.query!)) output.push(`${path}:${i + 1}: ${line.slice(0, 500)}`); });
+    }
+  };
   const walk = async (dir: string) => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (++visited > 10000 || output.length >= 1000) return;
       const path = resolve(dir, entry.name);
       if (unavailable(path) || entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) await walk(path);
-      else if (entry.isFile()) {
-        if (tool === 'list_files') output.push(path);
-        else if ((await stat(path)).size <= 5_000_000) {
-          const bytes = await readFile(path);
-          if (!bytes.includes(0)) bytes.toString('utf8').split('\n').forEach((line, i) => { if (output.length < 1000 && line.includes(input.query!)) output.push(`${path}:${i + 1}: ${line.slice(0, 500)}`); });
-        }
-      }
+      else if (entry.isFile()) await file(path);
     }
   };
-  if (input.path) await walk(await checked(input.path));
+  // Agents often name one file to search or list; that is as valid as a folder.
+  if (input.path) { const start = await checked(input.path); if ((await stat(start)).isFile()) await file(start); else await walk(start); }
   else for (const root of allowed) if (!unavailable(root)) await walk(root);
   return output.join('\n');
 }
@@ -77,6 +79,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const result = request.method === 'initialize' ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'foreman-research-files', version: '1' } } : request.method === 'ping' ? {} : request.method === 'tools/list' ? { tools } : request.method === 'tools/call' ? { content: [typeof content === 'string' ? { type: 'text', text: content } : content] } : undefined;
       if (!result) throw new Error('Unsupported read-only request.');
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
-    } catch { if (request?.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'That research file request is unavailable.' } }) + '\n'); }
+    } catch (error) {
+      // Say why, so the agent can correct the request. System errors carry paths, so those get a plain line.
+      const message = error instanceof Error && !/^E[A-Z]+:/.test(error.message) ? error.message : 'That file or folder could not be read. Check the path; use list_files to see what is there.';
+      if (request?.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message } }) + '\n');
+    }
   }
 }

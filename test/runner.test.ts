@@ -238,6 +238,7 @@ test('research file tools read code and notes while refusing env files, credenti
   const part = await researchFiles([code], 'read_file', { path: 'big.js', start_line: 8999, end_line: 9000 }) as string;
   assert.match(part, /const line8999 = [^\n]*\nconst line9000 = /);
   assert.match(await researchFiles([code], 'search_files', { query: 'const line8000 ' }) as string, /big\.js:8000:/);
+  assert.match(await researchFiles([code], 'search_files', { path: 'big.js', query: 'const line8000 ' }) as string, /big\.js:8000:/);
   assert.equal(await researchFiles([code, notes], 'read_file', { path: join(notes, 'lesson.md') }), '# Lesson');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
   await writeFile(join(notes, 'screenshot.png'), png);
