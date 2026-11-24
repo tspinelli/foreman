@@ -2,7 +2,7 @@ import { subscriptionEnvironment } from '../worker/runner.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ForemanStore } from './store.ts';
-import { atomicWrite, textFile, withLock } from './files.ts';
+import { withLock } from './files.ts';
 
 type Agent = 'codex' | 'claude';
 type Effort = import('./types.ts').Effort;
@@ -56,7 +56,7 @@ export class Models {
   private options: ModelOptions;
   constructor(store: ForemanStore, options: ModelOptions = {}) { this.store = store; this.options = options; }
   private async read(): Promise<Cache> {
-    try { return JSON.parse(await textFile(await this.store.path('models.json'))); }
+    try { return { checked: null, agents: {}, previous: {}, unseen: [], ...await this.store.readModelCache(parseModelCache, ({ cache }) => cache) }; }
     catch { return { checked: null, agents: {}, previous: {}, unseen: [] }; }
   }
   async get(refresh = false) {
@@ -87,7 +87,7 @@ export class Models {
         }
         cache.enabled = enabled;
         cache.checked = new Date().toISOString();
-        await atomicWrite(path, JSON.stringify(cache, null, 2) + '\n');
+        await this.store.writeModelCache(JSON.stringify(cache, null, 2) + '\n');
       }
       const list = (agent: Agent) => [{ id: '', name: `${agent === 'codex' ? 'Codex' : 'Claude'}'s own default`, about: '', isNew: false }, ...cache.agents[agent] ?? []];
       return { checked: cache.checked, agents: { codex: list('codex'), claude: list('claude') }, ...(cache.stale ? { stale: true } : {}) };
@@ -97,7 +97,7 @@ export class Models {
     const path = await this.store.path('models.json');
     return withLock(path, async () => {
       const cache = await this.read(); cache.unseen = [];
-      await atomicWrite(path, JSON.stringify(cache, null, 2) + '\n');
+      await this.store.writeModelCache(JSON.stringify(cache, null, 2) + '\n');
       return { ok: true };
     });
   }
@@ -123,13 +123,22 @@ const fallback: ModelCatalog = {
     { id: 'gpt-6-luna', name: 'GPT-6 Luna', about: 'Lighter and quicker for small work.' },
   ],
 };
-/** Use the last discovered catalog without spawning a CLI from validation or a checker. */
-export async function modelCatalog(store: ForemanStore, historical = false, reportedOnly = false): Promise<ModelCatalog> {
-  let cache: Partial<Cache>;
-  try { cache = JSON.parse(await textFile(await store.path('models.json'), '{}')); } catch { cache = {}; }
+function catalog(cache: Partial<Cache>, historical: boolean, reportedOnly: boolean): ModelCatalog {
   return Object.fromEntries(agents.map(agent => {
     const list = cache.agents?.[agent] ?? (reportedOnly ? [] : fallback[agent]);
     return [agent, [{ id: '', name: "CLI's own default", about: '' }, ...list,
       ...(historical ? [...fallback[agent], ...(cache.known?.[agent] ?? []), ...(cache.previous?.[agent] ?? [])] : [])]];
   })) as ModelCatalog;
+}
+function parseModelCache(source: string) {
+  const cache: Partial<Cache> = JSON.parse(source);
+  const catalogs = [catalog(cache, false, false), catalog(cache, false, true), catalog(cache, true, false), catalog(cache, true, true)];
+  return { cache, catalogs };
+}
+
+/** Use the last discovered catalog without spawning a CLI from validation or a checker. */
+export async function modelCatalog(store: ForemanStore, historical = false, reportedOnly = false): Promise<ModelCatalog> {
+  const index = Number(historical) * 2 + Number(reportedOnly);
+  try { return await store.readModelCache(parseModelCache, ({ catalogs }) => catalogs[index]); }
+  catch { return structuredClone(catalog({}, historical, reportedOnly)); }
 }

@@ -230,8 +230,9 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
 });
 
 // Catches missing notifications for API writes and external atomic edits, or wrong SSE payloads.
-test('SSE delivers full task changes, external file changes and owner-readable activity', async t => {
+test('SSE identifies task changes and external edits and delivers owner-readable activity', async t => {
   const { store, base, json, fetch } = await fixture(t);
+  const existing = await store.createTask('ibird-react', { title: 'Existing task', request: 'Check the external edit.' });
   const abort = new AbortController(); t.after(() => abort.abort());
   const stream = await fetch(base + '/api/stream', { signal: abort.signal });
   assert.equal(stream.headers.get('content-type'), 'text/event-stream');
@@ -249,11 +250,15 @@ test('SSE delivers full task changes, external file changes and owner-readable a
     } finally { clearTimeout(timeout); }
   }
   const task = (await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Scroll correctly', request: 'Keep heading visible.' })).data.task;
-  assert.equal((await until('task', value => value.id === task.id)).state, 'inbox');
-  const path = await store.taskFile(task.id);
-  await writeFile(path, (await readFile(path, 'utf8')).replace('title: Scroll correctly', 'title: External edit'));
-  assert.equal((await until('task', value => value.title === 'External edit')).id, task.id);
+  assert.deepEqual(await until('task', value => value.id === task.id), { id: task.id, project: task.project });
+  const path = await store.taskFile(existing.id);
+  await writeFile(path, (await readFile(path, 'utf8')).replace('title: Existing task', 'title: External edit'));
+  await until('task', value => value.id === existing.id);
+  assert.equal((await json('/api/tasks/' + existing.id)).data.task.title, 'External edit');
+  assert.deepEqual((await json('/api/tasks/' + existing.id + '?summary=1')).data,
+    { task: { id: existing.id, title: 'External edit', state: existing.state, backlog: false } });
   await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'activity', text: 'Reading the species screen.', data: {} });
+  assert.equal((await until('task', value => value.id === task.id && value.detail_only)).detail_only, true);
   assert.equal((await until('activity', value => value.id === task.id)).text, 'Reading the species screen.');
   await store.activity(task.id, 'Reading answer.js');
   assert.equal((await until('activity', value => value.id === task.id)).text, 'Reading answer.js');

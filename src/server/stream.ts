@@ -1,24 +1,20 @@
 import type { ServerResponse } from 'node:http';
-import type { ForemanStore, Task, Change } from '../core/index.ts';
-
-interface Snapshot { fingerprint: string; events: number; wait?: string }
+import { relative } from 'node:path';
+import type { ForemanStore, Change, TaskEvent } from '../core/index.ts';
 
 /** One store listener and one heartbeat for all clients; slow clients reconnect instead of buffering forever. */
 export class LiveStream {
   #store: ForemanStore;
   #clients = new Set<ServerResponse>();
-  #snapshots = new Map<string, Snapshot>();
-  #counts = '';
+  #activity = new Map<string, string>();
+  #persisted = new Map<string, string>();
   #providerNotices = '';
-  #timer?: ReturnType<typeof setTimeout>;
   #heartbeat: ReturnType<typeof setInterval>;
-  #refreshing = false;
-  #pending = false;
   #closed = false;
   ready: Promise<void>;
   constructor(store: ForemanStore) {
     this.#store = store;
-    this.ready = this.#refresh();
+    this.ready = this.#restoreActivity();
     store.changes.on('change', this.#change);
     this.#heartbeat = setInterval(() => { for (const client of this.#clients) this.#write(client, ': heartbeat\n\n'); }, 20000);
     this.#heartbeat.unref();
@@ -31,41 +27,46 @@ export class LiveStream {
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const client of this.#clients) this.#write(client, frame);
   }
-  #change = (change?: Change) => {
-    if (this.#closed) return;
-    if (change?.chat) { this.#broadcast('chat', change.chat); return; }
-    if (change?.activity) { this.#broadcast('activity', change.activity); return; }
-    if (change?.path && /\/(?:(?:map|self-update|foreman|health)\.json|project\.md)$/.test(change.path)) this.#counts = '';
-    this.#pending = true;
-    clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => { void this.#refresh(); }, 20);
-  };
-  async #snapshot(task: Task) {
-    const [events, runs] = await Promise.all([this.#store.readEvents(task.id), this.#store.readRuns(task.id)]);
-    return { events, fingerprint: JSON.stringify({ task, events, runs }) };
+  #showActivity(id: string, text: string) {
+    if (this.#activity.get(id) === text) return;
+    this.#activity.set(id, text);
+    this.#broadcast('activity', { id, text });
   }
-  async #refresh(): Promise<void> {
-    if (this.#refreshing || this.#closed) return;
-    this.#refreshing = true; this.#pending = false;
+  #showPersisted(id: string, event: TaskEvent) {
+    const stamp = event.t + '\n' + event.text;
+    if (this.#persisted.get(id) === stamp) return;
+    this.#persisted.set(id, stamp);
+    this.#showActivity(id, event.text);
+  }
+  #change = (change?: Change) => {
+    if (this.#closed || !change) return;
+    if (change.chat) { this.#broadcast('chat', change.chat); return; }
+    if (change.activity) { this.#showActivity(change.activity.id, change.activity.text); return; }
+    const { taskId: id, project, event, path } = change;
+    if (id) {
+      const detailOnly = event?.type === 'activity' || /^projects\/[^/]+\/tasks\/[^/]+\/(?:attachments(?:\/|$)|runs\/\d+\/(?:prompt\.md|transcript\.jsonl)$)/.test(relative(this.#store.root, path));
+      this.#broadcast('task', { id, project, ...(detailOnly && { detail_only: true }) });
+      if (event?.type === 'activity') this.#showPersisted(id, event);
+      else if (change.external && path.endsWith('/events.jsonl')) void this.#readActivity(id);
+    } else if (/\/(?:(?:foreman|health|self-update|models|map|cli-updates|build-speed)\.json|project\.md)$|\/proposals(?:\/|$)|\/projects(?:\/[a-z0-9-]+)?$/.test(path)) {
+      this.#broadcast('overview', /\/(?:project\.md|build-speed\.json)$/.test(path) ? { project } : {});
+    } else if (project && path.includes('/tasks')) {
+      // A directory can be replaced in a single external edit.
+      this.#broadcast('task', { project });
+    }
+  };
+  async #readActivity(id: string) {
     try {
-      const tasks = await this.#store.listTasks();
-      for (const task of tasks) {
-        const snapshot = await this.#snapshot(task); const previous = this.#snapshots.get(task.id);
-        if (snapshot.fingerprint !== previous?.fingerprint) {
-          this.#broadcast('task', task);
-          for (const event of snapshot.events.slice(previous?.events ?? 0)) if (event.type === 'activity') this.#broadcast('activity', { id: task.id, text: event.text });
-        }
-        const activity = snapshot.events.findLast(e => e.type === 'activity')?.text;
-          this.#snapshots.set(task.id, { fingerprint: snapshot.fingerprint, events: snapshot.events.length,
-            wait: ['inbox', 'queued', 'planning', 'running', 'checking', 'landing'].includes(task.state) && activity?.startsWith('Waiting for the Mac:') ? activity : undefined });
-      }
-      for (const id of this.#snapshots.keys()) if (!tasks.some(task => task.id === id)) this.#snapshots.delete(id);
-      const overview = await this.#store.overview(); const counts = JSON.stringify({ projects: overview.projects, proposals: overview.proposals });
-      if (counts !== this.#counts) { this.#counts = counts; this.#broadcast('overview', overview); }
-    } catch {
-      // Hand edits and multi-file writes can be observed midway through a save. Retry after the writer settles.
-      if (this.#clients.size) { clearTimeout(this.#timer); this.#timer = setTimeout(() => { void this.#refresh(); }, 250); }
-    } finally { this.#refreshing = false; if (this.#pending) this.#change(); }
+      const before = this.#activity.get(id), persisted = this.#persisted.get(id);
+      const latest = (await this.#store.readEvents(id)).findLast(event => event.type === 'activity');
+      if (!this.#closed && latest && this.#activity.get(id) === before && this.#persisted.get(id) === persisted) this.#showPersisted(id, latest);
+    } catch { /* The task directory may have been removed. */ }
+  }
+  async #restoreActivity() {
+    try {
+      const tasks = await this.#store.listTaskSummaries(undefined, ({ id, state, backlog }) => ({ id, state, backlog }));
+      await Promise.all(tasks.filter(t => !t.backlog && ['inbox', 'queued', 'planning', 'running', 'checking', 'landing'].includes(t.state)).map(t => this.#readActivity(t.id)));
+    } catch { /* A task can be edited while Foreman starts. */ }
   }
   get connected() { return this.#clients.size > 0; }
   providerNotices(notices: { kind: string; text: string; href: string }[]) {
@@ -82,11 +83,11 @@ export class LiveStream {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders(); res.write(': connected\n\n');
     this.#clients.add(res);
-    for (const [id, snapshot] of this.#snapshots) if (snapshot.wait) this.#write(res, 'event: activity\ndata: ' + JSON.stringify({ id, text: snapshot.wait }) + '\n\n');
+    for (const [id, text] of this.#activity) if (text.startsWith('Waiting for the Mac:')) this.#write(res, 'event: activity\ndata: ' + JSON.stringify({ id, text }) + '\n\n');
     res.on('close', () => this.#clients.delete(res));
   }
   close(): void {
-    this.#closed = true; this.#store.changes.off('change', this.#change); clearTimeout(this.#timer); clearInterval(this.#heartbeat);
+    this.#closed = true; this.#store.changes.off('change', this.#change); clearInterval(this.#heartbeat);
     for (const client of this.#clients) client.end(); this.#clients.clear();
   }
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fixture, skill } from './context-fixture.ts';
 import { createServer } from '../src/server/app.ts';
@@ -10,7 +10,8 @@ test('skill opens come from tool reads, are unique per receipt, and backfill is 
   const usage = await import('../src/core/skill-usage.ts');
   const f = await fixture(t), project = await f.store.getProject('trial');
   await mkdir(join(f.store.root, 'skills/check-build'), { recursive: true });
-  await writeFile(join(f.store.root, 'skills/check-build/SKILL.md'), skill);
+  const path = join(f.store.root, 'skills/check-build/SKILL.md');
+  await writeFile(path, skill);
   const log = [
     { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: '/tmp/.claude/skills/check-build/SKILL.md' } }] } },
     { type: 'item.completed', item: { type: 'command_execution', command: "cat .agents/skills/check-build/SKILL.md", exit_code: 0 } },
@@ -26,9 +27,11 @@ test('skill opens come from tool reads, are unique per receipt, and backfill is 
   assert.deepEqual((await f.store.readRuns(task.id))[0].skills_used, ['check-build']);
   const { skills_used, ...old } = receipt as typeof receipt & { skills_used?: string[] };
   await f.store.writeRun(task.id, { ...old, run: 2 }, { transcript: log }); // old receipt
-  await usage.backfillSkillUsage(f.store, project.id);
+  // Await both parts of the backfill before listSkills can queue a write during fixture cleanup.
+  const files = [{ path, scope: 'shared', added: (await stat(path)).birthtime.toISOString() }];
+  await usage.backfillSkillUsage(f.store, project.id, files);
   const cache = await readFile(join(f.store.root, 'projects/trial/skill-usage.json'), 'utf8');
-  await usage.backfillSkillUsage(f.store, project.id);
+  await usage.backfillSkillUsage(f.store, project.id, files);
   assert.equal(await readFile(join(f.store.root, 'projects/trial/skill-usage.json'), 'utf8'), cache);
   const { listSkills } = await import('../src/core/context.ts');
   const [item] = await listSkills(f.store, project);

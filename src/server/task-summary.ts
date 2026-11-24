@@ -1,0 +1,31 @@
+import type { Task } from '../core/types.ts';
+
+// Board and project rows use these fields for status, dependencies and actions.
+export function taskSummary(t: Readonly<Task>) {
+  const { id, project, title, state, kind, needs_you, declined, created, updated, unlanded } = t;
+  const row = { id, project, title, state, kind, needs_you, declined, created, updated, unlanded };
+  if (!needs_you && (state === 'done' || state === 'cancelled')) {
+    return { ...row, build: t.build, undone: Boolean(t.undone), reverts: Boolean(t.reverts) };
+  }
+  const { after, backlog, rank, lane, started_at, overlap, worker, trying, batch } = t;
+  const active = {
+    ...row, after, backlog, rank, lane, started_at, overlap,
+    has_plan: Boolean(t.plan?.trim()), replan: Boolean(t.replan),
+    trying: trying && { running: trying.running },
+    worker: worker?.pause && { pause: { reason: worker.pause.reason, until: worker.pause.until } },
+    batch: batch && { items: batch.items },
+  };
+  if (!needs_you) return active;
+  const { branch, worktree, jira_key, needs_you_reason, questions, plan_stale, plan_problem, research,
+    circling_warning, report_finding, decision, gates, outcome, landing, mismatch, merge_review } = t;
+  return {
+    ...active, branch, worktree, jira_key, needs_you_reason, questions, plan_stale, circling_warning,
+    plan_problem: plan_problem && { reason: plan_problem.reason },
+    research: research?.note && { note: research.note }, report_finding,
+    agent_note: state === 'stuck' && (needs_you_reason === 'The agent finished without changing anything.' || needs_you_reason.startsWith('The plan asked for a report')) ? t.agent_note : undefined,
+    decision: decision && { gate: decision.gate, headline: decision.headline, report: decision.report, choices: decision.choices.map(({ label, effect }) => ({ label, effect })) },
+    gates: gates?.map(({ key, name, status, rounds, detail }) => ({ key, name, status, rounds, detail: detail?.startsWith("The check itself couldn't run:") && detail === needs_you_reason ? detail : undefined })),
+    outcome, landing: Boolean(landing), mismatch: mismatch && { project: mismatch.project, handoff: Boolean(mismatch.handoff) },
+    merge_review, has_result: Boolean(t.result?.trim()),
+  };
+}

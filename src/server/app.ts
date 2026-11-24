@@ -1,3 +1,4 @@
+import { taskSummary } from './task-summary.ts';
 import { reviewRounds, formatFindings, suggestSplit } from '../core/review-rounds.ts';
 import { usagePeriod } from '../core/store.ts';
 import { TASK_CATEGORIES, taskCategory, plannedCategory } from '../core/task-kinds.ts';
@@ -143,7 +144,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   const health = new HealthCheck(store, {
     enabled: options.workerEnabled === true && process.env.FOREMAN_WORKER !== 'off' && !process.env.NODE_TEST_CONTEXT,
     idle: async () => !cliMaintenance && !cliReserved && !agentRunsActive() && !trying.alive && !releases.alive &&
-      !(await store.listTasks()).some(task => ['planning', 'running', 'checking', 'landing'].includes(task.state)),
+      !(await store.listTaskSummaries(undefined, ({ state }) => state)).some(state => ['planning', 'running', 'checking', 'landing'].includes(state)),
   });
   const morning = new MorningSummary(store, telegram, health.options.enabled ? () => health.check() : undefined);
   morning.board = { connected: () => stream.connected, update: lines => stream.providerNotices(providerNotices(lines)) };
@@ -159,6 +160,32 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     try { const ready = await idle(); if (!ready) changingLoginItem = false; return ready; }
     catch (error) { changingLoginItem = false; throw error; }
   }, releasing: () => releases.alive, resume: () => { changingLoginItem = false; options.worker?.resume(); } });
+  async function taskList(project?: string) {
+    return store.listTaskSummaries(project, taskSummary);
+  }
+  async function withReview(task: ReturnType<typeof taskSummary>) {
+    const gate = task.decision?.gate ?? task.gates?.find(g => g.status === 'failed')?.key;
+    if (!task.needs_you || gate !== 'review' && gate !== 'security') return task;
+    const [events, runs] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id)]);
+    return { ...task, review_rounds: { [gate]: reviewView(events, runs)[gate].map(round => ({
+      model: round.model, round: round.round, fixed: round.fixed, repeated: round.repeated, new: round.new, split: round.split,
+      repeatedIds: round.repeatedIds,
+      findings: round.findings.map(({ id, priority, file, text, line }) => ({ id, priority, file, text, line })),
+      notes: round.notes.map(({ priority, file, text }) => ({ priority, file, text })),
+      fixedFindings: round.fixedFindings.map(({ text }) => ({ text })),
+    })) } };
+  }
+  async function readOverview() {
+    const [waiting, overview, notices, providers] = await Promise.all([
+      waitingItems(store), store.overview(taskSummary), models.notices(),
+      store.readSettings().then(settings => providerState(store, settings)),
+    ]);
+    const [{ checked_at, items }, needs_you] = await Promise.all([
+      health.view(waiting), Promise.all(overview.needs_you.map(withReview)),
+    ]);
+    return { ...overview, needs_you, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
+  }
+  let overviewRequest: ReturnType<typeof readOverview> | undefined;
   async function route(req: IncomingMessage, res: ServerResponse) {
     guardHost(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -191,16 +218,11 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       return send(res, await health.view());
     }
     if (method === 'GET' && path === '/api/overview') {
-      const waiting = await waitingItems(store);
-      const { checked_at, items } = await health.view(waiting);
-      const overview = await store.overview();
-      const needs_you = await Promise.all(overview.needs_you.map(async task => {
-        const gate = task.decision?.gate ?? task.gates?.find(g => g.status === 'failed')?.key;
-        if (gate !== 'review' && gate !== 'security') return task;
-        const [events, runs] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id)]);
-        return { ...task, review_rounds: reviewView(events, runs) };
-      }));
-      return send(res, { ...overview, needs_you, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: [...await models.notices(), ...providerNotices(providerLines(await providerState(store, await store.readSettings())))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() });
+      const start = performance.now();
+      const data = await (overviewRequest ??= readOverview().finally(() => { overviewRequest = undefined; }));
+      send(res, data);
+      health.recordOverview(performance.now() - start);
+      return;
     }
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
@@ -431,13 +453,24 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req)).auto_plan === true) }, 201);
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
-      const project = await store.getProject(match[1]);
+      const id = match[1];
+      const tasks = () => taskList(id).then(rows => Promise.all(rows.map(withReview)));
+      if (url.searchParams.get('tasks_only') === '1') return send(res, { tasks: await tasks() });
+      const project = await store.getProject(id);
       const signal = AbortSignal.timeout(5000);
-      const branches = await Promise.all([
-        git(project.repo, ['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'], signal),
-        project.base || resolveBase(project.repo, signal).then(base => base.name),
-      ]).then(([refs, base]) => refs.split('\n').filter(name => name !== base && safeBranch(name)), () => []);
-      return send(res, { project, branches, share_access: await fileAccess(project).catch(() => null), local_base: await localBaseNotice(store, project).catch(() => null), build_speed: await buildSpeed(store, project), shared_rules_default: (await sharedRules({ ...project, shared_rules: undefined }).catch(() => null))?.path ?? null, tasks: await store.listTasks(project.id), next_build: await releases.nextBuild(project.id) });
+      const [branches, share_access, local_base, build_speed, shared, taskRows, next_build] = await Promise.all([
+        Promise.all([
+          git(project.repo, ['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/'], signal),
+          project.base || resolveBase(project.repo, signal).then(base => base.name),
+        ]).then(([refs, base]) => refs.split('\n').filter(name => name !== base && safeBranch(name)), () => []),
+        fileAccess(project).catch(() => null),
+        localBaseNotice(store, project).catch(() => null),
+        buildSpeed(store, project),
+        sharedRules({ ...project, shared_rules: undefined }).catch(() => null),
+        tasks(),
+        releases.nextBuild(id),
+      ]);
+      return send(res, { project, branches, share_access, local_base, build_speed, shared_rules_default: shared?.path ?? null, tasks: taskRows, next_build });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/tasks$/)) && method === 'POST') {
       const input = await body(req);
@@ -450,7 +483,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (infer) void retitleLater(store, task, intake(store, task.project, task.request));
       return send(res, { task }, 201);
     }
-    if (method === 'GET' && path === '/api/tasks') return send(res, { tasks: (await store.listTasks()).filter(t => !['done', 'cancelled'].includes(t.state)).map(t => ({ id: t.id, title: t.title, project: t.project, state: t.state })) });
+    if (method === 'GET' && path === '/api/tasks') return send(res, { tasks: (await store.listTaskSummaries(undefined, ({ id, title, project, state }) => ({ id, title, project, state }))).filter(t => !['done', 'cancelled'].includes(t.state)) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/batches$/)) && method === 'POST') {
       const project = match[1], input = await body(req);
       return send(res, await withLock(`batch-create:${project}`, async () => {
@@ -641,6 +674,10 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       await store.orderBacklog(match[1], (await body(req)).order); return send(res, { ok: true });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'GET') {
+      if (url.searchParams.get('summary') === '1') {
+        const task = await store.getTaskSummary(match[1], ({ id, title, state, backlog }) => ({ id, title, state, backlog: Boolean(backlog) }));
+        return send(res, { task });
+      }
       const task = await store.getTask(match[1]); const [events, runs, reviews] = await Promise.all([store.readEvents(task.id), store.readRuns(task.id), store.readReviews(task.id)]);
       const review_rounds = reviewView(events, runs);
       const latest = review_rounds[task.decision?.gate ?? task.gates?.find(g => g.status === 'failed')?.key ?? '']?.at(-1);

@@ -17,8 +17,8 @@ import { waitingItems } from './waiting.ts';
 // Headroom for a full Xcode build and archive.
 const GB = 1e9, warnGB = 20, failGB = 8;
 type Status = 'pass' | 'warn' | 'fail' | 'info';
-type Item = { href?: string; installed?: boolean; version?: string; signed_in?: boolean; id: string; group: 'remote' | 'cli' | 'disk' | 'secrets' | 'waiting'; project?: string; agent?: Agent; title: string; status: Status; message: string; storage?: Awaited<ReturnType<typeof buildStorage>>; detail?: string; fix?: string };
-type Group = Exclude<Item['group'], 'waiting'>;
+type Item = { href?: string; installed?: boolean; version?: string; signed_in?: boolean; id: string; group: 'remote' | 'cli' | 'disk' | 'secrets' | 'waiting' | 'performance'; project?: string; agent?: Agent; title: string; status: Status; message: string; storage?: Awaited<ReturnType<typeof buildStorage>>; detail?: string; fix?: string };
+type Group = Exclude<Item['group'], 'waiting' | 'performance'>;
 const groups: Group[] = ['remote', 'cli', 'disk', 'secrets'];
 type Result = { checked_at: string | null; checked?: Partial<Record<Group, string>>; items: Item[] };
 function offItem(agent: Agent): Item {
@@ -157,8 +157,49 @@ export class HealthCheck {
   private controller = new AbortController();
   private pending = Promise.resolve();
   private requests = new Map<Group | undefined, Promise<Result>>();
-  view(waiting?: Awaited<ReturnType<typeof waitingItems>>) { return readHealth(this.store, waiting); }
+  private overviewMs?: number;
+  private cpuTimer?: ReturnType<typeof setInterval>;
+  private cpuStart?: { at: number; usage: NodeJS.CpuUsage };
+  private idleCorePercent?: number;
+  recordOverview(ms: number) { this.overviewMs = ms; }
+  async view(waiting?: Awaited<ReturnType<typeof waitingItems>>) {
+    const result = await readHealth(this.store, waiting);
+    if (this.overviewMs !== undefined) result.items.push({
+      group: 'performance', id: 'overview-duration', title: 'Board response time',
+      status: this.overviewMs > 500 ? 'warn' : 'pass',
+      message: `The last board overview took ${Math.round(this.overviewMs)} ms on the server. The warning threshold is 500 ms.`,
+    });
+    if (this.idleCorePercent !== undefined) result.items.push({
+      group: 'performance', id: 'idle-cpu', title: 'Server CPU while idle',
+      status: this.idleCorePercent > 50 ? 'warn' : 'pass',
+      message: `Foreman averaged ${Math.round(this.idleCorePercent)}% of one CPU core over an idle minute. The warning threshold is 50%.`,
+    });
+    return result;
+  }
+  private async sampleCpu() {
+    try {
+      if (!await this.options.idle()) { this.cpuStart = undefined; return; }
+    } catch { this.cpuStart = undefined; return; }
+    if (!this.cpuTimer) return;
+    const at = performance.now();
+    if (!this.cpuStart) { this.cpuStart = { at, usage: process.cpuUsage() }; return; }
+    const elapsed = at - this.cpuStart.at;
+    if (elapsed < 60_000) return;
+    const { user, system } = process.cpuUsage(this.cpuStart.usage);
+    this.idleCorePercent = (user + system) / (elapsed * 10);
+    this.cpuStart = { at, usage: process.cpuUsage() };
+  }
   start() {
+    if (!this.cpuTimer) {
+      let sampling = false;
+      this.cpuTimer = setInterval(async () => {
+        if (sampling) return;
+        sampling = true;
+        try { await this.sampleCpu(); } finally { sampling = false; }
+      }, 10_000);
+      this.cpuTimer.unref();
+      void this.sampleCpu();
+    }
     if (!this.options.enabled || this.timer) return;
     this.controller = new AbortController();
     const tick = async (startup = false) => {
@@ -167,7 +208,11 @@ export class HealthCheck {
     };
     void tick(true); this.timer = setInterval(() => void tick(), 3600000); this.timer.unref();
   }
-  stop() { this.controller.abort(); clearInterval(this.timer); this.timer = undefined; }
+  stop() {
+    this.controller.abort();
+    clearInterval(this.timer); this.timer = undefined;
+    clearInterval(this.cpuTimer); this.cpuTimer = undefined; this.cpuStart = undefined;
+  }
   check(group?: Group): Promise<Result> {
     const existing = this.requests.get(group);
     if (existing) return existing;

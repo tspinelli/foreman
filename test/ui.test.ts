@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
+import { taskSummary } from '../src/server/task-summary.ts';
+import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 
 test('image previews retain the original source and are labeled buttons', () => {
@@ -69,7 +71,7 @@ test('a saved update has its own board strip and adds nothing to either decision
     bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}], running: [], recent: [], projects: [] } },
     document: { getElementById: () => ({ addEventListener() {} }), querySelectorAll: () => [] }, location: { pathname: '/' },
     esc: String, tnum: String, remember() {}, section: () => '', ticket: () => 'Waiting task',
-    uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
+    overviewError: null, uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
   });
   paint();
   assert.match(board, /<h1>1 thing needs you<\/h1>/);
@@ -90,6 +92,83 @@ test('a saved update has its own board strip and adds nothing to either decision
     assert.match(board, /<h1>1 thing needs you<\/h1>/);
     assert.match(nav.innerHTML, /aria-label="1 need you">1</);
   }
+});
+
+test('board and project render statuses, actions and backlog from task summaries', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const task = {
+    id: 'demo-0001', project: 'demo', title: 'Approve the plan', state: 'plan-ready', needs_you: true,
+    needs_you_reason: 'Check the new header.', created: '2026-11-23', updated: '2026-11-23',
+    request: 'Full request', plan: 'Full plan', result: 'Full result', owner_notes: 'Full notes',
+  } as Task;
+  const needs = taskSummary(task);
+  const backlog = taskSummary({ ...task, id: 'demo-0002', title: 'Backlog task', state: 'inbox', needs_you: false, backlog: true, plan: '' });
+  const done = taskSummary({ ...task, id: 'demo-0003', title: 'Finished task', state: 'done', needs_you: false });
+  for (const row of [needs, backlog, done]) {
+    for (const key of ['request', 'plan', 'result', 'owner_notes']) assert.ok(!(key in row));
+  }
+  const node = { innerHTML: '', dataset: {}, querySelector: () => ({}), querySelectorAll: () => [], dispatchEvent() {} };
+  const nodes = new Map<string, typeof node>();
+  const getElementById = (id: string) => {
+    if (!nodes.has(id)) nodes.set(id, { ...node, dataset: {} });
+    return nodes.get(id);
+  };
+  runInNewContext([
+    part('const hasPlan', '// Link plain web'),
+    part('function actionsFor(', '// Try it:'),
+    part('function actionsHtml(', 'function taskLinks('),
+    part('function backlogWaits(', 'async function rememberDependencies('),
+    part('function ticket(', 'function waitingRow('),
+    part('const views = {', '  task: {') + '};',
+    'views.home.paint();',
+    'Object.assign(views.project, { p: "demo", data: { project, tasks: [needs, backlog, done] }, batchPicks: new Set() }).paint();',
+  ].join('\n'), {
+    store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
+    overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    bind() {}, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
+    section: (name: string, _: number, html: string) => `<section><h2>${name}</h2>${html}</section>`,
+    when: String, esc: String, tnum: String,
+    patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event,
+  });
+  for (const id of ['home', 'p-body']) {
+    const html = nodes.get(id)!.innerHTML;
+    assert.match(html, /Check the new header/);
+    assert.match(html, /Approve plan/);
+    assert.match(html, /Finished task/);
+    assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
+  }
+  assert.match(nodes.get('p-body')!.innerHTML, /data-batch-pick="demo-0002"/);
+});
+
+test('live task changes update the shared overview without refreshing unrelated page data', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('const liveTasks ='), source.indexOf('function connect()'));
+  const calls: string[] = [];
+  let scheduled: () => Promise<void>;
+  const views = {
+    task: { id: 'demo-0001', refresh: () => calls.push('task') },
+    project: { p: 'demo', paint: () => calls.push('project paint'), refresh: () => calls.push('project fetch') },
+  };
+  const run = runInNewContext('let refreshTimer; ' + code + `
+    async (page, ...changes) => {
+      current = page;
+      liveReady = true;
+      for (const change of changes) liveTasks.set(change.id, change);
+      refreshSoon();
+      await flush();
+    }`, {
+    views, current: null, flush: () => scheduled(), scrollWait: () => 0,
+    loadOverview: () => calls.push('overview'),
+    setTimeout(callback: () => Promise<void>) { scheduled = callback; return 1; },
+  });
+  const change = { id: 'other-0001', project: 'other' };
+  await run(views.task, change, { ...change, id: 'other-0002' });
+  assert.deepEqual(calls.splice(0), ['overview']);
+  await run(views.project, change);
+  assert.deepEqual(calls.splice(0), ['overview', 'project paint']);
+  await run(views.task, { id: 'demo-0001', project: 'demo', detail_only: true });
+  assert.deepEqual(calls, ['task']);
 });
 
 test('cancel buttons resolve to a runnable action', async () => {
@@ -131,7 +210,7 @@ test('task kind updates the composer wording without clearing the owner question
     querySelectorAll: () => ['change', 'research'].map(value => ({ addEventListener: (_event: string, callback: () => void) => listeners.set(value, callback) })),
     addEventListener() {},
   };
-  const wire = runInNewContext('({' + source.slice(source.indexOf('    wireComposer() {'), source.indexOf('    async refresh() {', source.indexOf('    wireComposer() {'))) + '}).wireComposer', {
+  const wire = runInNewContext('({' + source.slice(source.indexOf('    wireComposer() {'), source.indexOf('    async refresh(', source.indexOf('    wireComposer() {'))) + '}).wireComposer', {
     document: { getElementById: (id: string) => id === 'composer' ? form : fields[id] },
     sessionStorage: { getItem: () => JSON.stringify({ title: 'From chat', request: 'Investigate this', kind: 'research' }), removeItem() {} },
   });
@@ -160,6 +239,7 @@ test('opened research reports remain reachable on the project page until finishe
   const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  },')) + '}).paint', {
     document: { getElementById: (id: string) => id === 'c-after-list' ? afterList : { querySelector: () => ({}), querySelectorAll: () => [] }, title: '' },
     Event,
+    hasPlan: (t: { plan?: string }) => Boolean(t.plan?.trim()),
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
     ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,

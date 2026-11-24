@@ -58,6 +58,30 @@ test('state table permits exactly the contracted actions and always permits retr
   }
 });
 
+test('cached task and project records isolate callers and see both store writes and external edits', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-cache-'));
+  const store = await ForemanStore.open(dir);
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const project = await store.getProject('ibird-react');
+  project.checks.push('caller-local');
+  assert.ok(!(await store.getProject(project.id)).checks.includes('caller-local'));
+  await store.writeProject({ ...project, name: 'New project name' });
+  assert.equal((await store.getProject(project.id)).name, 'New project name');
+
+  const task = await store.createTask(project.id, { title: 'First title', request: 'Keep the full request.' });
+  const [listed] = await store.listTasks(project.id);
+  listed.title = 'Caller-local title';
+  assert.equal((await store.getTask(task.id)).title, 'First title');
+  await store.updateTask(task.id, current => ({ ...current, title: 'Saved title' }));
+  const path = await store.taskFile(task.id);
+  assert.equal((await store.getTask(task.id)).title, 'Saved title');
+  await atomicWrite(path, (await readFile(path, 'utf8')).replace('Saved title', 'Edited title'));
+  assert.equal((await store.listTasks(project.id))[0].title, 'Edited title');
+  const projectPath = await store.path('projects', project.id, 'project.md');
+  await atomicWrite(projectPath, (await readFile(projectPath, 'utf8')).replace('New project name', 'External project'));
+  assert.equal((await store.getProject(project.id)).name, 'External project');
+});
+
 // Catches partial reads, lost updates/events, duplicate counters, and markdown section corruption.
 test('atomic writes and task locks preserve concurrent file updates', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-core-'));

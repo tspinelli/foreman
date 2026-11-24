@@ -12,13 +12,13 @@ import { randomUUID } from 'node:crypto';
 import { sharedEntries } from './shared.ts';
 import { relatedTestCommands, validateRepo } from './repositories.ts';
 import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess } from './validation.ts';
-import { modelCatalog } from './models.ts';
+import { modelCatalog, type ModelCatalog } from './models.ts';
 import { EventEmitter } from 'node:events';
 import { watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
-import { mkdir, readdir, readFile, stat, realpath, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, lstat, realpath, rm } from 'node:fs/promises';
 import { stripVTControlCharacters } from 'node:util';
-import { resolve, join, relative, isAbsolute } from 'node:path';
+import { resolve, join, relative, isAbsolute, dirname, basename, extname } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicWrite, withLock, safePath, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
@@ -53,6 +53,7 @@ export class ForemanStore {
   #pollTimer?: ReturnType<typeof setInterval>;
   #polling = false;
   #fileStats = new Map<string, string>();
+  #parsed = new Map<string, { stamp: string; value: Promise<unknown> }>();
   #lastActivity = new Map<string, string>();
   constructor(root: string) { this.root = resolve(root); }
 
@@ -90,7 +91,30 @@ export class ForemanStore {
     });
   }
   async path(...parts: string[]): Promise<string> { return safePath(this.root, ...parts); }
+  async #parsedFile<T>(path: string, parse: (source: string) => T, fallback?: string): Promise<T> {
+    const info = await lstat(path).catch(error => { if (!missing(error)) throw error; });
+    if (info?.isSymbolicLink()) throw new ForemanError('Symbolic links are not allowed inside the data folder.');
+    const stamp = info ? `${info.mtimeMs}:${info.ctimeMs}:${info.size}:${info.ino}` : 'missing';
+    const cached = this.#parsed.get(path);
+    if (cached?.stamp === stamp) return cached.value as Promise<T>;
+    const value = textFile(path, fallback).then(parse);
+    const entry = { stamp, value };
+    this.#parsed.set(path, entry);
+    try { return await value; }
+    catch (error) { if (this.#parsed.get(path) === entry) this.#parsed.delete(path); throw error; }
+  }
+  async readModelCache<T, U>(parse: (source: string) => T, select: (cache: T) => U): Promise<U> {
+    return structuredClone(select(await this.#parsedFile(await this.path('models.json'), parse, '{}')));
+  }
+  async writeModelCache(content: string): Promise<void> {
+    await this.#write(await this.path('models.json'), content);
+  }
   #notify(path: string, extra: Partial<Change> = {}) {
+    if (!extra.activity) this.#parsed.delete(path);
+    // A watcher rename can name a parent directory instead of the file.
+    if (extra.external && !extname(path)) {
+      for (const key of this.#parsed.keys()) if (path === this.root || key.startsWith(path + '/')) this.#parsed.delete(key);
+    }
     const rel = relative(this.root, path);
     const match = rel.match(/^projects\/([^/]+)\/tasks\/([a-z0-9]+-\d{4})(?:-[^/]+)?(?:\/|$)/);
     const project = rel.match(/^projects\/([^/]+)/)?.[1];
@@ -157,15 +181,26 @@ export class ForemanStore {
       await this.#write(await this.path('foreman.json'), JSON.stringify(latest, null, 2) + '\n');
     });
   }
-  async listProjects(): Promise<Project[]> {
+  async #projectIds(): Promise<string[]> {
     const dir = await this.path('projects');
-    const ids = (await entries(dir)).filter(entry => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)).map(entry => entry.name).sort();
-    return Promise.all(ids.map(id => this.getProject(id)));
+    return (await entries(dir)).filter(entry => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)).map(entry => entry.name).sort();
+  }
+  async listProjects(): Promise<Project[]> {
+    const ids = await this.#projectIds();
+    if (!ids.length) return [];
+    const catalog = await modelCatalog(this, true);
+    return Promise.all(ids.map(id => this.#readProject(id, catalog)));
   }
   async getProject(id: string): Promise<Project> {
-    const { header, body } = frontMatter(await textFile(await this.path('projects', projectId(id), 'project.md')));
-    const project = { ...header, id, rules: body.replace(/^\n/, '').replace(/\n$/, '') } as Project;
-    projectFile(project, await modelCatalog(this, true)); return project;
+    return this.#readProject(projectId(id), await modelCatalog(this, true));
+  }
+  async #readProject(id: string, catalog: ModelCatalog): Promise<Project> {
+    const project = await this.#parsedFile(await this.path('projects', id, 'project.md'), source => {
+      const { header, body } = frontMatter(source);
+      return { ...header, id, rules: body.replace(/^\n/, '').replace(/\n$/, '') } as Project;
+    });
+    projectFile(project, catalog);
+    return structuredClone(project);
   }
   async writeProject(project: Project): Promise<Project> {
     projectFile(project, await modelCatalog(this, true)); projectId(project.id);
@@ -242,31 +277,54 @@ export class ForemanStore {
   }
   async #taskDir(id: string): Promise<string> {
     if (!/^[a-z0-9]+-\d{4}$/.test(id)) throw new ForemanError('That task could not be found.', 404, 'NOT_FOUND');
-    for (const project of await this.listProjects()) {
-      const parent = await this.path('projects', project.id, 'tasks');
+    for (const project of await this.#projectIds()) {
+      const parent = await this.path('projects', project, 'tasks');
       const entry = (await entries(parent)).find(entry => entry.isDirectory() && (entry.name === id || entry.name.startsWith(id + '-')));
-      if (entry) return this.path('projects', project.id, 'tasks', entry.name);
+      if (entry) return this.path('projects', project, 'tasks', entry.name);
     }
     throw new ForemanError('That task could not be found.', 404, 'NOT_FOUND');
   }
   async taskFile(id: string): Promise<string> { return safePath(this.root, relative(this.root, await this.#taskDir(id)), 'task.md'); }
   async #insideTask(id: string, ...parts: string[]): Promise<string> { return this.path(relative(this.root, await this.#taskDir(id)), ...parts); }
   async #readTask(dir: string): Promise<Task> {
-    const { header, body } = frontMatter(await textFile(await this.path(relative(this.root, dir), 'task.md')));
-    const task: unknown = { ...header, ...parseTaskBody(body), attachments: [] };
-    validateTask(task);
+    const task = structuredClone(await this.#taskRecord(await this.path(relative(this.root, dir), 'task.md')));
     const attachmentDir = await this.path(relative(this.root, dir), 'attachments');
     task.attachments = (await entries(attachmentDir)).filter(entry => entry.isFile() && !entry.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name)).map(entry => ({ name: entry.name, url: `/api/tasks/${task.id}/attachments/${encodeURIComponent(entry.name)}` }));
     return task;
   }
   async getTask(id: string): Promise<Task> { return this.#readTask(await this.#taskDir(id)); }
+  async getTaskSummary<T>(id: string, projectTask: (task: Readonly<Task>) => T): Promise<T> {
+    return structuredClone(projectTask(await this.#taskRecord(await this.taskFile(id))));
+  }
+  #taskRecord(path: string): Promise<Task> {
+    return this.#parsedFile(path, source => {
+      const { header, body } = frontMatter(source);
+      const task: unknown = { ...header, ...parseTaskBody(body), attachments: [] };
+      validateTask(task);
+      return task;
+    });
+  }
   async listTasks(project?: string): Promise<Task[]> {
-    const projects = project ? [await this.getProject(project)] : await this.listProjects();
-    const tasks: Task[] = [];
-    for (const p of projects) {
+    return this.#listTaskRecords(project ? [await this.getProject(project)] : await this.listProjects(),
+      dir => this.#readTask(dir));
+  }
+  async listTaskSummaries<T>(project: string | undefined, projectTask: (task: Readonly<Task>) => T): Promise<T[]> {
+    return this.#projectTaskRecords(project ? [await this.getProject(project)] : await this.listProjects(), projectTask);
+  }
+  async #projectTaskRecords<T>(projects: Project[], projectTask: (task: Readonly<Task>) => T): Promise<T[]> {
+    return (await this.#listTaskRecords(projects, this.#readTaskRecord)).map(task => structuredClone(projectTask(task)));
+  }
+  #readTaskRecord = async (dir: string): Promise<Task> =>
+    this.#taskRecord(join(await safePath(dirname(dir), basename(dir)), 'task.md'));
+  async #listTaskRecords<T extends Pick<Task, 'id' | 'updated'>>(projects: Project[], read: (dir: string) => Promise<T>): Promise<T[]> {
+    const groups = await Promise.all(projects.map(async p => {
       const parent = await this.path('projects', p.id, 'tasks');
-      for (const entry of await entries(parent)) if (entry.isDirectory() && /^[a-z0-9]+-\d{4}(?:-|$)/.test(entry.name)) tasks.push(await this.#readTask(await this.path('projects', p.id, 'tasks', entry.name)));
-    }
+      const dirs = (await entries(parent)).filter(entry => entry.isDirectory() && /^[a-z0-9]+-\d{4}(?:-|$)/.test(entry.name));
+      return dirs.map(entry => join(parent, entry.name));
+    }));
+    const dirs = groups.flat(), tasks: T[] = [];
+    // Bound concurrent opens when a large data folder is still cold.
+    for (let i = 0; i < dirs.length; i += 32) tasks.push(...await Promise.all(dirs.slice(i, i + 32).map(read)));
     return tasks.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
   }
   async #saveTask(path: string, task: Task): Promise<void> {
@@ -759,14 +817,19 @@ export class ForemanStore {
     await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
     await withLock(path, async () => { if (await textFile(path, '') !== expected) throw new ForemanError('The note changed during the improvement pass.', 409); await rm(path, { force: true }); this.#notify(path); });
   }
-  async overview(): Promise<Overview> {
-    const listed = await this.listProjects(); const tasks = await this.listTasks();
+  async overview(): Promise<Overview>;
+  async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask: (task: Readonly<Task>) => T): Promise<Omit<Overview, 'needs_you' | 'running' | 'recent'> & { needs_you: T[]; running: T[]; recent: T[] }>;
+  async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask?: (task: Readonly<Task>) => T) {
+    const listed = await this.listProjects();
+    const tasks = projectTask ? await this.#listTaskRecords(listed, this.#readTaskRecord)
+      : await this.#listTaskRecords(listed, dir => this.#readTask(dir));
+    const rows = (selected: Task[]) => projectTask ? selected.map(task => structuredClone(projectTask(task))) : selected;
     // Colours are stable (by creation order) unless the owner picked one; the board order is the owner's.
     const auto = new Map([...listed].sort((x, y) => x.id.localeCompare(y.id)).map((p, index) => [p.id, PROJECT_COLORS[index % PROJECT_COLORS.length]]));
     const settings = await this.readSettings();
     const order = settings.project_order ?? [], place = (id: string) => { const at = order.indexOf(id); return at < 0 ? order.length : at; };
     const projects = [...listed].sort((x, y) => place(x.id) - place(y.id) || x.name.localeCompare(y.name));
-    return { folders: (settings.folders ?? []).map(folder => ({ ...folder, projects: folder.projects.filter(id => listed.some(project => project.id === id)) })), proposals: (await Promise.all(projects.map(async p => (await listProposals(this, p.id)).map(proposal => ({ ...proposal, project: p.id }))))).flat().filter(p => p.status === 'open').map(({ id, project, title, kind }) => ({ id, project, title, kind })), needs_you: tasks.filter(task => task.needs_you), running: tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state)), recent: tasks.filter(task => ['done', 'cancelled'].includes(task.state) && !task.declined).slice(0, 20),
+    return { folders: (settings.folders ?? []).map(folder => ({ ...folder, projects: folder.projects.filter(id => listed.some(project => project.id === id)) })), proposals: (await Promise.all(projects.map(async p => (await listProposals(this, p.id)).map(proposal => ({ ...proposal, project: p.id }))))).flat().filter(p => p.status === 'open').map(({ id, project, title, kind }) => ({ id, project, title, kind })), needs_you: rows(tasks.filter(task => task.needs_you)), running: rows(tasks.filter(task => ['planning', 'queued', 'running', 'checking', 'landing'].includes(task.state))), recent: rows(tasks.filter(task => ['done', 'cancelled'].includes(task.state) && !task.declined).slice(0, 20)),
       projects: projects.map(project => { const own = tasks.filter(task => task.project === project.id); return { id: project.id, name: project.name, color: PROJECT_COLORS.includes(project.color ?? '') ? project.color! : auto.get(project.id)!, release: Boolean(project.release?.trim()), counts: Object.fromEntries(states.map(state => [state, own.filter(task => task.state === state).length])) as Record<typeof states[number], number>, total: own.length }; }) };
   }
 }

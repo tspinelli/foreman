@@ -111,6 +111,9 @@ function cacheUsage(runs) {
 }
 const projectName = (id) => store.overview.projects.find((p) => p.id === id)?.name || id;
 
+const hasPlan = t => t.has_plan ?? Boolean(t.plan?.trim());
+const loadingLine = '<p class="empty" role="status">Loading…</p>';
+
 const STATE_WORDS = {
   inbox: "Waiting to start", planning: "Planning", "plan-ready": "Plan ready for you", queued: "In line",
   running: "Working", checking: "Checking the work", ready: "Ready for you", landing: "Merging and pushing", decision: "Needs your decision", questions: "Has questions for you", stuck: "Stuck", done: "Done", cancelled: "Cancelled",
@@ -129,7 +132,7 @@ function statusSentence(t) {
   }
   if (["inbox", "queued"].includes(t.state) && t.backlog) return t.state === "queued" ? "Plan approved and in the backlog. It starts when you start it." : "In the backlog. It starts when you start it.";
   if (t.worker?.pause?.reason && t.worker.pause.until > Date.now()) return t.worker.pause.reason;
-  if (["inbox", "queued"].includes(t.state) && t.after?.length) return `Waiting for ${t.after.join(", ")} to land${!t.kind && (!t.plan?.trim() || t.replan) ? "; it will be planned then" : ""}.`;
+  if (["inbox", "queued"].includes(t.state) && t.after?.length) return `Waiting for ${t.after.join(", ")} to land${!t.kind && (!hasPlan(t) || t.replan) ? "; it will be planned then" : ""}.`;
   const waiting = store.activity.get(t.id);
   if (["inbox", "queued", ...LIVE].includes(t.state) && waiting?.startsWith("Waiting for the Mac:")) return waiting;
   if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
@@ -579,7 +582,7 @@ function actionsFor(t) {
     }
     if (!push && /budget|time|token/i.test(t.needs_you_reason || "")) list.unshift({ key: "more-budget", action: "more-budget", label: "Give it more time", busy: "Continuing…", primary: true }), (list[1].primary = false);
     if ((t.gates || []).some((g) => g.status === "failed" && (g.rounds === 2 && (t.needs_you_reason || "").startsWith(`${g.name} still fails after two fix attempts:`) || (t.needs_you_reason || "").startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || (g.detail || "").startsWith("The check itself couldn't run:") && t.needs_you_reason === g.detail || t.landing && (t.needs_you_reason || "").startsWith("The checks failed after merging newer work:")))) list.push({ key: "accept-anyway", action: "accept-anyway", label: "Accept anyway", busy: "Accepting…", ...buildBox(t) });
-    if (!t.kind && t.needs_you_reason === "The agent finished without changing anything." && !t.mismatch && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: t.result?.trim() ? "Accept the earlier work" : "Accept as done", busy: "Accepting…", ...buildBox(t) });
+    if (!t.kind && t.needs_you_reason === "The agent finished without changing anything." && !t.mismatch && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: (t.has_result ?? Boolean(t.result?.trim())) ? "Accept the earlier work" : "Accept as done", busy: "Accepting…", ...buildBox(t) });
     if (t.mismatch && !t.mismatch.handoff) list.push({ key: "handoff", action: "handoff", label: `Hand off to ${t.mismatch.project}`, busy: "Handing off…" });
     list.push({ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true });
     return list;
@@ -778,6 +781,7 @@ function healthCard(health, openGroup) {
   const hints = { secrets: "Lists secret files allowed in agent copies. Open Agent file access in Project settings to withhold one.", remote: "Checks whether each project can fetch and make a trial push to its remote.", cli: "Asks each signed-in agent for a short reply using its lightest model (Claude Haiku, Codex Luna), only when no tasks are running.", disk: "Measures free space and the space used by project copies and builds." };
   const items = health?.items || [], labels = { info: "Info", pass: "Pass", warn: "Warning", fail: "Fail" };
   const waiting = items.filter(i => i.group === "waiting");
+  const timings = items.filter(i => i.group === "performance");
   const row = i => `<li><span class="t">${i.group === "waiting" ? esc(projectName(i.project)) + " · " : ""}${esc(i.title)} · <span class="state ${{ info: "info", pass: "good", warn: "wait", fail: "bad" }[i.status]}">${labels[i.status]}</span></span>
     <p>${esc(i.message)}</p>${i.href ? `<a href="${esc(i.href)}">Review it</a>` : ""}${i.detail ? `<div class="prose"><pre class="log"><code>${esc(i.detail)}</code></pre></div>` : ""}
     ${i.fix ? `<p class="hint">Use this command in the project folder. Replace any text in angle brackets first.</p><div class="prose"><pre class="log"><code>${esc(i.fix)}</code></pre></div><button class="quiet" data-copy="${esc(i.fix)}">Copy command</button>` : ""}
@@ -787,6 +791,7 @@ function healthCard(health, openGroup) {
   return `<section class="card form" id="health"><h2>Health check</h2><p class="hint">Foreman checks project remotes, agent subscriptions and disk space on startup and daily. Open a section to check it on its own, or choose Check everything to refresh all three.</p>
     ${health?.checked_at ? `<p>Last full check ${esc(when(health.checked_at))}</p>` : '<p class="empty">No full check has run yet. Choose Check everything to run one.</p>'}
     <details class="adv" id="health-waiting"><summary>Waiting on you · ${waiting.length}</summary>${waiting.length ? `<ul class="rows">${waiting.map(row).join("")}</ul>` : '<p class="empty">Nothing is waiting on you.</p>'}</details>
+    <details class="adv" id="health-performance"><summary>Server performance${timings.some(i => i.status === "warn") ? " · Warning" : ""}</summary>${timings.length ? `<ul class="rows">${timings.map(row).join("")}</ul>` : '<p class="empty">Open the board to record its response time. CPU results appear after Foreman has been idle for a minute.</p>'}</details>
     ${Object.entries({ remote: "Remotes", cli: "Agent CLIs", disk: "Disk space", secrets: "Secret files" }).map(([key, name]) => {
       const group = items.filter(i => i.group === key), worst = ["fail", "warn", "pass", "info"].find(status => group.some(i => i.status === status));
       const checked = health?.checked?.[key] ?? health?.checked_at;
@@ -888,7 +893,7 @@ document.addEventListener("change", event => {
   const input = event.target.closest("[data-review-pick]");
   if (!input) return;
   const taskId = input.dataset.reviewTask;
-  const rounds = current.data?.task?.id === taskId ? current.data.review_rounds : store.overview?.needs_you.find(t => t.id === taskId)?.review_rounds;
+  const rounds = current.data?.task?.id === taskId ? current.data.review_rounds : knownTasks.get(taskId)?.review_rounds;
   const item = rounds?.[input.dataset.reviewGate]?.at(-1)?.findings[Number(input.dataset.reviewPick)];
   if (!item) return;
   const omitted = reviewOmissions.get(taskId) || new Set();
@@ -986,7 +991,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false } = {}) {
 }
 
 function agentNote(t, reviews) {
-  const report = t.state === "decision" ? t.decision.report : t.state === "stuck" && (t.needs_you_reason === "The agent finished without changing anything." || t.needs_you_reason.startsWith("The plan asked for a report")) ? t.agent_note : "";
+  const report = t.state === "decision" ? t.decision.report : t.state === "stuck" && (t.needs_you_reason === "The agent finished without changing anything." || t.needs_you_reason?.startsWith("The plan asked for a report")) ? t.agent_note : "";
   const reportReview = ["decision", "done"].includes(t.state) && reviews?.findLast(record => record.gate === "report");
   const finding = reportReview ? section("Report check", null, gateReviewHtml({ key: "report", commit: reportReview.commit }, reviews)) : t.state === "decision" && t.report_finding ? `<p class="hint">Report check: ${esc(t.report_finding)}</p>` : "";
   const problem = t.state === "plan-ready" && t.plan_problem ? `<p class="hint">The plan needs a correction. ${esc(t.plan_problem.reason)} Read the proposed plan, then approve it or ask for changes.</p>` : "";
@@ -1091,7 +1096,10 @@ async function rememberDependencies(tasks, loaded) {
   const present = new Set(loaded.map(t => t.id));
   const ids = new Set(tasks.filter(t => ["inbox", "plan-ready", "queued"].includes(t.state)).flatMap(t => t.after || []));
   await Promise.all([...ids].filter(id => !present.has(id)).map(async id => {
-    try { remember([(await api(`/api/tasks/${encodeURIComponent(id)}`)).task]); } catch { knownTasks.delete(id); }
+    try {
+      const { task } = await api(`/api/tasks/${encodeURIComponent(id)}?summary=1`);
+      remember([{ ...knownTasks.get(id), ...task }]);
+    } catch { knownTasks.delete(id); }
   }));
 }
 
@@ -1432,12 +1440,13 @@ async function showKnowledge(host, q, project) {
 const views = {
   home: {
     async load() {
-      view.innerHTML = `<div id="home" class="stack"></div>`; document.title = "Foreman";
+      view.innerHTML = `<div id="home" class="stack">${loadingLine}</div>`; document.title = "Foreman";
       let saved; try { saved = localStorage.getItem("foreman-last-here"); } catch {}
       const since = saved && Number.isFinite(Date.parse(saved)) && Date.parse(saved) <= Date.now() ? saved : new Date(Date.now() - 16 * 3600000).toISOString();
       if (this.since !== since) this.summary = null;
       this.since = since; try { localStorage.setItem("foreman-last-here", since); } catch {}
-      await this.refresh();
+      if (overviewDirty || overviewRequest) await loadOverview();
+      if (current === this) await this.refresh();
     },
     async refresh() {
       if (store.overview) { const visible = [...store.overview.needs_you, ...store.overview.running]; await rememberDependencies(visible, visible); }
@@ -1475,6 +1484,9 @@ const views = {
       </section>`;
     },
     paint() {
+      const host = document.getElementById("home");
+      if (!host) return;
+      if (overviewError) return patch(host, `<p class="empty" role="alert">${esc(overviewError)} Reload the page to try again.</p>`);
       const o = store.overview; remember([...o.needs_you, ...o.running, ...o.recent]);
       const updateNeedsRecovery = ["blocked", "rolled-back"].includes(o.self_update?.state) || (o.self_update?.state === "restart-pending" && (o.self_update.recovery || o.self_update.failed));
       const waiting = o.waiting || [], n = o.needs_you.length + waiting.length;
@@ -1488,7 +1500,7 @@ const views = {
         const link = `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)">${pmark(p.id)}<span class="pbody"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`;
         return inFolder ? `<div class="folder-project">${link}<button class="quiet" data-unfolder="${esc(p.id)}" aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></div>` : link;
       };
-      patch(document.getElementById("home"), `
+      patch(host, `
         <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
         ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
         ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
@@ -1657,8 +1669,14 @@ const views = {
         btn.disabled = false; document.getElementById("c-backlog").disabled = false; updateKind();
       });
     },
-    async refresh() {
-      try { this.data = await api(`/api/projects/${encodeURIComponent(this.p)}`); await rememberDependencies(this.data.tasks, this.data.tasks); this.error = null; } catch (e) { this.error = e.message; }
+    async refresh(tasksOnly = false) {
+      try {
+        const partial = tasksOnly && this.data;
+        const data = await api(`/api/projects/${encodeURIComponent(this.p)}${partial ? "?tasks_only=1" : ""}`);
+        this.data = partial ? { ...this.data, ...data } : data;
+        await rememberDependencies(this.data.tasks, this.data.tasks);
+        this.error = null;
+      } catch (e) { this.error = e.message; }
       this.paint();
     },
     async loadTickets(refresh) {
@@ -1791,7 +1809,7 @@ const views = {
         <section class="card form"><h2>Plan a batch</h2><p class="hint">Tick 2 to 10 backlog items or Jira tickets, or choose how many to take from the top of the backlog. One agent plans them together. Work starts after you approve the batch.</p>
           <label for="batch-next">Next N by priority</label><select id="batch-next"><option value="">Use ticked items</option>${Array.from({ length: 9 }, (_, i) => i + 2).map(n => `<option value="${n}" ${this.batchNext === String(n) ? "selected" : ""}>Next ${n}</option>`).join("")}</select>
           <button id="batch-start" class="primary">Plan these together</button>${this.batchError ? `<p class="inline-error" role="alert">${esc(this.batchError)}</p>` : ""}</section>
-        ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.map((t, i) => `<li data-key="${esc(t.id)}">${!t.kind && (!t.plan || t.lane === "fast" && !t.started_at) && !reserved.has(t.id) ? `<label class="pick"><input type="checkbox" data-batch-pick="${esc(t.id)}" aria-label="Include ${esc(t.title)} in batch" ${this.batchPicks.has(t.id) ? "checked" : ""}> Include</label>` : ""}<a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}" ${reserved.has(t.id) ? "disabled" : ""}>${reserved.has(t.id) ? "In a batch" : "Start"}</button></div></li>`).join("")}</ul>` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
+        ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.map((t, i) => `<li data-key="${esc(t.id)}">${!t.kind && (!hasPlan(t) || t.lane === "fast" && !t.started_at) && !reserved.has(t.id) ? `<label class="pick"><input type="checkbox" data-batch-pick="${esc(t.id)}" aria-label="Include ${esc(t.title)} in batch" ${this.batchPicks.has(t.id) ? "checked" : ""}> Include</label>` : ""}<a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}" ${reserved.has(t.id) ? "disabled" : ""}>${reserved.has(t.id) ? "In a batch" : "Start"}</button></div></li>`).join("")}</ul>` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
         ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true }), "rows", "waiting-more")) : ""}
         ${finished.length ? section("Finished", finished.length, recentRows(finished, (t) => finishedRow(t, { where: false }), "rows", "finished-more")) : ""}`);
       body.querySelector("#batch-start").onclick = () => this.startBatch(false);
@@ -1830,7 +1848,7 @@ const views = {
       this.paint();
     },
     async load({ id }) { this.id = id; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; consolePoll = null; this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.researchPicks = new Set(); this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="chat-host"></div><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
-    async refresh() {
+    async refresh(taskOnly = false) {
       try { this.data = await api(`/api/tasks/${encodeURIComponent(this.id)}`); this.error = null; } catch (e) { this.error = e.message; }
       const t = this.data?.task;
       if (t?.jira_key && t.kind !== "research" && t.id === this.id) {
@@ -1841,7 +1859,8 @@ const views = {
           if (this.jiraRequest === request) { this.jira = null; this.jiraError = error.message; this.paint(); }
         });
       }
-      if (this.data) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = { ...d.project, build_speed: d.build_speed }; this.nextBuild = d.next_build; this.children = d.tasks; remember(d.tasks); await rememberDependencies([this.data.task], d.tasks); } catch {}
+      if (this.data && (!taskOnly || !this.project)) try { const d = await api(`/api/projects/${encodeURIComponent(this.data.task.project)}`); this.project = { ...d.project, build_speed: d.build_speed }; this.nextBuild = d.next_build; this.children = d.tasks; remember(d.tasks); await rememberDependencies([this.data.task], d.tasks); } catch {}
+      if (taskOnly && t) await rememberDependencies([t], this.children);
       if (this.data?.task && (this.data.task.state === "stuck" && !this.data.task.mismatch || this.data.task.trying?.exit)) {
         try { const d = await api(`/api/tasks/${encodeURIComponent(this.id)}/build`); this.buildDetails = { ...d, search: this.buildDetails?.search || "", ...(this.buildDetails?.actionError ? { actionError: this.buildDetails.actionError } : {}), ...(this.buildDetails?.diagnosis ? { diagnosis: this.buildDetails.diagnosis } : {}) }; } catch {}
       } else this.buildDetails = null;
@@ -2108,7 +2127,7 @@ const views = {
   graph: {
     async load({ p }) {
       document.title = "Graph — " + projectName(p);
-      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Graph</h1><p class="lede">How notes, tasks and files connect.</p></div><div id="graph-host"></div>`;
+      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Graph</h1><p class="lede">How notes, tasks and files connect.</p></div><div id="graph-host">${loadingLine}</div>`;
       this.graph = mountGraph(document.getElementById("graph-host"), { project: p, api, go });
     },
     async refresh() { this.graph?.reload(); },
@@ -2328,7 +2347,7 @@ const views = {
           <p class="hint" id="knowledge-search-hint">Enter words or a quoted phrase to find notes, research, project maps and finished tasks across all projects.</p>
           <button>Search</button>
         </form>
-        ${q ? `<h2 class="knowledge-results">Results for “${esc(q)}”</h2>` : ""}<div class="knowledge-results" aria-live="polite"></div>`;
+        ${q ? `<h2 class="knowledge-results">Results for “${esc(q)}”</h2>` : ""}<div class="knowledge-results" aria-live="polite">${q ? loadingLine : ""}</div>`;
       if (!q) view.querySelector("#knowledge-query").focus({ preventScroll: true });
       if (q) await showKnowledge(view.querySelector("div.knowledge-results"), q);
     },
@@ -3381,6 +3400,7 @@ async function render() {
   // A late fetch keeps its old receiver, even on navigation between two task URLs.
   const page = views[name] = { ...views[name] };
   current = page;
+  view.innerHTML = loadingLine;
   const paint = page.originalPaint ||= page.paint || (() => {});
   let loading = true;
   const commit = () => {
@@ -3396,7 +3416,9 @@ async function render() {
   };
   paintNav();
   try { await current.load(params); seenOpenChats(); paintTheme(); }
-  catch (error) { if (!uiStale()) throw error; }
+  catch (error) {
+    if (current === page && !uiStale()) view.innerHTML = `<p class="empty" role="alert">${esc(error.message)} Reload the page to try again.</p>`;
+  }
   finally { loading = false; showStale(); }
 }
 function go(url) { if (url !== location.pathname + location.search + location.hash) history.pushState(null, "", url); render().then(() => { (view.querySelector("#knowledge-query[autofocus]") || view).focus({ preventScroll: true }); const anchor = location.hash && document.getElementById(location.hash.slice(1)); if (anchor) anchor.scrollIntoView(); else scrollTo(0, 0); }); }
@@ -3579,7 +3601,20 @@ document.addEventListener("click", (e) => {
   const after = document.querySelector("#c-after[open]");
   if (after && !after.contains(e.target)) after.open = false;
 }, { capture: true });
-async function loadOverview() { try { store.overview = await api("/api/overview"); loadedUi ??= store.overview.ui_version; remember([...store.overview.needs_you, ...store.overview.running, ...store.overview.recent]); } catch {} paintNav(); showStale(); }
+let overviewDirty = true, overviewRequest, overviewError;
+async function loadOverview() {
+  if (!overviewRequest) {
+    overviewDirty = false;
+    overviewRequest = api("/api/overview").then(data => {
+      store.overview = data;
+      overviewError = null;
+      loadedUi ??= data.ui_version;
+      remember([...data.needs_you, ...data.running, ...data.recent]);
+    }).catch(error => { overviewDirty = true; overviewError = error.message; }).finally(() => { overviewRequest = null; });
+  }
+  await overviewRequest;
+  paintNav(); showStale();
+}
 let refreshTimer;
 let refreshing = false, again = false;
 async function refreshAll() {
@@ -3595,22 +3630,83 @@ async function refreshAll() {
     } while (again);
   } finally { refreshing = false; }
 }
+const liveTasks = new Map();
+const liveProjects = new Set();
+let liveOverview = false, liveReconnect = false, liveRunning = false, liveReady = false, liveLast = 0;
 function refreshSoon() {
-  clearTimeout(refreshTimer);
-  const run = () => { const wait = scrollWait(); if (wait) refreshTimer = setTimeout(run, wait); else refreshAll(); };
-  refreshTimer = setTimeout(run, 120);
+  if (!liveReady || refreshTimer || liveRunning) return;
+  refreshTimer = setTimeout(async () => {
+    refreshTimer = null;
+    const wait = scrollWait();
+    if (wait) { refreshTimer = setTimeout(() => { refreshTimer = null; refreshSoon(); }, wait); return; }
+    const page = current, changes = [...liveTasks.values()], projects = new Set(liveProjects), overview = liveOverview, reconnect = liveReconnect;
+    liveTasks.clear(); liveProjects.clear(); liveOverview = liveReconnect = false;
+    liveRunning = true; liveLast = Date.now();
+    try {
+      const listChanges = changes.filter(change => !change.detail_only);
+      const refreshOverview = reconnect || overview || listChanges.length > 0;
+      if (refreshOverview) await loadOverview();
+      if (current !== page) return;
+      if (page === views.home) {
+        if (!refreshOverview) return;
+        if (reconnect || overview) await page.refresh();
+        else {
+          const visible = [...store.overview.needs_you, ...store.overview.running];
+          await rememberDependencies(visible, visible);
+          page.paint();
+        }
+      } else if (page === views.task) {
+        if (reconnect || projects.has(page.data?.task?.project) || changes.some(({ id, project }) => !id && project === page.data?.task?.project ||
+          id === page.id || page.data?.task?.after?.includes(id) ||
+          page.data?.task?.batch?.items.includes(id) || page.data?.task?.research?.created?.includes(id))) {
+          const related = changes.some(({ id }) => id !== page.id);
+          await page.refresh(!reconnect && !related && !projects.has(page.data?.task?.project));
+        }
+      } else if (page === views.project) {
+        const local = listChanges.some(({ id, project }) => project === page.p || page.data?.tasks.some(t => t.after?.includes(id)));
+        if (reconnect || local || projects.has(page.p)) await page.refresh(!reconnect && !projects.has(page.p));
+        else if (refreshOverview) page.paint();
+      } else if (reconnect || overview || page.p && listChanges.some(({ project }) => project === page.p)) {
+        await page.refresh();
+      }
+    } finally {
+      liveRunning = false;
+      if (liveTasks.size || liveOverview || liveReconnect) refreshSoon();
+    }
+  }, Math.max(120, liveLast + 1000 - Date.now()));
 }
 
 function connect() {
   const es = new EventSource("/api/stream");
-  es.addEventListener("open", () => { linkState.textContent = "Live"; linkState.classList.remove("off"); refreshSoon(); });
-  es.addEventListener("task", refreshSoon);
+  let connected = false;
+  es.addEventListener("open", () => {
+    linkState.textContent = "Live"; linkState.classList.remove("off");
+    if (connected) { liveReconnect = overviewDirty = true; refreshSoon(); }
+    connected = true;
+  });
+  es.addEventListener("task", e => {
+    try {
+      const change = JSON.parse(e.data);
+      if (!change.detail_only) overviewDirty = true;
+      else if (current !== views.task || current.id !== change.id) return;
+      const key = change.id || change.project;
+      if (!change.detail_only || !liveTasks.has(key)) liveTasks.set(key, change);
+      refreshSoon();
+    } catch {}
+  });
   es.addEventListener("provider-notices", e => {
     const notices = JSON.parse(e.data);
     store.overview.notices = [...(store.overview.notices || []).filter(row => row.kind !== "provider"), ...notices];
     if (current === views.home) current.paint();
   });
-  es.addEventListener("overview", (e) => { try { store.overview = { ...store.overview, ...JSON.parse(e.data) }; queuePaint(nav, paintNav); } catch {} refreshSoon(); });
+  es.addEventListener("overview", (e) => {
+    try {
+      const { ui_version, project } = JSON.parse(e.data);
+      if (ui_version) { store.overview.ui_version = ui_version; showStale(); return; }
+      if (project) liveProjects.add(project);
+      liveOverview = overviewDirty = true; refreshSoon();
+    } catch {}
+  });
   es.addEventListener("activity", (e) => {
     try {
       const { id, text } = JSON.parse(e.data); const line = String(text ?? "").split("\n").find((l) => l.trim()) ?? ""; store.activity.set(id, line.length > 200 ? line.slice(0, 200).trimEnd() + "…" : line); // a tile shows one short sentence, never a command's whole output
@@ -3626,9 +3722,16 @@ function connect() {
   es.addEventListener("error", () => { linkState.textContent = "Reconnecting to Foreman…"; linkState.classList.add("off"); });
 }
 
-await loadOverview();
-loadGotoList();
-await render();
 connect();
+const taskOrProject = /^\/(?:p|t)\/[^/]+$/.test(location.pathname);
+if (!taskOrProject && location.pathname !== "/") await loadOverview();
+const initialPage = render();
+const startingPage = current;
+if (taskOrProject) void loadOverview().then(() => {
+  if (current === startingPage && (startingPage === views.project || startingPage === views.task) && startingPage.data) startingPage.paint();
+});
+liveReady = true;
+if (liveTasks.size || liveOverview || liveReconnect) refreshSoon();
+await initialPage;
 
 export { view, store, esc, folderPath, api, patch, pc, pdot, projectName, wireTuningCards, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks };
