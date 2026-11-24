@@ -15,7 +15,8 @@ import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePattern
 import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } from './cleanup.ts';
 import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { ImprovementRunner } from './improvement.ts';
-import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
+import { getProposal, saveProposal } from '../core/proposals.ts';
+import { applyingProposalPaths, prepareProposal, recheckQueuedProposals } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
 import { mentionedWaits, shareFiles } from '../core/shared.ts';
@@ -982,9 +983,18 @@ export class Worker {
         }
         if (task.proposal_id && !task.proposal_applied) task = await this.#prepareProposal(ctx, project, task);
         if (!await landBatch(this.#landingHost(), ctx, project, task)) await this.#land(ctx, project, await this.#task(ctx));
+        const landed = await this.store.getTask(task.id);
+        if (landed.state === 'done' && landed.landed_commit) {
+          await recheckQueuedProposals(this.store, project, landed, ctx.controller.signal).catch(error => {
+            this.store.changes.emit('warning', `Could not re-check queued context changes after ${task.id}: ${firstLine(error)}`);
+          });
+        }
       } finally { release(); }
       const latest = await this.store.getTask(task.id);
-      if (latest.proposal_id && latest.state === 'done') for (const id of latest.proposal_ids ?? [latest.proposal_id]) await saveProposal(this.store, { ...await getProposal(this.store, id), status: 'approved' });
+      if (latest.proposal_id && latest.state === 'done') for (const id of latest.proposal_ids ?? [latest.proposal_id]) {
+        const proposal = await getProposal(this.store, id);
+        if (proposal.status === 'applying') await saveProposal(this.store, { ...proposal, status: 'approved' });
+      }
       return;
     }
     if (task.worker?.pause) {
@@ -1267,28 +1277,8 @@ export class Worker {
     }
     return this.#save(ctx, current => ({ ...current, revert_applied: true }));
   }
-  async #prepareProposal(ctx: Context, project: Project, task: Task): Promise<Task> {
-    const settings = await this.store.readSettings();
-    const base = task.base ?? await this.#taskBase(project, task, ctx.controller.signal);
-    const candidate = { ...task, base, branch: `foreman/${task.id}`, worktree: join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) };
-    await this.#save(ctx, task => ({ ...task, base, branch: candidate.branch, worktree: candidate.worktree }));
-    await ensureWorktree(project, candidate, ctx.controller.signal);
-    const proposals = await Promise.all((task.proposal_ids ?? [task.proposal_id!]).map(id => getProposal(this.store, id)));
-    const paths: string[] = [];
-    for (const proposal of proposals) {
-      await applyProposalFile(this.store, proposal, candidate.worktree);
-      paths.push(proposal.path, ...(proposal.files ?? []).map(file => join(dirname(proposal.path), file.path)));
-      if (proposal.kind.startsWith('rule-')) paths.push(join(project.subdir, 'CLAUDE.md'));
-    }
-    await git(candidate.worktree, ['add', '--all', ...(proposals.some(p => p.files) ? ['--force'] : []), '--', ...new Set(paths)], ctx.controller.signal);
-    for (const mode of [0o644, 0o755]) {
-      const files = proposals.flatMap(p => (p.files ?? []).filter(file => file.mode === mode).map(file => join(dirname(p.path), file.path)));
-      if (files.length) await git(candidate.worktree, ['update-index', `--chmod=${mode === 0o755 ? '+x' : '-x'}`, '--', ...files], ctx.controller.signal);
-    }
-    const staged = (await git(candidate.worktree, ['diff', '--cached', '--name-only'], ctx.controller.signal)).split('\n').filter(Boolean);
-    if (staged.some(path => !paths.includes(path))) throw new Error('Only the approved proposal files may be staged.');
-    if (staged.length) await git(candidate.worktree, ['commit', '-m', task.title], ctx.controller.signal);
-    return this.#save(ctx, task => ({ ...task, base, branch: candidate.branch, worktree: candidate.worktree, proposal_applied: true }));
+  #prepareProposal(ctx: Context, project: Project, task: Task, fetched?: string): Promise<Task> {
+    return prepareProposal({ store: this.store, save: this.#save.bind(this) }, ctx, project, task, fetched);
   }
   async #landingSlot(ctx: Context, key: string) {
     const previous = this.#landings.get(key);
@@ -1410,6 +1400,17 @@ export class Worker {
               return;
             }
           }
+          if (task.proposal_head && task.base !== fetched) {
+            const files = await applyingProposalPaths(this.store, project, task);
+            if (files.length && await run(['--literal-pathspecs', 'diff', '--name-only', '-z', task.base!, fetched, '--', ...files])) {
+              const head = await run(['rev-parse', 'HEAD']);
+              if (![task.proposal_head, fetched].includes(head) || await run(['status', '--porcelain'])) {
+                await stop('A file changed since this proposal and the task copy also has changes. Open the task copy and set aside your changes before refreshing the approvals.');
+                return;
+              }
+              task = await this.#prepareProposal(ctx, project, task, fetched);
+            }
+          }
           let changes = false;
           try { await git(task.worktree!, ['merge-base', '--is-ancestor', fetched, 'HEAD'], signal); } catch { changes = true; }
           // Persist before merging: checks must still run after a conflict or a restart.
@@ -1450,6 +1451,10 @@ export class Worker {
             try { await run(['diff', '--cached', '--quiet']); staged = false; } catch {}
             if (staged || finishing) await run(['commit', ...(finishing ? ['--allow-empty'] : []), '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`,
               '-m', finishing ? task.request + '\n\nForeman task ' + task.id : 'Foreman task ' + task.id]);
+          }
+          if (task.proposal_head) {
+            const proposalHead = await run(['rev-parse', 'HEAD']);
+            task = await this.#save(ctx, current => ({ ...current, proposal_head: proposalHead }));
           }
           try {
             if (finishing) {

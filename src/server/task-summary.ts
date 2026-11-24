@@ -20,7 +20,7 @@ export function taskSummary(t: Readonly<Task>) {
   const { branch, worktree, jira_key, needs_you_reason, questions, plan_stale, plan_problem, research,
     circling_warning, report_finding, decision, gates, outcome, landing, mismatch, merge_review } = t;
   return {
-    ...active, branch, worktree, jira_key, needs_you_reason, questions, plan_stale, circling_warning,
+    ...active, proposal_id: t.proposal_id, branch, worktree, jira_key, needs_you_reason, questions, plan_stale, circling_warning,
     plan_problem: plan_problem && { reason: plan_problem.reason },
     research: research?.note && { note: research.note }, report_finding,
     agent_note: state === 'stuck' && (needs_you_reason === 'The agent finished without changing anything.' || needs_you_reason.startsWith('The plan asked for a report')) ? t.agent_note : undefined,

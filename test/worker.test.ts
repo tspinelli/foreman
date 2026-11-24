@@ -1848,6 +1848,42 @@ test('two selected context proposals land in one commit while the third stays op
   assert.deepEqual(remoteGit('diff', '--name-only', base, 'main').split('\n'), [first.path, second.path]);
 });
 
+for (const covered of [true, false]) test(`scenario: an outdated rule is ${covered ? 'closed as covered' : 'refreshed for approval'} while an independent proposal lands`, async t => {
+  const f = await fixture(t), remote = join(f.root, 'remote.git');
+  const rules = (text: string) => `<!-- foreman:start -->\n${text}\n<!-- foreman:end -->\n`;
+  await writeFile(join(f.repo, 'AGENTS.md'), rules('Run the old checks.'));
+  f.git('add', 'AGENTS.md'); f.git('commit', '-qm', 'Add the original rule');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'cancelled' }));
+  const { propose, approveProposals, decideProposal, getProposal } = await import('../src/core/proposals.ts');
+  const rule = await propose(f.store, 'trial', { kind: 'rule-remove', title: 'Use checks', why: 'Replace the old rule with project checks.', after: 'Run the project checks.' });
+  const independent = await propose(f.store, 'trial', { kind: 'rule-add', title: 'Document fixtures', why: 'Document where fixtures go.',
+    after: 'Run the old checks.\nKeep fixtures in test/fixtures.' });
+  const newer = covered ? 'Use project checks.' : 'Keep device checks manual.';
+  const preceding = await propose(f.store, 'trial', { kind: 'rule-remove', title: 'Change the rules first', why: 'Replace the original rule.', after: newer });
+  const earlier = (await decideProposal(f.store, preceding.id, true)).task!;
+  const { proposals: [approved] } = await approveProposals(f.store, 'trial', [rule.id, independent.id]);
+  await f.start();
+  await until(async () => (await f.store.getTask(approved.task!)).state === 'done');
+  await until(async () => (await getProposal(f.store, independent.id)).status === 'approved');
+  const landed = (path: string) => execFileSync('git', ['--git-dir', remote, 'show', `main:${path}`], { encoding: 'utf8' });
+  assert.equal(landed(rule.path), rules(newer + '\nKeep fixtures in test/fixtures.'));
+  const original = await getProposal(f.store, rule.id);
+  assert.equal(original.status, 'closed');
+  assert.match(original.resolution!, new RegExp(earlier));
+  assert.match((await f.store.getTask(approved.task!)).result, /Use checks/);
+  if (covered) {
+    assert.match(original.resolution!, /Already covered/);
+    assert.equal(original.refreshed_by, undefined);
+  } else {
+    const refreshed = await getProposal(f.store, original.refreshed_by!);
+    assert.equal(refreshed.status, 'open');
+    assert.equal(refreshed.before, newer);
+    assert.equal(refreshed.after, newer + '\n' + rule.after);
+  }
+});
+
 test('project policy requires cheap gates, medium review and sensitive security without matching author', () => {
   const project: any = { checks: ['echo legacy'], gates: { types: 'tsc', lint: 'eslint {files}', tests: 'jest {files}' } };
   const task: any = { size: 'small', steps: ['code', 'check'] };

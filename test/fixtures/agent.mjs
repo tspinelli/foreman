@@ -63,6 +63,12 @@ if (step === 'research') {
   done({ question: 'How does answer.js work?', short_answer: 'It returns zero.', findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: prompt.includes('missing-sources') ? [] : [{ title: 'Answer source', path: 'answer.js' }] }], options: [{ name: 'Change it', tradeoffs: 'Would satisfy the test.' }], recommendation: 'Return 42.', uncertain: web ? [] : ['Web access is disabled.'], proposals: [{ title: 'Fix answer', request: 'Return 42 from answer.js.', size: 'small', finding: 1 }], flags: [] });
 } else if (step === 'map') {
   done({ summary: 'Fixture map description.', proposals: [] });
+} else if (step === 'proposal') {
+  if (claude ? args[args.indexOf('--tools') + 1] !== 'Read,Glob,Grep' : !args.includes('sandbox_mode="read-only"')) throw new Error('Proposal comparison needs read-only access.');
+  const { approved, current } = JSON.parse(prompt.split('Evidence: ').at(-1));
+  done(current.includes('Use project checks.')
+    ? { outcome: 'covered', explanation: 'The current rule already requires the project checks.' }
+    : { outcome: 'refresh', explanation: 'The newer text adds a rule to keep.', after: current + '\n' + approved });
 } else if (step === 'improve') {
   if (claude && !JSON.parse(args[args.indexOf('--settings') + 1]).permissions.additionalDirectories.some(dir => dir.endsWith('/notes'))) throw new Error('Missing project notes directory');
   done({ notes: [{ file: 'stale.md', content: '# Current note\nUse project checks.\n' }], proposals: [{ kind: 'rule-add', title: 'Use project checks', why: 'Two corrections asked for the project check.', after: 'Use the project check.', tasks: ['trial-0002', 'trial-0003'] }] });

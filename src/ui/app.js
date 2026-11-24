@@ -674,6 +674,10 @@ function actionsFor(t) {
     { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
   ];
   if (t.state === "stuck") {
+    if (t.proposal_id && /changed since this proposal/.test(t.needs_you_reason || "")) return [
+      { key: "refresh-proposals", action: "retry", label: "Apply the proposals that still fit and refresh the others", busy: "Checking approved changes…", primary: true },
+      { key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true },
+    ];
     const push = t.landing && t.needs_you_reason?.startsWith("The push was rejected:");
     const list = [
       { key: "retry", action: "retry", label: push ? "Push again" : "Try again", busy: push ? "Pushing…" : "Starting again…", primary: true, hint: push && "Pushes the accepted work again. Nothing is coded again." },
@@ -2327,7 +2331,7 @@ const views = {
         return !shown || (latest.reused_from ?? latest.id) !== record.id;
       });
       const pages = {
-        overview: () => `${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
+        overview: () => `${t.proposal_id && t.result?.trim() ? `<p class="hint"><a href="/p/${esc(t.project)}/context">Open Context to review refreshed proposals</a></p>` : ""}${t.result?.trim() ? section("Result", null, t.decision && t.state === "done" ? reportHtml(t.result, t.id) : `<div class="prose">${md(t.result.split(t.check_steps?.length ? /\n(?:How to check it:|Branch: `)/ : /\nBranch: `/)[0])}</div>`) : ""}
           ${section("Request", null, `<div class="prose">${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${taskLinks(t)}${taskEditor(t)}
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}

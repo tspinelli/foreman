@@ -17,9 +17,9 @@ export async function contextBase(project: Project, root?: string): Promise<stri
   }
   throw new Error('The project needs a base branch to read context files.');
 }
-export async function baseFile(project: Project, path: string, root?: string): Promise<string | null> {
-  const ref = await contextBase(project, root), file = join(project.subdir, path);
-  const listing = await git(root ?? project.repo, 'ls-tree', ref, '--', file);
+export async function baseFile(project: Project, path: string, root?: string, commit?: string): Promise<string | null> {
+  const ref = commit ?? await contextBase(project, root), file = join(project.subdir, path);
+  const listing = await git(root ?? project.repo, '--literal-pathspecs', 'ls-tree', ref, '--', file);
   if (!listing) return null;
   if (!/^100[0-7]{3} blob /.test(listing)) throw new Error('Context files must be regular files.');
   return git(root ?? project.repo, 'show', `${ref}:${file}`);

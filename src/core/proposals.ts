@@ -15,8 +15,11 @@ import type { SkillFile } from './skill-files.ts';
 export interface Proposal {
   id: string; project: string; kind: 'rule-add' | 'rule-remove' | 'rules-file' | 'shared-rules-file' | 'agent-new' | 'agent-update' | 'agent-remove' | 'skill-new' | 'skill-update' | 'skill-remove' | 'skill-promote';
   title: string; why: string; path: string; before: string | null; after: string | null; created: string;
-  status: 'open' | 'applying' | 'approved' | 'rejected'; task?: string; scope?: 'shared'; evidence?: string[]; files?: SkillFile[]; cautions?: string[];
+  status: 'open' | 'applying' | 'approved' | 'rejected' | 'closed'; task?: string; scope?: 'shared'; evidence?: string[]; files?: SkillFile[]; cautions?: string[];
   claude_link?: true;
+  resolution?: string;
+  refresh_of?: string;
+  refreshed_by?: string;
 }
 const proposalPath = (store: ForemanStore, p: Proposal) => store.path('projects', p.project, 'proposals', p.id + '.json');
 async function ownProposals(store: ForemanStore, project: string): Promise<Proposal[]> {
@@ -218,7 +221,6 @@ export async function approveProposals(store: ForemanStore, project: string, ids
     for (const id of repo) {
       const p = await getProposal(store, id);
       if (p.status !== 'open') continue;
-      if (batch.some(other => other.path === p.path && !(other.kind.startsWith('rule-') && p.kind.startsWith('rule-')))) { left_open.push(p.title); continue; }
       batch.push(p);
     }
     if (!batch.length) return;
@@ -271,7 +273,7 @@ async function applySharedRules(store: ForemanStore, proposal: Proposal) {
     }
   } finally { await handle.close(); }
 }
-function rebaseRules(before: string, after: string, now: string): string | null {
+export function rebaseRules(before: string, after: string, now: string): string | null {
   const lines = (text: string) => text ? text.split('\n') : [];
   const original = lines(before), proposed = lines(after.replace(/\r\n/g, '\n').replace(/\n$/, '')), current = lines(now);
   const removed = original.filter(line => !proposed.includes(line));
@@ -282,6 +284,21 @@ function rebaseRules(before: string, after: string, now: string): string | null 
   }
   return merged.join('\n');
 }
+export function proposalText(proposal: Proposal, source: string | null) {
+  return proposal.kind.startsWith('rule-') ? managedRules(source ?? '') : source;
+}
+
+export class StaleProposal extends ForemanError {
+  readonly current: string | null;
+  readonly changedPath: string;
+
+  constructor(current: string | null, changedPath: string, message: string) {
+    super(message, 409);
+    this.current = current;
+    this.changedPath = changedPath;
+  }
+}
+
 /** Called by the landing worker after making its isolated branch. No agent edits are involved. */
 export async function applyProposalFile(store: ForemanStore, proposal: Proposal, tree: string) {
   const project = await store.getProject(proposal.project);
@@ -298,7 +315,7 @@ export async function applyProposalFile(store: ForemanStore, proposal: Proposal,
       let hash: string | null = null, mode = 0o644;
       try { const info = await lstat(full); if (!info.isFile()) throw new ForemanError('A companion target is not a regular file.'); hash = fileHash(await readFile(full)); mode = info.mode & 0o111 ? 0o755 : 0o644; }
       catch (error) { if (!missing(error)) throw error; }
-      if (!(hash === before.before_sha256 && (hash === null || mode === before.before_mode)) && !(hash === file.sha256 && mode === file.mode)) throw new ForemanError('A companion file changed since this proposal; review a new proposal.', 409);
+      if (!(hash === before.before_sha256 && (hash === null || mode === before.before_mode)) && !(hash === file.sha256 && mode === file.mode)) throw new StaleProposal(null, join(dirname(proposal.path), file.path), 'A companion file changed since this proposal.');
       targets.push({ full, file });
     }
     for (const { full, file } of targets) { await atomicWrite(full, Buffer.from(file.base64!, 'base64')); await chmod(full, file.mode); }
@@ -313,7 +330,7 @@ export async function applyProposalFile(store: ForemanStore, proposal: Proposal,
     if (needsLink && !proposal.claude_link) throw new ForemanError('Existing CLAUDE.md does not reference AGENTS.md. Both files were left alone. Cancel this task, then approve the suggestion again so Foreman can add an @AGENTS.md line to CLAUDE.md, or add that line yourself and retry.', 409);
     const now = managedRules(current ?? '');
     const merged = now === proposal.before || now === proposal.after ? proposal.after : rebaseRules(proposal.before!, proposal.after!, now);
-    if (merged === null) throw new ForemanError('The managed rules changed since this proposal; review a new proposal.', 409);
+    if (merged === null) throw new StaleProposal(now, proposal.path, 'The managed rules changed since this proposal.');
     await atomicWrite(path, managedEdit(current ?? '', merged));
     if (claudeSource === '\x00') await atomicWrite(claude, '@AGENTS.md\n');
     else if (needsLink) {
@@ -322,7 +339,7 @@ export async function applyProposalFile(store: ForemanStore, proposal: Proposal,
       await atomicWrite(claude, claudeSource + separator + '@AGENTS.md' + newline);
     }
   } else {
-    if (current !== proposal.before && current !== proposal.after) throw new ForemanError('The file changed since this proposal; review a new proposal.', 409);
+    if (current !== proposal.before && current !== proposal.after) throw new StaleProposal(current, proposal.path, 'The file changed since this proposal.');
     if (proposal.kind === 'rules-file') protectMarkers(current ?? '', proposal.after!);
     if (proposal.after === null) await rm(path, { force: true }); else await atomicWrite(path, proposal.after);
   }

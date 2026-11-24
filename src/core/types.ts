@@ -173,7 +173,7 @@ export interface Task {
   unlanded?: number; stopping?: true;
   questions?: string[];
   options?: { title: string; request: string; size: Task['size']; task?: string }[];
-  proposal_id?: string; proposal_ids?: string[]; proposal_applied?: boolean;
+  proposal_id?: string; proposal_ids?: string[]; proposal_applied?: boolean; proposal_head?: string;
   declined?: boolean;
   after?: string[];
   replan?: { outcome?: Task['outcome']; size: Task['size']; files?: string[]; plan: string; same_scope?: boolean };
