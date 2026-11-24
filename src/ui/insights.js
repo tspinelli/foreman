@@ -30,6 +30,7 @@ export function projectMapHtml(map) {
   const opening = '<section class="card"><details class="adv" id="usage-project-map"><summary>Project map</summary>';
   const cost = `<p>Mapping used ${number(map.mapping_tokens)} new tokens and ${one(map.mapping_minutes)} minutes across ${map.mapping_runs} mapping runs (0 task runs).</p>`;
   if (!map.approved) return `${opening}<p class="empty">No agent has been shown this map yet; approve it to start measuring</p>${cost}</details></section>`;
+  const opened = map.groups.reduce((sum, g) => sum + (g.opened?.n || 0), 0);
   const cells = (a) => {
     const c = a.comparison;
     if (!c) return `<td class="num">${a.n}</td><td colspan="5" class="hint" style="padding-left:0.9rem">Not enough tasks yet</td>`;
@@ -48,7 +49,7 @@ export function projectMapHtml(map) {
     ${map.pending ? '<p class="hint">Backfilling stored transcripts. Refresh to see updated counts.</p>' : ''}
     ${map.groups.map(sizeTable).join('')}
     <h3 style="margin-top:var(--s5)">Mapping cost and estimated savings</h3>${cost}
-    <p>Estimated net tokens saved: ${map.net === null ? 'not enough tasks yet' : map.net < 0 ? `none. Tasks after the map used an estimated ${number(Math.round(-map.net))} more` : number(Math.round(map.net))}. Eligible size groups contributed ${map.before_n} tasks before and ${map.after_n} after, including ${map.backfilled} backfilled runs.</p>
+    <p>Estimated net tokens saved: ${opened < 10 ? `can’t tell yet. Only ${opened} ${opened === 1 ? 'task has' : 'tasks have'} opened a map note, so the difference between before and after comes from the tasks themselves, not from the map` : map.net === null ? 'not enough tasks yet' : map.net < 0 ? `none. Tasks after the map used an estimated ${number(Math.round(-map.net))} more` : number(Math.round(map.net))}. Eligible size groups contributed ${map.before_n} tasks before and ${map.after_n} after, including ${map.backfilled} backfilled runs.</p>
     <p class="hint">For each eligible size, the drop in median new tokens is multiplied by its after-task count. The estimate subtracts all mapping tokens in the period.</p>
     <h3 style="margin-top:var(--s5)">Map notes</h3>${map.notes.length ? `<div class="table-wrap"><table><thead><tr><th>Note</th><th class="num">Runs that opened it</th><th class="num">Tasks</th><th class="num">New tokens to build</th><th class="num">Mapping runs</th><th style="padding-left:1.5rem">Used in the last 30 days</th></tr></thead>
       <tbody>${map.notes.map(n => `<tr><td>${esc(n.id)}</td><td class="num">${n.opens}</td><td class="num">${n.n}</td><td class="num">${number(n.tokens)}</td><td class="num">${n.runs}</td><td style="padding-left:1.5rem">${n.not_used ? 'No' : 'Yes'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No map notes recorded.</p>'}</details></section>`;
