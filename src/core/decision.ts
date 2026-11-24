@@ -35,7 +35,7 @@ export function sandboxReport(text: unknown): string | undefined {
 }
 
 export function alreadyDoneDecision(decision: Decision) {
-  const finished = /(?<!not )(?<!n['’]t )\balready (?:present|in place|implemented|done|on (?:the |this )?(?:task )?branch|in (?:the |this )?task copy)\b|\bno (?:further|more) (?:edits?|changes?) (?:(?:are|were) )?(?:needed|required)\b/i;
+  const finished = /(?<!not )(?<!n['’]t )\balready (?:present|in place|implemented|done|finished|completed?|committed|on (?:the |this )?(?:task )?branch|in (?:the |this )?task copy)\b|\bno (?:further|more) (?:edits?|changes?) (?:(?:are|were) )?(?:needed|required)\b|\bnothing (?:is |was )?(?:left|more) to (?:change|do)\b/i;
   const firstSentence = decision.report.split(/(?<=[.!?])\s+|\n\s*\n/, 1)[0].replace(/\s+/g, ' ');
   return [decision.headline, firstSentence].some(text => text && !text.includes('?') && finished.test(text));
 }
