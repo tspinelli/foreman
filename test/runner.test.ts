@@ -232,6 +232,12 @@ test('research file tools read code and notes while refusing env files, credenti
   await writeFile(join(code, 'secrets.json'), 'private fixture');
   await symlink(join(notes, 'lesson.md'), join(code, 'linked'));
   assert.equal(await researchFiles([code, notes], 'read_file', { path: 'answer.ts' }), 'answer = 42');
+  await writeFile(join(code, 'big.js'), Array.from({ length: 9000 }, (_, i) => `const line${i + 1} = '${'x'.repeat(40)}';`).join('\n'));
+  const head = await researchFiles([code], 'read_file', { path: 'big.js' }) as string;
+  assert.match(head, /^\[lines 1-1500 of 9000;/);
+  const part = await researchFiles([code], 'read_file', { path: 'big.js', start_line: 8999, end_line: 9000 }) as string;
+  assert.match(part, /const line8999 = [^\n]*\nconst line9000 = /);
+  assert.match(await researchFiles([code], 'search_files', { query: 'const line8000 ' }) as string, /big\.js:8000:/);
   assert.equal(await researchFiles([code, notes], 'read_file', { path: join(notes, 'lesson.md') }), '# Lesson');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
   await writeFile(join(notes, 'screenshot.png'), png);

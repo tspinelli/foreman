@@ -9,7 +9,7 @@ const blocked = (path: string) => looksSecret(path) || path.split(/[\\/]/).some(
 const inside = (root: string, path: string) => { const rel = relative(root, path); return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel); };
 
 /** The research CLI can inspect only these roots, without a shell, writes, symlinks or network. */
-export async function researchFiles(roots: string[], tool: string, input: { path?: string; query?: string }, withheld: string[] = []) {
+export async function researchFiles(roots: string[], tool: string, input: { path?: string; query?: string; start_line?: number; end_line?: number }, withheld: string[] = []) {
   // Notes and attachments folders may not exist until the first file is saved.
   roots = (await Promise.all(roots.map(async root => {
     try { await stat(root); return root; }
@@ -27,12 +27,18 @@ export async function researchFiles(roots: string[], tool: string, input: { path
   };
   if (tool === 'read_file') {
     const path = await checked(input.path ?? '');
-    if ((await stat(path)).size > 256000) throw new Error('Choose a file smaller than 256 KB.');
+    const size = (await stat(path)).size;
+    if (size > 5_000_000) throw new Error('Choose a file smaller than 5 MB.');
     const bytes = await readFile(path);
     const mimeType = ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' } as Record<string, string>)[extname(path).toLowerCase()];
     if (mimeType) return { type: 'image' as const, data: bytes.toString('base64'), mimeType };
     if (bytes.includes(0)) throw new Error('Choose a text file.');
-    return bytes.toString('utf8');
+    const text = bytes.toString('utf8');
+    // A large source file is read in line ranges, so a reviewer can still check it.
+    const ranged = Number.isInteger(input.start_line) || Number.isInteger(input.end_line);
+    if (size <= 256000 && !ranged) return text;
+    const lines = text.split('\n'), first = Math.max(1, input.start_line ?? 1), last = Math.min(lines.length, input.end_line ?? first + 1499, first + 2999);
+    return `[lines ${first}-${last} of ${lines.length}; pass start_line and end_line to read another range, at most 3000 lines at a time]\n` + lines.slice(first - 1, last).join('\n');
   }
   if (!['list_files', 'search_files'].includes(tool)) throw new Error('Unknown read-only tool.');
   if (tool === 'search_files' && (typeof input.query !== 'string' || !input.query)) throw new Error('Supply search text.');
@@ -46,7 +52,7 @@ export async function researchFiles(roots: string[], tool: string, input: { path
       if (entry.isDirectory()) await walk(path);
       else if (entry.isFile()) {
         if (tool === 'list_files') output.push(path);
-        else if ((await stat(path)).size <= 256000) {
+        else if ((await stat(path)).size <= 5_000_000) {
           const bytes = await readFile(path);
           if (!bytes.includes(0)) bytes.toString('utf8').split('\n').forEach((line, i) => { if (output.length < 1000 && line.includes(input.query!)) output.push(`${path}:${i + 1}: ${line.slice(0, 500)}`); });
         }
@@ -61,7 +67,7 @@ export async function researchFiles(roots: string[], tool: string, input: { path
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const withheld: string[] = JSON.parse(process.argv[2]);
   const roots = process.argv.slice(3);
-  const tools = ['read_file', 'list_files', 'search_files'].map(name => ({ name, description: `Read-only project research: ${name}. Paths may be absolute or relative to the code root.`, inputSchema: { type: 'object', properties: { path: { type: 'string' }, ...(name === 'search_files' ? { query: { type: 'string' } } : {}) }, required: name === 'read_file' ? ['path'] : name === 'search_files' ? ['query'] : [], additionalProperties: false } }));
+  const tools = ['read_file', 'list_files', 'search_files'].map(name => ({ name, description: `Read-only project research: ${name}. Paths may be absolute or relative to the code root.${name === 'read_file' ? ' Files over 256 KB come back in line ranges: pass start_line and end_line.' : ''}`, inputSchema: { type: 'object', properties: { path: { type: 'string' }, ...(name === 'read_file' ? { start_line: { type: 'integer' }, end_line: { type: 'integer' } } : {}), ...(name === 'search_files' ? { query: { type: 'string' } } : {}) }, required: name === 'read_file' ? ['path'] : name === 'search_files' ? ['query'] : [], additionalProperties: false } }));
   for await (const line of createInterface({ input: process.stdin })) {
     let request: any;
     try {
