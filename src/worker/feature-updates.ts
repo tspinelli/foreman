@@ -1,9 +1,9 @@
 import { join } from 'node:path';
 import { featuresFor, featureFinish } from '../core/features.ts';
 import { withLock } from '../core/files.ts';
-import type { ForemanStore, Settings, Task } from '../core/index.ts';
+import type { ForemanStore, Project, Settings, Task } from '../core/index.ts';
 import { worktreeRoot } from './cleanup.ts';
-import { featureHead, git, resolveBase } from './git.ts';
+import { baseHead, featureHead, forkPoint, git, resolveBase } from './git.ts';
 import { firstLine } from './landing.ts';
 
 // When the base moves, each open feature gets an "Update <feature>" task that merges it in and runs the full checks.
@@ -31,4 +31,38 @@ export async function queueFeatureUpdates(store: ForemanStore, tasks: Task[], se
       }
     }).catch(error => store.changes.emit('warning', 'Could not check feature branches: ' + firstLine(error)));
   }
+}
+
+export class FeatureUpdates {
+  #nextPoll = 0;
+
+  poll(store: ForemanStore, tasks: Task[], settings: Settings) {
+    if (Date.now() >= this.#nextPoll) {
+      this.#nextPoll = Date.now() + 5000;
+      return queueFeatureUpdates(store, tasks, settings).then(() => store.listTasks());
+    }
+  }
+
+  landed(task: Task, syncing: boolean) {
+    if (!task.feature && !syncing) this.#nextPoll = 0;
+  }
+}
+
+export function waitingForFeatureUpdate(task: Task, tasks: Task[]) {
+  return task.feature && !task.worktree && tasks.some(update => update.project === task.project &&
+    update.feature_work?.action === 'sync' && update.feature_work.branch === task.feature &&
+    ['landing', 'stuck'].includes(update.state));
+}
+
+export function taskBase(project: Project, task: Task, signal: AbortSignal) {
+  return task.feature ? featureHead(project.repo, task.feature, signal) : baseHead(project.repo, signal, project.base);
+}
+
+export async function resolveTaskBase(project: Project, task: Task, signal: AbortSignal) {
+  return task.feature ? { name: task.feature, commit: await featureHead(project.repo, task.feature, signal) }
+    : await resolveBase(project.repo, signal, project.base, true);
+}
+
+export function taskForkPoint(project: Project, task: Task, signal: AbortSignal) {
+  return forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
 }

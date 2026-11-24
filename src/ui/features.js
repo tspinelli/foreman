@@ -48,6 +48,9 @@ export function showFeatures(features, tasks, esc, patch) {
     </details></li>`;
   }).join("")}</ul>`
     : '<p class="empty">No features yet. Choose New feature to create one.</p>');
+  const feature = document.getElementById("c-feature"), selectedFeature = feature.value;
+  patch(feature, '<option value="">Project base</option>' + features.filter(item => ["open", "updating"].includes(item.state)).map(item => `<option value="${esc(item.branch)}">${esc(item.name)}</option>`).join(""));
+  if ([...feature.options].some(option => option.value === selectedFeature)) feature.value = selectedFeature;
 }
 
 export function bindFeatureForm(create, refresh, move, act) {
@@ -84,4 +87,78 @@ export function bindFeatureForm(create, refresh, move, act) {
       button.disabled = false;
     }
   });
+}
+
+export function bindProjectFeatures(p, api, go, refresh) {
+  bindFeatureForm(name => api(`/api/projects/${encodeURIComponent(p)}/features`, { method: "POST", body: { name } }), refresh,
+    (id, feature) => api(`/api/tasks/${encodeURIComponent(id)}`, { method: "PUT", body: { feature } }),
+    async (branch, action) => {
+      const { task } = await api(`/api/projects/${encodeURIComponent(p)}/features/${action}`, { method: "POST", body: { branch } });
+      if (task) go(`/t/${encodeURIComponent(task.id)}`);
+    });
+}
+
+export function taskBranchFields(feature) {
+  const from = document.getElementById("c-from");
+  return { feature: feature.value || undefined, ...(from.value && !feature.value ? { from_branch: from.value } : {}) };
+}
+
+export function resetTaskBranches(feature) {
+  feature.value = ""; document.getElementById("c-from").value = "";
+}
+
+export function featureAwareReleaseCount(tasks, features) {
+  return tasks.filter((t) => !t.kind && !t.feature_work && (!t.feature || features.some(f => f.branch === t.feature && f.state === "finished")) && t.state === "done" && !t.build && !t.undone && !t.reverts).length;
+}
+
+export function featureFinishHint(t, md) {
+  if (t.feature_work?.action !== "finish" || t.state !== "ready") return "";
+  return `<details class="adv"><summary>Stories in this feature</summary><div class="prose">${md(t.request)}</div></details><p class="hint">Open Changes to review the complete feature diff before you accept.</p>`;
+}
+
+export function featureBranchHint(t, esc) {
+  return `<p class="hint">Feature branch ${esc(t.feature)}.</p>`;
+}
+
+export function featureReleaseSection(data, { busy, checking, checks }, failed, warned, esc) {
+  const fs = data.feature_state, features = data.features || [], s = data.state;
+  return features.length || fs ? `<details class="adv"><summary>Feature builds</summary>
+    ${fs ? `<p role="status">${esc(fs.result || "Cutting a build from " + fs.feature + " (" + fs.branch + ").")}</p>${fs.running ? '<button data-release-stop>Stop feature build</button>' : ""}${fs.output ? `<details class="adv"><summary>Build output</summary><pre class="log">${esc(fs.output)}</pre></details>` : ""}` : ""}
+    ${features.length ? `<form id="feature-release" class="stack">
+      <label>Feature branch <select name="branch" required><option value="">Choose a feature</option>${features.map(f => `<option value="${esc(f.branch)}">${esc(f.name)}</option>`).join("")}</select></label>
+      <label>Notes for testers <textarea id="feature-release-notes" data-keep="feature-release-notes" rows="3"></textarea></label>
+      <p class="hint">Runs the release command on the chosen branch. The base release list and Jira tickets stay as they are.</p>
+      <div><button type="submit" ${busy || checking || !checks || failed || fs?.running || s?.running || data.made?.running ? "disabled" : ""}>${warned ? "Cut feature build anyway" : "Cut feature build"}</button></div></form>` : '<p class="empty">Create a feature on the project page to cut another feature build.</p>'}</details>` : "";
+}
+
+export function bindFeatureRelease(el, bind, cut) {
+  bind(el.querySelector("#feature-release"), "submit", event => {
+    event.preventDefault();
+    void cut(event.currentTarget.elements.namedItem("branch").value);
+  });
+}
+
+export function taskBranchOptions() {
+  return `<details class="adv" id="c-options">
+            <summary>Starts after, branch and links</summary>
+            <p class="hint">Optional. Wait for other tasks, copy work from a branch, or add websites the agent should look at.</p>
+            <div><label id="c-after-label">Starts after</label>
+              <details class="multi" id="c-after">
+                <summary aria-labelledby="c-after-label c-after-sum" aria-describedby="c-after-hint"><span id="c-after-sum">None</span></summary>
+                <div class="multi-list" id="c-after-list" role="group" aria-labelledby="c-after-label"><p class="empty">Loading…</p></div>
+              </details>
+              <p class="hint" id="c-after-hint">This task waits until the chosen tasks land.</p></div>
+            <div><label for="c-feature">Feature</label>
+              <select id="c-feature" aria-describedby="c-feature-hint"><option value="">Project base</option></select>
+              <p class="hint" id="c-feature-hint">Choose a feature to start and land this task on its branch.</p></div>
+            <div><label for="c-from">Start from the work on a branch</label>
+              <select id="c-from" aria-describedby="c-from-hint" disabled><option value="">None</option></select>
+              <p class="hint" id="c-from-hint">Foreman copies that branch's commits into this task before the agent starts. If they clash, or the branch has merge commits, the task stops and says why.</p>
+              <p class="empty" id="c-from-empty" hidden>No other branches in this project.</p></div>
+            <div><label for="c-links">Links</label><textarea id="c-links" rows="2"></textarea><p class="hint">One website link or task ID per line, up to 20.</p></div>
+          </details>`;
+}
+
+export function releaseFields(anyway, feature) {
+  return { anyway, feature, notes: document.getElementById(feature ? "feature-release-notes" : "rel-notes")?.value || "" };
 }

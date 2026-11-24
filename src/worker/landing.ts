@@ -1,11 +1,19 @@
-import { join } from 'node:path';
-import { withLock } from '../core/index.ts';
+import { lstat, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
+import { safePath, withLock } from '../core/files.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
-import { ensureWorktree, git, resolveBase, workdir } from './git.ts';
+import { ensureWorktree, featureHead, git, resolveBase, workdir } from './git.ts';
 import type { Context } from './index.ts';
 import { keepLocalBase } from './local-base.ts';
 import { refreshNativeNote } from './project-map.ts';
+import { appendLesson } from '../core/context.ts';
+import { shareFiles } from '../core/shared.ts';
+import { pushProblem } from './build-errors.ts';
+import { fullSuite } from './config.ts';
+import type { FeatureUpdates } from './feature-updates.ts';
+import { digest } from './reviews.ts';
+import { applyingProposalPaths, prepareProposal } from './proposal-refresh.ts';
 
 // Landing several waiting tasks together, moved intact from the Worker class (this. → host.).
 interface LandingHost {
@@ -27,6 +35,17 @@ export function landingKey(task: Task) {
   const branch = task.feature ?? (task.feature_work?.action === 'sync' ? task.feature_work.branch : undefined);
   return branch ? task.project + ':' + branch : task.project;
 }
+export function compatibleLandingTargets(task: Task, other: Task) {
+  return !(task.feature || other.feature) || landingKey(task) === landingKey(other);
+}
+
+export async function revertLandingProblem(store: ForemanStore, reverts: NonNullable<Task['reverts']>) {
+  const original = await store.getTask(reverts.task);
+  if (original.build && original.feature_work?.action !== 'finish' || original.undone || original.landed_commit !== reverts.commit) {
+    return 'The original landing changed or went out in a build. Make a new task to prepare the undo.';
+  }
+}
+
 // A batch lands on the project base, so feature stories and feature work land one by one.
 const batchEligible = (task: Task) => !task.reverts && !task.feature && !task.feature_work && !task.proposal_id && !task.merge_review &&
   !task.landing?.review_head && !task.landing?.isolate && !task.landing?.conflict && !task.landing?.batch &&
@@ -175,4 +194,229 @@ export async function finishBatchLanding(host: LandingHost, project: Project, ta
     commit: batch.commit, members: batch.members, test_ms: batch.test_ms,
     text: `Landed together with ${others.join(' and ')}. ${batch.checked ? `Checks ran once (${(batch.test_ms / 60000).toFixed(1)} min).` : 'This project had no checks to run.'}`,
   } });
+}
+
+export interface Check { gate: string; sorted?: string; command: string; exit: number; output: string }
+
+interface TaskLandingHost extends Pick<LandingHost, 'store' | 'task' | 'event'> {
+  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-check', newFiles?: string[], options?: { strict: boolean }): Promise<Check[]>;
+  save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
+  move(ctx: Context, action: 'stuck' | 'ready' | 'landed', note?: string): Promise<Task>;
+  resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[]): Promise<boolean>;
+  reviewText(root: string, file: string): Promise<Buffer>;
+  featureUpdates: FeatureUpdates;
+  isControlError(error: unknown): boolean;
+}
+
+export async function landTask(host: TaskLandingHost, ctx: Context, project: Project, task: Task): Promise<void> {
+  const signal = ctx.controller.signal;
+  const feature = task.feature_work;
+  const syncing = feature?.action === 'sync', finishing = feature?.action === 'finish';
+  let base = project.base ?? '';
+  const isolate = Boolean(task.landing?.isolate);
+  const stop = async (reason: string) => { await host.move(ctx, 'stuck', reason); };
+  const checkStopped = async (check: Check, baseCommit: string) => {
+    if (!feature && !task.kind && !task.reverts && !task.proposal_id && check.sorted) {
+      const extra = `The check failed after merging newer work.\n${check.command}\n${check.sorted}`;
+      await host.save(ctx, current => ({ ...current, landing: { checks_pending: true,
+        isolate, failed_check: { gate: check.gate, failure: check.output, extra, base: baseCommit } } }));
+    }
+    await stop(`The checks failed after merging newer work: ${firstLine(check.output || check.command)}.`);
+  };
+  try {
+    await ensureWorktree(project, task, signal);
+    await shareFiles(project, task.worktree!, text => host.event(ctx.id, 'share', text));
+    if (!base) {
+      try { base = (await git(task.worktree!, ['symbolic-ref', 'refs/remotes/origin/HEAD'], signal)).replace('refs/remotes/origin/', ''); } catch {}
+      if (!base) for (const name of ['main', 'master']) {
+        try { await git(task.worktree!, ['show-ref', '--verify', `refs/heads/${name}`], signal); base = name; break; } catch {}
+      }
+    }
+    if (!base) throw new Error('No base branch was found');
+    const remotes = (await git(task.worktree!, ['remote'], signal)).split('\n').filter(Boolean);
+    let remote = '';
+    try { remote = await git(task.worktree!, ['config', '--get', `branch.${base}.remote`], signal); } catch {}
+    if (task.feature || feature || task.reverts && (await host.store.getTask(task.reverts.task)).feature_work?.action === 'finish') {
+      if (!remotes.includes('origin')) throw new Error('The feature needs its branch on origin');
+      remote = 'origin';
+    } else if (!remotes.includes(remote)) remote = remotes.includes('origin') ? 'origin' : remotes[0] ?? '';
+    if (remote) {
+      await host.event(ctx.id, 'landing-merge', `Merging with the latest ${base}.`);
+      const run = (args: string[]) => git(task.worktree!, args, signal);
+      const review = task.merge_review;
+      if (review?.approved) {
+        const matches = await (async () => {
+          if (await run(['rev-parse', 'HEAD']) !== review.head || await run(['rev-parse', 'MERGE_HEAD']) !== review.incoming || digest(await run(['ls-files', '-s', '-z'])) !== review.index) return false;
+          for (const [i, file] of review.files.entries()) if (digest(await host.reviewText(task.worktree!, file)) !== review.hashes[i]) return false;
+          return true;
+        })().catch(() => false);
+        let stagedMatches = matches;
+        if (matches) {
+          const dir = join(dirname(await host.store.taskFile(task.id)), 'merge-review');
+          await run(['--literal-pathspecs', 'add', '--', ...review.files]);
+          for (const [i, file] of review.files.entries()) {
+            const snapshot = await safePath(dir, i + '.proposed');
+            const expected = await run(['hash-object', '--path=' + file, '--', snapshot]);
+            const entry = await run(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', file]);
+            const mode = (await lstat(snapshot)).mode & 0o100 ? '100755' : '100644';
+            if (entry !== `${mode} ${expected} 0\t${file}\0` || digest(await readFile(snapshot)) !== review.hashes[i]) stagedMatches = false;
+          }
+        }
+        if (!stagedMatches) {
+          await host.save(ctx, current => ({ ...current, merge_review: { ...review, approved: false } }));
+          await stop("The proposed resolution changed after you reviewed it. Press Try again for a new proposal, or choose I'll resolve it myself."); return;
+        }
+        if (await run(['ls-files', '-u'])) throw new Error('Unmerged files remain after staging the approved resolution');
+        task = await host.save(ctx, current => ({ ...current, merge_review: undefined }));
+        await host.event(ctx.id, 'landing-resolved', `Staged the approved resolution for ${review.files.join(', ')}.`);
+      } else if (review || task.landing?.review_head) {
+        const head = review?.head ?? task.landing!.review_head!;
+        if (await run(['rev-parse', 'HEAD']) !== head) throw new Error('The task branch moved during review. Restore the reviewed task commit before retrying');
+        if (await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) await run(['merge', '--abort']);
+        task = await host.save(ctx, current => ({ ...current, merge_review: undefined, landing: { checks_pending: true, isolate } }));
+      }
+      const conflicts = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
+      if (conflicts) {
+        await git(task.worktree!, ['merge', '--abort'], signal);
+        await host.event(ctx.id, 'landing-merge', `Starting the merge again from the latest ${base}.`);
+      }
+      let merging = false;
+      try { await git(task.worktree!, ['rev-parse', '--verify', 'MERGE_HEAD'], signal); merging = true; } catch {}
+      if (merging) await git(task.worktree!, ['commit', '--no-edit'], signal);
+      const target = syncing ? feature.branch : base;
+      if (feature && target === (syncing ? base : feature.branch)) throw new Error('The feature and base must be different branches');
+      if (syncing) {
+        const tip = await featureHead(project.repo, target, signal);
+        if (tip !== task.base) {
+          await run(['merge', '--ff-only', tip]).catch(async error => {
+            const common = await run(['merge-base', tip, 'HEAD']);
+            if (common !== tip) throw error;
+          });
+          task = await host.save(ctx, current => ({ ...current, base: tip }));
+        }
+      }
+      let previousBase: string | undefined;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const fetched = feature ? await featureHead(project.repo, base, signal) : await (async () => {
+          await run(['fetch', '--no-tags', remote, `refs/heads/${base}`]);
+          return run(['rev-parse', 'FETCH_HEAD']);
+        })();
+        if (finishing) {
+          if (task.landed_commit && await run(['merge-base', task.landed_commit, fetched]) === task.landed_commit) break;
+          if (await featureHead(project.repo, feature.branch, signal) !== feature.tip) {
+            await stop('The feature branch moved while finishing. Cancel this review and choose Finish feature again.');
+            return;
+          }
+        }
+        if (task.proposal_head && task.base !== fetched) {
+          const files = await applyingProposalPaths(host.store, project, task);
+          if (files.length && await run(['--literal-pathspecs', 'diff', '--name-only', '-z', task.base!, fetched, '--', ...files])) {
+            const head = await run(['rev-parse', 'HEAD']);
+            if (![task.proposal_head, fetched].includes(head) || await run(['status', '--porcelain'])) {
+              await stop('A file changed since this proposal and the task copy also has changes. Open the task copy and set aside your changes before refreshing the approvals.');
+              return;
+            }
+            task = await prepareProposal({ store: host.store, save: host.save }, ctx, project, task, fetched);
+          }
+        }
+        let changes = false;
+        try { await git(task.worktree!, ['merge-base', '--is-ancestor', fetched, 'HEAD'], signal); } catch { changes = true; }
+        // Persist before merging: checks must still run after a conflict or a restart.
+        if (changes) task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: true, isolate } }));
+        try { await git(task.worktree!, ['merge', '--no-edit', fetched], signal); }
+        catch (error) {
+          const files = (await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U', '-z'], signal)).split('\0').filter(Boolean);
+          if (!files.length) { await stop(`Couldn't merge: ${firstLine(error)}.`); return; }
+          if (!await host.resolveConflict(ctx, project, task, base, files)) return;
+          await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). An agent merged both changes; checks are running again.`);
+        }
+        if (feature || isolate || task.landing?.checks_pending || fullSuite(project)) {
+          const files = previousBase ? (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', previousBase, fetched], signal))
+            .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file)) : undefined;
+          const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', task.landing?.checks_pending ? files : [], { strict: Boolean(feature) || isolate });
+          const failed = checks.find(check => check.exit);
+          if (failed) { await checkStopped(failed, fetched); return; }
+          task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate } }));
+        }
+        await host.task(ctx);
+        if (finishing) {
+          const tree = await run(['rev-parse', 'HEAD^{tree}']);
+          if (await run(['write-tree']) !== tree) throw new Error('The checks left staged changes in the feature copy');
+          if (feature.reviewed_base !== fetched || feature.reviewed_tree !== tree || changes) {
+            await host.save(ctx, current => ({ ...current,
+              feature_work: { ...feature, reviewed_base: fetched, reviewed_tree: tree },
+              base: fetched, landed_commit: undefined,
+              result: 'Full checks passed. Review the complete diff and the stories listed in the request, then Accept to land one commit on ' + base + '.'
+            }));
+            await host.move(ctx, 'ready');
+            return;
+          }
+        }
+        if (!syncing) {
+          // One commit per accepted task or feature on the destination branch.
+          await run(['reset', '--soft', fetched]);
+          let staged = true;
+          try { await run(['diff', '--cached', '--quiet']); staged = false; } catch {}
+          if (staged || finishing) await run(['commit', ...(finishing ? ['--allow-empty'] : []), '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`,
+            '-m', finishing ? task.request + '\n\nForeman task ' + task.id : 'Foreman task ' + task.id]);
+        }
+        if (task.proposal_head) {
+          const proposalHead = await run(['rev-parse', 'HEAD']);
+          task = await host.save(ctx, current => ({ ...current, proposal_head: proposalHead }));
+        }
+        try {
+          if (finishing) {
+            const commit = await run(['rev-parse', 'HEAD']);
+            task = await host.save(ctx, current => ({ ...current, landed_commit: commit }));
+          }
+          await git(task.worktree!, ['-c', 'push.followTags=false', 'push', remote, `HEAD:refs/heads/${target}`], signal);
+        }
+        catch (error) {
+          signal.throwIfAborted();
+          const output = error instanceof Error ? error.message : String(error);
+          await writeFile(join(dirname(await host.store.taskFile(ctx.id)), 'landing.log'), output);
+          const problem = pushProblem(output);
+          if (problem.moved && attempt < 3) {
+            previousBase = fetched;
+            await host.event(ctx.id, 'landing-retry', `The latest ${base} moved while landing. Merging the newer work and pushing again (attempt ${attempt + 1} of 3).`, { attempt });
+            continue;
+          }
+          await stop(`The push was rejected: ${problem.line.replace(/\.$/, '')}. ${problem.meaning}`); return;
+        }
+        break;
+      }
+      await host.event(ctx.id, 'landing-pushed', `Pushed to ${target}.`);
+      // Updating the owner's branch is best-effort and cannot fail the landing.
+      try {
+        const local = syncing ? { status: 'off' as const, reason: undefined } : await keepLocalBase(host.store, project, base, await git(task.worktree!, ['rev-parse', 'HEAD'], signal), signal);
+        if (local.status === 'updated' || local.status === 'skipped') await host.event(ctx.id, 'landing-local', local.reason ?? `Your local ${base} now includes this.`);
+      } catch {}
+    } else {
+      if (fullSuite(project)) {
+        const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', []);
+        const failed = checks.find(check => check.exit);
+        if (failed) { await checkStopped(failed, task.base!); return; }
+      }
+      await host.event(ctx.id, 'landing-no-remote', 'This project has no remote, so nothing was pushed.');
+    }
+    if (task.files) try {
+      const range = remote ? 'FETCH_HEAD..HEAD' : `${task.base}...HEAD`;
+      const actual = (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', range], signal)).split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file));
+      const missed = actual.filter(file => !task.files!.includes(file)), unused = task.files.filter(file => !actual.includes(file));
+      if (missed.length || unused.length) {
+        const text = [missed.length && `The plan missed ${missed.join(', ')}.`, unused.length && `The plan listed ${unused.join(', ')} but did not change it.`].filter(Boolean).join(' ');
+        await appendLesson(host.store, project.id, { key: 'plan-files:' + task.id, task: task.id, kind: 'plan-files', text, missed, unused });
+        await host.event(ctx.id, 'plan-files', text);
+      }
+    } catch { /* Recording plan accuracy cannot block a landing. */ }
+    const landed = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
+    task = await host.save(ctx, task => ({ ...task, landed_commit: landed }));
+    if (!syncing) await refreshNativeNote(host.store, project, task).catch(error => host.store.changes.emit('warning', `Could not refresh Native dependencies for ${project.name}: ${firstLine(error)}`));
+    await host.move(ctx, 'landed');
+    host.featureUpdates.landed(task, syncing);
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    if (host.isControlError(error) || error instanceof Interrupted) throw error;
+    await stop(`Couldn't merge: ${firstLine(error)}.`);
+  }
 }
