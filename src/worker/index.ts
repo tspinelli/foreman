@@ -1,4 +1,4 @@
-import { arbitrationChoice, arbitrationChoices, arbitrationReport, parseRulings, rulingCounts, scopedFix } from '../core/arbitration.ts';
+import { arbitrationChoice, arbitrationChoices, arbitrationReport } from '../core/arbitration.ts';
 import { askActions, circlingText, guard, makeAsk, type AskKind } from '../core/owner-asks.ts';
 import { transition } from '../core/transitions.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -18,13 +18,13 @@ import { prepareTaskContext, prepareSkills, appendLesson } from '../core/context
 import { withheldPaths } from '../core/secrets.ts';
 import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
-import { gitPodChanges, podLine, podReport, podsToMove, readPodFacts } from './pods.ts';
+import { podLine, podsToMove, readPodFacts } from './pods.ts';
 import { refreshNativeNote } from './project-map.ts';
-import { prepareCopy, buildDirectory, PreparationError, inspectPreparation, generatedPairs, generatedInScope, generatedReviewNote } from './preparation.ts';
+import { prepareCopy, buildDirectory, PreparationError, inspectPreparation } from './preparation.ts';
 import { MachineStillBusy, busyReason, maxMachineWait, observeCheck, overloaded, readMachine, retryBusyCheck, sample, trackLight } from './machine.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { copyFile, chmod, mkdtemp, rm, open, stat, lstat, readFile, readdir, symlink, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, relative, basename, isAbsolute, sep } from 'node:path';
@@ -32,19 +32,24 @@ import { aborted, promisify, stripVTControlCharacters } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, withLock, ForemanError } from '../core/index.ts';
-import type { Action, Agent, Arbitration, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
+import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser } from './runner.ts';
 import type { Pause } from './runner.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
 import { modelCatalog } from '../core/models.ts';
 import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, nodeCommand, testDetails, type TestRun } from './related-tests.ts';
+import { cannotRun, failingTestNames, fullSuitePassed, problemLines, sortedFix, testFailure, unknownBaseline } from './checks.ts';
+export { cannotRun, expectedMinutes, overlapHold, problemLines };
 import { sortFailures, updateCommands, expectedByPlan, uiFile } from './snapshots.ts';
 import { testFile, weakenedTests } from './test-weakening.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, fullSuite, commandDir, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
-import { normalizeReview, classify, reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
+import { reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
+import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
 import { captureTaskPage, screenshotPage } from './screenshot.ts';
-import { baseHead, resolveBase, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, changedFilesFrom, forkPoint, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, reviewFingerprint, reviewRoundChanges, workdir, snapshot, changedFiles, diffStats } from './git.ts';
+import { firstLine, Interrupted, landBatch, landingOrder, landingQueuedAt } from './landing.ts';
+import { expectedMinutes, overlapHold, overlapShared } from './overlap.ts';
+import { baseHead, resolveBase, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, changedFilesFrom, forkPoint, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath } from '../core/files.ts';
@@ -57,16 +62,6 @@ async function runAvailableAgent(store: ForemanStore, settings: Settings, option
     await recordProviderProbe(store, settings, options.agent, { installed: false });
     throw new MissingProvider(providerName(options.agent) + ' is not installed.');
   }
-}
-function authorRun(runs: RunReceipt[], step: 'plan' | 'code') {
-  const candidates = runs.filter(run => run.exit === 0 && (run.step === step || run.step === 'chat' && run.budget_epoch && run.chat_step === step));
-  // A later read-only request for manual check steps does not change who wrote the patch.
-  return (step === 'code' ? candidates.findLast(run => run.commits.length > 0) : undefined) ?? candidates.at(-1);
-}
-function independenceText(mode: NonNullable<RunReceipt['independence']>, agent: Agent) {
-  if (mode === 'fresh-session') return 'Reviewed by the same model in a fresh session; independent review was not available.';
-  if (mode === 'other-model') return 'Reviewed by a different ' + providerName(agent) + ' model; no second provider was available.';
-  return 'Reviewed by a different provider.';
 }
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary } from './prompts.ts';
@@ -93,66 +88,6 @@ export function validatePlan(value: any) {
   if (value.outcome === 'staged' && !(Array.isArray(value.stages) && value.stages.length === 2 && value.stages.every((stage: any, i: number) => object(stage) && stage.outcome === (i ? 'code' : 'decision') && typeof stage.what === 'string' && stage.what.trim()))) throw new Error('The planner returned invalid stages.');
 }
 
-function sharedFiles(task: Task, other: Task, now: number) {
-  if (task.state !== 'queued' || other.id === task.id || other.project !== task.project ||
-      !['running', 'checking', 'landing'].includes(other.state) || (other.worker?.pause?.until ?? 0) > now) return [];
-  return task.files?.filter(file => other.files?.includes(file)) ?? [];
-}
-
-export function overlapShared(task: Task, tasks: Task[], now = Date.now()) {
-  return tasks.filter(other => sharedFiles(task, other, now).length).map(other => other.id);
-}
-
-export function overlapHold(task: Task, tasks: Task[], project?: Project, now = Date.now()): Task['overlap'] {
-  if (task.state !== 'queued' || !task.files?.length || task.overlap_ok || project?.overlap_hold === 'off') return;
-  for (const other of tasks) {
-    const files = sharedFiles(task, other, now);
-    if (!files.length) continue;
-    let why;
-    if (other.state === 'landing') why = 'the other task is landing';
-    else if (project?.overlap_hold === 'strict') why = 'this project waits for any shared file';
-    else if (project && files.some(file => sensitivePath(project, file))) why = 'a shared file is sensitive';
-    else if (task.size === 'large' && other.size === 'large') why = 'both tasks are large';
-    else if (files.some(file => Array.isArray(task.areas?.[file]) && Array.isArray(other.areas?.[file]) &&
-      task.areas[file].some(area => other.areas![file].some(name => name.trim().toLowerCase() === area.trim().toLowerCase())))) why = 'both plans change the same area';
-    if (why) return { task: other.id, files, why };
-  }
-}
-
-// Typical minutes measured Nov 22, used until a step has three local samples.
-const typicalMinutes = { plan: 2, code: 2, check: 6, review: 3, landing: 3.5 };
-type TimingHistory = { runs: Pick<RunReceipt, 'step' | 'started' | 'ended'>[]; events: TaskEvent[] };
-export function expectedMinutes(blocker: Task, current: TimingHistory, history: TimingHistory[], now = Date.now()) {
-  const typical = { ...typicalMinutes };
-  const steps = Object.keys(typical) as (keyof typeof typical)[];
-  for (const step of steps) {
-    const samples: number[] = [];
-    for (const { runs, events } of history) {
-      if (step === 'landing' || step === 'check') {
-        const state = step === 'check' ? 'checking' : 'landing';
-        let entered;
-        for (const e of events) {
-          const reviewStarted = step === 'check' && e.type === 'gate-started' && ['review', 'security'].includes(String(e.data.gate));
-          if ((e.data.from === state || reviewStarted) && entered !== undefined) {
-            samples.push((Date.parse(e.t) - entered) / 60000);
-            entered = undefined;
-          }
-          if (e.data.to === state) entered = Date.parse(e.t);
-        }
-      } else for (const r of runs) if (r.step === step && r.ended) samples.push((Date.parse(r.ended) - Date.parse(r.started)) / 60000);
-    }
-    samples.sort((a, b) => a - b);
-    if (samples.length >= 3) typical[step] = (samples[Math.floor((samples.length - 1) / 2)] + samples[Math.floor(samples.length / 2)]) / 2;
-  }
-  const open = current.runs.findLast(r => !r.ended);
-  const step = blocker.state === 'landing' ? 'landing' : blocker.state === 'checking' ? 'check' :
-    open?.step === 'security' ? 'review' : steps.find(s => s === open?.step) ?? 'plan';
-  const start = blocker.state === 'running' && open ? open.started : current.events.findLast(e => e.data.to === blocker.state)?.t;
-  const elapsed = start ? Math.max(0, (now - Date.parse(start)) / 60000) : 0;
-  return Math.ceil(steps.slice(steps.indexOf(step) + 1).reduce((sum, s) => sum + typical[s], Math.max(1, typical[step] - elapsed)));
-}
-
-const digest = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
 async function reviewText(root: string, file: string) {
   const path = await safePath(root, file);
   if (!(await lstat(path)).isFile()) throw new Error(`Cannot review ${file} as a text file`);
@@ -161,9 +96,7 @@ async function reviewText(root: string, file: string) {
   return bytes;
 }
 
-class Interrupted extends Error {}
 class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunReceipt) { super('Owner steering'); this.receipt = receipt; } }
-class Recheck extends Error {}
 class BudgetStop extends Error {}
 class Paused extends Error {}
 class NeedsDecision extends Error {
@@ -218,23 +151,15 @@ function projectMismatch(value: any): Task['mismatch'] {
   return { project: mismatch.project.trim(), reason: mismatch.reason.trim() };
 }
 const mismatchReason = (mismatch: NonNullable<Task['mismatch']>) => `Wrong project: this work belongs in ${mismatch.project}. ${mismatch.reason} Hand it off to that project; nothing was implemented here.`;
-interface Context {
+export interface Context {
   id: string; epoch: string; controller: AbortController; started: number;
   spent: number; tokens: number; lastSave: number; building?: number;
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
 }
-const landingQueuedAt = (task: Task) => task.landing_queued_at ?? task.updated;
-const landingOrder = (a: Task, b: Task) => landingQueuedAt(a).localeCompare(landingQueuedAt(b)) || a.id.localeCompare(b.id);
-const batchEligible = (task: Task) => !task.reverts && !task.proposal_id && !task.merge_review &&
-  !task.landing?.review_head && !task.landing?.isolate && !task.landing?.conflict && !task.landing?.batch &&
-  !task.gates?.some(gate => gate.status === 'overridden') && !task.trying?.running &&
-  Boolean(task.base && task.branch && task.worktree);
-
 type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
 interface Check { gate: string; sorted?: string; command: string; exit: number; output: string }
 const buildCommand = (command: string, project?: Project) => (Boolean(command) && project?.build_gate?.command.trim() === command) || project?.try?.some(target => target.full === command) || /\b(?:xcodebuild|gradlew?|pod)\b|\b(?:expo|react-native)\s+(?:run:|run-)|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build[\w:-]*|ios|android|sim[-\w]*)\b|\bjust\s+(?:sim[-\w]*|ios|android|build[-\w]*)/.test(command);
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
-const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
 function preparationErrorLine(error: unknown) {
   if (!(error instanceof PreparationError)) return firstLine(error);
   const lines = error.message.split('\n').map(line => line.trim()).filter(Boolean);
@@ -248,75 +173,7 @@ function preparationErrorLine(error: unknown) {
   return firstLine(detail ?? command ?? manifest ?? error);
 }
 const gateOutcomes = (task: Task) => task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n');
-const testFailure = /^(?:FAIL(?: |$)|--- FAIL:|FAILED\b|test .* \.\.\. FAILED$)| FAILED$/;
-export function problemLines(output: string, roots: string[]): string[] {
-  let clean = stripVTControlCharacters(output);
-  for (const root of [...roots].sort((a, b) => b.length - a.length)) clean = clean.replaceAll(root + '/', '');
-  // Jest prints one FAIL heading per suite even when several independent tests in it failed.
-  let suite = '';
-  clean = clean.replace(/^(?:[ \t]*FAIL[ \t]+([^\n]+)|[ \t]*● (.+))$/gm, (heading, file, title) => {
-    if (file) { suite = file.trim(); return heading; }
-    return 'FAIL ' + [suite, title].filter(Boolean).join(' › ');
-  });
-  const lines = clean.split(/\r?\n/).map(line => line.trim()
-    .replace(/^\s*\d+:\d+\s*/, '')
-    .replace(/^(?:>\s*)?\d+\s*[|│]\s*/, '')
-    .replace(/\(\d+,\s*\d+\)|:\d+(?::\d+)?/g, '')
-    .replace(/(?<![\w./-])(?:[A-Za-z]:[\\/]|\/)[^\s'"<>()[\]]+/g, path => basename(path))
-    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds?)?|minutes?)\b/gi, '').replace(/\(\s*\)/g, '')
-    .replace(/^\s*not ok \d+\s*-?\s*/, 'FAIL ')
-    .replace(/^\s*[×✖❯]\s*/, 'FAIL ').replace(/\s+/g, ' ').trim())
-    .filter(line => line && !/(?: PASSED|^test .* \.\.\. ok)$/.test(line) && !/^(?:[✔✓√▶]|PASS(?: |$)|--- PASS|=== RUN|at |ℹ |TAP version |ok(?:\s|$)|1\.\.\d+|Found \d+ errors?|Test (?:Suites|Files):?|Tests\s|Tests:|Snapshots:|Time:|Duration|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration)|\d+ (?:failed|passed|errors?|warnings?|problems?)\b|FAIL (?:failing tests:|\d+ problems?)|npm (?:ERR!|error) (?:code|path|command|A complete log))/i.test(line));
-  const failures = lines.filter(line => testFailure.test(line));
-  // Unknown runners still keep diagnostic continuation lines, including assertion diffs.
-  return [...new Set(failures.length ? failures : lines)];
-}
-function unknownBaseline(count: number, reason: string) {
-  return `${count} problem${count === 1 ? '' : 's'}. Foreman could not tell which are new, because the check on the original code couldn't run: ${reason}`;
-}
-function sortedFix(output: string, failure: string, known: string[]) {
-  const snapshots = sortFailures(output).snapshots.filter(f => !known.some(line => line.includes(f.title)));
-  const remaining = failure.split('\n').filter(line => !snapshots.some(f => line.includes(f.title)));
-  return [
-    'Sort each failing test using the approved plan, the actual diff and the failure output.',
-    '(a) Expected changes. Update only tests that assert behaviour or a look the plan changed, such as old labels, layout, selectors, snapshots or a sandbox missing a newly used helper. Likely snapshot changes:',
-    ...new Set(snapshots.length ? snapshots.map(f => [f.file, f.title].filter(Boolean).join(' › ')) : ['None identified.']),
-    '(b) Possible bugs to sort. Fix production code for regressions. Never change the test to hide a bug. Classify the remaining failures:',
-    ...(remaining.length ? remaining : ['None identified.']),
-    '(c) Unrelated or already failing. Leave these alone:',
-    ...(known.length ? known : ['None identified.']),
-    'Failure details from the check:',
-    ...stripVTControlCharacters(output).split(/\r?\n/).filter(line =>
-      /^\s*(?:\d+\) .* › |● |not ok \d+|(?:[\w.]*Error|error|message|expected|actual):)/i.test(line)).slice(0, 400),
-    'For each test you update, include test_updates in your result: [{"file":"repo-relative path","test":"test name","reason":"the plan changed X; the test expected the old X"}]. Keep every unaffected assertion.',
-  ].join('\n');
-}
-function reviewUpdates(task: Task) {
-  const updates = [...task.test_updates ?? [], ...task.snapshot_update?.files ?? []];
-  if (!updates.length) return '';
-  return '\nCheck each test update against the approved plan and the current diff. Compare all edits in each file with the listed tests. Block unreported changes, deletions, skips and assertions loosened beyond the plan. For each update you agree with, add a note starting "<key> agreed:" and explain why.\n' +
-    updates.map(u => u.key + ' ' + JSON.stringify(u)).join('\n') +
-    (task.snapshot_update?.commit ? '\nCompare the PNGs at ' + task.snapshot_update.commit + ' with its parent and check for subsequent edits.' : '');
-}
-function failingTestNames(output: string): string[] {
-  return [...stripVTControlCharacters(output).matchAll(/^\s*not ok \d+\s*-\s*(.+)$/gm)].map(match => match[1].trim());
-}
-export function cannotRun(output: string): boolean {
-  // Titles of tests that passed are not evidence: a test named after a failure it covers must not look like that failure.
-  return /database is locked|leftover build|CoreSimulatorService|No space left on device|ENOTCACHED|(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output).replace(/^\s*(?:✔|ok \d|# Subtest:).*$/gm, ''));
-}
-function fullSuitePassed(result: { exit: number; output: string; load_related?: Gate['load_related'] }) {
-  return result.exit === 0 && !result.load_related && !cannotRun(result.output) &&
-    !/^\s*(?:not ok \d+|FAIL(?:ED)?\s|✖\s|No tests found)/m.test(stripVTControlCharacters(result.output));
-}
 const hasCheckSteps = (value: any) => Array.isArray(value?.check_steps) && value.check_steps.length > 0 && value.check_steps.every((step: any) => typeof step === 'string' && step.trim()) && Array.isArray(value.watch_for) && value.watch_for.every((step: any) => typeof step === 'string' && step.trim());
-async function taskPodReport(task: Task, project: Project, signal: AbortSignal) {
-  if (!task.worktree || !task.base) return '';
-  const run = (args: string[]) => git(task.worktree!, args, signal);
-  const head = await run(['rev-parse', 'HEAD']);
-  const from = await forkPoint(task.worktree, head, project.base, signal);
-  return podReport(await gitPodChanges(run, from, head));
-}
 async function planPodSection(project: Project, tree: string, cwd: string, files: string[]) {
   if (!files.some(path => ['Podfile', 'package.json', 'package-lock.json'].includes(basename(path)))) return '';
   const info = await inspectPreparation(project, tree);
@@ -1108,7 +965,7 @@ export class Worker {
           }
         }
         if (task.proposal_id && !task.proposal_applied) task = await this.#prepareProposal(ctx, project, task);
-        if (!await this.#landBatch(ctx, project, task)) await this.#land(ctx, project, await this.#task(ctx));
+        if (!await landBatch(this.#landingHost(), ctx, project, task)) await this.#land(ctx, project, await this.#task(ctx));
       } finally { release(); }
       const latest = await this.store.getTask(task.id);
       if (latest.proposal_id && latest.state === 'done') for (const id of latest.proposal_ids ?? [latest.proposal_id]) await saveProposal(this.store, { ...await getProposal(this.store, id), status: 'approved' });
@@ -1254,7 +1111,7 @@ export class Worker {
       if (decidedGate) {
         const choice = (await this.store.readEvents(ctx.id)).findLast(e => e.data.to === 'queued');
         const answer = choice?.type === 'decided' ? arbitrationChoice(String(choice.data.note)) : -1;
-        task = await this.#resumeArbitrationChoice(ctx, project, task, decidedGate, answer);
+        task = await resumeArbitrationChoice(this.#reviewHost(), ctx, project, task, decidedGate, answer);
       }
       const rechecking = Boolean(task.worker!.result);
       if (task.decision || !rechecking) {
@@ -1434,148 +1291,8 @@ export class Worker {
       return resolve;
     } catch (error) { resolve(); throw error; }
   }
-  async #landBatch(ctx: Context, project: Project, first: Task): Promise<boolean> {
-    const limit = (await this.store.readSettings()).landing_batch_size ?? 5;
-    if (!first.landing?.batch && (limit < 2 || !batchEligible(first))) return false;
-    const queue = (await this.store.listTasks()).filter(task => task.project === project.id && task.state === 'landing').sort(landingOrder);
-    if (queue[0]?.id !== first.id || !first.landing?.batch && queue.length < 2) return false;
-
-    const signal = ctx.controller.signal;
-    const repo = (args: string[]) => git(project.repo, args, signal);
-    let copy: string | undefined;
-    let pushed = false;
-    try {
-      const base = project.base || (await resolveBase(project.repo, signal)).name;
-      const ref = 'refs/heads/' + base;
-      const remotes = (await repo(['remote'])).split('\n').filter(Boolean);
-      const configured = await repo(['config', '--get', `branch.${base}.remote`]).catch(() => '');
-      const remote = remotes.includes(configured) ? configured : remotes.includes('origin') ? 'origin' : remotes[0];
-      if (!remote) return false;
-      // A worktree-local ref gives the checks and the push the same base even during other fetches.
-      copy = await temporaryCopy(this.store, project, 'landing');
-      await repo(['worktree', 'add', '--detach', copy, first.base ?? 'HEAD']);
-      const run = (args: string[]) => git(copy!, args, signal);
-      const fetchedRef = 'refs/worktree/foreman-landing-base';
-      await run(['fetch', '--no-write-fetch-head', '--no-tags', remote, `${ref}:${fetchedRef}`]);
-      const fetched = await run(['rev-parse', fetchedRef]);
-      if (first.landing?.batch) {
-        const { tip, members } = first.landing.batch;
-        const landed = await run(['merge-base', '--is-ancestor', tip, fetched]).then(() => true, () => false);
-        signal.throwIfAborted();
-        const pending = queue.filter(task => members.includes(task.id) && task.landing?.batch?.tip === tip);
-        for (const task of pending) {
-          if (landed) {
-            pushed = true;
-            await this.#finishBatchLanding(project, task, base);
-          } else {
-            await this.store.updateTask(task.id, current => ({ ...current, landing: { checks_pending: true, isolate: true } }));
-          }
-        }
-        return landed;
-      }
-
-      const members: { task: Task; source: string; commit: string }[] = [];
-      await run(['reset', '--hard', fetched]);
-      for (const task of queue.slice(0, limit)) {
-        if (!batchEligible(task) || this.#recovering.has(task.id) || (task.id !== first.id && this.#active.has(task.id)) || this.#chats.has(`task:${task.id}`)) break;
-        await ensureWorktree(project, task, signal);
-        const from = (args: string[]) => git(task.worktree!, args, signal);
-        if (await from(['status', '--porcelain']) || await from(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) break;
-        const source = await from(['rev-parse', 'HEAD']);
-        const parent = await run(['rev-parse', 'HEAD']);
-        try {
-          await run(['merge', '--squash', '--no-commit', source]);
-        } catch (error) {
-          signal.throwIfAborted();
-          if (!await run(['ls-files', '-u'])) throw error;
-          await run(['reset', '--hard', parent]);
-          await this.store.updateTask(task.id, current => current.state === 'landing' && landingQueuedAt(current) === landingQueuedAt(task)
-            ? { ...current, landing_queued_at: landingQueuedAt(task), landing: { checks_pending: true, conflict: true } } : current);
-          continue;
-        }
-        // Match the single-task landing: an already included change needs no empty commit.
-        if (await run(['diff', '--cached', '--name-only'])) {
-          await run(['commit', '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`, '-m', `Foreman task ${task.id}`]);
-        }
-        members.push({ task, source, commit: await run(['rev-parse', 'HEAD']) });
-      }
-      if (members.length < 2) return false;
-
-      const start = Date.now();
-      const candidate = { ...first, worktree: copy, base: fetched, lane: undefined, gates: undefined, lockfiles: undefined };
-      const checks = await this.#checks(ctx, project, await workdir(copy, project.subdir), base, 'landing-batch', undefined, { candidate, strict: true }).catch(error => {
-        signal.throwIfAborted();
-        if (error instanceof Interrupted) throw error;
-        return undefined;
-      });
-      const test_ms = Date.now() - start;
-      const tip = members.at(-1)!.commit;
-      if (!checks || checks.some(check => check.exit) || await run(['rev-parse', 'HEAD']) !== tip || await run(['diff', '--name-only', 'HEAD', '--'])) {
-        for (const { task } of members) {
-          await this.store.updateTask(task.id, current => current.state === 'landing' && landingQueuedAt(current) === landingQueuedAt(task)
-            ? { ...current, landing_queued_at: landingQueuedAt(task), landing: { checks_pending: true, isolate: true } } : current);
-          await this.#event(task.id, 'landing-batch-retry', 'The combined checks did not pass on the candidate. Foreman will check this task on its own.');
-        }
-        return false;
-      }
-      for (const { task, commit, source } of members) {
-        await this.store.updateTask(task.id, current => {
-          if (current.state !== 'landing' || landingQueuedAt(current) !== landingQueuedAt(task)) throw new Interrupted('The owner changed the task.');
-          return { ...current, landing_queued_at: landingQueuedAt(task), landing: { checks_pending: false, batch: { commit, source, tip, members: members.map(item => item.task.id), test_ms, checked: checks.length > 0 } } };
-        });
-      }
-      // Validate the accepted branches together before publishing their shared tip.
-      const lockAndPush = async (index: number): Promise<void> => {
-        const member = members[index];
-        if (!member) {
-          await this.#task(ctx);
-          await run(['push', `--force-with-lease=${ref}:${fetched}`, remote, `${tip}:${ref}`]);
-          pushed = true;
-          return;
-        }
-        await withLock(join(this.store.root, member.task.id), async () => {
-          const current = await this.store.getTask(member.task.id);
-          if (current.state !== 'landing' || current.landing?.batch?.tip !== tip ||
-              await git(current.worktree!, ['rev-parse', 'HEAD'], signal) !== member.source ||
-              await git(current.worktree!, ['status', '--porcelain'], signal)) throw new Interrupted('The accepted copy changed.');
-          await lockAndPush(index + 1);
-        });
-      };
-      await lockAndPush(0);
-      for (const { task } of members) await this.#finishBatchLanding(project, await this.store.getTask(task.id), base);
-      return members.some(member => member.task.id === first.id);
-    } catch (error) {
-      signal.throwIfAborted();
-      // A prepared receipt is reconciled against the remote before any retry can push.
-      if (pushed || (await this.store.getTask(first.id)).landing?.batch) throw new Interrupted('Rechecking the landing batch.');
-      await this.#event(first.id, 'landing-batch-skipped', `Landing separately: ${firstLine(error)}.`);
-      return false;
-    } finally {
-      if (copy) await removeCopy(this.store, project, { worktree: copy, force: true }).catch(() => {});
-    }
-  }
-  async #finishBatchLanding(project: Project, task: Task, base: string) {
-    const batch = task.landing!.batch!;
-    const signal = AbortSignal.timeout(10000);
-    if (task.worktree) {
-      const run = (args: string[]) => git(task.worktree!, args, signal);
-      // Preserve work added to the task copy after the push or during recovery.
-      if (await run(['rev-parse', 'HEAD']).catch(() => '') === batch.source && !await run(['status', '--porcelain']).catch(() => 'unknown')) {
-        await run(['reset', '--keep', batch.commit]).catch(error =>
-          this.store.changes.emit('warning', `Could not update ${task.id}'s copy: ${firstLine(error)}`));
-      }
-    }
-    const last = batch.members.at(-1) === task.id;
-    if (last) {
-      const local = await keepLocalBase(this.store, project, base, batch.tip, signal).catch(() => undefined);
-      if (local?.status === 'updated' || local?.status === 'skipped') await this.#event(task.id, 'landing-local', local.reason ?? `Your local ${base} now includes this.`);
-    }
-    const others = batch.members.filter(id => id !== task.id);
-    await refreshNativeNote(this.store, project, { ...task, landed_commit: batch.commit }).catch(error => this.store.changes.emit('warning', firstLine(error)));
-    await this.store.transition(task.id, 'landed', undefined, { state: 'landing' }, { landed: {
-      commit: batch.commit, members: batch.members, test_ms: batch.test_ms,
-      text: `Landed together with ${others.join(' and ')}. ${batch.checked ? `Checks ran once (${(batch.test_ms / 60000).toFixed(1)} min).` : 'This project had no checks to run.'}`,
-    } });
+  #landingHost() {
+    return { store: this.store, active: this.#active, chats: this.#chats, recovering: this.#recovering, task: this.#task.bind(this), event: this.#event.bind(this), checks: this.#checks.bind(this) };
   }
   async #land(ctx: Context, project: Project, task: Task): Promise<void> {
     const signal = ctx.controller.signal;
@@ -2099,7 +1816,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (independence === 'fresh-session') {
       if (step === 'critic') extra = extra.split('\nConfigured checks:')[0];
       else extra = task.decision && task.state === 'running' ? '' : await diffBetween(task, project, promptTask.base!, ctx.controller.signal);
-      if (step === 'review' || step === 'security') extra += await this.#arbiterScope(task, step);
+      if (step === 'review' || step === 'security') extra += await arbiterScope(this.#reviewHost(), task, step);
       if (step === 'review' && !task.decision) extra += reviewUpdates(task);
     }
     let prompt = await promptFor(this.store, project, promptTask, step, extra, extraRead, context_bytes, independence);
@@ -2534,303 +2251,22 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#event(ctx.id, 'committed', 'Saved the remaining changes in a local commit.');
     }
   }
-  async #reviewContextHash(task: Task, prompt: string) {
-    const attachments = await Promise.all(task.attachments.map(async file => digest(await this.store.readAttachment(task.id, file.name))));
-    const settings = await this.store.readSettings(), project = await this.store.getProject(task.project);
-    const configured = task.trial_arm?.step === 'review' ? task.trial_arm.rule : modelRule(settings, project, 'review', task.size, taskCategory(task).category);
-    const runs = await this.store.readRuns(task.id);
-    const author = authorRun(runs, 'code') ?? task;
-    const reviewer = reviewRule(configured, author, await providerState(this.store, settings), await modelCatalog(this.store, false, true));
-    return digest(JSON.stringify([prompt, attachments, task.plan, author.agent, author.model, reviewer]));
+  #reviewHost() {
+    return {
+      store: this.store,
+      save: this.#save.bind(this),
+      event: this.#event.bind(this),
+      agent: this.#agent.bind(this),
+      task: this.#task.bind(this),
+      troubleshootDirectories: this.#troubleshootDirectories.bind(this),
+      saveRemainingChanges: this.#saveRemainingChanges.bind(this),
+    };
   }
-  async #arbiterScope(task: Task, key: ReviewGate) {
-    const entry = task.arbitration?.[key];
-    if (!entry || !(entry.phase === 'scoped' || entry.phase === 'final' || entry.phase === 'accepted' && entry.scoped_review_id)) return '';
-    let items = entry.rulings.filter(r => r.kind === 'must-fix').map(r => r.text + ' — ' + r.fix);
-    const deferred = entry.rulings.filter(r => r.kind !== 'must-fix').map(r => r.text + ' — ' + r.reason);
-    if (entry.scoped_review_id && entry.phase !== 'scoped') {
-      const scoped = (await this.store.readReviews(task.id)).find(r => r.id === entry.scoped_review_id);
-      if (scoped?.result === 'failed') {
-        items = scoped.findings.filter(f => f.correction?.kind !== 'accepted').map(f => f.text);
-        deferred.push(...scoped.findings.filter(f => f.correction?.kind === 'accepted').map(f => f.text + ' — accepted by the owner as a follow-up'));
-      }
-    }
-    return '\n\nScope for this round (set by the arbiter): block only on a listed must-fix item that is still not fixed, a new defect in lines changed in this round, or a P1 that loses data, breaks a build or breaks Foreman\'s own runs. Everything else goes in notes.\n'
-      + items.map(s => '- ' + s).join('\n') + '\nAlready deferred, ruled wrong or Foreman-caused:\n'
-      + deferred.map(item => '- ' + item).join('\n');
-  }
-
-  async #arbitrate(ctx: Context, project: Project, task: Task, key: ReviewGate, cwd: string, review: ReviewRecord) {
-    const stamp = await reviewFingerprint(task, project.base, ctx.controller.signal);
-    if (!stamp.clean || stamp.commit !== review.commit || stamp.hash !== review.content_hash) return;
-    const history = (await this.store.readReviews(task.id)).filter(r => r.gate === key);
-    const extra = 'Review rounds:\n' + JSON.stringify(history.map(r => ({ round: r.round, findings: r.classified?.blocking ?? r.findings, notes: r.notes })))
-      + '\nNumbered open findings:\n' + review.findings.map((f, i) => (i + 1) + '. ' + f.text).join('\n')
-      + '\nCurrent diff:\n' + await diffBetween(task, project, stamp.fork, ctx.controller.signal, stamp.commit);
-    let answer;
-    try { answer = await this.#agent(ctx, project, 'arbiter', cwd, extra); }
-    catch (error) { if (error instanceof Recheck) return; throw error; }
-    const rulings = parseRulings(answer, review);
-    const runs = await this.store.readRuns(task.id);
-    const receipt = runs.findLast(r => r.step === 'arbiter')!;
-    const coder = authorRun(runs, 'code') ?? task;
-    const same = [coder, review].find(r => r.agent === receipt.agent && r.model === receipt.model);
-    const at = new Date().toISOString();
-    const entry: Arbitration = { phase: 'ruled', review_id: review.id, at, agent: receipt.agent, model: receipt.model, distinct: !same, rulings, created: {} };
-    task = await this.#save(ctx, t => ({ ...t, arbitration: { ...t.arbitration, [key]: entry } }));
-    await this.#applyRulings(ctx, project, task, key);
-  }
-
-  async #findingTask(ctx: Context, key: ReviewGate, project: string, finding: { id: string; text: string }, title: string, request: string) {
-    const task = await this.#task(ctx);
-    const saved = task.arbitration![key]!.created[finding.id];
-    if (saved) return saved;
-    const backlink = 'Follow-up from [' + task.id + '](/t/' + task.id + '): ' + finding.text;
-    const assigned = Object.values(task.arbitration ?? {}).flatMap(a => Object.values(a.created));
-    const existing = (await this.store.listTasks()).find(t => t.project === project && t.title === title && t.links?.includes(task.id)
-      && !assigned.includes(t.id) && t.request.endsWith(backlink));
-    const child = existing ?? await this.store.createTask(project, { backlog: true, links: [task.id], title,
-      request: request + '\n\n' + backlink });
-    await this.#save(ctx, t => { t.arbitration![key]!.created[finding.id] = child.id; return t; });
-    return child.id;
-  }
-
-  async #applyRulings(ctx: Context, project: Project, task: Task, key: ReviewGate) {
-    const entry = task.arbitration![key]!;
-    const records = await this.store.readReviews(task.id);
-    const review = records.find(r => r.id === entry.review_id)!;
-    const events = (await this.store.readEvents(task.id)).filter(e => e.data.review === review.id);
-    if (!entry.distinct && !events.some(e => e.type === 'arbiter-model')) {
-      const same = entry.agent === review.agent && entry.model === review.model ? 'reviewer' : 'coder';
-      await this.#event(ctx.id, 'arbiter-model', 'No third model is available, so the arbiter used ' + (entry.model || entry.agent + ' default') + ', the same as the ' + same + '.', { gate: key, review: review.id });
-    }
-    if (!events.some(e => e.type === 'arbiter')) await this.#event(ctx.id, 'arbiter', 'Arbiter rulings for ' + key + ': ' + rulingCounts(entry.rulings) + '.', { gate: key, review: review.id, rulings: entry.rulings });
-    let foreman: string | undefined;
-    if (entry.rulings.some(r => r.kind === 'foreman')) {
-      const root = await realpath(fileURLToPath(new URL('../../', import.meta.url)));
-      for (const p of await this.store.listProjects()) if (await realpath(p.repo).catch(() => undefined) === root) { foreman = p.id; break; }
-    }
-    for (const ruling of entry.rulings) {
-      const target = ruling.kind === 'follow-up' ? project.id : ruling.kind === 'foreman' ? foreman : undefined;
-      if (target) await this.#findingTask(ctx, key, target, ruling, ruling.title!, ruling.request!);
-    }
-    await this.#correctFindings(task.id, review, entry.rulings.filter(r => r.kind === 'wrong').map(r => r.id), { kind: 'wrong', by: 'arbiter', at: entry.at });
-    const fixes = entry.rulings.filter(r => r.kind === 'must-fix').map(r => r.text + ' — ' + r.fix);
-    if (!fixes.length) {
-      await this.#acceptRuling(ctx, project, task, key, review, 'The arbiter found nothing that must be fixed now: ' + rulingCounts(entry.rulings) + '.');
-      return;
-    }
-    await this.#save(ctx, t => {
-      t.arbitration![key]!.phase = 'scoped';
-      t.worker!.pending_fix = { kind: 'review', gate: key, extra: scopedFix(fixes), weak_before: t.test_weakening?.map(f => f.key) };
-      return t;
-    });
-  }
-
-  async #correctFindings(task: string, review: ReviewRecord, ids: string[], correction: NonNullable<ReviewRecord['findings'][number]['correction']>) {
-    if (!ids.length) return;
-    const selected = review.findings.filter(f => ids.includes(f.id));
-    for (const record of new Set([review.id, review.reused_from].filter((id): id is string => !!id))) {
-      await this.store.updateReview(task, record, r => {
-        for (const f of r.findings) if (selected.some(s => s.id === f.id || s.same_as === f.id) && !(correction.by === 'arbiter' && f.correction?.by === 'owner')) f.correction = correction;
-      });
-    }
-  }
-
-  async #acceptRuling(ctx: Context, project: Project, task: Task, key: ReviewGate, review: ReviewRecord, detail: string) {
-    const entry = task.arbitration![key]!;
-    const accepted: Arbitration = { ...entry, phase: 'accepted', ...(entry.phase === 'scoped' ? { scoped_review_id: review.id } : {}) };
-    const current = await this.#task(ctx);
-    const next = { ...current, arbitration: { ...current.arbitration, [key]: accepted } };
-    let hash = review.context_hash;
-    if (entry.phase === 'decision') {
-      const stamp = await reviewFingerprint(current, project.base, ctx.controller.signal);
-      const files = await changedFilesFrom(current, stamp.fork, project.subdir, ctx.controller.signal);
-      // Ignore only the selected button when checking whether the owner saw the current review.
-      const note = (await this.store.readEvents(task.id)).findLast(e => e.type === 'decided')?.data.note;
-      const suffix = "\n\nOwner's decision: " + note;
-      if (typeof note === 'string' && current.request.endsWith(suffix) && (current.owner_notes === note || current.owner_notes.endsWith('\n\n' + note))) {
-        const before = { ...current, request: current.request.slice(0, -suffix.length),
-          owner_notes: current.owner_notes === note ? '' : current.owner_notes.slice(0, -note.length - 2),
-          arbitration: { ...current.arbitration, [key]: { ...entry, phase: 'scoped' as const } } };
-        if ((await this.#reviewMaterial(ctx, project, before, key, files, stamp.fork)).hash === review.context_hash)
-          hash = (await this.#reviewMaterial(ctx, project, next, key, files, stamp.fork)).hash;
-      }
-    }
-    return this.#save(ctx, t => {
-      Object.assign(t.arbitration![key]!, { phase: accepted.phase, scoped_review_id: accepted.scoped_review_id });
-      Object.assign(t.gates!.find(g => g.key === key)!, { status: 'passed', detail, commit: review.commit, content_hash: review.content_hash, context_hash: hash });
-      return t;
-    });
-  }
-
-  async #resumeArbitrationChoice(ctx: Context, project: Project, task: Task, key: ReviewGate, choice: number) {
-    const entry = task.arbitration![key]!;
-    const scoped = (await this.store.readReviews(task.id)).find(r => r.id === entry.scoped_review_id)!;
-    if (choice === 1) {
-      const ids = [];
-      for (const finding of scoped.findings) ids.push(await this.#findingTask(ctx, key, task.project, finding, finding.text, finding.text));
-      await this.#correctFindings(task.id, scoped, scoped.findings.map(f => f.id), { kind: 'accepted', by: 'owner', at: new Date().toISOString() });
-      return this.#acceptRuling(ctx, project, task, key, scoped, 'You accepted this with ' + ids.length + ' findings moved to follow-up tasks: ' + ids.join(', ') + '.');
-    }
-    return this.#save(ctx, t => {
-      t.arbitration![key]!.phase = 'final';
-      if (choice === 0) t.worker!.pending_fix = { kind: 'review', gate: key, extra: scopedFix(scoped.findings.map(f => f.text)), weak_before: t.test_weakening?.map(f => f.key) };
-      return t;
-    });
-  }
-
   async #reviewMaterial(ctx: Context, project: Project, task: Task, step: 'review' | 'security', files: string[], fork: string) {
-    // Reviewers must not fight each other: a change made to resolve the other reviewer's finding is in scope.
-    const other = step === 'review' ? 'Security review' : 'Adversarial review';
-    const asked = [...new Set((await this.store.readEvents(ctx.id)).filter(e => e.text.startsWith(`${other} failed`)).map(e => e.text))].slice(-2);
-    const scope = asked.length ? `\n\nThe coder was told to fix these findings from the ${other.toLowerCase()}. Changes that resolve them are in scope; do not report them as unrequested, and do not ask for them to be undone:\n${asked.map(text => `- ${text}`).join('\n')}` : '';
-    const pairs = generatedPairs(project, await inspectPreparation(project, task.worktree!));
-    const generated = generatedReviewNote(pairs, files);
-    const weakening = step === 'review' && task.test_weakening?.length
-      ? '\nForeman found these test or check weakenings. For each id, either list it in blocking or add a note starting "<id> justified: the test was wrong because …".\n' +
-        task.test_weakening.map(f => f.key + ' ' + f.file + ': ' + f.kind + ' — ' + f.line).join('\n') : '';
-    const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
-    const podReview = pods && '\n\nKeep unexplained pod moves visible for the owner. A missing explanation alone does not make a generated lockfile change out of scope.';
-    const evidence = step === 'review' ? reviewUpdates(task) : '';
-    const agreements = evidence && evidence + '\nPlan for these updates:\n' + task.plan;
-    const arbitrationScope = await this.#arbiterScope(task, step);
-    const extra = scope + arbitrationScope + agreements + weakening + generated + pods + podReview + '\n' + (task.managed_write ?? '');
-    const prompt = await promptFor(this.store, project, { ...task, base: fork }, step, extra, await this.#troubleshootDirectories(project));
-    const hash = await this.#reviewContextHash(task, prompt);
-    const scopeChoice = task.review_scope?.[step];
-    // Old task-wide choices have no recorded gate. Recheck any verdict made under those choices.
-    const legacyScope = 'review_waived' in task || 'review_block_only' in task;
-    return { extra, generated_paths: generatedInScope(pairs, files), hash: scopeChoice || legacyScope ? digest(JSON.stringify([hash, scopeChoice ?? null])) : hash };
+    return reviewMaterial(this.#reviewHost(), ctx, project, task, step, files, fork);
   }
   async #runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'report' | 'review' | 'security', round: number): Promise<ReviewRecord | undefined> {
-    const step = gate === 'security' ? 'security' : 'review';
-    const materialFor = async (current: Task, fork: string) => gate === 'report'
-      ? { extra: '', generated_paths: [], hash: await this.#reviewContextHash(current, await promptFor(this.store, project, { ...current, base: fork }, step)) }
-      : this.#reviewMaterial(ctx, project, current, step, await changedFilesFrom(current, fork, project.subdir, ctx.controller.signal), fork);
-    await this.#saveRemainingChanges(ctx, task);
-    const signal = ctx.controller.signal;
-    const stamp = await reviewFingerprint(task, project.base, signal);
-    if (gate !== 'report') await checkAbsorbedWork(task, stamp, stamp.commit, signal);
-    if (!stamp.clean) throw new Error('The worktree changed before review.');
-    task = await assignTrialArm(this.store, await this.store.getProject(project.id), task, 'review');
-    const material = await materialFor(task, stamp.fork);
-    const contentHash = gate === 'report' ? digest(JSON.stringify([stamp.hash, task.decision])) : stamp.hash;
-    const identity = { commit: stamp.commit, content_hash: contentHash, context_hash: material.hash };
-    const records = await this.store.readReviews(task.id);
-    const history = records.filter(r => r.gate === gate && !r.reused_from);
-    const match = history.findLast(r => r.content_hash === identity.content_hash && r.context_hash === material.hash);
-    const previous = history.at(-1);
-    const wrong = (match ?? previous)?.findings.filter(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner') ?? [];
-    const prior = previous && previous.commit !== stamp.commit ? previous : undefined;
-    const changes = prior && gate !== 'report' ? await reviewRoundChanges(task, project, prior.commit, stamp.commit, stamp.fork, signal) : undefined;
-    const reused = match && !wrong.length ? match : undefined;
-    let review;
-    if (reused?.result === 'plan-problem') review = { plan_wrong: { reason: reused.findings[0].text, corrected_plan: reused.notes[0] } };
-    else if (reused?.classified) review = { blocking: reused.classified.blocking.map(f => ({ ...f, previous: undefined })), notes: reused.classified.notes };
-    else if (reused) review = { blocking: reused.findings.map(f => f.text), notes: reused.notes };
-    else {
-      let guidance = '';
-      if (wrong.length) guidance += '\nThe owner marked these findings wrong. Cite the exact lines that establish a finding before repeating it:\n' + wrong.map(f => f.text).join('\n');
-      const since = changes?.guidance ?? 'What changed since then:\n' + (prior ? await diffBetween(task, project, prior.commit, signal, stamp.commit) : 'No lines changed.');
-      if (previous) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).join('\n') +
-        '\nCheck each previous finding against the scope for this round, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\n' + since;
-      const extra = gate === 'report' ? '' : 'Diff against the base commit:\n' + await diffBetween(task, project, stamp.fork, signal, stamp.commit) + material.extra;
-      try { review = await this.#agent(ctx, project, step, cwd, extra + guidance); }
-      catch (error) { if (error instanceof Recheck && gate !== 'report') return; throw error; }
-    }
-    const after = await reviewFingerprint(task, project.base, signal);
-    const latest = await this.#task(ctx);
-    if (!after.clean || after.commit !== stamp.commit || after.hash !== stamp.hash ||
-        (await materialFor(latest, after.fork)).hash !== material.hash) return;
-    const receipt = reused ?? (await this.store.readRuns(task.id)).findLast(run => run.step === step);
-    if (!receipt) throw new Error('Missing reviewer run receipt.');
-    const record: ReviewRecord = { ...identity, id: randomUUID(), step, gate, round, at: new Date().toISOString(),
-      agent: receipt.agent, model: receipt.model, independence: receipt.independence, effort: 'effort' in receipt ? receipt.effort : receipt.effort_reported ?? receipt.effort_requested ?? '',
-      result: 'passed', findings: [], notes: [] };
-    if (review?.owner_checks !== undefined && (!Array.isArray(review.owner_checks) || !review.owner_checks.every((text: unknown) => typeof text === 'string' && text.trim())))
-      throw new Error('Each owner check must say what the owner should check.');
-    const ownerChecks = new Set<string>((review?.owner_checks ?? []).map((text: string) => text.trim()));
-    const deferredText = new Set<string>();
-    if (review?.plan_wrong) {
-      const problem = review.plan_wrong;
-      if (![problem.reason, problem.corrected_plan].every(item => typeof item === 'string' && item.trim())) throw new Error('The reviewer did not explain the plan problem and its correction.');
-      review = { blocking: [problem.reason], notes: [problem.corrected_plan], plan_wrong: problem };
-    }
-    if (gate === 'report') review = { ...review, notes: review?.notes ?? [] };
-    if (gate !== 'report' && !review?.plan_wrong) {
-      const raw = normalizeReview(review);
-      raw.blocking = raw.blocking.filter(f => !ownerChecks.has(f.text));
-      if (gate === 'review') for (const weakening of task.test_weakening ?? []) {
-        const prefix = weakening.key + ' justified:';
-        if (!raw.notes.some(f => f.text.startsWith(prefix) && f.text.slice(prefix.length).trim()) &&
-            !raw.blocking.some(f => f.text.includes(weakening.key))) {
-          const file = weakening.file;
-          const text = weakening.key + ' weakens a test without a reason: ' + file + ' — ' + weakening.line;
-          raw.blocking.push(...normalizeReview({ blocking: [{ file, text }], notes: [] }).blocking);
-        }
-      }
-      const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
-      const worktreeRoots = previous ? [task.worktree!, await realpath(task.worktree!)] : [];
-      const scope = task.review_scope?.[gate];
-      const arbitration = task.arbitration?.[gate];
-      const waived = [...(scope?.waived ?? [])];
-      if (arbitration && ['scoped', 'final', 'accepted'].includes(arbitration.phase)) {
-        const ruled = records.find(r => r.id === arbitration.review_id);
-        const deferred = new Set(arbitration.rulings.filter(r => r.kind !== 'must-fix').map(r => r.id));
-        const scoped = records.find(r => r.id === arbitration.scoped_review_id);
-        for (const record of [ruled, scoped]) record?.findings.forEach((f, i) => {
-          if (deferred.has(f.id) || f.correction?.kind === 'accepted') {
-            waived.push(record.classified?.blocking[i]?.id ?? normalizeReview({ blocking: [f.text], notes: [] }).blocking[0].id);
-            deferredText.add(f.text);
-          }
-        });
-      }
-      const classified = classify(raw.blocking, open, changes?.lines ?? new Map(), !previous, waived, scope?.block_only, worktreeRoots);
-      classified.notes.push(...raw.notes);
-      record.classified = classified;
-      review = { ...review, blocking: classified.blocking.map(f => f.text), notes: classified.notes.map(f => f.text) };
-    } else if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) {
-      throw new Error('The reviewer did not return the required review JSON.');
-    }
-    if (gate === 'review') for (const update of [...task.test_updates ?? [], ...task.snapshot_update?.files ?? []]) {
-      const prefix = update.key + ' agreed:';
-      const missingReason = 'reason' in update && !update.reason.trim();
-      if (missingReason || !review.notes.some((note: string) => note.startsWith(prefix) && note.slice(prefix.length).trim())) {
-        const finding = missingReason ? update.key + ' changed a test without a reason: ' + update.file
-          : 'The reviewer must agree with ' + update.key + ': ' + update.test;
-        if (!deferredText.has(finding) && !review.blocking.includes(finding)) {
-          review.blocking.push(finding);
-          record.classified?.blocking.push(...normalizeReview({ blocking: [finding], notes: [] }).blocking);
-        }
-      }
-    }
-    record.result = review.plan_wrong ? 'plan-problem' : review.blocking.length ? 'failed' : 'passed';
-    const ownerSteps: string[] = reused ? reused.notes.filter(note => note.startsWith('Needs a device check: '))
-      : [...ownerChecks].map(text => 'Needs a device check: ' + text);
-    record.notes = [...new Set<string>([...review.notes, ...ownerSteps])];
-    if (ownerSteps.length) await this.#save(ctx, current => {
-      current.check_steps = [...new Set([...(current.check_steps ?? []), ...ownerSteps])];
-      if (current.worker!.result) current.worker!.result.check_steps = current.check_steps;
-      return current;
-    });
-    if (material.generated_paths.length) record.generated_paths = material.generated_paths;
-    record.findings = review.blocking.map((text: string, i: number) => {
-      const original = reused?.findings.find(f => f.text === text);
-      return { id: record.id + '-' + i, text, ...(original ? { same_as: original.id } : {}) };
-    });
-    if (reused) record.reused_from = reused.id;
-    if (prior && !reused) record.previous_id = prior.id;
-    for (const key of ['resolved', 'withdrawn'] as const) {
-      if (review[key] === undefined) continue;
-      if (!Array.isArray(review[key]) || !review[key].every((n: number) => Number.isInteger(n) && n >= 1 && n <= (previous?.findings.length ?? 0))) throw new Error('Invalid previous finding numbers.');
-      record[key] = [...new Set<number>(review[key])];
-      if (record[key].length !== review[key].length) throw new Error('A previous finding number was repeated.');
-    }
-    if (record.resolved?.some(n => record.withdrawn?.includes(n))) throw new Error('A previous finding cannot be both resolved and withdrawn.');
-    await this.store.appendReview(task.id, record);
-    if (reused) await this.#event(ctx.id, 'review-reused', `Reused the ${gate} from commit ${reused.commit} for identical content and instructions.`, { gate, reused_from: reused.id, commit: reused.commit });
-    return record;
+    return runReview(this.#reviewHost(), ctx, project, task, cwd, gate, round);
   }
   async #checkLane(ctx: Context, project: Project, task: Task) {
     if (task.lane !== 'fast') return task;
@@ -2862,7 +2298,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     }
     for (const key of ['review', 'security'] as const) {
       const entry = task.arbitration?.[key];
-      if (entry?.phase === 'ruled') await this.#applyRulings(ctx, project, task, key);
+      if (entry?.phase === 'ruled') await applyRulings(this.#reviewHost(), ctx, project, task, key);
       if (entry?.phase === 'decision' && task.decision) {
         await this.#move(ctx, 'decide');
         throw new Interrupted();
@@ -3040,7 +2476,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const status = failure ? 'failed' : !model && !command ? 'skipped' : 'passed';
       const phase = task.arbitration?.[gate.key as ReviewGate]?.phase;
       if (reviewed && !failure && (phase === 'scoped' || phase === 'final'))
-        await this.#acceptRuling(ctx, project, task, gate.key as ReviewGate, reviewed, detail);
+        await acceptRuling(this.#reviewHost(), ctx, project, task, gate.key as ReviewGate, reviewed, detail);
       else await this.#gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
       await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
         ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
@@ -3064,7 +2500,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
           throw new Interrupted();
         }
         if (failure && !projectProblem && gate.rounds >= 2 && !entry) {
-          await this.#arbitrate(ctx, project, task, key, cwd, reviewed);
+          await arbitrate(this.#reviewHost(), ctx, project, task, key, cwd, reviewed);
           if ((await this.#task(ctx)).worker!.pending_fix) await this.#fixGate(ctx, project, cwd);
           continue;
         }

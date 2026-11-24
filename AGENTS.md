@@ -3,10 +3,12 @@
 - Changes to task states, transitions, gates, preparation or prompts must pass the `scenario:` tests in `test/worker.test.ts`. Register every new owner stop and its default in `src/core/owner-asks.ts`.
 - For changes to `src/worker/index.ts`, `src/core/transitions.ts` or `src/worker/prompts.ts`, "how to check it" must include an owner step: replay a named, recently stuck real task in Try it with temporary demo data, the worker on, a scratch checkout and a spare port (never 4317 or the real data folder), and say what outcome to expect. This is the owner's own check. Agents cannot run it and reviewers cannot see it, so it never blocks a review or landing.
 
+- Put new worker logic in modules behind the Worker class. Review code lives in `src/worker/reviews.ts`, batch landing in `src/worker/landing.ts`, overlap holds and wait estimates in `src/worker/overlap.ts`. When extracting worker methods, keep their bodies intact and pass worker services through the host. Keep new page and worker logic out of `src/ui/app.js` and `src/worker/index.ts`. Lower the corresponding ceiling in `test/file-size.test.ts` after each extraction.
+
 ## UI standards
 
 - All UI lives in `src/ui/`, with one stylesheet, `styles.css`. Use its tokens (`--accent`, `--soft`, `--line`, `--s1`–`--s7`, `--r-*`) and existing classes. Do not add one-off colours or spacing.
-- Pages live in flat `src/ui/page-<name>.js` modules imported by `app.js`. Put new pages and their code in their page file. Keep `app.js` for routing, navigation, live updates and shared helpers exported in one `export { … }` list. Pages still in `app.js` are board, project, task, notes, context, release, settings, project settings, map, search, tickets and project chat.
+- Pages live in flat `src/ui/page-<name>.js` modules imported by `app.js`. Put new pages and their code in their page file. Keep `app.js` for routing, navigation, live updates and shared helpers exported in one `export { … }` list. The Context page lives in `src/ui/page-context.js`. Pages still in `app.js` are board, project, task, notes, release, settings, project settings, map, search, tickets and project chat.
 - Collapsible sections use `<details class="adv">` to show a disclosure triangle and an accent summary. `details.more` is only for inline "show more" links inside text, never section or group headers.
 - Anything clickable must look clickable when idle through a pointer cursor, accent colour or disclosure marker, not only on hover or when open.
 - Reuse existing patterns before adding new ones: `.rows`, `.card`, `.sec-head`, `button.quiet`/`.primary`, `.hint`, `.empty`.
