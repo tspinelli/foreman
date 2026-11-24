@@ -14,6 +14,12 @@ import { generatedInScope, generatedPairs, generatedReviewNote, inspectPreparati
 import { promptFor } from './prompts.ts';
 import { providerName, providerState } from './providers.ts';
 
+// A reviewer may agree with several updates in one note: "U2 and U3 agreed: …" or "U7, U8 agreed: …".
+export function agreedKeys(note: string) {
+  const match = note.match(/^([A-Z]+\d+(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)[A-Z]+\d+)*)\s+agreed:\s*\S/);
+  return match ? match[1].match(/[A-Z]+\d+/g)! : [];
+}
+
 interface ReviewHost {
   store: ForemanStore;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
@@ -317,9 +323,8 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       throw new Error('The reviewer did not return the required review JSON.');
     }
     if (gate === 'review') for (const update of [...task.test_updates ?? [], ...task.snapshot_update?.files ?? []]) {
-      const prefix = update.key + ' agreed:';
       const missingReason = 'reason' in update && !update.reason.trim();
-      if (missingReason || !review.notes.some((note: string) => note.startsWith(prefix) && note.slice(prefix.length).trim())) {
+      if (missingReason || !review.notes.some((note: string) => agreedKeys(note).includes(update.key))) {
         const finding = missingReason ? update.key + ' changed a test without a reason: ' + update.file
           : 'The reviewer must agree with ' + update.key + ': ' + update.test;
         if (!deferredText.has(finding) && !review.blocking.includes(finding)) {

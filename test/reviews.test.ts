@@ -117,3 +117,12 @@ test('marking one finding wrong after two fix attempts saves one lesson and retr
     { kind: 'review-overruled', task: task.id, key: 'two', step: 'security', gate: 'security', model: 'model-a', effort: 'high', finding: 'Second finding' },
   ]);
 });
+
+test('a reviewer can agree with several updated tests in one note', async () => {
+  const { agreedKeys } = await import('../src/worker/reviews.ts');
+  assert.deepEqual(agreedKeys('U2 and U3 agreed: research reports are picked by relevance'), ['U2', 'U3']);
+  assert.deepEqual(agreedKeys('U7, U8 and U9 agreed: the expected objects gain two fields'), ['U7', 'U8', 'U9']);
+  assert.deepEqual(agreedKeys('U1 agreed: one line'), ['U1']);
+  assert.deepEqual(agreedKeys('U1 agreed:'), []);
+  assert.deepEqual(agreedKeys('U1 is not agreed: weaker'), []);
+});
