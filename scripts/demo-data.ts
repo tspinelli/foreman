@@ -1,3 +1,4 @@
+import { utimes } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ForemanStore, atomicWrite } from '../src/core/index.ts';
 import type { Action, State } from '../src/core/index.ts';
@@ -13,6 +14,10 @@ else {
       rules: 'Keep the guide useful on slow connections. Use descriptive headings and accessible links.' });
     await store.writeNote('ibird-react', 'scrolling.md', '# Species navigation\n\nThe section list shares its scroll container with the details pane. Measure headings after images finish loading.\n');
     await store.writeNote('field-guide', 'offline.md', '# Offline reading\n\nSave guide pages as a set, and retain the previous copy until a download completes.\n');
+    const oldNote = 'field-guide-0001-facts.md';
+    await store.writeNote('field-guide', oldNote, '# Download controls\n\nThe retry button keeps the last complete download available.\n');
+    const oldDate = new Date(Date.now() - 31 * 86400000);
+    await utimes(await store.path('projects', 'field-guide', 'notes', oldNote), oldDate, oldDate);
     const examples = [
       ['Keep tapped species headings visible', 'When I tap Description, scroll that heading to the top without moving the tab bar.'],
       ['Remember the last bird comparison', 'Restore the two selected species when I return from a detail page.'],
@@ -56,9 +61,12 @@ else {
         const ended = state === 'running' ? null : new Date(Date.parse(started) + 120000).toISOString();
         await store.appendEvent(task.id, { t: started, type: 'setup-started', text: 'Getting the project ready with its setup command.', data: {} });
         await store.appendEvent(task.id, { t: started, type: 'activity', text: state === 'running' ? 'Reading the existing screen and its scroll helpers.' : 'Updated the existing component and ran the project checks.', data: {} });
+        const note = project === 'field-guide' ? 'offline.md' : 'scrolling.md';
+        const notePath = '.foreman/context/notes/' + note;
         await store.recordRun(task.id, { run: 1, agent: task.agent, model: 'subscription-default', step: 'code', started, ended,
           exit: ended ? (state === 'stuck' ? 1 : 0) : null, tokens: { input: 18000 + index * 1200, cached: 8000, output: 2400 + index * 200 }, commits: [], session_id: 'demo-' + task.id },
-        { prompt: request + '\n\n' + (await store.getTask(task.id)).plan, transcript: JSON.stringify({ type: 'activity', text: 'Reading the existing screen.' }) + '\n' });
+        { prompt: request + '\n\n' + (await store.getTask(task.id)).plan + '\n\nNotes index (read files when relevant):\n' + note + ': Project conventions — ' + notePath,
+          transcript: JSON.stringify({ message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: notePath } }] } }) + '\n' });
       }
     }
     if (process.argv[3]) {

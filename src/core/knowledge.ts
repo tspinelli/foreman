@@ -81,7 +81,7 @@ export async function knowledgeIndex(store: ForemanStore, project: string, rebui
   });
 }
 
-export async function searchKnowledge(store: ForemanStore, { q, project, limit = 50 }: { q: string; project?: string; limit?: number }) {
+export async function searchKnowledge(store: ForemanStore, { q, project, limit = 50, documents }: { q: string; project?: string; limit?: number; documents?: Set<string> }) {
   const projects = project ? [project] : (await store.listProjects()).map(p => p.id);
   const terms = [...new Set(tokens(q))];
   const phrases = [...new Set([q, ...Array.from(q.matchAll(/"([^"]+)"/g), m => m[1])].map(normalized).filter(p => p.trim()))];
@@ -94,6 +94,7 @@ export async function searchKnowledge(store: ForemanStore, { q, project, limit =
   });
   const results = [];
   for (const { project, index } of collections) for (const p of index.passages) {
+    if (documents && !documents.has(p.doc)) continue;
     let score = 0;
     terms.forEach((term, i) => {
       if (!Object.hasOwn(p.terms, term)) return;
@@ -113,5 +114,12 @@ export async function searchKnowledge(store: ForemanStore, { q, project, limit =
     const href = p.kind === 'task' ? '/t/' + p.doc.slice(5) : '/p/' + encodeURIComponent(project) + '/notes/' + encodeURIComponent(p.doc);
     results.push({ project, kind: p.kind, doc: p.doc, heading: p.heading, snippet, href, score });
   }
-  return results.sort((a, b) => b.score - a.score).slice(0, limit);
+  results.sort((a, b) => b.score - a.score);
+  if (!documents) return results.slice(0, limit);
+  const seen = new Set<string>();
+  return results.filter(result => {
+    if (seen.has(result.doc)) return false;
+    seen.add(result.doc);
+    return true;
+  }).slice(0, limit);
 }

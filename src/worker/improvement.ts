@@ -1,3 +1,5 @@
+import { taskNote } from '../core/topic-notes.ts';
+import { recordMapUsage } from '../core/map-usage.ts';
 import type { BuildRelease } from './build-queue.ts';
 import { withHeavy, weight } from './machine.ts';
 import { withheldPaths } from '../core/secrets.ts';
@@ -79,10 +81,10 @@ export class ImprovementRunner {
       await git(project.repo, ['worktree', 'add', '--detach', tree, await baseHead(project.repo, signal, project.base)], signal);
       await prepareSkills(store, project, tree);
       const shared = await sharedRules(project);
-      const index = await contextIndex(store, project, tree, true, undefined, false);
-      const managed = index.slice(index.indexOf('\n') + 1).split('\n\nNotes index (read files when relevant):\n')[0];
+      const index = await contextIndex(store, project, tree, true, undefined, false, []);
+      const managed = index.slice(index.indexOf('\n') + 1).split(/\n\n(?:Notes|Skills) index/)[0];
       const prompt = `FOREMAN_STEP: improve
-Use the plan model to review project context READ ONLY. Smallest change that works: surgical edits, no rewrites or unrelated work. Never push, merge, deploy, install dependencies, read credentials or edit files. Read relevant notes and skills yourself using the paths in the index. Return STRICT JSON only:
+Use the plan model to review project context READ ONLY. Smallest change that works: surgical edits, no rewrites or unrelated work. Never push, merge, deploy, install dependencies, read credentials or edit files. Use the Skills index and read relevant notes in ${join(store.root, 'projects', project.id, 'notes')}. Group new task facts in existing topic notes. Return STRICT JSON only:
 {"notes":[{"file":"existing-or-new.md","content":"full revised note or null to delete"}],"proposals":[{"kind":"rule-add|rule-remove|skill-new|skill-update|skill-remove|skill-promote|agent-update|agent-remove","name":"skill-name or agent filename without .md when applicable","title":"plain title","why":"which lessons, in plain words","tasks":["task-id","other-task-id"],"after":"complete managed rules, SKILL.md or agent file; null for removal/promote"}]}
 Notes may be deduplicated, corrected, merged or removed. Do not copy note bodies into rules. Propose at most FIVE items. A new skill requires the same MULTI-STEP procedure in at least TWO distinct tasks, not a one-off fact. Write rules an agent step can satisfy. Put anything needing the owner's eyes, a device, a release or approval under owner checks. Rules require a repeated REPO-WIDE owner correction in at least two tasks. Use repeated review-overruled lessons to propose reviewer guidance for owner approval. Prefer no proposal when evidence is weak. Skill descriptions: third person, what it does + when to use + keywords, at most 1024 chars; body: goal, objective steps, default choice, clearly marked gotchas, verification; at most 200 lines. Managed block including markers at most 60 lines. Skill quality problems may be fixed without recurrence. Propose promotion only when a second project needs the same skill. Rejected proposals must never recur. For rules after is the entire revised managed block content, without markers.
 
@@ -103,7 +105,8 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
       await atomicWrite(join(runDir, 'prompt.md'), prompt);
       const budgetController = new AbortController();
       const result = await runAgent({ ...rule, background: weight('improvement').background, slot, withheld: withheldPaths(project), readonly: true, readDirectories: [join(store.root, 'projects', project.id, 'notes')], executable: settings.worker?.executables?.[rule.agent], cwd: await workdir(tree, project.subdir), prompt, transcript: join(runDir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budgetController.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budgetController.abort(new Error('Improvement reached its token budget.')); } });
-      const receipt: RunReceipt = { context_bytes: contextSizes(shared?.content ?? '', [managed], index), run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId, skills_used: detectSkillsUsed(await textFile(join(runDir, 'transcript.jsonl'), '')) };
+      const transcript = await textFile(join(runDir, 'transcript.jsonl'), '');
+      const receipt: RunReceipt = { ...recordMapUsage({ prompt, transcript }), context_bytes: contextSizes(shared?.content ?? '', [managed], index), run: 1, ...rule, step: 'plan', started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId, skills_used: detectSkillsUsed(transcript) };
       await atomicWrite(join(runDir, 'receipt.json'), JSON.stringify(receipt, null, 2));
       await store.appendUsage({ ...receipt, project: project.id, task: 'improvement-' + runDir.split('/').at(-1) });
       if (signal.aborted || budgetController.signal.aborted) throw new Error('Improvement pass reached its budget or was stopped.');
@@ -130,7 +133,7 @@ Other projects' skill needs: ${JSON.stringify(await Promise.all((await store.lis
         try { const proposal = await propose(store, project.id, item); count++; if (proposal.status === 'open' && !prior.some(p => p.id === proposal.id)) proposed++; } catch (e) { if ((e as any).status !== 400 && (e as any).status !== 409) throw e; }
       }
       for (const note of value.notes) {
-        if (!note || typeof note.file !== 'string' || /^(map|sources)\//.test(note.file) || note.content !== null && typeof note.content !== 'string') continue;
+        if (!note || typeof note.file !== 'string' || taskNote(note.file) || /^(map|sources)\//.test(note.file) || note.content !== null && typeof note.content !== 'string') continue;
         const original = notes.find(n => n.file === note.file)?.content ?? '';
         if (note.content !== original && (note.content !== null || original)) changedNotes++;
         if (note.content === null) await store.deleteNote(project.id, note.file, original);

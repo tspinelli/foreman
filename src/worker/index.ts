@@ -1,3 +1,4 @@
+import { saveTopicLearnings } from '../core/topic-notes.ts';
 import { arbitrationChoice, arbitrationChoices, arbitrationReport } from '../core/arbitration.ts';
 import { askActions, circlingText, guard, makeAsk, type AskKind } from '../core/owner-asks.ts';
 import { transition } from '../core/transitions.ts';
@@ -14,7 +15,7 @@ import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } fro
 import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { applyProposalFile, getProposal, saveProposal } from '../core/proposals.ts';
-import { prepareTaskContext, prepareSkills, appendLesson } from '../core/context.ts';
+import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
 import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
@@ -1193,7 +1194,7 @@ export class Worker {
     const outcomes = gateOutcomes(task);
     const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
     await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
-    await this.#learnings(project.id, result.learned);
+    await saveTopicLearnings(this.store, project.id, result.learned, task.plan);
     task = await this.#task(ctx);
     const target = task.lane === 'fast' && project.try?.find(t => t.full.includes('{port}'));
     if (target) {
@@ -1844,7 +1845,13 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     let initialSnapshot = '';
     let chatImages: string | undefined;
     try {
-      if (task.worktree && step !== 'research' && independence !== 'fresh-session') await prepareTaskContext(this.store, project, task, task.worktree);
+      if (task.worktree && step !== 'research') {
+        if (independence !== 'fresh-session') await prepareTaskContext(this.store, project, task, task.worktree);
+        else {
+          const notes = await selectNotes(this.store, project, 'named', step === 'critic' ? { ...task, plan: extra } : task);
+          if (notes.length) await prepareTaskContext(this.store, project, task, task.worktree, notes);
+        }
+      }
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
       if (step === 'code' && !instructionsOnly) initialSnapshot = await snapshot(task, ctx.controller.signal);
       if (independence !== 'fresh-session' && continuation?.message.attachments?.length) {
@@ -2724,20 +2731,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     } finally {
       await removeCopy(this.store, project, { worktree: path, force: true });
     }
-  }
-  async #learnings(project: string, learned: string[]): Promise<void> {
-    await withLock(join(this.store.root, 'learnings', project), async () => {
-      const notes = await this.store.listNotes(project);
-      const previous = notes.find(note => note.file === 'learnings.md')?.content ?? '# Learnings\n';
-      const normalized = (s: string) => s.trim().replace(/^[-*]\s*/, '').replace(/\s+/g, ' ').toLowerCase();
-      const existing = new Set(previous.split('\n').map(normalized)); const additions: string[] = [];
-      for (const item of learned) {
-        const text = item.trim().replace(/\s+/g, ' ');
-        if (text && !existing.has(normalized(text))) { existing.add(normalized(text)); additions.push(text); }
-        if (additions.length === 5) break;
-      }
-      if (additions.length) await this.store.writeNote(project, 'learnings.md', previous.trimEnd() + '\n\n' + additions.map(item => `- ${item}`).join('\n') + '\n');
-    });
   }
 }
 

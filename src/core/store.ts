@@ -778,8 +778,10 @@ export class ForemanStore {
     if (receipt.ended) {
       const saved = { ...await this.readRunFiles(id, receipt.run), ...files };
       receipt.skills_used ??= detectSkillsUsed(saved.transcript);
+      const evidence = recordMapUsage(saved);
+      receipt.notes_index_chars = evidence.notes_index_chars;
+      if (saved.transcript.trim()) receipt.notes_opened = evidence.notes_opened;
       if (receipt.step !== 'chat' && receipt.step !== 'research') {
-        const evidence = recordMapUsage(saved);
         receipt.map_index = evidence.map_index;
         if (saved.transcript.trim()) Object.assign(receipt, evidence);
       }

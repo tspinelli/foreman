@@ -54,6 +54,8 @@ import { stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { ForemanError, ownerActions } from '../core/index.ts';
 import type { ForemanStore, Action, Task, TaskEvent, RunReceipt } from '../core/index.ts';
+import { approveTopicProposal, topicProposal } from '../core/topic-notes.ts';
+import { changeRetiredNote } from '../core/note-usage.ts';
 import { searchKnowledge } from '../core/knowledge.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
@@ -307,6 +309,17 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (method === 'DELETE') return send(res, await telegram.disconnect(match[1]));
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context$/)) && method === 'GET') return send(res, await projectContext(store, match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/topic-notes$/))) {
+      if (method === 'GET') return send(res, { proposal: await topicProposal(store, match[1]) });
+      if (method === 'POST') return send(res, await approveTopicProposal(store, match[1], (await body(req)).token));
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/retired-note$/)) && method === 'POST') {
+      const project = await store.getProject(match[1]);
+      const { file, action } = await body(req);
+      if (typeof file !== 'string' || !['restore', 'delete'].includes(action)) throw new ForemanError('Choose a retired note and an action.');
+      const remove = file.startsWith('sources/') ? () => sourceAction(store, project, file.slice(8, -3), 'delete', {}) : undefined;
+      return send(res, await changeRetiredNote(store, project.id, file, action, remove));
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/evaluate$/))) {
       if (method === 'GET') return send(res, { evaluation: await readEvaluation(store, match[1]) });
       if (method === 'POST') return send(res, await evaluateContext(store, match[1], await body(req)));

@@ -226,6 +226,7 @@ export interface RunReceipt {
   process_pid?: number; process_identity?: string;
   budget_epoch?: string; chat_step?: Step;
   exploration?: { reads: number; searches: number };
+  notes_opened?: string[]; notes_index_chars?: number;
   map_notes_opened?: string[]; map_index?: boolean;
   skills_used?: string[];
   usage?: AgentUsage;

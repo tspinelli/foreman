@@ -10,10 +10,10 @@ import { projectMapSummary, recordMapUsage } from '../src/core/map-usage.ts';
 test('Claude counts successful exploration before the first successful edit and detects later note reads', () => {
   const tool = (id: string, name: string, input = {}) => ({ type: 'tool_use', id, name, input });
   const blocks = [tool('1', 'Glob'), tool('2', 'Edit'), { type: 'tool_result', tool_use_id: '2', is_error: true },
-    tool('3', 'Read', { file_path: '/notes/map/assets.md' }), tool('4', 'Write'), tool('5', 'Bash', { command: 'cat map/layout.md' })];
+    tool('3', 'Read', { file_path: '/notes/map/assets.md' }), tool('4', 'Write'), tool('5', 'Bash', { command: 'cat map/layout.md .foreman/context/notes/known-issues.md' })];
   const transcript = blocks.map(b => JSON.stringify({ message: { content: [b] } })).join('\n');
   assert.deepEqual(recordMapUsage({ prompt: 'Notes index (read files when relevant):\nmap/assets.md: Assets — /notes/map/assets.md', transcript }),
-    { exploration: { reads: 1, searches: 1 }, map_notes_opened: ['map/assets.md','map/layout.md'], map_index: true });
+    { exploration: { reads: 1, searches: 1 }, notes_opened: ['known-issues.md', 'map/assets.md', 'map/layout.md'], notes_index_chars: 'map/assets.md: Assets — /notes/map/assets.md'.length, map_notes_opened: ['map/assets.md','map/layout.md'], map_index: true });
 });
 
 test('Codex counts shell commands up to a file change and ignores command output and failed commands', () => {
@@ -24,7 +24,7 @@ test('Codex counts shell commands up to a file change and ignores command output
   ];
   const transcript = items.map(item => JSON.stringify({ type: 'item.completed', item })).join('\n');
   assert.deepEqual(recordMapUsage({ prompt: '', transcript }),
-    { exploration: { reads: 1, searches: 1 }, map_notes_opened: ['map/layout.md'], map_index: false });
+    { exploration: { reads: 1, searches: 1 }, notes_opened: ['map/layout.md'], notes_index_chars: 0, map_notes_opened: ['map/layout.md'], map_index: false });
 });
 
 test('mapping expense is separate from task medians and ten tasks are required per arm', async t => {

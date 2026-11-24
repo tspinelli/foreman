@@ -2496,7 +2496,7 @@ const views = {
           <p role="status">${h.summary === "done" ? esc(h.description) : h.summary === "pending" ? "Writing summary and tags…" : esc(h.error)}</p>
           ${h.tags.length ? `<p>Tags: ${esc(h.tags.join(", "))}</p>` : ""}
           <details class="adv" id="source-text"><summary>Read extracted text</summary><div class="source-text">${esc(cur.content)}</div></details>
-          <label><input id="source-agents" type="checkbox" ${h.agents ? "checked" : ""}> Use for agents</label><p class="hint">Include this reference in the Notes index for future agent runs.</p>
+          <label><input id="source-agents" type="checkbox" ${h.agents ? "checked" : ""}> Use for agents</label><p class="hint">Allow this reference to appear in the notes list when it matches a task.</p>
           <details class="adv" id="source-rename"><summary>Rename</summary><form class="form"><label>Source title <input required maxlength="200" value="${esc(h.title)}"></label><button>Save title</button></form></details>
           <div class="actions"><button id="note-edit">Edit note</button>${h.url ? '<button data-source="refresh">Refresh page</button>' : ""}${h.summary === "error" ? '<button data-source="summarise">Summarise again</button>' : ""}<button data-source="delete">Delete source</button></div>
           <p class="inline-error" role="alert" id="source-error"></p></section>`;

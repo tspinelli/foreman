@@ -215,6 +215,7 @@ export function receiptFile(value: any): asserts value is RunReceipt {
   validFile(value?.context_bytes === undefined || object(value.context_bytes) && Object.values(value.context_bytes).every(n => Number.isSafeInteger(n) && count(n)), 'run context sizes');
   validFile(value?.exploration === undefined || object(value.exploration) && count(value.exploration.reads) && count(value.exploration.searches), 'run exploration');
   validFile((value?.map_notes_opened === undefined || strings(value.map_notes_opened)) && (value?.map_index === undefined || typeof value.map_index === 'boolean'), 'run map usage');
+  validFile((value?.notes_opened === undefined || strings(value.notes_opened)) && (value?.notes_index_chars === undefined || count(value.notes_index_chars)), 'run note usage');
   validFile(independence(value?.independence), 'run independence');
   validFile(value?.skills_used === undefined || strings(value.skills_used), 'run receipt');
   validFile(object(value) && Number.isInteger(value.run) && value.run > 0 && agent(value.agent) && typeof value.model === 'string' && (steps.includes(value.step) || value.step === 'arbiter' || value.step === 'critic' || value.step === 'chat' || value.step === 'mapping') && date(value.started) && (value.ended === null || date(value.ended)) && (value.exit === null || Number.isInteger(value.exit)) && object(value.tokens) && ['input', 'cached', 'output'].every(key => count(value.tokens[key])) && strings(value.commits) && typeof value.session_id === 'string', 'run receipt');

@@ -7,10 +7,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { ForemanStore } from '../src/core/store.ts';
-import { contextIndex } from '../src/core/context.ts';
+import { contextIndex, selectNotes } from '../src/core/context.ts';
 import { startMap, mapState, approveMap } from '../src/worker/project-map.ts';
 
-test('review gates the map index and a source edit only refreshes layout', async t => {
+test('review gates map notes and a source-only edit starts no mapping runs', async t => {
   const root = await mkdtemp(join(tmpdir(), 'foreman-map-test-'));
   const repo = join(root, 'repo'), data = join(root, 'data');
   const prior = { data: process.env.FOREMAN_DATA, worker: process.env.FOREMAN_WORKER };
@@ -52,18 +52,24 @@ test('review gates the map index and a source edit only refreshes layout', async
   assert.equal(draft.status, 'review', JSON.stringify(draft.notes));
   assert.match(draft.drafts.database, /birds \(1 rows\).*id INTEGER PK1, species TEXT/);
   assert.doesNotMatch(JSON.stringify(draft.drafts), /private-row-marker|node_modules|\.env\.local|secrets\.json|ignored\.js|config: /);
-  assert.doesNotMatch(await contextIndex(store, project), /map\/layout.md/);
+  const task = { title: 'Database birds schema', request: '', plan: '', owner_notes: '' };
+  const index = async (p = project) => contextIndex(store, p, undefined, false, undefined, true, await selectNotes(store, p, 'task', task));
+  assert.doesNotMatch(await index(), /map\/database\.md/);
   await approveMap(store, project);
-  const index = await contextIndex(store, project);
-  assert.match(index, /map\/layout.md/); assert.doesNotMatch(index, /Fixture map description/);
-  assert.doesNotMatch(await contextIndex(store, { ...project, project_map: false }), /map\/layout.md/);
+  assert.match(await index(), /map\/database\.md/);
+  assert.doesNotMatch(await index(), /Fixture map description|map\/(?:layout|assets)\.md/);
+  assert.doesNotMatch(await index({ ...project, project_map: false } as typeof project), /map\/database\.md/);
+  const initialRuns = (await store.readUsage({ project: project.id })).length;
+  await writeFile(join(repo, 'src/index.js'), 'export default 1;');
+  git('commit', '-qam', 'edit source');
+  assert.equal((await scan()).status, 'approved');
+  assert.equal((await store.readUsage({ project: project.id })).length, initialRuns);
   const updated = new DatabaseSync(join(repo, 'assets/db/na/WingedExplorer.db'));
   updated.exec("INSERT INTO birds VALUES(2,'another-private-marker')"); updated.close();
-  await writeFile(join(repo, 'src/index.js'), 'export default 1;');
   await mkdir(join(repo, 'ios'));
   await writeFile(join(repo, 'ios/Podfile'), '# no lock yet');
   git('add', 'ios/Podfile');
-  git('commit', '-qam', 'edit source');
+  git('commit', '-qm', 'Add Podfile');
   assert.equal((await scan()).status, 'approved');
   const usage = await store.readUsage({ project: project.id });
   assert.equal(usage.filter(u => u.task.endsWith(':native')).length, 0);
@@ -73,7 +79,8 @@ test('review gates the map index and a source edit only refreshes layout', async
   git('add', 'ios/Podfile.lock'); git('commit', '-qm', 'Lock pods');
   await scan();
   assert.match((await store.readNote(project.id, 'map/native.md')).content, /PostHog 3\.92\.7.*posthog-react-native.*~> 3\.92\.0/);
-  assert.equal(usage.filter(u => u.task.endsWith(':layout')).length, 2);
+  assert.equal((await store.readUsage({ project: project.id })).filter(u => /:(layout|assets)$/.test(u.task)).length, 0);
+  assert.ok((await store.listNotes(project.id)).filter(note => note.file.startsWith('map/')).every(note => note.content.length <= 6000));
   const approved = await store.readNote(project.id, 'map/database.md');
   await rm(join(repo, 'assets/db/na/WingedExplorer.db'));
   assert.match((await scan()).notes.database.error, /Could not find/);

@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
+import { utimes, mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Worker } from '../src/worker/index.ts';
 import { promptFor } from '../src/worker/prompts.ts';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fixture, skill } from './context-fixture.ts';
-import { managedEdit, contextIndex, prepareTaskContext, prepareSkills, projectContext } from '../src/core/context.ts';
+import { managedEdit, contextIndex, selectNotes, prepareTaskContext, prepareSkills, projectContext } from '../src/core/context.ts';
 
 test('managed edits preserve owner bytes and enforce the block budget', () => {
   const before = 'Owner\r\n  \r\n<!-- foreman:start -->\r\nold\r\n<!-- foreman:end -->\r\nEnd\r\n';
@@ -22,7 +22,8 @@ test('index lists descriptions and paths without note or skill bodies; shared ru
   await f.store.writeNote('trial', 'build.md', '---\ndescription: Build notes for native changes.\n---\nSECRET NOTE BODY\n');
   await mkdir(join(f.store.root, 'skills', 'check-build'), { recursive: true });
   await writeFile(join(f.store.root, 'skills', 'check-build', 'SKILL.md'), skill + '\nSECRET SKILL BODY\n');
-  const index = await contextIndex(f.store, project);
+  const notes = await selectNotes(f.store, project, 'task', { title: 'Native build', plan: '', request: '', owner_notes: '' });
+  const index = await contextIndex(f.store, project, undefined, true, undefined, true, notes);
   assert.match(index, /Managed rule/); assert.match(index, /Build notes for native changes/); assert.match(index, /Checks builds when/);
   assert.doesNotMatch(index, /SECRET|Owner text/);
   const task = await f.store.createTask('trial', { title: 'Read skills', request: '' });
@@ -129,7 +130,7 @@ for (const symlinkContext of [false, true]) test(`task context uses ignored work
   const note = '# Build notes\nUse the project check.\n', bytes = Buffer.from([0, 1, 2, 255]);
   await f.store.writeNote('trial', 'build.md', note);
   await f.store.writeNote('trial', 'research/detail.md', note);
-  const task = await f.store.createTask('trial', { title: 'Read context', request: 'approval-needed', attachments: [{ name: 'screen.png', base64: bytes.toString('base64') }] });
+  const task = await f.store.createTask('trial', { title: 'Read context', request: 'approval-needed for project check', attachments: [{ name: 'screen.png', base64: bytes.toString('base64') }] });
   const tree = join(f.root, 'tree'); f.git('worktree', 'add', '-q', '-b', 'trial-context', tree, 'main');
   task.worktree = tree;
   await prepareTaskContext(f.store, project, task, tree);
@@ -177,4 +178,32 @@ await import(${JSON.stringify(new URL('./fixtures/agent.mjs', import.meta.url).h
     else await assert.rejects(stat(dir), /ENOENT/);
     assert.ok((await f.store.readRuns(task.id))[0].ended);
   } finally { await worker.stop(); }
+});
+
+test('task files select relevant notes and reviews only list notes named in the plan', async t => {
+  const { store } = await fixture(t), project = await store.getProject('trial');
+  await store.writeNote('trial', 'trial-0009-facts.md', '# Scroll restoration\n\nFile: src/ui/scroll-memory.js\n');
+  await store.writeNote('trial', 'research/other.md', '# Salmon streams\n');
+  await store.writeNote('trial', 'expired.md', '# Scroll restoration\n\nFile: src/ui/scroll-memory.js\n');
+  const past = new Date(Date.now() - 31 * 86400000);
+  await utimes(await store.path('projects', 'trial', 'notes', 'expired.md'), past, past);
+  const task = await store.createTask('trial', { title: 'Fix the regression', request: '' });
+  task.files = ['src/ui/scroll-memory.js'];
+  const code = await promptFor(store, project, task, 'code');
+  const transcript = JSON.stringify({ message: { content: [
+    { type: 'tool_use', name: 'Read', input: { file_path: '.foreman/context/notes/trial-0009-facts.md' } },
+  ] } });
+  await store.recordRun(task.id, { run: 1, agent: 'claude', model: '', step: 'code', started: task.created, ended: task.created,
+    exit: 0, tokens: { input: 1, cached: 0, output: 1 }, commits: [], session_id: 'read-note' }, { prompt: code, transcript });
+  assert.deepEqual((await store.readRunReceipt(task.id, 1)).notes_opened, ['trial-0009-facts.md']);
+  assert.equal((await projectContext(store, 'trial')).note_activity.find(note => note.file === 'trial-0009-facts.md')?.count, 1);
+  assert.match(code, /trial-0009-facts\.md:/);
+  assert.doesNotMatch(code, /research\/other\.md:|expired\.md:/);
+  assert.equal((await projectContext(store, 'trial')).note_activity.find(note => note.file === 'expired.md')?.retired, true);
+  task.files = ['notes/trial-0009-facts.md'];
+  for (const step of ['review', 'security', 'critic'] as const) {
+    assert.doesNotMatch(await promptFor(store, project, task, step), /Notes index/);
+  }
+  task.plan = 'Read notes/trial-0009-facts.md.';
+  assert.match(await promptFor(store, project, task, 'review', '', [], undefined, 'fresh-session'), /Notes index[\s\S]*trial-0009-facts\.md:/);
 });

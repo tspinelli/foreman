@@ -337,7 +337,7 @@ test('inbox reaches ready with independent checks, receipts, usage, learnings, d
   assert.equal(usage.length, 2);
   assert.deepEqual(usage.find(r => r.agent === 'claude')?.usage, claudeRun.usage);
   const files = await f.store.readRunFiles(f.task.id, 2); assert.match(files.prompt, /no push/i); assert.match(files.transcript, /file_change/);
-  assert.equal((await f.store.readNote('trial', 'learnings.md')).content.match(/ES modules/g)?.length, 1);
+  assert.equal((await f.store.listNotes('trial')).filter(note => note.file.startsWith('topic-')).map(note => note.content).join('\n').match(/ES modules/g)?.length, 1);
   await f.store.transition(f.task.id, 'accept');
   await until(async () => (await f.store.readEvents(f.task.id)).some(e => e.type === 'worktree-removed'));
   assert.ok(f.git('branch', '--list', ready.branch));
@@ -1930,8 +1930,9 @@ for (const missing of [false, true]) test(`research stores and indexes a report,
   assert.match(ready.research.note, /^research\/.*\.md$/);
   const notes = await f.store.listNotes('trial');
   assert.ok(notes.some(n => n.file === ready.research.note && n.content.includes('Sources')));
-  const { contextIndex } = await import('../src/core/context.ts');
-  assert.match(await contextIndex(f.store, await f.store.getProject('trial')), /research\/.*How does answer.js work/);
+  const { selectNotes } = await import('../src/core/context.ts');
+  const relevant = await selectNotes(f.store, await f.store.getProject('trial'), 'task', { ...ready, request: 'How does answer.js work?' });
+  assert.ok(relevant.some(n => n.file === ready.research.note && n.content.includes('How does answer.js work')));
   assert.equal(ready.attachments[0].name, 'research-report.md');
   assert.deepEqual(ready.research.report.flags, missing ? ['Finding 1 has no sources'] : []);
   const runs = await f.store.readRuns(f.task.id);
