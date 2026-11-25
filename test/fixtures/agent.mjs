@@ -210,9 +210,21 @@ if (step === 'research') {
   } else if (request.includes('ibird-0038') && !prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) {
     const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
     done({ decision: { headline: 'Cannot run the package manager.', report: manifest.dependencies?.expo ? 'The manifest has the requested version.' : 'The package manager cannot run here, so the manifest is not updated.', choices: [{ action: 'code', label: 'Check', effect: 'Check the branch.' }, { action: 'none', label: 'Stop', effect: 'Keep the report.' }] } });
+  } else if (request.includes('foreman-0209-completed-summary')) {
+    done({ summary: 'The requested work is already in the task copy.', how_to_test: 'Check the idle worker.', learned: [] });
+  } else if (request.includes('foreman-0209-decision')) {
+    const report = 'The current task copy already contains the requested idle worker change and regression test';
+    done({ decision: { headline: report, report, choices: [
+      { action: 'none', label: 'Keep the 10-second safety interval', effect: 'Leave the completed change as it is.' },
+      { action: 'code', label: 'Use a 15-second safety interval', effect: 'Change the idle worker safety interval to 15 seconds.' },
+      { action: 'report', label: 'Document what can still wake an idle worker', effect: 'Describe the remaining idle-worker wake sources.' },
+    ] } });
   } else if (request.includes('already-present') || request.includes('unlanded-decision')) {
     writeFileSync('answer.js', 'export const answer = 42;\n');
     done({ decision: { headline: request.includes('already-present') ? 'All approved changes are already present in the task copy; no further edits were needed.' : 'Which wording should the page use?', report: 'The answer screen shows 42.', choices: [{ action: 'code', label: 'Use a number', effect: 'Show 42.' }, { action: 'code', label: 'Use words', effect: 'Spell out the answer.' }] } });
+  } else if (request.includes('foreman-0209-blocking-decision')) {
+    writeFileSync('answer.js', 'export const answer = 42;\n');
+    done({ decision: { headline: 'Which wording should the page use?', report: 'The final wording is ambiguous and needs your decision.', choices: [{ action: 'none', label: 'Keep the number', effect: 'Keep showing 42.' }, { action: 'report', label: 'Compare wording options', effect: 'Explain which wording is clearer before deciding.' }] } });
   } else if (request.includes('report-decision')) {
     done({ decision: { headline: 'A pilot is feasible.', report: 'Both approaches work.', choices: [{ action: 'code', label: 'Pilot', effect: 'Run a pilot' }, { action: 'code', label: 'Implement', effect: 'Build it now' }, { label: 'Wait for an outside team', effect: 'Wait for their reply.' }] } });
   } else if (step === 'fix' && request.includes('unchanged-fix')) {

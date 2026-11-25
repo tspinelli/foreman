@@ -35,12 +35,21 @@ export function sandboxReport(text: unknown): string | undefined {
 }
 
 export function alreadyDoneDecision(decision: Decision) {
+  const actions = decision.choices.map(choice => choice.action);
+  const keepsCurrentWork = actions.includes('none');
+  if (keepsCurrentWork && /\b(?:blocked|ambiguous|not yet (?:implemented|done|finished|complete)|(?:work|implementation) (?:is missing|remains)|(?:need|needs|requires) (?:your|the owner['’]s) (?:answer|decision|approval))\b/i.test(decision.report)) return false;
   const finished = /(?<!not )(?<!n['’]t )\balready (?:present|in place|implemented|done|finished|completed?|committed|on (?:the |this )?(?:task )?branch|in (?:the |this )?task copy)\b|\bno (?:further|more) (?:edits?|changes?) (?:(?:are|were) )?(?:needed|required)\b|\bnothing (?:is |was )?(?:left|more) to (?:change|do)\b/i;
   const firstSentence = decision.report.split(/(?<=[.!?])\s+|\n\s*\n/, 1)[0].replace(/\s+/g, ' ');
-  if ([decision.headline, firstSentence].some(text => text && !text.includes('?') && finished.test(text))) return true;
+  if ([decision.headline, firstSentence].some(text => text && !text.includes('?') &&
+      (finished.test(text) || (keepsCurrentWork && /(?<!not )(?<!n['’]t )\balready contains? (?:the )?(?:requested|approved)\b/i.test(text))))) return true;
   // However it is worded: when no choice would change the code and one keeps things as they are, there is nothing to decide.
-  const actions = decision.choices.map(choice => choice.action);
-  return actions.includes('none') && actions.every(action => action === 'none' || action === 'report');
+  return keepsCurrentWork && actions.every(action => action === 'none' || action === 'report');
+}
+
+export function optionalDecisionTasks(decision: Decision, existing: NonNullable<Task['options']> = []) {
+  return [...existing, ...decision.choices
+    .filter(choice => (choice.action === 'code' || choice.action === 'report') && !existing.some(option => option.title === choice.label))
+    .map(choice => ({ title: choice.label, request: choice.label + ' — ' + choice.effect, size: 'small' as const }))];
 }
 
 export function processOnlyDecision(decision: Decision) {

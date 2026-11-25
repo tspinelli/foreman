@@ -7,7 +7,7 @@ import { plannedCategory, taskCategory, isCategory } from '../core/task-kinds.ts
 import { laterTasks, undoBase } from './undo.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
-import { alreadyDoneDecision, isCodeTask, processOnlyDecision, choicesFromNote, parseDecision, sandboxReport, usableChoices } from '../core/decision.ts';
+import { alreadyDoneDecision, isCodeTask, optionalDecisionTasks, processOnlyDecision, choicesFromNote, parseDecision, sandboxReport, usableChoices } from '../core/decision.ts';
 import { buildProblems } from './build-errors.ts';
 import { storyProject } from '../core/types.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeChange, nativeFingerprint, nativeBuilds } from './build-copy.ts';
@@ -1151,9 +1151,8 @@ export class Worker {
           if (decision) {
             if (finished) {
               await this.#saveRemainingChanges(ctx, task);
-              const ideas = decision.choices.map(choice => choice.label + ' — ' + choice.effect).join('; ');
-              await this.#event(ctx.id, 'scope-ideas', 'The agent says the work is already done, so Foreman is checking it instead of asking you. Optional ideas for a separate task: ' + ideas);
-              if (task.decision) task = await this.#save(ctx, current => ({ ...current, decision: undefined }));
+              task = await this.#save(ctx, current => ({ ...current, decision: undefined, options: optionalDecisionTasks(decision, current.options) }));
+              await this.#event(ctx.id, 'scope-ideas', 'The agent says the work is already done, so Foreman is checking it instead of asking you. See any optional follow-ups under Choose an option.');
             } else if (!processQuestion) {
               task = await this.#save(ctx, t => ({ ...t, decision }));
               // The report review commits remaining changes, so commit them first and the ask records the copy the owner sees.
@@ -1786,7 +1785,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         }
         codeResult(value, false);
         await this.#task(ctx);
-        if (step === 'code' && !continuation && !needsDeviceCheck(value) && initialSnapshot === await snapshot(task, ctx.controller.signal)) throw new NoChanges(value);
+        if (step === 'code' && !continuation && !needsDeviceCheck(value) && initialSnapshot === await snapshot(task, ctx.controller.signal) &&
+            !(isCodeTask(task) && /^The requested work is already in the task copy\./i.test(value?.summary ?? '') && await taskHasChanges(task, project, ctx.controller.signal))) throw new NoChanges(value);
         await this.#saveRemainingChanges(ctx, task);
       }
     } catch (error) {

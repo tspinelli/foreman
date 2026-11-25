@@ -475,11 +475,13 @@ test('a plan that calls several code steps "staged" is accepted as a code plan',
   assert.throws(() => validatePlan({ ...plan, outcome: 'staged', stages: [{ outcome: 'code', what: 'A' }, { outcome: 'decision', what: 'B' }] }), /invalid stages/);
 });
 
-test('code prompts require a decision when files will stay unchanged', async t => {
+test('code prompts require a decision when files will stay unchanged and the work is unfinished', async t => {
   const f = await fixture(t);
   const { promptFor } = await import('../src/worker/prompts.ts');
   const prompt = await promptFor(f.store, await f.store.getProject('trial'), f.task, 'code');
-  assert.match(prompt, /If you will leave the files unchanged, return \{"decision":/);
+  assert.match(prompt, /If the requested work is already in the task copy, return the normal result/);
+  assert.match(prompt, /Once the request is met, never ask about optional tuning or extra documentation\. List those ideas as notes in the summary\./);
+  assert.match(prompt, /Otherwise, if you will leave the files unchanged, return \{"decision":/);
   assert.match(prompt, /Foreman stops any code run that ends with no file changes and no decision as 'The agent finished without changing anything\.'/);
   assert.doesNotMatch(prompt, /should plan normally/);
 });
@@ -548,13 +550,44 @@ test('scenario: db-0008 an already-done reply on a task with changes goes to che
   assert.equal(await count(), 1);
   f.git('-C', worktree, 'commit', '-qam', 'Already implemented');
   assert.equal(await count(), 1);
-  await f.start(); await f.state('ready');
-  const events = await f.store.readEvents(task.id);
+  await f.start();
+  const ready = await f.state('ready'), events = await f.store.readEvents(task.id);
   assert.equal(events.some(event => event.type === 'decision-needed'), false);
-  assert.deepEqual(events.filter(event => event.type === 'scope-ideas').map(event => event.text.includes('Use words — Spell out the answer.')), [true]);
+  assert.ok(ready.gates.some(gate => gate.status === 'passed'));
+  assert.deepEqual(ready.options?.map(option => option.request), ['Use a number — Show 42.', 'Use words — Spell out the answer.']);
   await writeFile(join(f.repo, 'answer.js'), 'export const answer = 42;\n');
   f.git('commit', '-qam', 'Same result on main');
   assert.equal(await count(), 0);
+});
+
+for (const reply of ['decision', 'completed-summary']) test('scenario: foreman-0209 already-finished work goes to checks from a ' + reply, async t => {
+  const f = await fixture(t, 'foreman-0209-' + reply, true);
+  const branch = 'foreman/' + f.task.id, worktree = join(f.root, 'worktrees', 'trial', f.task.id);
+  f.git('worktree', 'add', '-b', branch, worktree);
+  const task = await f.store.updateTask(f.task.id, task => ({ ...task, branch, worktree, base: f.git('rev-parse', 'main') }));
+  const count = () => unlandedFiles(f.repo, 'main', task, AbortSignal.timeout(5000));
+  await writeFile(join(worktree, 'answer.js'), 'export const answer = 42;\n');
+  assert.equal(await count(), 1);
+  f.git('-C', worktree, 'commit', '-qam', 'Already implemented');
+  assert.equal(await count(), 1);
+  await f.start();
+  const ready = await f.state('ready'), events = await f.store.readEvents(task.id);
+  assert.equal(events.some(event => event.type === 'decision-needed'), false);
+  assert.ok(ready.gates.some(gate => gate.status === 'passed'));
+  assert.deepEqual(ready.options?.map(option => option.title) ?? [], reply === 'decision'
+    ? ['Use a 15-second safety interval', 'Document what can still wake an idle worker'] : []);
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 42;\n');
+  f.git('commit', '-qam', 'Same result on main');
+  assert.equal(await count(), 0);
+});
+
+test('scenario: foreman-0209 a blocking question waits for the owner', async t => {
+  const f = await fixture(t, 'foreman-0209-blocking-decision', true);
+  await f.start();
+  const waiting = await f.state('decision');
+  assert.equal(waiting.needs_you, true);
+  assert.match(waiting.decision.report, /needs your decision/);
+  assert.equal(waiting.options?.length ?? 0, 0);
 });
 
 for (const action of ['stop-here', 'finish-unlanded'] as const) test('scenario: db-0008 ' + (action === 'stop-here' ? 'stop here on a code decision with changes goes to checks' : 'a task finished without landing can go back to checks'), async t => {
@@ -564,6 +597,7 @@ for (const action of ['stop-here', 'finish-unlanded'] as const) test('scenario: 
   const codeRuns = async () => (await f.store.readRuns(waiting.id)).filter(run => run.step === 'code').length;
   const before = await codeRuns();
   assert.equal(waiting.unlanded, 1);
+  assert.deepEqual(waiting.decision.choices.map(choice => choice.action), ['code', 'code']);
   const stop = await f.store.transition(waiting.id, action);
   assert.ok(stop.ok);
   if (action === 'finish-unlanded') {
