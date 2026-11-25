@@ -41,7 +41,7 @@ export function showFeatures(features, tasks, esc, patch) {
       ${stories.length ? `<ul class="rows">${stories.map(task => `<li><a href="/t/${esc(task.id)}">${esc(task.title)}</a> <span class="hint">${task.state === "done" && !task.kind ? (feature.state === "finished" ? "Landed on base" : feature.state === "undone" ? "Reverted on base" : "Done on feature") : esc(task.state.replaceAll("-", " "))}</span></li>`).join("")}</ul>` : '<p class="empty">No stories yet. Choose this feature when adding a task, or move a task here.</p>'}
       ${feature.state === "open" && movable.length ? `<form class="stack" data-feature="${esc(feature.branch)}">
         <label>Task to move <select name="task" required><option value="">Choose a task</option>${movable.map(task => `<option value="${esc(task.id)}">${esc(task.id)} · ${esc(task.title)}</option>`).join("")}</select></label>
-        <p class="hint">Move a task that has no working copy. It will start and land on this branch.</p>
+        <p class="hint">Move a task before it lands. If it has started, this feature must already contain its starting commit.</p>
         <div><button type="submit" class="quiet">Move task</button></div>
         <p class="hint" role="status"></p>
       </form>` : ""}
@@ -116,8 +116,42 @@ export function featureFinishHint(t, md) {
   return `<details class="adv"><summary>Stories in this feature</summary><div class="prose">${md(t.request)}</div></details><p class="hint">Open Changes to review the complete feature diff before you accept.</p>`;
 }
 
-export function featureBranchHint(t, esc) {
-  return `<p class="hint">Feature branch ${esc(t.feature)}.</p>`;
+export function taskFeatureControls({ task, task_features = [], can_move_to_feature }, esc) {
+  const current = task_features.find(feature => feature.branch === task.feature);
+  const destinations = task_features.filter(feature => feature.open && feature.branch !== task.feature);
+  if (task.feature) destinations.unshift({ name: "Project base", branch: "" });
+  const membership = task.feature ? `<p class="hint">Feature ${esc(current?.name || task.feature)}${current ? ` (${esc(task.feature)})` : ""}.</p>` : "";
+  if (!can_move_to_feature || !destinations.length) return membership;
+  return `${membership}<details class="adv card" id="task-feature">
+    <summary>Move to feature</summary>
+    <form class="stack" id="task-feature-move">
+      <div><label for="task-feature-destination">Destination branch</label>
+      <select id="task-feature-destination" name="feature" aria-describedby="task-feature-hint">
+        ${destinations.map(({ name, branch }) => `<option value="${esc(branch)}">${esc(name)}</option>`).join("")}
+      </select>
+      <p class="hint" id="task-feature-hint">Choose where this task will land. The destination must already contain the task’s starting commit if work has begun.</p></div>
+      <div><button class="quiet" type="submit">Move task</button></div>
+      <p class="inline-error" role="alert"></p>
+    </form>
+  </details>`;
+}
+
+export function bindTaskFeature(root, bind, api, id, refresh) {
+  bind(root.querySelector("#task-feature-move"), "submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget, button = event.submitter;
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try {
+      const feature = form.elements.namedItem("feature").value;
+      await api(`/api/tasks/${encodeURIComponent(id)}`, { method: "PUT", body: { feature } });
+      await refresh();
+    } catch (error) {
+      form.querySelector('[role="alert"]').textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
 }
 
 export function featureReleaseSection(data, { busy, checking, checks }, failed, warned, esc) {

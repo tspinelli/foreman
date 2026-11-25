@@ -12,6 +12,9 @@ else {
     await store.writeProject({ id: 'field-guide', name: 'Field Guide', repo: '/private/tmp/foreman-demo-field-guide',
       subdir: '', setup: 'npm ci --ignore-scripts', checks: ['npm test'], agent: 'claude',
       rules: 'Keep the guide useful on slow connections. Use descriptive headings and accessible links.' });
+    await atomicWrite(await store.path('features', 'field-guide.json'), JSON.stringify([
+      { name: 'Background Assets', branch: 'feature/background-assets', start: '0'.repeat(40), state: 'open' },
+    ]));
     await store.writeNote('ibird-react', 'scrolling.md', '# Species navigation\n\nThe section list shares its scroll container with the details pane. Measure headings after images finish loading.\n');
     await store.writeNote('field-guide', 'offline.md', '# Offline reading\n\nSave guide pages as a set, and retain the previous copy until a download completes.\n');
     const oldNote = 'field-guide-0001-facts.md';

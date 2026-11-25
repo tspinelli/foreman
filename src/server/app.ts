@@ -1,5 +1,6 @@
 import { createFeature, listFeatures, featureAction } from './features.ts';
 import { taskSummary } from './task-summary.ts';
+import { featuresFor, featureFinish, featureMoveProblem } from '../core/features.ts';
 import { reviewRounds, formatFindings, suggestSplit } from '../core/review-rounds.ts';
 import { summarizeUsage } from './usage-summary.ts';
 import { usagePeriod } from '../core/store.ts';
@@ -106,6 +107,10 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   const telegram = options.telegram ?? new Telegram(store, jira, { intake });
   const releases = options.releases ?? new ReleaseManager(store, jira);
   if (options.worker) options.worker.releasing = () => releases.alive;
+  const taskStepRunning = (id: string) => {
+    const live = options.worker?.live();
+    return Boolean(live?.active.includes(id) || live?.chats.includes(`task:${id}`));
+  };
   const cleanup = new CleanupSweep(store);
   const tuning = new AutoTuning(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
@@ -742,7 +747,10 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const { title } = await intake(store, task.project, task.title + '\n' + task.request);
       return send(res, { title });
     }
-    if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'PUT') return send(res, { task: await store.editTask(match[1], await body(req)) });
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)$/)) && method === 'PUT') {
+      const id = match[1];
+      return send(res, { task: await store.editTask(id, await body(req), () => taskStepRunning(id)) });
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/backlog$/)) && method === 'PUT') {
       await store.orderBacklog(match[1], (await body(req)).order); return send(res, { ok: true });
     }
@@ -761,22 +769,28 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         return send(res, { review_rounds: reviewView(events, runs) });
       }
       const task = await store.getTask(match[1]);
+      const can_move_to_feature = !featureMoveProblem(task, taskStepRunning(task.id));
       const gate = task.decision?.gate ?? task.gates?.find(g => g.status === 'failed')?.key ?? '';
       const history = view === null || view === 'history' || task.kind === 'research' || task.kind === 'batch';
       const checks = view === null || view === 'checks';
       const active = ['stuck', 'decision'].includes(task.state) && Boolean(gate);
-      const [events, runs, reviews] = await Promise.all([
+      const [events, runs, reviews, features] = await Promise.all([
         store.readEvents(task.id),
         history || checks || active ? store.readRuns(task.id) : [],
         history || checks || ['decision', 'done'].includes(task.state) ? store.readReviews(task.id) : [],
+        task.feature || can_move_to_feature ? featuresFor(store, task.project) : [],
       ]);
+      const projectTasks = can_move_to_feature && features.some(feature => feature.state === 'open') ? await store.listTasks(task.project) : [];
+      const task_features = features.map(({ name, branch, state }) => ({
+        name, branch, open: can_move_to_feature && state === 'open' && !featureFinish(projectTasks, branch),
+      }));
       const rounds = checks || active ? reviewView(events, runs) : {};
       const latest = rounds[gate]?.at(-1);
       const review_rounds = checks ? rounds : active && rounds[gate] ? { [gate]: rounds[gate] } : {};
       const visibleEvents = history ? events : events.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
       const visibleReviews = history || checks ? reviews : reviews.filter(r => r.gate === 'report');
       const review_note = latest ? 'Fix these:\n' + formatFindings(latest.findings) + '\n\nLeave these for a follow-up:\n' + formatFindings(latest.notes) : '';
-      return send(res, { task, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

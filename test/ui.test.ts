@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { taskSummary } from '../src/server/task-summary.ts';
 import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
+import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
 import { fitText } from '../src/ui/ui-helpers.js';
 
 test('image previews retain the original source and are labeled buttons', () => {
@@ -599,9 +600,9 @@ test('research page uses task styling, live history and usage without note metad
   const cacheUsage = runInNewContext(source.slice(source.indexOf('const PRICES ='), source.indexOf('const projectName =')) + '\ncacheUsage');
   const start = source.indexOf('    paint() {', source.indexOf('\n  task: {'));
   const end = source.indexOf('\n  graph: {', start);
-  const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host', 'research-create'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelectorAll: () => [] }]));
+  const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host', 'research-create'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n({' + source.slice(start, source.lastIndexOf('\n  },', end)) + '}).paint', {
-    bind() {}, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+    bind() {}, api() {}, featuresModule: { taskFeatureControls, bindTaskFeature }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
@@ -661,7 +662,7 @@ test('research pages keep the original question, details and attachments visible
   let rendered = '';
   runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n' + source.slice(start, end) + '\n}', {
     t: { kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial', attachments: [{ name: 'context.txt', url: '/attachment' }] },
-    categoryControls: '', trialBadge: '', taskBar: '', wireCategory() {},
+    categoryControls: '', trialBadge: '', taskBar: '', wireTaskControls() {},
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
     stateClass: () => '', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => '', actionsHtml: () => '',
     section: (title: string, _count: unknown, body: string) => `${title}:${body}`,

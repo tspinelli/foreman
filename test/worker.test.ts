@@ -1564,7 +1564,7 @@ for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as
   if (mode === 'conflicts') assert.match(finished[1].needs_you_reason, /answer\.js/);
 });
 
-test('scenario: two accepted stories land on their feature and leave the base untouched', async t => {
+test('scenario: move a ready story to a feature and land both stories with the base untouched', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const remote = join(f.root, 'feature-origin.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
@@ -1573,17 +1573,24 @@ test('scenario: two accepted stories land on their feature and leave the base un
   const project = { ...await f.store.getProject('trial'), base: 'main' };
   await f.store.writeProject(project);
   const feature = (await createFeature(f.store, project, 'Background Assets')).branch;
-  await f.store.editTask(f.task.id, { feature });
   const second = await f.store.createTask('trial', { title: 'Add a second story', request: 'feature-second-story', feature, backlog: true });
   await assert.rejects(f.store.createTask('trial', { title: 'Base task', request: 'Wait for the story', after: [second.id] }), /same branch/);
 
   await f.start();
   const ready = await f.state('ready');
   assert.equal(ready.base, base);
+  assert.equal(ready.feature, undefined);
+  const moved = await f.store.editTask(ready.id, { feature });
+  assert.equal(moved.feature, feature);
+  assert.equal(moved.state, 'ready');
+  assert.equal(moved.base, ready.base);
+  assert.equal(moved.worktree, ready.worktree);
+  assert.equal(moved.result, ready.result);
   assert.ok((await f.store.transition(ready.id, 'accept', undefined, undefined, { build: '999' })).ok);
   const first = await f.state('done');
   assert.ok(first.landed_commit);
   assert.equal(first.build, undefined);
+  await assert.rejects(f.store.editTask(first.id, { feature: '' }), /before landing begins/);
   assert.equal((await f.store.getProject('trial')).last_build, project.last_build);
 
   await f.store.updateTask(second.id, task => ({
@@ -1608,6 +1615,33 @@ test('scenario: two accepted stories land on their feature and leave the base un
   assert.equal(ref(feature + '^^'), base);
   assert.equal(f.git('rev-parse', 'HEAD'), base);
   assert.equal(f.git('branch', '--show-current'), 'main');
+});
+
+test('scenario: a feature move preserves a plan and refuses running work or a missing starting commit', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'feature-origin.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  const project = await f.store.getProject('trial');
+  const feature = (await createFeature(f.store, project, 'Background Assets')).branch;
+  const copy = await f.store.createTask(project.id, { title: 'Copy existing work', request: 'Use the existing changes', from_branch: 'existing-work', backlog: true });
+  await assert.rejects(f.store.editTask(copy.id, { feature }), /Choose a task that does not copy another branch/);
+  const id = f.task.id;
+  const startingCommit = f.git('rev-parse', 'HEAD');
+  await f.store.updateTask(id, task => ({ ...task, state: 'running', base: startingCommit }));
+  await assert.rejects(f.store.editTask(id, { feature }), /Wait for this step to finish/);
+  await f.store.updateTask(id, task => ({ ...task, state: 'plan-ready', plan: 'Keep this plan.' }));
+  const dependent = await f.store.createTask(project.id, { title: 'Wait for the answer', request: 'Use the answer', after: [id] });
+  await assert.rejects(f.store.editTask(id, { feature }), new RegExp('Starts after on ' + dependent.id));
+  await f.store.editTask(dependent.id, { after: [] });
+  assert.equal((await f.store.editTask(id, { feature })).plan, 'Keep this plan.');
+  assert.equal((await f.store.editTask(id, { feature: '' })).feature, undefined);
+
+  f.git('commit', '--allow-empty', '-qm', 'New starting commit');
+  const base = f.git('rev-parse', 'HEAD');
+  await f.store.updateTask(id, task => ({ ...task, base }));
+  await assert.rejects(f.store.editTask(id, { feature }), /starting commit is not in feature\/background-assets.*up to date first/);
+  assert.equal((await f.store.getTask(id)).feature, undefined);
 });
 
 test('scenario: a feature merges newer base work, checks it and finishes as one commit', async t => {

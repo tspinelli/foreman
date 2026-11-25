@@ -2105,10 +2105,11 @@ const views = {
       if (!this.data) return;
       const keepY = typeof scrollY === "number" ? scrollY : 0; // a repaint must not move a diff the owner is reading
       const { task: t, events, runs } = this.data; remember([t]); document.title = t.id + ": " + t.title + " — Foreman";
-      const taskBar = `<div class="page-head pinned task-bar" id="task-bar"><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite" title="${esc(t.id)}">${esc(t.id)}</button><span class="task-bar-title" title="${esc(t.title)}">${esc(t.title)}</span><span class="state ${stateClass(t)}" title="${esc(stateWord(t))}">${esc(stateWord(t))}</span></div>`;
+      const taskBar = `<div class="page-head pinned task-bar" id="task-bar"><button type="button" class="quiet tnum" data-copy-id="${esc(t.id)}" aria-label="Copy task number ${esc(t.id)}" aria-live="polite" title="${esc(t.id)}">${esc(t.id)}</button><span class="task-bar-title" title="${esc(t.title)}">${esc(t.title)}</span><span class="state ${stateClass(t)}" title="${esc(stateWord(t))}">${esc(stateWord(t))}</span></div>${featuresModule.taskFeatureControls(this.data, esc)}`;
       const categoryControls = this.data.category_info ? `<div class="meta-line task-category"><label for="task-category">Kind of task</label><select id="task-category" ${this.data.category_info.source === "guess" ? 'aria-describedby="category-hint"' : ""} ${["done", "cancelled"].includes(t.state) ? "disabled" : ""}>${Object.entries(this.data.categories || {}).map(([id, label]) => `<option value="${esc(id)}" ${this.data.category_info.category === id ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>${this.data.category_info.source === "guess" ? '<span class="hint" id="category-hint">Guessed from the task. Choose a kind to correct it.</span>' : ""}</div><p id="category-status" role="status"></p>` : "";
       const trialBadge = t.trial_arm ? `<span class="state">Model comparison (${t.trial_arm.arm ? "candidate" : "control"}): ${esc(insightsModule.ruleText(t.trial_arm.rule))}</span>` : "";
-      const wireCategory = () => {
+      const wireTaskControls = () => {
+        featuresModule.bindTaskFeature(root, bind, api, t.id, () => this.refresh());
         if (!this.data.category_info) return;
         const category = root.querySelector("#task-category");
         if (category) category.onchange = async () => {
@@ -2159,7 +2160,7 @@ const views = {
           ${b.notes ? `<details class="adv" id="batch-notes"><summary>Planning notes</summary><div class="prose">${md(b.notes)}</div></details>` : ""}
           ${ready ? '<button class="primary" id="approve-batch">Approve batch</button>' : ""}${actionsHtml(t)}
           ${this.batchError ? `<p class="inline-error" role="alert">${esc(this.batchError)}</p>` : ""}</section>`);
-        wireCategory();
+        wireTaskControls();
         patch(document.getElementById("task-rest"), history);
         root.querySelectorAll("[data-keep-item]").forEach(c => c.onchange = () => {
           c.checked ? this.batchDrops.delete(c.dataset.keepItem) : this.batchDrops.add(c.dataset.keepItem);
@@ -2181,7 +2182,6 @@ const views = {
         const r = t.research?.report;
         patch(root, `<div class="page-head">${trail([`/p/${t.project}`, projectName(t.project)])}<h1 class="${t.title.length > 90 ? "long" : ""}">${esc(t.title)}</h1><div class="meta-line"><a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a>${t.jira_key ? `<span class="soft">${esc(t.jira_key)}</span>` : ""}</div>${categoryControls}${trialBadge}</div>${taskBar}
           <div class="panel status-panel tone-card ${stateClass(t)}"><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span><p>${esc(statusSentence(t))}</p>${agentNote(t)}${actionsHtml(t)}${backlogControls(t)}</div>
-
           ${section("Your question and details", null, `<div class="prose"><h3>${esc(t.title)}</h3>${md(t.request) || `<p class="soft">No details were given.</p>`}</div>
           ${taskLinks(t)}${taskEditor(t)}
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
@@ -2189,7 +2189,7 @@ const views = {
           <section class="card form"><h2>Sources</h2><ul>${r.findings.flatMap(f => f.sources).map(s => `<li>${s.url && /^https?:\/\//.test(s.url) ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a> — accessed ${esc(s.accessed)}` : `<code>${esc(s.path)}</code>`}</li>`).join("")}</ul></section>
           <section class="card form"><h2>Proposed follow-up tasks</h2>${r.proposals.map((p, i) => `<div class="card"><label class="dv-check"><input type="checkbox" data-research-pick="${i}" ${this.researchPicks?.has(i) ? "checked" : ""}> ${esc(p.title)} (${esc(p.size)}, finding ${p.finding})</label><p>${esc(p.request)}</p></div>`).join("")}<div class="actions"><button class="primary" id="research-create">Create the ticked tasks</button></div><p class="inline-error" id="research-error" role="alert" hidden></p></section>` : ""}
           ${(t.research?.created || []).length ? `<section class="card"><h2>Tasks from this research</h2><ul>${t.research.created.map(id => { const child = this.children?.find(c => c.id === id); return `<li><a href="/t/${esc(id)}">${tnum(id)}${esc(child?.title || "Task")}</a> — ${esc(child ? stateWord(child) : "Loading")}</li>`; }).join("")}</ul></section>` : ""}`);
-        wireCategory();
+        wireTaskControls();
         patch(document.getElementById("task-rest"), history);
         document.getElementById("conversation").hidden = true;
         document.getElementById("diff-host").hidden = true;
@@ -2242,7 +2242,7 @@ const views = {
           ${activeRounds?.length ? reviewFindings(activeRounds, reviewGate, t.id, true) : ""}${agentNote(t, this.data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}${backlogControls(t)}</div>
         ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Each card shows this task's version, the newer work on main, and the proposed result. Highlights show where each part came from. Nothing is merged until you choose.</p><div id="merge-diff-host" data-diff-host></div></details>` : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Watch the agent's commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
-        ${t.feature ? featuresModule.featureBranchHint(t, esc) : t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
+        ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${featuresModule.featureFinishHint(t, md)}
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
@@ -2251,7 +2251,7 @@ const views = {
         ${t.options?.length ? section("Choose an option", t.options.length, `<div class="stack">${t.options.map((o, i) => `<div class="card"><h3>${esc(o.title)}</h3><p class="soft">${esc(o.size)}</p><div class="prose">${md(o.request)}</div><div class="actions">${o.task ? `Task created: <a href="/t/${esc(o.task)}">${esc(o.task)}</a>` : `<button type="button" data-option-task="${i}">Create a task for this option</button>`}</div></div>`).join("")}</div><p class="inline-error" id="option-error" role="alert" hidden></p>`) : ""}
         ${tabBar}`);
       showUndo(document.getElementById("undo-host"), t);
-      wireCategory();
+      wireTaskControls();
       if (t.state === "stuck" && t.resolve_files?.length && this.conflictTask !== t) this.checkConflicts();
       bind(root.querySelector("#mark-resolved"), "click", async e => {
         const button = e.currentTarget;
@@ -2359,11 +2359,11 @@ const views = {
         }
         mountDiff(host, { taskId: t.id + ":merge", api, url: `/api/tasks/${encodeURIComponent(t.id)}/merge-diff` });
       }
-      this.review = review;
-      this.reviewKey = reviewKey;
+      this.review = review; this.reviewKey = reviewKey;
       if ((review || this.diffView) && typeof scrollTo === "function" && scrollY !== keepY) scrollTo(0, keepY);
-      if (hasCode && tab === "changes" && !this.diffView) { this.diffView = mountDiff(document.getElementById("diff-host"), { taskId: t.id, api }); this.diffState = t.state; }
-      else if (tab === "changes" && this.diffView && this.diffState !== t.state) { this.diffState = t.state; this.diffView.reload(); }
+      const diffState = JSON.stringify([t.state, t.feature]);
+      if (hasCode && tab === "changes" && !this.diffView) { this.diffView = mountDiff(document.getElementById("diff-host"), { taskId: t.id, api }); this.diffState = diffState; }
+      else if (tab === "changes" && this.diffView && this.diffState !== diffState) { this.diffState = diffState; this.diffView.reload(); }
     },
   },
 

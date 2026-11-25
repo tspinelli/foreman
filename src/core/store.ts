@@ -1,7 +1,7 @@
-import { featuresFor, featureFinish } from './features.ts';
+import { featuresFor, featureFinish, featureMoveProblem } from './features.ts';
 import { looksSecret } from './secrets.ts';
 import { isCategory } from './task-kinds.ts';
-import { baseHead } from '../worker/git.ts';
+import { baseHead, featureHead, git, resolveBase } from '../worker/git.ts';
 import { PLAN_VERSION } from '../worker/managed-paths.ts';
 import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
@@ -419,7 +419,7 @@ export class ForemanStore {
       if (id === self) throw new ForemanError('A task cannot wait for itself.');
       if (!/^[a-z0-9]+-\d{4}$/.test(id) || !all.some(task => task.id === id)) throw new ForemanError('Unknown task number: ' + number);
       const dependency = all.find(task => task.id === id)!;
-      if ((feature || dependency.feature) && (dependency.project !== project || dependency.feature !== feature)) throw new ForemanError('Choose a task on the same branch to wait for.');
+      if ((feature || dependency.feature) && (dependency.project !== project || dependency.feature !== feature)) throw new ForemanError(`Change Starts after on ${self}: ${id} must be on the same branch.`);
       return id;
     }))];
   }
@@ -449,8 +449,8 @@ export class ForemanStore {
       backlog: true, rank: Math.max(0, ...all.filter(t => t.project === task.project).map(t => t.rank ?? 0)) + 1,
       worker: undefined, overlap: undefined, overlap_ok: undefined, questions: undefined, needs_you: false, needs_you_reason: '' };
   }
-  async editTask(id: string, { stop_running, ...input }: { stop_running?: boolean; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; feature?: string; overlap_ok?: boolean }): Promise<Task> {
-    const all = input.after !== undefined || input.backlog === true || input.feature !== undefined ? await this.listTasks() : [];
+  async editTask(id: string, { stop_running, ...input }: { stop_running?: boolean; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; feature?: string; overlap_ok?: boolean }, stepRunning = () => false): Promise<Task> {
+    const all = input.backlog === true ? await this.listTasks() : [];
     let from: Task['state'] | undefined;
     let released = false;
     const edit = () => this.updateTask(id, async task => {
@@ -467,16 +467,39 @@ export class ForemanStore {
         return this.#toBacklog(task, all, stop_running);
       }
       if (input.feature !== undefined) {
-        if (Object.keys(input).length !== 1 || !['inbox', 'queued', 'plan-ready'].includes(task.state) ||
-            task.worktree || task.worker || task.from_branch || task.kind === 'batch') {
-          throw new ForemanError('Move an unstarted task with no working copy into a feature.', 409);
+        if (Object.keys(input).length !== 1) throw new ForemanError('Move the task separately from other edits.', 409);
+        const problem = featureMoveProblem(task, stepRunning());
+        if (problem) throw new ForemanError(problem, 409);
+        const feature = input.feature === '' ? undefined : await this.openFeature(task.project, input.feature);
+        if (feature === task.feature) return task;
+        const tasks = await this.listTasks();
+        this.#after(task.after ?? [], tasks, task.project, id, feature);
+        const waiting = tasks.find(other => other.after?.includes(id) && (other.feature !== feature || other.project !== task.project));
+        if (waiting) throw new ForemanError(`Remove ${id} from Starts after on ${waiting.id} before moving this task.`, 409);
+        if ((task.worktree || task.branch || task.base) && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(task.base ?? '')) {
+          throw new ForemanError('Foreman could not find the starting commit for this task.', 409);
         }
-        const feature = await this.openFeature(task.project, input.feature);
-        this.#after(task.after ?? [], all, task.project, id, feature);
-        if (all.some(other => other.after?.includes(id) && (other.feature !== feature || other.project !== task.project))) {
-          throw new ForemanError('Remove waits from tasks on other branches before moving this task.', 409);
+        if (task.base) {
+          const project = await this.getProject(task.project);
+          const signal = AbortSignal.timeout(20000);
+          const destination = feature ?? 'the project base';
+          let common: string;
+          try {
+            const tip = feature ? await featureHead(project.repo, feature, signal) : await this.#moveBaseTip(project, signal);
+            common = await git(project.repo, ['merge-base', '--all', task.base, tip], signal);
+          } catch (error) {
+            if (!(error instanceof Error) || error.message !== 'git merge-base failed') {
+              throw new ForemanError(`Foreman could not check the task's starting commit against ${destination}. Check that the branch is available, then try again.`, 409);
+            }
+            common = '';
+          }
+          if (common !== task.base) throw new ForemanError(`The task's starting commit is not in ${destination}. Bring ${destination} up to date first, then move the task.`, 409);
         }
-        return { ...task, feature, after_hint: undefined, overlap: undefined };
+        const running = featureMoveProblem(task, stepRunning());
+        if (running) throw new ForemanError(running, 409);
+        // A worker that just claimed an inbox or queued task must read the new destination.
+        if (task.worker && ['inbox', 'queued'].includes(task.state)) task.worker.epoch = randomUUID();
+        return { ...task, feature, after_hint: undefined, overlap: undefined, overlap_ok: undefined };
       }
       if (input.overlap_ok !== undefined) {
         if (task.state !== 'queued' || input.overlap_ok !== true || Object.keys(input).length !== 1 || !task.overlap) throw new ForemanError('Only a task waiting for overlapping files can start anyway.', 409);
@@ -486,7 +509,7 @@ export class ForemanStore {
       if (input.title !== undefined) { required(input.title, 'a title'); task.title = input.title.trim(); }
       if (input.request !== undefined) { string(input.request, 'request'); task.request = input.request; }
       if (input.after !== undefined) {
-        const after = this.#after(input.after, all, task.project, id, task.feature);
+        const after = this.#after(input.after, await this.listTasks(), task.project, id, task.feature);
         task.after = after.length ? after : undefined;
         if (task.kind === 'research' && task.state === 'inbox' && after.length) task.state = 'queued';
         delete task.after_hint;
@@ -502,10 +525,23 @@ export class ForemanStore {
       }
       return task;
     });
-    const task = input.feature === undefined ? await edit() :
-      await withLock(await this.path('features', (await this.getTask(id)).project + '.json'), edit);
+    const editWaits = () => withLock(join(this.root, 'task-ids'), edit);
+    const task = input.feature === undefined ? await (input.after === undefined ? edit() : editWaits()) :
+      await withLock(await this.path('features', (await this.getTask(id)).project + '.json'), editWaits);
     await this.appendEvent(id, { t: new Date().toISOString(), type: from ? 'backlogged' : released ? 'released' : 'edited', text: from ? 'Moved back to the backlog.' : input.overlap_ok ? 'The owner chose Start anyway.' : released ? 'Started the backlog task.' : 'Edited the task.', data: from ? { from, to: task.state } : {} });
     return task;
+  }
+  async #moveBaseTip(project: Project, signal: AbortSignal): Promise<string> {
+    const { repo } = project;
+    const { name, commit } = await resolveBase(repo, signal, project.base);
+    const remotes = (await git(repo, ['remote'], signal)).split('\n').filter(Boolean);
+    const configured = await git(repo, ['config', '--get', `branch.${name}.remote`], signal).catch(() => '');
+    const remote = remotes.includes(configured) ? configured : remotes.includes('origin') ? 'origin' : remotes[0];
+    if (!remote) return commit;
+    if (remote === 'origin') return featureHead(repo, name, signal);
+    const tracking = `refs/remotes/${remote}/${name}`;
+    await git(repo, ['fetch', '--no-tags', '--no-write-fetch-head', remote, `refs/heads/${name}:${tracking}`], signal);
+    return git(repo, ['rev-parse', '--verify', tracking + '^{commit}'], signal);
   }
   async orderBacklog(project: string, ids: string[]): Promise<void> {
     if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length) throw new ForemanError('Choose a task order.');
@@ -639,7 +675,7 @@ export class ForemanStore {
     });
     if (landingAction) {
       const task = await this.getTask(id);
-      if (task.feature || task.feature_work?.action === 'sync') return withLock(await this.path('features', task.project + '.json'), apply);
+      return withLock(await this.path('features', task.project + '.json'), apply);
     }
     return apply();
   }

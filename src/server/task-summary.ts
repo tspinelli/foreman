@@ -1,4 +1,5 @@
 import type { Task } from '../core/types.ts';
+import { featureMoveProblem } from '../core/features.ts';
 
 // Board and project rows use these fields for status, dependencies and actions.
 export function taskSummary(t: Readonly<Task>) {
@@ -10,7 +11,7 @@ export function taskSummary(t: Readonly<Task>) {
   const { after, backlog, rank, lane, started_at, overlap, worker, trying, batch } = t;
   const active = {
     ...row, after, backlog, rank, lane, started_at, overlap,
-    can_move_to_feature: !t.feature_work && ['inbox', 'queued', 'plan-ready'].includes(state) && !t.worktree && !t.worker && !t.from_branch && t.kind !== 'batch',
+    can_move_to_feature: !featureMoveProblem(t),
     has_plan: Boolean(t.plan?.trim()), replan: Boolean(t.replan),
     trying: trying && { running: trying.running },
     worker: worker?.pause && { pause: { reason: worker.pause.reason, until: worker.pause.until } },
