@@ -30,6 +30,10 @@ export class Interrupted extends Error {}
 export const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
 export const landingQueuedAt = (task: Task) => task.landing_queued_at ?? task.updated;
 export const landingOrder = (a: Task, b: Task) => landingQueuedAt(a).localeCompare(landingQueuedAt(b)) || a.id.localeCompare(b.id);
+export function landingCheckWait(origin: 'task-check' | 'landing-check' | 'landing-batch' | undefined, checksPending?: boolean) {
+  if (origin === 'landing-check') return checksPending ? 'Waiting to run the tests after merging newer work.' : 'Waiting to run the landing checks.';
+  if (origin === 'landing-batch') return 'Waiting to run the tests for the tasks landing together.';
+}
 // Tasks land one at a time per target: the project base, or a feature branch.
 export function landingKey(task: Task) {
   const branch = task.feature ?? (task.feature_work?.action === 'sync' ? task.feature_work.branch : undefined);

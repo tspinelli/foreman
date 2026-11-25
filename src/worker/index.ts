@@ -48,7 +48,7 @@ import { chatSources, taskButtons } from './chat-context.ts';
 import { reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
 import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
 import { captureTaskPage, screenshotPage } from './screenshot.ts';
-import { firstLine, Interrupted, landBatch, landTask, landingKey, landingOrder, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
+import { firstLine, Interrupted, landBatch, landTask, landingCheckWait, landingKey, landingOrder, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, resolveTaskBase, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { expectedMinutes, overlapHold, overlapShared } from './overlap.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, changedFilesFrom, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
@@ -462,7 +462,7 @@ export class Worker {
           await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
           await this.#event(task.id, 'overlap-clear', 'The shared files no longer require a wait.');
         }
-        if (Date.now() < this.#nextStart) { eligible.add(task.id); continue; }
+        if (task.state !== 'landing' && Date.now() < this.#nextStart) { eligible.add(task.id); continue; }
         const pause = task.worker?.pause;
         if (pause && pause.until > Date.now()) {
           const project = await this.store.getProject(task.project);
@@ -477,6 +477,10 @@ export class Worker {
           if (!('use' in choice) || pause.reason?.includes('retry model limit') && availability[pause.agent].problem) continue;
         }
         if (this.#closed || this.#paused) break;
+        if (task.state === 'landing') {
+          await this.#launch(task);
+          continue;
+        }
         eligible.add(task.id);
         const held = this.#taskWaits.get(task.id);
         const full = this.#active.size >= capacity;
@@ -1414,7 +1418,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         kind: origin, clearBy, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
         project: native ? undefined : project.id,
         capacity: gateBuild || exclusive ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
-        onWait: reason => this.store.activity(ctx.id, reason, true),
+        onWait: reason => this.store.activity(ctx.id, landingCheckWait(origin, task.landing?.checks_pending) ?? reason, true),
       });
       if (gateBuild) {
         checkRelease();
@@ -1991,9 +1995,11 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   async #prepareTaskCopy(ctx: Context, project: Project, task: Task, origin?: CheckOrigin) {
     await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
     const budgetAlreadyPaused = ctx.building !== undefined;
+    const waitMessage = landingCheckWait(origin, task.landing?.checks_pending);
     await prepareCopy(this.store, project, task.worktree!, {
       kind: origin, base: task.base, podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id,
       log: text => this.#event(ctx.id, 'setup-started', text),
+      onWait: waitMessage ? () => this.store.activity(ctx.id, waitMessage, true) : undefined,
       onSlotWait: waiting => {
         if (budgetAlreadyPaused) return;
         if (waiting) ctx.building = Date.now();

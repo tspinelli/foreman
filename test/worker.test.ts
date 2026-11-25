@@ -1038,6 +1038,52 @@ for (const baseline of [false, true]) test(`scenario: landing reuses only a clea
   assert.equal(events.filter(e => e.type === 'gate-started' && e.data.gate === 'tests').length, baseline ? 2 : 1);
 });
 
+for (const moved of [false, true]) test(`scenario: accepted work reaches landing with the check lane occupied (base moved ${moved})`, async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const blocker = await f.store.createTask('trial', { title: 'Hold the check lane', request: 'Fix answer.js', backlog: true });
+  const started = join(f.root, 'check-started'), finished = join(f.root, 'finish-check');
+  await writeFile(join(f.repo, 'hold-check.js'), `
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { basename } from 'node:path';
+    import { setTimeout } from 'node:timers/promises';
+    if (basename(process.cwd()) === ${JSON.stringify(blocker.id)}) {
+      writeFileSync(${JSON.stringify(started)}, '');
+      while (!existsSync(${JSON.stringify(finished)})) await setTimeout(25);
+    }
+  `);
+  await writeFile(join(f.repo, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test *.test.js', posttest: 'node hold-check.js' } }));
+  f.git('add', '.'); f.git('commit', '-qm', 'Full suite with a controllable check');
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.store.writeSettings({ ...await f.store.readSettings(), concurrency: 1, heavy_at_once: 1 });
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: 'node --test {files}', tests_full: 'npm test' } });
+  await f.start();
+  const ready = await f.state('ready');
+  await f.store.updateTask(blocker.id, task => ({ ...task, backlog: false, state: 'queued', plan_version: PLAN_VERSION, size: ready.size, plan: ready.plan }));
+  try {
+    await until(async () => existsSync(started));
+    if (moved) {
+      await writeFile(join(f.repo, 'newer.txt'), 'Newer work\n');
+      f.git('add', 'newer.txt'); f.git('commit', '-qm', 'Advance main'); f.git('push', '-q');
+    }
+    assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+    if (moved) {
+      await until(async () => (await f.store.readEvents(ready.id)).some(e => e.type === 'activity' && e.text === 'Waiting to run the tests after merging newer work.'), 10000);
+      assert.equal((await f.store.getTask(ready.id)).state, 'landing');
+      assert.match(f.git('ls-remote', 'origin', 'refs/heads/main'), new RegExp('^' + f.git('rev-parse', 'HEAD')));
+    } else {
+      await until(async () => (await f.store.getTask(ready.id)).state === 'done', 10000);
+      assert.ok((await f.store.readEvents(ready.id)).some(e => e.type === 'gate-skipped' && e.text.includes('exact code')));
+    }
+    assert.equal((await f.store.getTask(blocker.id)).state, 'checking');
+  } finally { await writeFile(finished, ''); }
+  const done = await f.state('done');
+  assert.match(f.git('ls-remote', 'origin', 'refs/heads/main'), new RegExp('^' + done.landed_commit));
+  const events = await f.store.readEvents(done.id);
+  assert.equal(events.filter(e => e.type === 'gate-started' && e.data.gate === 'tests').length, moved ? 2 : 1);
+});
+
 test('a passed test named after a failure does not make a real failure look like a check that could not run', async () => {
   const { cannotRun } = await import('../src/worker/index.ts');
   assert.equal(cannotRun('✔ Leftover build detection stops the group (3ms)\nok 4 - command not found is diagnosed\n✖ adds numbers (1ms)\n  AssertionError: 1 !== 2'), false);
