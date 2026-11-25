@@ -49,6 +49,12 @@ export function sortedFix(output: string, failure: string, known: string[]) {
 export function failingTestNames(output: string): string[] {
   return [...stripVTControlCharacters(output).matchAll(/^\s*not ok \d+\s*-\s*(.+)$/gm)].map(match => match[1].trim());
 }
+export function retryLegacyCheck(command: string, output: string) {
+  const names = failingTestNames(output);
+  if (!names.length || !/^(?:\S*\/)?node\s+--test\b/.test(command)) return command;
+  const pattern = names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return command.replace(/--test\b/, '--test --test-name-pattern=' + "'" + pattern.replaceAll("'", "'\\''") + "'");
+}
 export function cannotRun(output: string): boolean {
   // Titles of tests that passed are not evidence: a test named after a failure it covers must not look like that failure.
   return /database is locked|leftover build|CoreSimulatorService|No space left on device|ENOTCACHED|(?:configuration|validation|config|startup)\s*error|error (?:while|when) (?:loading|parsing).*config|failed to (?:load|parse|read).*config|cannot (?:find|load).*?(?:preset|jest|vitest)|preset .*not found|command not found|(?:sh|bash|zsh): .*not found|could not (?:find|resolve).*(?:config|preset)|ERR_MODULE_NOT_FOUND.*(?:jest|vitest)/i.test(stripVTControlCharacters(output).replace(/^\s*(?:✔|ok \d|# Subtest:).*$/gm, ''));

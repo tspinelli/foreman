@@ -1,3 +1,4 @@
+import { checkSuite, reportSuiteFailure } from './suite-check.ts';
 import { featuresFor, featureFinish, waitingForBase } from '../core/features.ts';
 import { withHeavy } from './machine.ts';
 import { markBuildPid, type BuildRelease } from './build-queue.ts';
@@ -243,6 +244,13 @@ export class ReleaseManager {
     // A release that failed after its version commit is left as it is, so the command can pick up where it stopped.
     const resuming = previous?.ok === false && (await git(copy, ['rev-list', '--count', source + '..HEAD'], this.#signal())) !== '0';
     if (!resuming) await git(copy, ['reset', '--hard', source], this.#signal());
+    const checkSignal = this.#controller.signal;
+    const checkedCommit = await git(copy, ['rev-parse', 'HEAD'], this.#signal());
+    const failure = await checkSuite(this.store, project, checkedCommit, slot, checkSignal);
+    if (failure) {
+      await reportSuiteFailure(this.store, project, checkedCommit, failure, 'Pre-release', checkSignal);
+      throw new Error('The full test suite failed before release. ' + failure);
+    }
     const onBranch = await buildNumber(copy, source, this.#signal(), project.subdir);
     const onBase = state.feature ? await nextBuild(project.repo, project.base, project.subdir) : undefined;
     const before = onBase === undefined ? onBranch : Math.max(onBranch ?? 0, Number(onBase) - 1);

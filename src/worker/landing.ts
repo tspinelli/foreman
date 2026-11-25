@@ -3,7 +3,7 @@ import { dirname, join, relative } from 'node:path';
 import { safePath, withLock } from '../core/files.ts';
 import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { removeCopy, temporaryCopy } from './cleanup.ts';
-import { ensureWorktree, featureHead, git, resolveBase, workdir } from './git.ts';
+import { changedFilesFrom, ensureWorktree, featureHead, git, resolveBase, workdir } from './git.ts';
 import type { Context } from './index.ts';
 import { keepLocalBase } from './local-base.ts';
 import { refreshNativeNote } from './project-map.ts';
@@ -23,7 +23,7 @@ interface LandingHost {
   recovering: Set<string>;
   task(ctx: Context): Promise<Task>;
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<void>;
-  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-batch', newFiles: undefined, options: { candidate: Task; strict: boolean }): Promise<{ exit: number }[]>;
+  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-batch', newFiles: string[], options: { candidate: Task; strict: boolean; testBase: string }): Promise<{ exit: number }[]>;
 }
 
 export class Interrupted extends Error {}
@@ -125,7 +125,9 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
 
     const start = Date.now();
     const candidate = { ...first, worktree: copy, base: fetched, lane: undefined, gates: undefined, lockfiles: undefined };
-    const checks = await host.checks(ctx, project, await workdir(copy, project.subdir), base, 'landing-batch', undefined, { candidate, strict: true }).catch(error => {
+    const testBase = await run(['merge-base', '--octopus', fetched, ...new Set(members.map(({ task }) => task.base!))]);
+    const inputs = await changedFilesFrom(candidate, testBase, project.subdir, signal);
+    const checks = await host.checks(ctx, project, await workdir(copy, project.subdir), base, 'landing-batch', inputs, { candidate, strict: true, testBase }).catch(error => {
       signal.throwIfAborted();
       if (error instanceof Interrupted) throw error;
       return undefined;
@@ -335,9 +337,13 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). An agent merged both changes; checks are running again.`);
         }
         if (feature || isolate || task.landing?.checks_pending || fullSuite(project)) {
-          const files = previousBase ? (await git(task.worktree!, ['diff', '--name-only', '--no-renames', '-z', previousBase, fetched], signal))
-            .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file)) : undefined;
-          const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', task.landing?.checks_pending ? files : [], { strict: Boolean(feature) || isolate });
+          // Related tests include upstream changes since the task's check or the last landing attempt.
+          const since = previousBase ?? (fullSuite(project) ? task.base : undefined);
+          const files = !task.landing?.checks_pending ? [] : since
+            ? (await run(['diff', '--name-only', '--no-renames', '-z', since, fetched]))
+              .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file))
+            : undefined;
+          const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', files, { strict: Boolean(feature) || isolate });
           const failed = checks.find(check => check.exit);
           if (failed) { await checkStopped(failed, fetched); return; }
           task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate } }));

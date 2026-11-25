@@ -229,7 +229,7 @@ export async function repoCheck(path: unknown): Promise<any> {
       gates.tests ??= 'npm test';
       reasons['npm test'] = 'package.json has a non-interactive test script.'; reasons['gates.tests'] ??= reasons['npm test'];
     }
-    if (gates.tests_full) reasons['gates.tests_full'] = 'Runs the complete suite at landing.';
+    if (gates.tests_full) reasons['gates.tests_full'] = 'Runs the complete suite overnight and before release.';
   } catch { /* A missing/invalid package does not prevent inspecting the repo. */ }
   if (rootFiles.some(name => /^biome\.jsonc?$/.test(name)) || pkg.dependencies?.['@biomejs/biome'] || pkg.devDependencies?.['@biomejs/biome']) gates.lint ??= 'npx biome lint {files}';
   if (await exists('.swiftlint.yml')) gates.lint ??= 'swiftlint lint --quiet {files}';

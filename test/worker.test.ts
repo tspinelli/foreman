@@ -1055,7 +1055,7 @@ test('native check diagnostics retain relative paths when run in the build copy'
   assert.match(log, /\/trial\/_build\/ios\/Foo\.m:12:/);
 });
 
-test('scenario: related gate learns a parallel failure, then landing runs the complete suite', async t => {
+test('scenario: related gate learns a parallel failure, then landing runs the complete suite when opted in', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const marker = JSON.stringify(join(f.root, 'attempt'));
   await writeFile(join(f.repo, 'sometimes.test.js'), `
@@ -1070,7 +1070,7 @@ test('scenario: related gate learns a parallel failure, then landing runs the co
   f.git('add', '.'); f.git('commit', '-qm', 'Related test cases');
   const project = await f.store.getProject('trial');
   await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 1, test_files_at_once: 3 });
-  await f.store.writeProject({ ...project, checks: [], gates: { tests: 'node --test {files}', tests_full: 'node --test *.test.js', test_files_at_once: 2 } });
+  await f.store.writeProject({ ...project, checks: [], gates: { tests: 'node --test {files}', tests_full: 'node --test *.test.js', tests_full_at_landing: true, test_files_at_once: 2 } });
   await f.start();
   const ready = await f.state('ready'), gate = ready.gates.find((g: Gate) => g.key === 'tests');
   assert.deepEqual(gate.tests_ran, ['answer.test.js', 'sometimes.test.js']);
@@ -1084,7 +1084,7 @@ test('scenario: related gate learns a parallel failure, then landing runs the co
   assert.equal(events.filter(e => e.type === 'check-passed' && e.data.gate === 'tests' && e.data.selected).length, 2);
 });
 
-for (const baseline of [false, true]) test(`scenario: landing reuses only a clean full-suite pass (baseline failure ${baseline})`, async t => {
+for (const baseline of [false, true]) test(`scenario: landing reuses a clean related pass (baseline failure ${baseline})`, async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   await writeFile(join(f.repo, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test *.test.js', posttest: 'echo ran >> .fake-full-suite' } }));
   f.git('add', 'package.json'); f.git('commit', '-qm', 'Full suite with a lifecycle hook');
@@ -1095,8 +1095,8 @@ for (const baseline of [false, true]) test(`scenario: landing reuses only a clea
   await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: 'node --test {files}', tests_full: 'npm test' } });
   await f.start();
   const ready = await f.state('ready');
-  if (!baseline) assert.equal(await readFile(join(ready.worktree, '.fake-full-suite'), 'utf8'), 'ran\n');
-  assert.match(ready.gates.find((g: Gate) => g.key === 'tests').detail, /full suite/);
+  assert.equal(existsSync(join(ready.worktree, '.fake-full-suite')), false);
+  assert.match(ready.gates.find((g: Gate) => g.key === 'tests').detail, /Ran 1 of 1 test files/);
   await f.store.transition(f.task.id, 'accept'); await f.state('done');
   const events = await f.store.readEvents(f.task.id);
   assert.equal(events.some(e => e.type === 'gate-skipped' && e.text.includes('exact code')), !baseline);
@@ -1116,8 +1116,11 @@ for (const moved of [false, true]) test(`scenario: accepted work reaches landing
       while (!existsSync(${JSON.stringify(finished)})) await setTimeout(25);
     }
   `);
-  await writeFile(join(f.repo, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test *.test.js', posttest: 'node hold-check.js' } }));
-  f.git('add', '.'); f.git('commit', '-qm', 'Full suite with a controllable check');
+  const answerTest = join(f.repo, 'answer.test.js');
+  await writeFile(answerTest, "import './hold-check.js';\n" + await readFile(answerTest, 'utf8'));
+  await writeFile(join(f.repo, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test *.test.js' } }));
+  for (const file of ['smoke.test.js', 'unlinked.test.js']) await writeFile(join(f.repo, file), '');
+  f.git('add', '.'); f.git('commit', '-qm', 'Related suite with a controllable check');
   const remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
@@ -1147,6 +1150,7 @@ for (const moved of [false, true]) test(`scenario: accepted work reaches landing
   assert.match(f.git('ls-remote', 'origin', 'refs/heads/main'), new RegExp('^' + done.landed_commit));
   const events = await f.store.readEvents(done.id);
   assert.equal(events.filter(e => e.type === 'gate-started' && e.data.gate === 'tests').length, moved ? 2 : 1);
+  if (moved) assert.match(done.gates.find((gate: Gate) => gate.key === 'tests').landing_tests, /Ran 2 of 3 test files/);
 });
 
 test('a passed test named after a failure does not make a real failure look like a check that could not run', async () => {
@@ -1158,7 +1162,7 @@ test('a passed test named after a failure does not make a real failure look like
 test('a test runner that cannot start stops without fixes and permits retry or accept-anyway', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const command = `echo 'Validation Error: missing preset'; exit 1`;
-  const project = await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: 'node --test {files}', tests_full: command } });
+  const project = await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: command } });
   const worker = await f.start(); const stuck = await f.state('stuck');
   assert.equal(stuck.needs_you_reason, "The check itself couldn't run: Validation Error: missing preset.");
   const gate = stuck.gates!.find(g => g.key === 'tests')!;

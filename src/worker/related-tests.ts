@@ -12,11 +12,12 @@ import { git } from './git.ts';
 import { quoteCommand } from './build-errors.ts';
 import { fullSuite, gateScope } from './config.ts';
 
+const documentFile = (file: string) => /\.(?:md|mdx|rst|adoc)$/i.test(file);
 const extensions = ['.ts', '.js', '.mts', '.mjs', '.cts', '.cjs', '.tsx', '.jsx'];
 const sourceFile = (file: string) => extensions.some(ext => file.endsWith(ext));
 type Imports = { edges: string[]; unresolved: string[] };
-type TestMap = { tests: string[]; imports: Record<string, Imports>; alias?: string };
-type Selection = { files: string[]; skipped: number; reason?: string; full: boolean; unresolved: string[] };
+type TestMap = { tests: string[]; imports: Record<string, Imports>; alias?: string; words?: Record<string, string[]>; sizes?: Record<string, number> };
+type Selection = { files: string[]; skipped: number; reason?: string; scripts?: string[]; full: boolean; unresolved: string[] };
 
 function importsOf(file: string, source: string, known: Set<string>, map: TestMap): Imports {
   const edges = new Set<string>(), unresolved: string[] = [];
@@ -40,12 +41,14 @@ async function inventory(cwd: string, signal: AbortSignal) {
   const deleted = new Set((await git(cwd, ['ls-files', '--deleted', '-z', '--', '.'], signal)).split('\0'));
   return [...new Set(paths.split('\0').filter(file => file && !deleted.has(file)))].sort();
 }
-async function importMap(store: ForemanStore, project: Project, cwd: string, files: string[], signal: AbortSignal) {
+async function importMap(store: ForemanStore, project: Project, cwd: string, files: string[], changed: string[], signal: AbortSignal) {
   const run = (args: string[]) => git(cwd, args, signal);
   const dirty = new Set((await run(['diff', '--relative', '--name-only', '--no-renames', '-z', 'HEAD', '--', '.'])).split('\0')
     .concat((await run(['ls-files', '--others', '--exclude-standard', '-z', '--', '.'])).split('\0')).filter(Boolean));
   const readable = (file: string) => !file.endsWith('docs/agent-handoff.md') && !looksSecret(file) && agentsMayRead(project, file) && agentsMayRead(project, join(project.subdir, file));
-  const hash = createHash('sha256').update(JSON.stringify([project.subdir, project.share_agents, files]));
+  const known = new Set(files);
+  const missing = changed.filter(file => !known.has(file)).sort();
+  const hash = createHash('sha256').update(JSON.stringify([4, project.subdir, project.share_agents, files, missing]));
   for (const file of dirty) {
     hash.update('\0' + file + '\0');
     if (readable(file) && files.includes(file)) {
@@ -59,8 +62,8 @@ async function importMap(store: ForemanStore, project: Project, cwd: string, fil
   if (cached) {
     try { return JSON.parse(cached) as TestMap; } catch { /* Rebuild an incomplete cache. */ }
   }
-  const known = new Set(files);
-  const map: TestMap = { tests: files.filter(testFile), imports: Object.create(null) };
+  for (const file of missing) known.add(file);
+  const map: TestMap = { tests: files.filter(testFile), imports: Object.create(null), words: Object.create(null), sizes: Object.create(null) };
   for (const file of files) {
     const config = /(?:^|\/)(?:ts|js)config[^/]*\.json$/.test(file);
     if (!config && !sourceFile(file)) continue;
@@ -71,46 +74,132 @@ async function importMap(store: ForemanStore, project: Project, cwd: string, fil
     }
     const source = await readFile(path, 'utf8');
     if (config) { if (/"(?:paths|baseUrl|extends)"\s*:/.test(source)) map.alias ??= file; }
-    else map.imports[file] = importsOf(file, source, known, map);
+    else {
+      const imports = map.imports[file] = importsOf(file, source, known, map);
+      if (!testFile(file)) continue;
+      map.sizes![file] = source.length;
+      map.words![file] = [...new Set(source.match(/[\w$]+/g))];
+      for (const match of source.matchAll(/\b(?:readFile(?:Sync)?|createReadStream|URL|join|resolve)\(\s*(?:new URL\(\s*)?['"]([^'"\n]+)['"]/g)) {
+        const literal = match[1];
+        const path = join(dirname(file), literal);
+        const target = known.has(path) ? path : literal;
+        if (known.has(target) && target.includes('/') && !imports.edges.includes(target)) imports.edges.push(target);
+      }
+      // Tests can pass a path through a table or variable before reading it.
+      const edges = new Set(imports.edges);
+      for (const [, literal] of source.matchAll(/['"]((?:[\w.@-]+\/)+[\w.@-]+)['"]/g)) {
+        const local = join(dirname(file), literal);
+        const target = /^(?:\.\.?)\//.test(literal) || !known.has(literal) ? local : literal;
+        if (known.has(target)) edges.add(target);
+      }
+      imports.edges = [...edges];
+    }
   }
   await atomicWrite(cache, JSON.stringify(map));
   return map;
 }
 
-export async function selectTests(store: ForemanStore, project: Project, cwd: string, changed: string[], signal: AbortSignal, paths?: string[]): Promise<Selection> {
+export async function selectTests(store: ForemanStore, project: Project, cwd: string, changed: string[], signal: AbortSignal, paths?: string[], base = 'HEAD', suite?: string[]): Promise<Selection> {
   cwd = await realpath(cwd);
   paths ??= await inventory(cwd, signal);
+  if (changed.every(documentFile)) return { files: [], skipped: (suite ?? paths.filter(testFile)).length, full: false, reason: 'Only documentation changed.', unresolved: [] };
   try {
-    const map = await importMap(store, project, cwd, paths, signal);
+    const map = await importMap(store, project, cwd, paths, changed, signal);
     const always = project.gates?.tests_always ?? [];
     const tests = [...new Set([...map.tests, ...always.filter(file => paths.includes(file))])];
-    return selectMapped({ ...map, tests }, changed, always);
+    return await selectMapped({ ...map, tests: suite ?? tests }, changed, always, cwd, base, signal);
   } catch {
     signal.throwIfAborted();
-    return { full: true, reason: 'The import map could not be read.', files: paths.filter(testFile), skipped: 0, unresolved: [] };
+    const tests = suite ?? paths.filter(testFile);
+    const files = smokeFiles(tests, project.gates?.tests_always ?? []);
+    return { full: false, reason: 'The import map could not be read. Running smoke tests.', files, skipped: tests.length - files.length, unresolved: [] };
   }
 }
-function selectMapped(map: TestMap, changed: string[], always?: string[]): Selection {
-  const full = (reason: string, unresolved: string[] = []): Selection => ({ files: map.tests, skipped: 0, full: true, reason, unresolved });
-  if (map.alias) return full('Project import aliases prevent a complete match (' + map.alias + ').', [map.alias]);
-  const selected = new Set(always);
-  for (const path of selected) if (!map.tests.includes(path)) return full('The always-run file ' + path + ' is missing from the test inventory.');
-  for (const file of changed) {
-    if (map.tests.includes(file)) selected.add(file);
-    let reached = 0;
-    for (const test of map.tests) {
-      const direct = map.imports[test]?.edges ?? [];
-      const via = direct.filter(dep => map.imports[dep]?.edges.includes(file));
-      if (test !== file && !direct.includes(file) && !via.length) continue;
-      const unresolved = [test, ...via, file].flatMap(dep => map.imports[dep]?.unresolved ?? []);
-      if (unresolved.length) return full('An import on the test path for ' + file + ' could not be resolved.', unresolved);
-      reached++; selected.add(test);
+
+function smokeFiles(tests: string[], always: string[], sizes: Record<string, number> = {}) {
+  const configured = always.filter(file => tests.includes(file));
+  if (configured.length) return configured;
+  const named = tests.filter(file => /(?:^|[./_-])smoke(?:[./_-]|$)/i.test(file));
+  return (named.length ? named : [...tests].sort((a, b) => (sizes[a] ?? Infinity) - (sizes[b] ?? Infinity))).slice(0, 2);
+}
+
+async function selectMapped(map: TestMap, changed: string[], always: string[], cwd: string, base: string, signal: AbortSignal): Promise<Selection> {
+  const selected = new Set<string>(), scripts = new Set<string>(), reasons = new Set<string>(), unresolved = new Set<string>();
+  const files = changed.filter(file => !documentFile(file));
+  const smoke = () => smokeFiles(map.tests, always, map.sizes).forEach(test => selected.add(test));
+  const dependents = new Map<string, string[]>();
+  for (const [source, { edges }] of Object.entries(map.imports)) {
+    for (const dependency of edges) {
+      const parents = dependents.get(dependency);
+      if (parents) parents.push(source);
+      else dependents.set(dependency, [source]);
     }
-    if (!reached) return full('No test could be linked to ' + file + '.');
-    if (!map.tests.includes(file) && reached > map.tests.length / 2) return full(file + ' is used by more than half the tests.');
   }
-  if (!selected.size || selected.size === map.tests.length) return full(selected.size ? 'All test files were selected.' : 'No test files could be selected.');
-  return { files: [...selected].sort(), skipped: map.tests.length - selected.size, full: false, unresolved: [] };
+  if (map.alias) reasons.add('Project import aliases may hide links (' + map.alias + ').');
+  for (const file of files) {
+    if (map.tests.includes(file)) { always.filter(test => map.tests.includes(test)).forEach(test => selected.add(test)); selected.add(file); continue; }
+    const reachable = new Set([file]);
+    for (const dependency of reachable) {
+      for (const parent of dependents.get(dependency) ?? []) reachable.add(parent);
+    }
+    const linked = map.tests.filter(test => reachable.has(test));
+    const onTestPath = new Set(linked);
+    for (const source of onTestPath) {
+      for (const spec of map.imports[source]?.unresolved ?? []) unresolved.add(spec);
+      for (const dependency of map.imports[source]?.edges ?? []) {
+        if (reachable.has(dependency)) onTestPath.add(dependency);
+      }
+    }
+    if (!linked.length) {
+      if (sourceFile(file) && /(?:^|\/)scripts?\//.test(file) && /\.(?:[cm]?[jt]s)$/.test(file)) {
+        if (map.imports[file] && !map.imports[file].unresolved.includes('unavailable source')) {
+          scripts.add(file);
+          reasons.add('No linked tests for ' + file + '. Checking its syntax.');
+        } else reasons.add('No linked tests for ' + file + '. The script is unavailable.');
+      } else { smoke(); reasons.add('No test could be linked to ' + file + '. Running smoke tests.'); }
+      continue;
+    }
+    if (linked.length > map.tests.length / 2 && sourceFile(file) && map.imports[file] && !map.imports[file].unresolved.includes('unavailable source')) {
+      const patch = await git(cwd, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--relative', '-U0', base, '--', file], signal);
+      const hunks = patch.split(/^@@ /m).slice(1);
+      if (/\.[cm]?ts$/.test(file) && hunks.length && hunks.every(hunk => {
+        const [context, ...lines] = hunk.trimEnd().split('\n');
+        return /@@\s+(?:export\s+)?(?:interface|type)\s+\w+/.test(context) &&
+          lines.length && lines.every(line => /^[+-]\s+[\w$]+\?\s*:/.test(line));
+      })) {
+        scripts.add(file);
+        reasons.add('Only optional type fields changed in ' + file + '. Checking its syntax.');
+        continue;
+      }
+      const names = new Set<string>();
+      const lines = (await readFile(await safePath(cwd, file), 'utf8')).split('\n');
+      const declaration = /\b(?:function|class|interface|type|const|let|enum)\s+([\w$]+)/;
+      const method = /^\s+(?!(?:if|for|while|switch|catch|with)\b)(?:(?:public|private|protected|static|async|override|get|set)\s+)*(#?[\w$]+)\s*\([^)]*\)\s*(?::[^{}]+)?\s*\{$/;
+      for (const hunk of hunks) {
+        const [header, ...edits] = hunk.split('\n');
+        const at = Number(/\+(\d+)/.exec(header)?.[1]);
+        const indentation = lines[at - 1]?.match(/^\s*/)?.[0].length ?? 0;
+        for (const line of [header, ...edits.filter(line => /^[+-]/.test(line))]) {
+          const match = declaration.exec(line) ?? method.exec(line.slice(1));
+          if (match) names.add(match[1]);
+        }
+        for (let i = at - 1; i >= 0; i--) {
+          const line = lines[i];
+          if (!line.trim() || (line.match(/^\s*/)?.[0].length ?? 0) > indentation) continue;
+          const match = method.exec(line) ?? (!/^\s/.test(line) ? declaration.exec(line) : null);
+          if (match) { names.add(match[1]); break; }
+          if (!/^\s/.test(line)) break;
+        }
+      }
+      map.tests.filter(test => map.words?.[test]?.some(word => names.has(word))).forEach(test => selected.add(test));
+      smoke();
+      reasons.add('Matched changed names in ' + file + ' and included smoke tests.');
+    } else linked.forEach(test => selected.add(test));
+    always.filter(test => map.tests.includes(test)).forEach(test => selected.add(test));
+  }
+  if (unresolved.size) reasons.add('Unresolved imports on linked test paths: ' + [...unresolved].join(', ') + '.');
+  return { files: [...selected].sort(), scripts: [...scripts], skipped: map.tests.length - selected.size, full: false,
+    reason: [...reasons].join(' ') || 'Selected tests linked to changed files.', unresolved: [...unresolved] };
 }
 
 export async function testConcurrency(store: ForemanStore, project: Project) {
@@ -118,8 +207,7 @@ export async function testConcurrency(store: ForemanStore, project: Project) {
 }
 export interface TestRun {
   command: string; full: boolean; files: string[]; skipped: number; reason?: string;
-  // Native related modes consume changed source paths and report their test files after execution.
-  native?: boolean; nativeTemplate?: string; folder?: string; inputs?: string[]; node?: { template: string; alone: string[]; concurrency: number; retryFile?: (file: string) => string };
+  native?: boolean; runnerSelected?: boolean; nativeTemplate?: string; folder?: string; node?: { template: string; alone: string[]; concurrency: number; retryFile?: (file: string) => string };
 }
 export function parallelFiles(run?: TestRun) {
   if (!run?.node || run.node.concurrency <= 1) return [];
@@ -139,7 +227,7 @@ export function nodeCommand(node: NonNullable<TestRun['node']>, files: string[],
   if (!parallel.length || !alone.length) return group(files, parallel.length ? node.concurrency : 1);
   return '(' + group(parallel, node.concurrency) + '); first=$?; (' + group(alone, 1) + '); last=$?; test "$first" -eq 0 && test "$last" -eq 0';
 }
-export async function planTests(store: ForemanStore, project: Project, cwd: string, changed: string[], signal: AbortSignal, landing = false): Promise<TestRun | undefined> {
+export async function planTests(store: ForemanStore, project: Project, cwd: string, changed: string[], signal: AbortSignal, landing = false, base = 'HEAD'): Promise<TestRun | undefined> {
   const full = fullSuite(project);
   if (!full) return;
   const template = project.gates!.tests!.trim();
@@ -177,21 +265,30 @@ export async function planTests(store: ForemanStore, project: Project, cwd: stri
     const prefixLength = command.length - tool.length;
     return command.slice(0, prefixLength) + tool.replace(/^((?:npx )?(?:jest|vitest(?: (?:run|related))?))\b/, '$1 --maxWorkers=' + concurrency);
   };
-  if (native && !landing) {
-    const inputs = [...new Set([...changed, ...(project.gates?.tests_always ?? [])])];
-    const applicable = inputs.filter(file => /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte)$/i.test(file) && (!scope || scope.dir === '.' || file.startsWith(scope.dir + '/')));
-    if (changed.length && applicable.length === inputs.length) {
-      const nativeTemplate = withWorkers(template);
-      return { command: expand(nativeTemplate, applicable), native, nativeTemplate, folder: scope?.dir, inputs: applicable, files: tests, skipped: 0, full: false };
+  const explicitTemplate = native
+    ? withWorkers(template.replace(/--findRelatedTests\b/, '--runTestsByPath').replace(/\bvitest\s+related\b/, 'vitest run').replace(/\brun\s+--run\b/, 'run'))
+    : template;
+  const forceFull = landing && project.gates?.tests_full_at_landing;
+  const inputs = changed.filter(file => !documentFile(file));
+  if (native && !forceFull && inputs.length) {
+    const applicable = [...new Set([...inputs, ...(project.gates?.tests_always ?? [])])];
+    if (applicable.every(file => !scope || scope.dir === '.' || file.startsWith(scope.dir + '/'))) {
+      return { command: expand(withWorkers(template), applicable), native, runnerSelected: true,
+        nativeTemplate: explicitTemplate, folder: scope?.dir, files: tests, skipped: 0, full: false,
+        reason: 'The runner selected tests from changed files using its own import resolution.' };
     }
   }
-  const selection = landing || native ? { full: true, files: tests, skipped: 0, reason: landing ? 'Checking the complete result at landing.' : 'The runner cannot match every changed file.' }
-    : await selectTests(store, project, cwd, changed, signal, paths);
+  const selection = forceFull || native && inputs.length
+    ? { full: true, files: tests, skipped: 0, reason: forceFull ? 'Full-suite checks are enabled at landing.' : 'Changed paths are outside the related-test command folder.' }
+    : await selectTests(store, project, cwd, changed, signal, paths, base, tests);
+  const scripts = 'scripts' in selection ? (selection.scripts as string[] ?? []) : [];
+  const syntax = scripts.map(file => 'node --check ' + quoteCommand('./' + file)).join(' && ');
+  if (!selection.full && !selection.files.length) return { ...selection, command: syntax };
   const runFull = selection.full || selection.files.some(file => !tests.includes(file));
   const result = runFull ? { ...selection, full: true, skipped: 0, files: tests, reason: selection.reason || 'A selected test is outside the configured full suite or command folder.', command: native ? withWorkers(full) : full }
-    : { ...selection, command: expand(template, selection.files) };
+    : { ...selection, command: [syntax, expand(explicitTemplate, selection.files)].filter(Boolean).join(' && ') };
   const nodeTemplate = template.replace(/\s+--test-concurrency(?:=|\s+)\d+\b/g, '');
-  if (!/^(?:[\w./-]*\/)?node\s+--test(?:\s+--[\w-]+(?:=[\w./@-]+)?)*\s+\{files\}$/.test(gateScope(nodeTemplate)?.tool ?? nodeTemplate)) return { ...result, native, folder: scope?.dir };
+  if (!/^(?:[\w./-]*\/)?node\s+--test(?:\s+--[\w-]+(?:=[\w./@-]+)?)*\s+\{files\}$/.test(gateScope(nodeTemplate)?.tool ?? nodeTemplate)) return { ...result, native, nativeTemplate: explicitTemplate, folder: scope?.dir };
 
   const list = 'test/fixtures/run-alone.json';
   const tracked = await git(cwd, ['ls-files', '-z', '--', list], signal);
@@ -199,7 +296,7 @@ export async function planTests(store: ForemanStore, project: Project, cwd: stri
   if (!fileList(defaults)) throw new Error('The tracked run-alone list must contain project-relative test paths.');
   const learned = (await store.getProject(project.id)).gates?.tests_alone ?? [];
   const node = { template: nodeTemplate, alone: [...new Set([...defaults, ...learned])], concurrency };
-  if (!runFull) return { ...result, node, command: nodeCommand(node, result.files) };
+  if (!runFull) return { ...result, node, command: [syntax, nodeCommand(node, result.files)].filter(Boolean).join(' && ') };
   if (simple) {
     const concurrency = node.alone.length && (!patterns.length || patterns.some(pattern => paths.some(file => file.startsWith(join(folder, pattern) + '/')))) ? 1 : node.concurrency;
     const shell = quoteCommand(fileURLToPath(new URL('./test-script-shell.sh', import.meta.url)));
@@ -217,27 +314,47 @@ export async function planTests(store: ForemanStore, project: Project, cwd: stri
   }
   return result;
 }
+export function failedTestFiles(run: TestRun | undefined, output: string, cwd: string) {
+  if (!run) return [];
+  if (run.native) {
+    const lines = stripVTControlCharacters(output).split('\n');
+    return run.files.filter(file => lines.some(line => {
+      const heading = /^\s*(?:FAIL|[❯×✖])\s+(.+)$/.exec(line)?.[1];
+      const path = relative(run.folder ?? '.', file);
+      return heading === path || heading?.startsWith(path + ' ');
+    }));
+  }
+  if (!run.node) return [];
+  const failures = stripVTControlCharacters(output).split(/^\s*not ok \d+[^\n]*\n/gm).slice(1);
+  const files = failures.map(block => {
+    const location = /^\s*location: ['"]?(.+?):\d+:\d+['"]?\s*$/m.exec(block.split('...\n')[0])?.[1];
+    const path = location?.startsWith('file:///') ? fileURLToPath(location) : location;
+    return run.files.find(file => path === file || path === join(cwd, file));
+  });
+  return files.every(Boolean) ? [...new Set(files as string[])] : [];
+}
 export function baselineCommand(run: TestRun, files: string[], template: string) {
-  if (run.full) return run.command;
+  if (run.node?.retryFile && files.length) return 'code=0; ' + files.map(file => '(' + run.node!.retryFile!(file) + ') || code=1').join('; ') + '; exit "$code"';
+  if (run.full && !run.node && !run.nativeTemplate) return;
   return files.length ? run.node ? nodeCommand(run.node, files) : expand(run.nativeTemplate ?? template, files) : undefined;
 }
 export function testDetails(run: TestRun, output: string) {
   const lines = stripVTControlCharacters(output).split('\n');
   const listed = lines.filter(line => line.startsWith('Foreman test file: ')).map(line => join(run.folder ?? '.', line.slice('Foreman test file: '.length)));
-  const ran = run.full && listed.length ? listed : run.native ? run.files.filter(file => lines.some(line =>
+  const ran = run.full && listed.length ? listed : run.runnerSelected ? run.files.filter(file => lines.some(line =>
     /^\s*(?:PASS|FAIL|[✓✔❯×])\s/.test(line) && line.includes(relative(run.folder ?? '.', file)))) : run.files;
-  const skipped = run.full ? 0 : run.native ? run.files.length - ran.length : run.skipped;
+  const skipped = run.runnerSelected ? run.files.length - ran.length : run.skipped;
   return { tests_ran: ran, tests_skipped: skipped, tests_reason: run.reason,
-    detail: run.full ? 'Ran the full suite (0 skipped). ' + run.reason : 'Ran ' + ran.length + ' of ' + (ran.length + skipped) + ' test files (' + skipped + ' skipped).' };
+    detail: 'Ran ' + ran.length + ' of ' + (ran.length + skipped) + ' test files. ' + (run.reason ?? 'The runner selected tests related to the changed files.') };
 }
 export async function cleanTree(cwd: string, signal: AbortSignal) {
   if (await git(cwd, ['status', '--porcelain', '--untracked-files=all'], signal)) return;
   return git(cwd, ['rev-parse', 'HEAD^{tree}'], signal);
 }
-export async function passedTree(store: ForemanStore, project: Project, tree: string | undefined, record = false) {
+export async function passedTree(store: ForemanStore, project: Project, tree: string | undefined, record = false, task?: string) {
   if (!tree) return false;
   const path = await store.path('cache', 'passed-trees', project.id + '.json');
-  const key = JSON.stringify([project.subdir, fullSuite(project), tree]);
+  const key = JSON.stringify([project.subdir, project.gates?.tests, fullSuite(project), project.gates?.tests_always, task, tree]);
   return withLock(path, async () => {
     const passed: string[] = JSON.parse(await textFile(path, '[]'));
     if (record) await atomicWrite(path, JSON.stringify([...passed.filter(entry => entry !== key), key].slice(-50)));
