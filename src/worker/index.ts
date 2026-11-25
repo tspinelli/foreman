@@ -14,7 +14,7 @@ import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePattern
 import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } from './cleanup.ts';
 import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { ImprovementRunner } from './improvement.ts';
-import { getProposal, saveProposal } from '../core/proposals.ts';
+import { FinishedProposals, WorkerPass } from './worker-pass.ts';
 import { prepareProposal, recheckQueuedProposals } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
@@ -221,6 +221,8 @@ export class Worker {
   #timer?: ReturnType<typeof setInterval>;
   #closed = true;
   #pumping = false;
+  #pass = new WorkerPass();
+  #finishedProposals = new FinishedProposals();
   #paused = false;
   #nextStart = 0;
   #nextProviderCheck = 0;
@@ -251,21 +253,24 @@ export class Worker {
   live() {
     return { active: [...this.#active.keys()], chats: [...this.#chats.keys()], improvements: this.#improvements.active.size, paused: this.#paused, closed: this.#closed };
   }
-  resume() { this.#paused = false; void this.#pump(); }
+  resume() { this.#paused = false; this.#pass.request(); void this.#pump(); }
   async start(): Promise<void> {
     if (!this.#closed) return;
     this.#closed = false;
     for (const task of await this.store.listTasks()) this.#recovering.add(task.id);
+    this.store.changes.on('proposal', this.#finishedProposals.changed);
     this.store.changes.on('change', this.#changed); this.store.changes.on('chat-stop', this.#stopChat); this.store.changes.on('chat-ended', this.#chatEnded);
     const settings = await this.store.readSettings();
     await providerState(this.store, settings, true);
     this.#nextProviderCheck = Date.now() + 15 * 60000;
     this.#timer = setInterval(() => { void this.#pump(); }, Math.max(20, settings.worker?.poll_ms ?? 250));
     this.#timer.unref();
+    this.#pass.request();
     await this.#pump();
   }
   async stop(): Promise<void> {
     this.#closed = true; await this.#improvements.stop(); clearInterval(this.#timer); this.store.changes.off('change', this.#changed); this.store.changes.off('chat-stop', this.#stopChat); this.store.changes.off('chat-ended', this.#chatEnded);
+    this.store.changes.off('proposal', this.#finishedProposals.changed);
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
     while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
@@ -277,7 +282,7 @@ export class Worker {
   }
   #chatEnded = (id: string) => { this.#endingChats.delete(id); };
   #stopChat = (id: string, pending: Promise<void>[]) => { this.#endingChats.add(id); const chat = this.#chats.get(`project:${id}`); if (chat) { chat.controller.abort(); pending.push(chat.promise); } };
-  #changed = (change: Change) => { if (change.path.endsWith('/improvement.json')) this.#improvements.wake(); if (!change.activity) void this.#pump(); };
+  #changed = (change: Change) => { if (change.path.endsWith('/improvement.json')) this.#improvements.wake(); if (!change.activity) { this.#pass.request(); void this.#pump(); } };
   async #event(id: string, type: string, text: string, data: Record<string, unknown> = {}) {
     if (type === 'cleanup-failed' && (await this.store.readEvents(id)).at(-1)?.text === text) return;
     await this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data });
@@ -285,6 +290,7 @@ export class Worker {
   #featureUpdates = new FeatureUpdates();
   async #pump(): Promise<void> {
     if (this.#closed || this.#paused || this.#pumping) return;
+    if (!this.#pass.begin(Boolean(this.#active.size || this.#chats.size || this.#improvements.active.size || this.#taskWaits.size))) return;
     this.#pumping = true;
     try {
       let [tasks, settings] = await Promise.all([this.store.listTasks(), this.store.readSettings()]);
@@ -298,6 +304,7 @@ export class Worker {
       for (const task of tasks) if (this.#recovering.has(task.id)) {
         if (await this.#recover(task)) this.#recovering.delete(task.id); else waiting.add(task.id);
       }
+      if (waiting.size) this.#pass.keepPolling();
       for (const ctx of this.#active.values()) {
         const task = tasks.find(task => task.id === ctx.id);
         if (!task || !activeStates.includes(task.state) || task.worker?.epoch !== ctx.epoch) ctx.controller.abort(new Interrupted('The owner changed the task.'));
@@ -314,7 +321,10 @@ export class Worker {
       let finishedTasks = false;
       for (let task of tasks) {
         if (this.#closed) break;
-        if (!['done', 'cancelled'].includes(task.state)) this.#cleaned.delete(task.id);
+        if (task.state !== 'done' && task.state !== 'cancelled') {
+          this.#cleaned.delete(task.id);
+          this.#finishedProposals.reset(task.id);
+        }
         if (task.state !== 'done' && task.state !== 'decision') this.#unlandedChecked.delete(task.id);
         else if (isCodeTask(task) && task.branch && !task.reverts && !waiting.has(task.id) && !this.#active.has(task.id) && this.#unlandedChecked.get(task.id) !== task.state) {
           this.#unlandedChecked.set(task.id, task.state);
@@ -340,23 +350,7 @@ export class Worker {
           await this.#event(task.reverts.task, 'undone', `Undone by ${task.id}.`);
           await this.#event(task.id, 'undo-landed', `Undid ${task.reverts.task}.`);
         }
-        if (task.state === 'done' && task.proposal_id && !this.#active.has(task.id)) {
-          for (const id of task.proposal_ids ?? [task.proposal_id]) {
-            const proposal = await getProposal(this.store, id);
-            if (proposal.status === 'applying') await saveProposal(this.store, { ...proposal, status: 'approved' });
-          }
-        }
-        if (task.state === 'cancelled' && task.proposal_id && !this.#active.has(task.id)) {
-          for (const id of task.proposal_ids ?? [task.proposal_id]) {
-            const proposal = await getProposal(this.store, id).catch(error => {
-              if (error instanceof ForemanError && error.status === 404) return undefined;
-              throw error;
-            });
-            if (proposal?.status === 'applying' && proposal.task === task.id) {
-              await saveProposal(this.store, { ...proposal, status: 'open', task: undefined });
-            }
-          }
-        }
+        if (task.proposal_id && !this.#active.has(task.id)) await this.#finishedProposals.settle(this.store, task);
         if (task.state === 'cancelled' && !waiting.has(task.id) && !this.#recovering.has(task.id) && !this.#active.has(task.id) && !this.#cleaned.has(task.id)) {
           const chat = this.#chats.get(`task:${task.id}`);
           if (chat) { chat.controller.abort(); await chat.promise; continue; }
@@ -462,9 +456,10 @@ export class Worker {
           await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
           await this.#event(task.id, 'overlap-clear', 'The shared files no longer require a wait.');
         }
-        if (task.state !== 'landing' && Date.now() < this.#nextStart) { eligible.add(task.id); continue; }
+        if (task.state !== 'landing' && Date.now() < this.#nextStart) { this.#pass.keepPolling(); eligible.add(task.id); continue; }
         const pause = task.worker?.pause;
         if (pause && pause.until > Date.now()) {
+          this.#pass.keepPolling();
           const project = await this.store.getProject(task.project);
           const step = task.kind === 'research' ? 'research' : task.kind === 'batch' || task.state === 'planning' || task.state === 'inbox' && task.lane !== 'fast' ? 'plan' : 'code';
           availability ??= await providerState(this.store, settings, false, tasks);
@@ -537,7 +532,7 @@ export class Worker {
           await this.store.saveChat(scope, id, { ...message, state: 'failed' });
           await this.store.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: `Could not answer: ${firstLine(error)}.`, state: 'failed', reply_to: message.id });
         }
-      }).finally(() => { this.#chats.delete(key); });
+      }).finally(() => { this.#chats.delete(key); this.#pass.request(); });
       this.#chats.set(key, { controller, promise });
     }
   }
@@ -863,6 +858,7 @@ export class Worker {
     }).finally(async () => {
       try { if (activeStates.includes((await this.store.getTask(ctx.id)).state)) await this.#save(ctx, task => task); } catch {}
       this.#active.delete(ctx.id);
+      this.#pass.request();
     });
   }
   async #prepareNpm(ctx: Context, task: Task) {
@@ -984,10 +980,7 @@ export class Worker {
         }
       } finally { release(); }
       const latest = await this.store.getTask(task.id);
-      if (latest.proposal_id && latest.state === 'done') for (const id of latest.proposal_ids ?? [latest.proposal_id]) {
-        const proposal = await getProposal(this.store, id);
-        if (proposal.status === 'applying') await saveProposal(this.store, { ...proposal, status: 'approved' });
-      }
+      if (latest.state === 'done') await this.#finishedProposals.settle(this.store, latest);
       return;
     }
     if (task.worker?.pause) {

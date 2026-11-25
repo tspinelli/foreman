@@ -60,6 +60,37 @@ async function fixture(t: any, request = 'Fix answer.js', queued = false, setup 
   return { root, repo, store, task, start, state, git };
 }
 
+test('scenario: an idle worker skips task scans and remembers settled proposals', async t => {
+  const { saveProposal } = await import('../src/core/proposals.ts');
+  const { store, task, start } = await fixture(t);
+  const proposalId = 'a1';
+  await saveProposal(store, {
+    id: proposalId, project: task.project, kind: 'rule-add', title: 'Add a rule', why: 'Test settlement',
+    path: 'AGENTS.md', before: null, after: 'Run the checks.', created: task.created, status: 'approved', task: task.id,
+  });
+  await store.updateTask(task.id, current => ({ ...current, state: 'done', proposal_id: proposalId, unlanded: 1 }));
+  // Improvement checks include the seeded project and read proposals for their skill inventories.
+  const improvementState = JSON.stringify({ retry_after: Date.now() + 60_000 });
+  for (const project of await store.listProjects()) {
+    await writeFile(await store.path('projects', project.id, 'improvement.json'), improvementState);
+  }
+  const scans = t.mock.method(store, 'listTasks').mock;
+  const paths = t.mock.method(store, 'path').mock;
+  const proposalReads = () => paths.calls.filter(call => call.arguments.at(-1) === proposalId + '.json').length;
+  const worker = await start();
+  const initialScans = scans.callCount();
+  assert.equal(proposalReads(), 1);
+
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(scans.callCount(), initialScans);
+  assert.equal(proposalReads(), 1);
+
+  await store.writeSettings({ ...await store.readSettings(), concurrency: 1 });
+  assert.ok(scans.callCount() > initialScans, 'a settings change wakes the worker immediately');
+  assert.equal(await worker.pauseWhenIdle(), true);
+  assert.equal(proposalReads(), 1, 'a new pass skips already settled proposals');
+});
+
 async function ownerCount(f: Awaited<ReturnType<typeof fixture>>) {
   const events = await f.store.readEvents(f.task.id);
   return events.filter(event => !event.data.auto && ownerResponses.includes(event.data.action as Action)).length;
