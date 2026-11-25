@@ -2306,6 +2306,46 @@ test('scenario: setup can pass another project’s running check while checks st
   await f.state('ready');
 });
 
+for (const mode of ['worktree only', 'cached packages', 'changed packages']) test(`scenario: setup with ${mode} takes the same-project test lane only for an install`, async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 1 });
+  const installs = join(f.root, 'installs');
+  if (mode !== 'worktree only') {
+    const project = { ...await f.store.getProject('trial'), prepare: { install_command: `mkdir -p node_modules; echo install >> '${installs}'` } };
+    await f.store.writeProject(project);
+    await writeFile(join(f.repo, '.gitignore'), '.fake-*\nnode_modules/\n');
+    await writeFile(join(f.repo, 'package-lock.json'), '{}\n');
+    f.git('add', '.gitignore', 'package-lock.json');
+    f.git('commit', '-qm', 'Add package lock');
+    const seed = join(f.root, 'seed');
+    f.git('worktree', 'add', '--detach', seed);
+    const { prepareCopy } = await import('../src/worker/preparation.ts');
+    await prepareCopy(f.store, project, seed);
+    if (mode === 'changed packages') {
+      await writeFile(join(f.repo, 'package-lock.json'), '{"lockfileVersion":3}\n');
+      f.git('commit', '-qam', 'Change package lock');
+    }
+  }
+  const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
+  const release = await acquireBuildSlot('trial-check', AbortSignal.timeout(10000), undefined, {
+    kind: 'task-check', project: 'trial', label: 'a check for Trial',
+  });
+  try {
+    await f.start();
+    const installing = 'Waiting for the Mac: Installing packages, waiting for a test run (a check for Trial is running).';
+    const checking = 'Waiting for the Mac: a check for Trial is running.';
+    const events = await until(async () => {
+      const events = await f.store.readEvents(f.task.id);
+      return events.some(event => event.text === (mode === 'changed packages' ? installing : checking)) && events;
+    }, 15000);
+    assert.equal((await f.store.getTask(f.task.id)).state, mode === 'changed packages' ? 'running' : 'checking');
+    if (mode !== 'worktree only') assert.equal(await readFile(installs, 'utf8'), 'install\n');
+    if (mode !== 'changed packages') assert.ok(!events.some(event => event.text.includes('waiting for a test run')));
+  } finally { await release(); }
+  await f.state('ready');
+  if (mode === 'changed packages') assert.equal(await readFile(installs, 'utf8'), 'install\ninstall\n');
+});
+
 test('scenario: checks waiting for the test lane leave task slots and time budgets free', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   await f.store.writeSettings({ ...await f.store.readSettings(), concurrency: 2, heavy_at_once: 1 });

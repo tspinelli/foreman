@@ -192,7 +192,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
     if (result.exit) throw new PreparationError(withoutGemNoise(result.output).trim() || `Preparation exited with status ${result.exit}.`);
   };
   let release: BuildRelease | undefined;
-  const needsSlot = () => !options.slotHeld && !release && Boolean(project.setup || artifacts.length || info.locks?.length);
+  const needsSlot = () => !options.slotHeld && !release;
   const prepare = () => {
     return withLock(cacheRoot, async () => {
       signal.throwIfAborted();
@@ -225,7 +225,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           return hash.digest('hex');
         };
         if (hashes[lock] === await signature()) continue;
-        if (needsSlot()) return;
+        if (needsSlot()) return 'Updating package lockfiles';
         const legacy = /(?:^|\s)--legacy-peer-deps(?:\s|$)/.test([project.setup, project.prepare?.install_command].join(' '));
         const command = name === 'pnpm-lock.yaml' ? 'pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts' :
           name === 'yarn.lock' ? (await exists(join(folder, '.yarnrc.yml')) ? 'YARN_ENABLE_IMMUTABLE_INSTALLS=false YARN_ENABLE_SCRIPTS=false yarn install --mode=update-lockfile' : 'yarn install --ignore-scripts') :
@@ -253,7 +253,6 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       let cache = join(cacheRoot, key);
       let previous: any; try { previous = JSON.parse(await readFile(state, 'utf8')); } catch {}
       const readyHere = !force && previous?.key === key && !(await missingFiles(root, info)).length;
-      if (!readyHere && needsSlot()) return;
       await prunePrepared(store, project.id, key);
       if (readyHere) {
         if (await exists(cache)) await utimes(cache, new Date(), new Date());
@@ -285,11 +284,15 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       if (needsPodUpdate || (!ready && previous?.key !== key) || !artifacts.length && previous?.key !== key || force || needs.length) {
         if (needs.length) await log(needs.join('\n') + '\nForeman is repairing this copy once.');
         let reinstalled = false;
-        if (project.setup && (!ready && !retainPackages && previous?.key !== key || !artifacts.length && previous?.key !== key || force === 'all')) { redone.push('setup'); await shell(project.setup, root); reinstalled = true; }
+        if (project.setup && (!ready && !retainPackages && previous?.key !== key || !artifacts.length && previous?.key !== key || force === 'all')) {
+          if (needsSlot()) return info.packages.length ? 'Installing packages' : 'Running project setup';
+          redone.push('setup'); await shell(project.setup, root); reinstalled = true;
+        }
         for (const folder of info.packages) if (!await exists(await inside(root, join(folder, 'node_modules'))) || previous?.key !== key && !ready && !retainPackages || force === 'dependencies' || force === 'all') {
           const command = project.prepare?.install_command ?? (await exists(join(root, folder, 'pnpm-lock.yaml')) ? 'pnpm install --frozen-lockfile' : await exists(join(root, folder, 'yarn.lock')) ? 'yarn install --frozen-lockfile' : 'npm ci');
           // Setup often already installed the root. Do not run it a second time.
           if (!force && (project.setup || materialized.has(join(folder, 'node_modules'))) && await exists(await inside(root, join(folder, 'node_modules'))) && previous?.key !== key) continue;
+          if (needsSlot()) return 'Installing packages';
           redone.push(`packages in ${folder}`);
           await log(`Installing dependencies in ${folder}.`);
           await shell(command.replaceAll('{folder}', quote(folder)), await inside(root, folder)); reinstalled = true;
@@ -301,6 +304,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
             const podInfo = { packages: [], pods: [folder], generated: info.generated.filter(path => path.startsWith(folder === '.' ? '' : folder + '/')) };
             // A fresh dependency install drops the files pod install wrote into packages, so pods must be installed again after it.
             if (!reinstalled && !['pods', 'all'].includes(force ?? '') && !(previous?.key !== key && affected.has(join(folder, 'Podfile.lock'))) && !(await missingFiles(root, podInfo)).length) continue;
+            if (needsSlot()) return 'Installing CocoaPods';
             const podRoot = await inside(root, folder);
             const tracked = (await git(podRoot, ['ls-files', '-z', '--', '.'], signal)).split('\0').filter(file => /(?:^|\/)(?:Podfile(?:\.lock)?|project\.pbxproj|contents\.xcworkspacedata|[^/]+\.xcconfig)$/.test(file));
             const snapshots = new Map<string, { bytes: Buffer; mode: number }>();
@@ -463,13 +467,14 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
   try {
     for (;;) {
       const prepared = await prepare();
-      if (prepared) return prepared;
-      // An install, regeneration, or restoration is needed. Drop the cache lock
+      if (typeof prepared !== 'string') return prepared;
+      // A preparation command is needed. Drop the cache lock
       // before waiting for a slot, then validate again under the lock on admission.
       options.onSlotWait?.(true);
       try {
         release = await acquireBuildSlot(options.taskId ?? project.id, signal, undefined, {
           kind: options.kind ?? 'prepare', label: 'preparation for ' + (options.taskId ?? project.name),
+          preparing: prepared,
           project: options.kind ? undefined : project.id, resource: 'prepare:' + project.id,
           capacity: (await store.readSettings()).heavy_at_once, onWait: options.onWait ?? log,
         });

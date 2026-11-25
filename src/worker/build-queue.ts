@@ -9,6 +9,7 @@ import { MachineStillBusy, maxMachineWait, waitForMachine, weight, type HeavyKin
 
 export interface BuildOptions {
   kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
+  preparing?: string;
   onWait?: (reason: string, holder?: string) => unknown;
   maxWaitMs?: number; pollMs?: number; clearBy?: number;
 }
@@ -109,9 +110,10 @@ async function abandoned({ holders, pending }: State, recoveringPid?: number) {
     return old && old.owner === job.owner && old.owner_identity === job.owner_identity && old.build_pid === job.build_pid && old.build_identity === job.build_identity;
   }, any: dead.size > 0, stoppable };
 }
+const isCheck = (job: Job) => ['task-check', 'landing-check', 'landing-batch'].includes(kind(job));
 function independentSetupAndCheck(setup: Job, check: Job) {
   return kind(setup) === 'prepare' && setup.project && check.project && setup.project !== check.project
-    && ['task-check', 'landing-check', 'landing-batch'].includes(kind(check));
+    && isCheck(check);
 }
 function blocker(entry: Job, running: Job[], waiting: Job[]) {
   const competes = (job: Job) => !independentSetupAndCheck(entry, job) && !independentSetupAndCheck(job, entry);
@@ -200,7 +202,10 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
       }
       if (step.ahead) {
         const { job: other, queued } = step.ahead;
-        await notify(other.id, `Waiting for the Mac: ${label(other)} ${queued ? 'is ahead in the queue' : 'is running'}.`);
+        const reason = opts.preparing && isCheck(other)
+          ? `Waiting for the Mac: ${opts.preparing}, waiting for a test run (${label(other)} ${queued ? 'is ahead in the queue' : 'is running'}).`
+          : `Waiting for the Mac: ${label(other)} ${queued ? 'is ahead in the queue' : 'is running'}.`;
+        await notify(other.id, reason);
         checked = false;
         await sleep(100, undefined, { signal });
       } else {
