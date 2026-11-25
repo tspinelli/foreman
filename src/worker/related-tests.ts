@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile, realpath } from 'node:fs/promises';
-import { dirname, join, relative, matchesGlob } from 'node:path';
+import { basename, dirname, join, relative, matchesGlob } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { atomicWrite, safePath, textFile, withLock } from '../core/files.ts';
@@ -15,7 +15,7 @@ import { fullSuite, gateScope } from './config.ts';
 const documentFile = (file: string) => /\.(?:md|mdx|rst|adoc)$/i.test(file);
 const extensions = ['.ts', '.js', '.mts', '.mjs', '.cts', '.cjs', '.tsx', '.jsx'];
 const sourceFile = (file: string) => extensions.some(ext => file.endsWith(ext));
-type Imports = { edges: string[]; unresolved: string[] };
+type Imports = { edges: string[]; modules?: string[]; unresolved: string[] };
 type TestMap = { tests: string[]; imports: Record<string, Imports>; alias?: string; words?: Record<string, string[]>; sizes?: Record<string, number> };
 type Selection = { files: string[]; skipped: number; reason?: string; scripts?: string[]; full: boolean; unresolved: string[] };
 
@@ -48,7 +48,7 @@ async function importMap(store: ForemanStore, project: Project, cwd: string, fil
   const readable = (file: string) => !file.endsWith('docs/agent-handoff.md') && !looksSecret(file) && agentsMayRead(project, file) && agentsMayRead(project, join(project.subdir, file));
   const known = new Set(files);
   const missing = changed.filter(file => !known.has(file)).sort();
-  const hash = createHash('sha256').update(JSON.stringify([4, project.subdir, project.share_agents, files, missing]));
+  const hash = createHash('sha256').update(JSON.stringify([5, project.subdir, project.share_agents, files, missing]));
   for (const file of dirty) {
     hash.update('\0' + file + '\0');
     if (readable(file) && files.includes(file)) {
@@ -77,6 +77,7 @@ async function importMap(store: ForemanStore, project: Project, cwd: string, fil
     else {
       const imports = map.imports[file] = importsOf(file, source, known, map);
       if (!testFile(file)) continue;
+      imports.modules = [...imports.edges];
       map.sizes![file] = source.length;
       map.words![file] = [...new Set(source.match(/[\w$]+/g))];
       for (const match of source.matchAll(/\b(?:readFile(?:Sync)?|createReadStream|URL|join|resolve)\(\s*(?:new URL\(\s*)?['"]([^'"\n]+)['"]/g)) {
@@ -123,21 +124,119 @@ function smokeFiles(tests: string[], always: string[], sizes: Record<string, num
   return (named.length ? named : [...tests].sort((a, b) => (sizes[a] ?? Infinity) - (sizes[b] ?? Infinity))).slice(0, 2);
 }
 
-async function selectMapped(map: TestMap, changed: string[], always: string[], cwd: string, base: string, signal: AbortSignal): Promise<Selection> {
-  const selected = new Set<string>(), scripts = new Set<string>(), reasons = new Set<string>(), unresolved = new Set<string>();
-  const files = changed.filter(file => !documentFile(file));
-  const smoke = () => smokeFiles(map.tests, always, map.sizes).forEach(test => selected.add(test));
+function reverseImports(map: TestMap, modulesOnly: boolean) {
   const dependents = new Map<string, string[]>();
-  for (const [source, { edges }] of Object.entries(map.imports)) {
-    for (const dependency of edges) {
+  for (const [source, { edges, modules }] of Object.entries(map.imports)) {
+    for (const dependency of modulesOnly ? modules ?? edges : edges) {
       const parents = dependents.get(dependency);
       if (parents) parents.push(source);
       else dependents.set(dependency, [source]);
     }
   }
+  return dependents;
+}
+
+function localRename(hunks: string[]) {
+  const edits = hunks.map(hunk => {
+    const lines = hunk.split('\n').slice(1);
+    return [lines.filter(line => line.startsWith('-')), lines.filter(line => line.startsWith('+'))]
+      .map(side => side.map(line => line.slice(1)));
+  });
+  for (const [before, after] of edits) {
+    for (const [index, line] of before.entries()) {
+      const declaration = /^(\s+(?:const|let|var)\s+)([\w$]+)/.exec(line);
+      const renamed = /^(\s+(?:const|let|var)\s+)([\w$]+)/.exec(after[index] ?? '');
+      if (!declaration || !renamed || declaration[2] === renamed[2]) continue;
+      if (edits.every(([oldLines, newLines]) => oldLines.length === newLines.length &&
+        oldLines.every((old, i) => {
+          for (const match of old.matchAll(/[\w$]+/g)) {
+            if (match[0] !== declaration[2]) continue;
+            const left = old.slice(0, match.index).trimEnd();
+            const right = old.slice(match.index + match[0].length).trimStart();
+            if (/[.'"]$/.test(left) || /^:/.test(right) || /[{,]$/.test(left) && /^[},]/.test(right)) return false;
+          }
+          return old.replace(/[\w$]+/g, word => word === declaration[2] ? renamed[2] : word) === newLines[i];
+        }))) return true;
+    }
+  }
+  return false;
+}
+
+function changedExports(source: string, hunks: string[], side: '+' | '-') {
+  const listed = new Map<string, string[]>();
+  for (const [, entries, from] of source.matchAll(/^export\s+(?:type\s+)?\{([^}]*)\}(\s*from\b)?/gm)) {
+    if (from) continue;
+    for (const entry of entries.split(',')) {
+      const match = /^\s*(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(entry);
+      if (!match) continue;
+      const [, local, alias = local] = match;
+      const names = listed.get(local) ?? [];
+      names.push(alias);
+      listed.set(local, names);
+    }
+  }
+  const changed = new Set<number>();
+  for (const hunk of hunks) {
+    const [header, ...lines] = hunk.split('\n');
+    const range = /^-(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(header);
+    if (!range) continue;
+    let line = Number(range[side === '-' ? 1 : 2]);
+    for (const edit of lines) if (edit.startsWith(side)) changed.add(line++);
+  }
+  const names = new Set<string>();
+  let exported: RegExpExecArray | null = null;
+  let memberIndent = Infinity, member: string | undefined;
+  for (const [index, line] of source.split('\n').entries()) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const indent = line.length - line.trimStart().length;
+    if (!indent && !/^[})\]]/.test(trimmed) && !/^(?:\/\/|\/\*|\*)/.test(trimmed)) {
+      const declaration = /^(export\s+(?:default\s+)?)?(?:(?:declare|abstract|async)\s+)*(function|class|interface|type|const|let|var|enum)\s+([\w$]+)/.exec(line);
+      exported = declaration && (declaration[1] || listed.has(declaration[3])) ? declaration : null;
+      memberIndent = Infinity;
+      member = undefined;
+    }
+    if (!exported) continue;
+    if (exported[2] === 'class' && indent && indent <= memberIndent && /^[\w$#]/.test(trimmed)) {
+      memberIndent = indent;
+      const method = /^(?:(?:public|protected|private|static|async|override|abstract|get|set|readonly)\s+)*(#?[\w$]+)\s*(?:\(|<)/.exec(trimmed);
+      member = method && !/\bprivate\b/.test(method[0]) && !method[1].startsWith('#')
+        ? method[1] === 'constructor' ? exported[3] : method[1] : '';
+    }
+    const name = indent ? member ?? exported[3] : exported[3];
+    if (name && changed.delete(index + 1)) {
+      if (name !== exported[3] || exported[1]) names.add(name);
+      if (name === exported[3]) for (const alias of listed.get(name) ?? []) names.add(alias);
+    }
+    if (!indent && /^[})\]]/.test(trimmed)) exported = null;
+  }
+  return { names, unmatched: changed.size > 0 };
+}
+
+async function selectMapped(map: TestMap, changed: string[], always: string[], cwd: string, base: string, signal: AbortSignal): Promise<Selection> {
+  const selected = new Set<string>(), scripts = new Set<string>(), reasons = new Set<string>(), unresolved = new Set<string>();
+  const files = changed.filter(file => !documentFile(file));
+  const smoke = () => smokeFiles(map.tests, always, map.sizes).forEach(test => selected.add(test));
+  const dependents = reverseImports(map, false), moduleDependents = reverseImports(map, true);
+  const matchedNames = new Set<string>();
+  const paired = files.filter(file => map.tests.includes(file));
+  const additions = paired.length ? new Set((await git(cwd, ['--literal-pathspecs', 'diff', '--name-only',
+    '--diff-filter=A', '--no-renames', '--relative', '-z', base, '--', ...files], signal)).split('\0')
+    .concat((await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.'], signal)).split('\0'))) : new Set<string>();
   if (map.alias) reasons.add('Project import aliases may hide links (' + map.alias + ').');
   for (const file of files) {
     if (map.tests.includes(file)) { always.filter(test => map.tests.includes(test)).forEach(test => selected.add(test)); selected.add(file); continue; }
+    if (sourceFile(file) && additions.has(file)) {
+      const stem = basename(file).replace(/\.[^.]+$/, '');
+      const ownTests = paired.filter(test => additions.has(test) &&
+        (moduleDependents.get(file)?.includes(test) || basename(test).replace(/(?:\.(?:test|spec))?\.[^.]+$/, '') === stem));
+      if (ownTests.length) {
+        ownTests.forEach(test => selected.add(test));
+        smoke();
+        reasons.add('Running the new tests for ' + file + ' and smoke tests.');
+        continue;
+      }
+    }
     const reachable = new Set([file]);
     for (const dependency of reachable) {
       for (const parent of dependents.get(dependency) ?? []) reachable.add(parent);
@@ -160,7 +259,7 @@ async function selectMapped(map: TestMap, changed: string[], always: string[], c
       continue;
     }
     if (linked.length > map.tests.length / 2 && sourceFile(file) && map.imports[file] && !map.imports[file].unresolved.includes('unavailable source')) {
-      const patch = await git(cwd, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--relative', '-U0', base, '--', file], signal);
+      const patch = await git(cwd, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--relative', '-U0', base, '--', file], signal);
       const hunks = patch.split(/^@@ /m).slice(1);
       if (/\.[cm]?ts$/.test(file) && hunks.length && hunks.every(hunk => {
         const [context, ...lines] = hunk.trimEnd().split('\n');
@@ -172,31 +271,43 @@ async function selectMapped(map: TestMap, changed: string[], always: string[], c
         continue;
       }
       const names = new Set<string>();
-      const lines = (await readFile(await safePath(cwd, file), 'utf8')).split('\n');
-      const declaration = /\b(?:function|class|interface|type|const|let|enum)\s+([\w$]+)/;
-      const method = /^\s+(?!(?:if|for|while|switch|catch|with)\b)(?:(?:public|private|protected|static|async|override|get|set)\s+)*(#?[\w$]+)\s*\([^)]*\)\s*(?::[^{}]+)?\s*\{$/;
-      for (const hunk of hunks) {
-        const [header, ...edits] = hunk.split('\n');
-        const at = Number(/\+(\d+)/.exec(header)?.[1]);
-        const indentation = lines[at - 1]?.match(/^\s*/)?.[0].length ?? 0;
-        for (const line of [header, ...edits.filter(line => /^[+-]/.test(line))]) {
-          const match = declaration.exec(line) ?? method.exec(line.slice(1));
-          if (match) names.add(match[1]);
-        }
-        for (let i = at - 1; i >= 0; i--) {
-          const line = lines[i];
-          if (!line.trim() || (line.match(/^\s*/)?.[0].length ?? 0) > indentation) continue;
-          const match = method.exec(line) ?? (!/^\s/.test(line) ? declaration.exec(line) : null);
-          if (match) { names.add(match[1]); break; }
-          if (!/^\s/.test(line)) break;
+      let unmatched = false;
+      if (!localRename(hunks)) {
+        const source = await readFile(await safePath(cwd, file), 'utf8');
+        const after = changedExports(source, hunks, '+');
+        for (const name of after.names) names.add(name);
+        unmatched = after.unmatched;
+        if (hunks.some(hunk => hunk.split('\n').slice(1).some(line => line.startsWith('-')))) {
+          const before = await git(cwd, ['show', base + ':./' + file], signal);
+          const removed = changedExports(before, hunks, '-');
+          for (const name of removed.names) names.add(name);
+          unmatched ||= removed.unmatched;
         }
       }
-      map.tests.filter(test => map.words?.[test]?.some(word => names.has(word))).forEach(test => selected.add(test));
+      const direct = map.tests.filter(test => moduleDependents.get(file)?.includes(test));
+      const imported = new Set([file]);
+      for (const dependency of imported) {
+        for (const parent of moduleDependents.get(dependency) ?? []) imported.add(parent);
+      }
+      for (const name of names) {
+        const uses = map.tests.filter(test => map.words?.[test]?.includes(name));
+        const common = uses.length > map.tests.length / 3;
+        const matches = common ? direct : uses.filter(test => imported.has(test));
+        matches.forEach(test => selected.add(test));
+        if (matches.length) matchedNames.add(name);
+        if (common) reasons.add(name + ' is used by more than a third of tests. Running direct importers of ' + file + ' and smoke tests.');
+      }
       smoke();
-      reasons.add('Matched changed names in ' + file + ' and included smoke tests.');
+      if (names.size) reasons.add('Matched changed names in ' + file + ' (' + [...names].join(', ') + ') and included smoke tests.');
+      if (unmatched) {
+        direct.forEach(test => selected.add(test));
+        reasons.add('Some changed lines in ' + file + ' are outside exported names. Running direct importers and smoke tests.');
+      } else if (!names.size) reasons.add('No changed exported names in ' + file + '. Running smoke tests.');
     } else linked.forEach(test => selected.add(test));
     always.filter(test => map.tests.includes(test)).forEach(test => selected.add(test));
   }
+  if (selected.size > map.tests.length / 2 && matchedNames.size)
+    reasons.add('Selection exceeds half the suite. Changed names contributing tests: ' + [...matchedNames].join(', ') + '.');
   if (unresolved.size) reasons.add('Unresolved imports on linked test paths: ' + [...unresolved].join(', ') + '.');
   return { files: [...selected].sort(), scripts: [...scripts], skipped: map.tests.length - selected.size, full: false,
     reason: [...reasons].join(' ') || 'Selected tests linked to changed files.', unresolved: [...unresolved] };

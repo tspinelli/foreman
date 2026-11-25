@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { copyFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { fixture } from './context-fixture.ts';
 import { projectTestMinutes, testMinutes } from '../src/server/insights.ts';
 import { failedTestFiles, planTests, selectTests } from '../src/worker/related-tests.ts';
@@ -84,6 +86,97 @@ test('scenario: documentation, text references, shared code, type fields and scr
   assert.match(types?.command ?? '', /^node --check .*types\.ts.* && /);
   const rerun = await plan('src/shared.ts');
   assert.deepEqual(failedTestFiles(rerun, 'not ok 1 - fails\n  location: ' + join(root, 'repo/alpha.test.ts') + ':1:1\n  ...\n', repo), ['alpha.test.ts']);
+  await writeFile(join(repo, 'view.test.ts'), 'const alpha = "unrelated";');
+  await writeFile(join(repo, 'extra.test.ts'), "import './src/shared.ts';");
+  await writeFile(join(repo, 'another.test.ts'), '');
+  const narrowed = await selectTests(store, project, repo, ['src/shared.ts'], t.signal);
+  assert.deepEqual(narrowed.files, ['alpha.test.ts', 'smoke.test.ts']);
+  await writeFile(join(repo, 'extra.test.ts'), "import { alpha } from './src/shared.ts';");
+  const common = await selectTests(store, project, repo, ['src/shared.ts'], t.signal);
+  assert.deepEqual(common.files, ['alpha.test.ts', 'beta.test.ts', 'extra.test.ts', 'smoke.test.ts']);
+  assert.match(common.reason!, /Selection exceeds half the suite.*alpha/);
+  await unlink(join(repo, 'extra.test.ts'));
+  await unlink(join(repo, 'another.test.ts'));
+  await writeFile(join(repo, 'src/new-view.js'), 'export const title = "New";');
+  await writeFile(join(repo, 'new-view.test.ts'), "import './src/new-view.js';");
+  await writeFile(join(repo, 'view.test.ts'), "import './src/new-view.js';");
+  assert.deepEqual((await plan('src/new-view.js'))?.files, ['new-view.test.ts', 'smoke.test.ts']);
+  git('add', 'src/new-view.js', 'new-view.test.ts');
+  assert.deepEqual((await planTests(store, project, repo, ['src/new-view.js', 'new-view.test.ts'], t.signal, true))?.files,
+    ['new-view.test.ts', 'smoke.test.ts']);
+});
+
+test('scenario: listed exports narrow related tests and internal edits include direct importers', async t => {
+  const { store, repo, git } = await fixture(t);
+  const source = [
+    'const fallback = 1;',
+    'function read() { return fallback; }',
+    'export class Reader {',
+    '  private value() { return fallback; }',
+    '  read() { return this.value(); }',
+    '}',
+    'export {',
+    '  read as lookup,',
+    '};',
+  ].join('\n') + '\n';
+  for (const [file, contents] of Object.entries({
+    'shared.ts': source,
+    'bridge.ts': "export { lookup } from './shared.ts';",
+    'lookup.test.ts': "import { lookup } from './bridge.ts';",
+    'direct.test.ts': "import './shared.ts';",
+    'other.test.ts': "import './bridge.ts';",
+    'smoke.test.ts': '',
+  })) await writeFile(join(repo, file), contents);
+  git('add', '.'); git('commit', '-qm', 'Listed export fixture');
+  const project = { ...await store.getProject('trial'), gates: { tests: 'node --test {files}', tests_always: ['smoke.test.ts'] } };
+  const edit = async (next: string, landing = false) => {
+    await writeFile(join(repo, 'shared.ts'), next);
+    return planTests(store, project, repo, ['shared.ts'], t.signal, landing);
+  };
+  const listed = await edit(source.replace('function read() { return fallback;', 'function read() { return fallback + 1;'));
+  assert.deepEqual(listed?.files, ['lookup.test.ts', 'smoke.test.ts']);
+  assert.match(listed?.reason ?? '', /Matched changed names.*\(lookup\)/);
+  for (const next of [source.replace('fallback = 1', 'fallback = 2'),
+    source.replace('private value() { return fallback;', 'private value() { return fallback + 1;')]) {
+    const internal = await edit(next);
+    assert.deepEqual(internal?.files, ['direct.test.ts', 'smoke.test.ts']);
+    assert.match(internal?.reason ?? '', /outside exported names.*direct importers and smoke tests/);
+  }
+  const mixed = await edit(source.replace('fallback = 1', 'fallback = 2')
+    .replace('function read() { return fallback;', 'function read() { return fallback + 1;'), true);
+  assert.deepEqual(mixed?.files, ['direct.test.ts', 'lookup.test.ts', 'smoke.test.ts']);
+  assert.match(mixed?.reason ?? '', /outside exported names.*direct importers and smoke tests/);
+});
+
+test('the Foreman import graph narrows createTask edits and sends local renames to smoke tests', async t => {
+  const { store, repo, git } = await fixture(t);
+  const original = fileURLToPath(new URL('../', import.meta.url));
+  const paths = execFileSync('git', ['-C', original, 'ls-files', '-z', '--', 'src', 'test'], { encoding: 'utf8' })
+    .split('\0').filter(file => /\.(?:ts|js)$/.test(file));
+  for (const file of paths) {
+    await mkdir(join(repo, dirname(file)), { recursive: true });
+    await copyFile(join(original, file), join(repo, file));
+  }
+  git('add', '.'); git('commit', '-qm', 'Foreman import graph');
+  const smoke = 'test/file-size.test.ts';
+  const project = { ...await store.getProject('trial'), gates: { tests_always: [smoke] } };
+  const file = 'src/core/store.ts';
+  const suite = paths.filter(path => /^test\/[^/]+\.test\.ts$/.test(path));
+  const select = () => selectTests(store, project, repo, [file], t.signal, undefined, 'HEAD', suite);
+  const source = await readFile(join(repo, file), 'utf8');
+  const edit = source.replace('if (counter > 9999)', 'if (counter > 9998)');
+  assert.notEqual(edit, source);
+  await writeFile(join(repo, file), edit);
+  const related = await select();
+  assert.ok(related.files.length < suite.length / 3);
+  assert.ok(related.files.includes('test/project-map.test.ts'));
+  assert.match(related.reason!, /createTask is used by more than a third of tests/);
+  const rename = source.replace(/\bcounter\b/g, 'taskNumber');
+  assert.notEqual(rename, source);
+  await writeFile(join(repo, file), rename);
+  const local = await select();
+  assert.deepEqual(local.files, [smoke]);
+  assert.match(local.reason!, /No changed exported names/);
 });
 
 test('scenario: a nightly full run catches a test outside selection and names the landed task', async t => {
