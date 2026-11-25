@@ -1412,6 +1412,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     try {
       release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
         kind: origin, clearBy, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
+        project: native ? undefined : project.id,
         capacity: gateBuild || exclusive ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
         onWait: reason => this.store.activity(ctx.id, reason, true),
       });

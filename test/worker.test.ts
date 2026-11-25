@@ -2109,6 +2109,23 @@ exit 1`;
   assert.equal((await f.store.readRuns(f.task.id)).length, 1);
 });
 
+test('scenario: setup can pass another project’s running check while checks still take turns', async t => {
+  const f = await fixture(t, 'Fix answer.js', true, 'touch .fake-prepared');
+  const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
+  const release = await acquireBuildSlot('other-0001', AbortSignal.timeout(10000), undefined, {
+    kind: 'task-check', project: 'other', label: 'a check for other-0001',
+  });
+  try {
+    await f.start();
+    await until(async () => (await f.store.readEvents(f.task.id)).some(event =>
+      event.text === 'Waiting for the Mac: a check for other-0001 is running.'), 15000);
+    const task = await f.store.getTask(f.task.id);
+    assert.equal(task.state, 'checking');
+    assert.ok(existsSync(join(task.worktree!, '.fake-prepared')));
+  } finally { await release(); }
+  await f.state('ready');
+});
+
 test('project check suites wait for one another when enabled', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 2 });

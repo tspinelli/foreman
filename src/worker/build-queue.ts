@@ -8,14 +8,14 @@ import { ownsCommand, stopCommand } from './command.ts';
 import { MachineStillBusy, maxMachineWait, waitForMachine, weight, type HeavyKind } from './machine.ts';
 
 export interface BuildOptions {
-  kind?: HeavyKind; label?: string; capacity?: number; resource?: string;
+  kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
   onWait?: (reason: string, holder?: string) => unknown;
   maxWaitMs?: number; pollMs?: number; clearBy?: number;
 }
 export type BuildRelease = (() => Promise<void>) & { token: string };
 interface Marker { token: string; owner: number; owner_identity?: string }
 interface Job extends Marker {
-  id: string; kind?: HeavyKind; label?: string; capacity?: number; resource?: string;
+  id: string; kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
   order?: number; build_pid?: number; build_identity?: string;
 }
 interface State { holders: Job[]; pending: Job[] }
@@ -109,9 +109,15 @@ async function abandoned({ holders, pending }: State, recoveringPid?: number) {
     return old && old.owner === job.owner && old.owner_identity === job.owner_identity && old.build_pid === job.build_pid && old.build_identity === job.build_identity;
   }, any: dead.size > 0, stoppable };
 }
+function independentSetupAndCheck(setup: Job, check: Job) {
+  return kind(setup) === 'prepare' && setup.project && check.project && setup.project !== check.project
+    && ['task-check', 'landing-check', 'landing-batch'].includes(kind(check));
+}
 function blocker(entry: Job, running: Job[], waiting: Job[]) {
-  const first = waiting.sort(byPriority)[0];
+  const competes = (job: Job) => !independentSetupAndCheck(entry, job) && !independentSetupAndCheck(job, entry);
+  const first = waiting.filter(competes).sort(byPriority)[0];
   if (first && first.token !== entry.token) return { job: first, queued: true };
+  running = running.filter(competes);
   if (!running.length) return;
   const limit = Math.min(entry.capacity!, ...running.map(job => job.capacity ?? 1));
   if (running.length >= limit || kind(entry) === 'release' || weight(kind(entry)).background) return { job: running[0], queued: false };
@@ -214,7 +220,7 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: numb
   // A second manager can attach to this exact existing group in this process.
   const existing = recoveringPid && [...active.values()].find(holder => holder.base === base && holder.job.build_pid === recoveringPid);
   if (existing) return { waitingFor: undefined, waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
-  const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource,
+  const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project,
     capacity: Number.isFinite(opts.capacity) ? Math.max(1, Math.floor(opts.capacity!)) : 1, order: Number.MAX_SAFE_INTEGER, build_pid: recoveringPid };
   const { holders, pending } = snapshot(base);
   const ahead = blocker(job, holders, [...pending, job]);

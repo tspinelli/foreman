@@ -463,6 +463,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       try {
         release = await acquireBuildSlot(options.taskId ?? project.id, signal, undefined, {
           kind: options.kind ?? 'prepare', label: 'preparation for ' + (options.taskId ?? project.name),
+          project: options.kind ? undefined : project.id, resource: 'prepare:' + project.id,
           capacity: (await store.readSettings()).heavy_at_once, onWait: options.onWait ?? log,
         });
       } finally { options.onSlotWait?.(false); }
