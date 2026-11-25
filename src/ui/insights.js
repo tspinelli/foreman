@@ -11,7 +11,7 @@ export function outcomeText(group) {
 function bars(rows, steps = false) {
   return `<ul class="ins-bars">${rows.map(r => `<li><div><span>${esc(steps ? stepName(r.label) : r.label)}</span><span>${share(r.share)}, ${number(r.new_tokens)} tokens</span></div><div class="ins-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, r.share * 100))}%"></span></div></li>`).join('')}</ul>`;
 }
-export const suggestionKey = (s) => s.apply ? `${s.apply.project}:${s.apply.key}` : '';
+export const suggestionKey = (s) => s.apply ? `${s.apply.project}:${s.review ? "review:" : ""}${s.apply.key}` : '';
 export function changeSentence(c) {
   const name = ({ plan: 'Planning', critic: 'Plan check', execute: 'Coding', review: 'Review' })[c.step] || c.step;
   const before = c.from || c.was || c.before, after = c.to || c.after;
@@ -20,9 +20,11 @@ export function changeSentence(c) {
 }
 export function suggestionHtml(s, index, state = {}, chip = '', allowDismiss = false) {
   if (s.hint) return `<article class="card prose" data-tuning-card="${index}">${chip}<p class="hint">${esc(s.title)}. ${esc(s.why)}</p></article>`;
-  return `<article class="card prose" data-tuning-card="${index}">${chip}<h3>${esc(s.title)}</h3><p>${esc(s.why)}</p>
+  const heading = s.review ? 'h4' : 'h3';
+  return `<article class="${s.review ? 'prose' : 'card prose'}" data-tuning-card="${index}">${chip}<${heading}>${esc(s.title)}</${heading}><p>${esc(s.why)}</p>
+    ${s.review ? `<details class="adv"><summary>Two example tasks</summary><ul class="rows">${s.review.examples.map(t => `<li><a href="/t/${encodeURIComponent(t.id)}">${esc(t.title)}</a></li>`).join('')}</ul></details><p class="hint">${esc(s.apply.description)}</p>` : ''}
     ${(s.apply?.changes || []).map(c => `<p>${esc(changeSentence(c))}</p>`).join('')}
-    <div class="actions">${s.apply ? state.appliedId ? `<span class="ok-line" role="status">Applied.</span><button type="button" class="quiet" data-tuning-action="undo" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Undoing…' : 'Undo'}</button>` : `<button type="button" class="primary" data-tuning-action="apply" ${state.busy ? 'disabled' : ''}>${state.busy && state.action !== 'dismiss' ? 'Applying…' : 'Apply'}</button>${allowDismiss ? `<button type="button" class="quiet" data-tuning-action="dismiss" ${state.busy ? 'disabled' : ''}>${state.busy && state.action === 'dismiss' ? 'Dismissing…' : 'Dismiss'}</button>` : ''}${state.undone ? '<span role="status">Undone.</span>' : ''}` : ''}${s.action?.href ? `<a href="${esc(s.action.href)}">Review settings</a>` : ''}</div>
+    <div class="actions">${s.apply ? (state.appliedId || s.apply.proposalId) ? `<span class="ok-line" role="status">${s.review && !s.apply.planCheck ? `Proposed. <a href="/p/${encodeURIComponent(s.project)}/context">Open Context to approve</a>.` : 'Applied.'}</span><button type="button" class="quiet" data-tuning-action="undo" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Undoing…' : 'Undo'}</button>` : `<button type="button" class="primary" data-tuning-action="apply" ${state.busy ? 'disabled' : ''}>${state.busy && state.action !== 'dismiss' ? 'Applying…' : 'Apply'}</button>${allowDismiss && !s.review ? `<button type="button" class="quiet" data-tuning-action="dismiss" ${state.busy ? 'disabled' : ''}>${state.busy && state.action === 'dismiss' ? 'Dismissing…' : 'Dismiss'}</button>` : ''}${state.undone ? '<span role="status">Undone.</span>' : ''}` : ''}${s.action?.href ? `<a href="${esc(s.action.href)}">${esc(s.action.label)}</a>` : ''}</div>
     ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ''}</article>`;
 }
 export function projectMapHtml(map) {
@@ -107,6 +109,22 @@ function contextTrialsHtml(trials, project) {
     }).join('')}</details></section>`;
 }
 
+function suggestionsHtml(suggestions, options) {
+  const cards = [], reviews = new Map();
+  suggestions.forEach((s, i) => {
+    if (!s.apply && !(s.action?.href && s.action?.label)) return;
+    const chip = options.projectChip?.(s) || '';
+    const card = suggestionHtml(s, i, options.states?.get(suggestionKey(s)), s.review ? '' : chip, options.allowDismiss);
+    if (!s.review) { cards.push(card); return; }
+    if (!reviews.has(s.project)) reviews.set(s.project, { chip, review: s.review, cards: [] });
+    reviews.get(s.project).cards.push(card);
+  });
+  for (const { chip, review, cards: groups } of reviews.values()) {
+    cards.push(`<section class="card stack">${chip}<h3>What the review keeps finding</h3><p>The review prompted ${number(review.rounds)} of ${number(review.total)} fix rounds in this project.</p>${groups.join('')}</section>`);
+  }
+  return cards.length ? `<div class="ins-suggestions">${cards.join('')}</div>` : '<p class="empty">No suggestions with a change you can make for this period. Try choosing a longer period.</p>';
+}
+
 export function insightsHtml(data, options = {}) {
   if (!data) return '';
   const r = data.rework;
@@ -116,7 +134,7 @@ export function insightsHtml(data, options = {}) {
     ${r.push_retries > 0 ? `<p class="hint">Pushes retried because main moved: ${number(r.push_retries)}</p>` : ''}
     ${contextTrialsHtml(data.context_trials, options.project)}
     ${projectMapHtml(data.project_map)}
-    <h2>Suggestions</h2>${data.suggestions.length ? `<div class="ins-suggestions">${data.suggestions.map((s, i) => suggestionHtml(s, i, options.states?.get(suggestionKey(s)), options.projectChip?.(s) || '', options.allowDismiss)).join('')}</div>` : '<p class="empty">Suggestions appear here once agent runs provide enough evidence.</p>'}</section>`;
+    <h2>Suggestions</h2>${suggestionsHtml(data.suggestions, options)}</section>`;
 }
 
 export function ruleText(rule) {

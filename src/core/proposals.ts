@@ -63,7 +63,7 @@ function ownerOnlyRule(text: string) {
   return /must be observed|before acceptance|on a device|Try it[^.\n]*before|owner must approve/i.test(text);
 }
 
-export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean; before?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[] }): Promise<Proposal> {
+export async function propose(store: ForemanStore, projectId: string, input: { kind: Proposal['kind']; name?: string; title: string; why: string; after: string | null; as_is?: boolean; project_only?: boolean; before?: string; evidence?: string[]; files?: SkillFile[]; cautions?: string[]; retryRejected?: boolean }): Promise<Proposal> {
   const project = await store.getProject(projectId);
   let path: string, before: string | null, scope: 'shared' | undefined;
   if (typeof input.title !== 'string' || typeof input.why !== 'string' || input.after !== null && typeof input.after !== 'string') throw new ForemanError('Send a title, reason and proposed content.');
@@ -128,7 +128,7 @@ export async function propose(store: ForemanStore, projectId: string, input: { k
   if (before === after && (!files || files.every(f => f.before_sha256 === f.sha256 && f.before_mode === f.mode))) throw new ForemanError('There is no change to propose.', 409);
   return withLock(input.kind === 'shared-rules-file' ? store.root + '/shared-rules/' + path : store.root + '/propose/' + projectId, async () => {
     // Including approved items avoids duplicates when the owner's local base has not fetched yet.
-    const previous = (await listProposals(store, projectId)).find(p => p.kind === input.kind && p.path === path && p.after === after && JSON.stringify(p.files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))) === JSON.stringify(files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))));
+    const previous = (await listProposals(store, projectId)).find(p => (!input.retryRejected || p.status !== 'rejected') && p.kind === input.kind && p.path === path && p.after === after && JSON.stringify(p.files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))) === JSON.stringify(files?.map(({ path, sha256, mode }) => ({ path, sha256, mode }))));
     if (previous) return previous;
     const id = randomUUID();
     if (files) await atomicWrite(await store.path('projects', projectId, 'proposals', id + '.files.json'), JSON.stringify(files));

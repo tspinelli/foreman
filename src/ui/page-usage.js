@@ -9,8 +9,18 @@ function wireTuningCards(host, suggestions, states, paint, changed, agent = fals
     const action = button.dataset.tuningAction;
     state.busy = true; state.action = action; state.error = ""; states.set(key, state); paint();
     try {
-      const result = await api(`/api/projects/${encodeURIComponent(s.apply.project)}/tuning/${action}`, { method: "POST", body: action === "undo" ? { id: state.appliedId } : agent ? { changes: s.apply.changes } : { key: s.apply.key } });
-      if (action === "apply") { state.appliedId = result.applied?.id || result.history?.at(-1)?.id; state.undone = false; }
+      const projectPath = `/api/projects/${encodeURIComponent(s.apply.project)}`;
+      let result;
+      if (s.review && s.apply.planCheck) {
+        result = await api(projectPath, { method: "PUT", body: { plan_critic: action === "apply" } });
+      } else if (s.review) {
+        result = action === "apply"
+          ? await api(`${projectPath}/review-rule`, { method: "POST", body: { key: s.apply.key } })
+          : await api(`/api/proposals/${encodeURIComponent(state.appliedId || s.apply.proposalId)}/reject`, { method: "POST", body: {} });
+      } else {
+        result = await api(`${projectPath}/tuning/${action}`, { method: "POST", body: action === "undo" ? { id: state.appliedId } : agent ? { changes: s.apply.changes } : { key: s.apply.key } });
+      }
+      if (action === "apply") { state.appliedId = result.proposal?.id || result.applied?.id || result.history?.at(-1)?.id || (s.review && s.apply.planCheck); state.undone = false; }
       else if (action === "undo") { delete state.appliedId; state.undone = true; }
       state.busy = false; await changed(s, result, action);
     } catch (e) { state.error = e.message; }
@@ -64,11 +74,11 @@ export const usage = {
       if (this.error) { patch(document.getElementById("insights-body"), ""); return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`); }
       const suggestions = [...this.insights.suggestions];
       for (const [key, s] of this.appliedSuggestions) if (this.tuningStates.get(key)?.appliedId && (!this.project || s.apply.project === this.project)) {
-        const index = suggestions.findIndex((item) => suggestionKey(item) === key || !item.apply && item.project === s.project && item.title === s.title);
+        const index = suggestions.findIndex((item) => suggestionKey(item) === key);
         if (index >= 0) suggestions[index] = s; else suggestions.push(s);
       }
       const host = document.getElementById("insights-body");
-      patch(host, insightsHtml({ ...this.insights, suggestions }, { project: this.project, states: this.tuningStates, allowDismiss: true, projectChip: (s) => !this.project && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" }));
+      patch(host, insightsHtml({ ...this.insights, suggestions }, { project: this.project, states: this.tuningStates, allowDismiss: true, projectChip: (s) => (!this.project || s.review) && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" }));
       wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
       const { days, models, biggest, totals, builds } = this.data;
       const testTime = section("Test minutes per task", null, `<p class="hint">Average elapsed time across each task’s completed test checks, including landing and any retries. Choose a longer period to see earlier checks.</p>${this.insights.project_test_minutes?.length

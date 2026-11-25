@@ -32,6 +32,7 @@ import { projectGraph } from './graph.ts';
 import { changeTrial, tuningState, applyTuning, undoTuning, setTuningAuto, reviewTuning, dismissTuning, AutoTuning } from './tuning.ts';
 import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
+import { proposeReviewRule } from './review-suggestions.ts';
 import { machineReport } from '../worker/machine.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
 import { summary, MorningSummary } from './summary.ts';
@@ -324,6 +325,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       return send(res, await reviewRules(store, input.project));
     }
     let match: RegExpMatchArray | null;
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/review-rule$/)) && method === 'POST') return send(res, await proposeReviewRule(store, match[1], (await body(req)).key));
     if ((match = path.match(/^\/api(?:\/projects\/([^/]+))?\/tuning(?:\/(apply|undo|review|dismiss|trial|auto))?$/))) {
       const id = match[1], action = match[2];
       if (!action && method === 'GET') return send(res, await tuningState(store, id));

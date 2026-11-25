@@ -1,4 +1,5 @@
 import { findingOutcomes, reviewReport, reviewSamples } from './reviews.ts';
+import { reviewSuggestions } from './review-suggestions.ts';
 import { reworkReport } from './rework.ts';
 import { contextLists, contextTrialReport, contextTrialState, type ContextSample } from '../core/context-trials.ts';
 import { projectMapSummary } from '../core/map-usage.ts';
@@ -12,10 +13,7 @@ import type { ModelRule, Project, RunReceipt, Task, TaskEvent, ReviewRecord, Usa
 import { ForemanError } from '../core/types.ts';
 
 export type TuningChange = { category?: Category; scope: 'small' | 'all'; step: 'plan' | 'execute' | 'review'; from: ModelRule; to: ModelRule };
-export type Suggestion = { title: string; why: string; hint?: boolean; project?: string; project_name?: string; action?: { href: string }; apply?: { project: string; key: string; changes: TuningChange[] } };
 const tokens = (u: RunReceipt) => u.tokens.input - u.tokens.cached + u.tokens.output;
-const percent = (share: number) => `${Math.round(share * 100)}%`;
-const count = (n: number) => n.toLocaleString('en-US');
 export const median = (values: number[]) => {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
@@ -82,17 +80,17 @@ const failedGate = (e: TaskEvent) => e.type === 'check-failed' || e.type === 'ga
 const MIN_RUNS = 5, MARGIN = 0.1;
 export function* flaggedRuns<R extends RunReceipt>(runs: R[], events: TaskEvent[]) {
   events.sort((a, b) => a.t.localeCompare(b.t));
-  let cursor = 0, owner = false, retry = false, pending: string | undefined;
+  let cursor = 0, owner = false, retry = false, pending: TaskEvent | undefined;
   for (const u of [...runs].sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run)) {
     while (cursor < events.length && events[cursor].t <= u.started) {
       const e = events[cursor++];
       if (['ready', 'done', 'cancelled'].includes(e.type)) { owner = false; retry = false; pending = undefined; }
       if (ownerChange(e)) owner = true;
       if (e.type === 'retried') { retry = true; pending = undefined; }
-      if (failedGate(e)) pending = typeof e.data.gate === 'string' ? e.data.gate : 'Project checks';
+      if (failedGate(e)) pending = e;
     }
     const fix = !!pending && (u.step === 'code' || u.step === 'chat' && u.chat_step === 'code');
-    yield { run: u, fix, owner, retry, gate: pending };
+    yield { run: u, fix, owner, retry, gate: pending ? typeof pending.data.gate === 'string' ? pending.data.gate : 'Project checks' : undefined, failure: pending };
     if (fix) pending = undefined;
   }
 }
@@ -215,12 +213,7 @@ export async function trialEvaluation(store: ForemanStore, project: Project) {
   return { trial, normal, verdict: !trial.enough || !normal.enough ? 'not-enough' : worse(trial, normal) ? 'worse' : 'ok' };
 }
 
-/** All suggestions are observations, never settings writes. Rules and thresholds:
- * - Low cache reuse per step: >=3 runs, >=10,000 input tokens, cached/input <20%.
- * - Dominant failing gate: >=2 failures that led to code fixes, >50% of such fixes.
- * - Owner changes: >=3 requests on one task in the selected period.
- * - Chat/rule helpers: >=3 runs and >30% of all new tokens.
- * At most five suggestions, in that order. No evidence means no suggestion.
+/**
  * Fixes are code runs following a recorded gate failure, consumed once per failure.
  * Owner-change/retry attempts last until ready/done/cancelled; owner changes and
  * fixes count as rework, retries alone do not imply that earlier code was wrong.
@@ -254,9 +247,10 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     const events = history.get(task.id)?.events ?? await store.readEvents(task.id);
     const records = await store.readReviews(task.id);
     const runs = records.length ? history.get(task.id)?.runs ?? await store.readRuns(task.id) : [];
-    return { task, events, runs: usageByTask.get(task.id), reviews: reviewSamples(task, records, events, runs, since, until) };
+    return { task, events, records, runs: usageByTask.get(task.id), reviews: reviewSamples(task, records, events, runs, since, until) };
   }));
-  let changesTask: { title: string; changes: number; project: string } | undefined;
+  const recordsByTask = new Map(taskHistory.map(({ task, records }) => [task.id, records]));
+  const evidence = new Map<string, Parameters<typeof reviewSuggestions>[2]>();
   for (const id of ids) {
     const own = [...usageByTask.get(id)!].sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run);
     const { events, runs } = history.get(id)!;
@@ -264,13 +258,24 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     // Include earlier runs so a failure consumed before the date window is not attributed twice.
     const starts = new Map(runs.map(r => [`${r.run}:${r.started}`, { ...r, selected: undefined as Usage | undefined }]));
     for (const u of own) starts.set(`${u.run}:${u.started}`, { ...u, selected: u });
-    for (const { run, fix, owner, retry, gate } of flaggedRuns([...starts.values()], events)) {
+    for (const { run, fix, owner, retry, gate, failure } of flaggedRuns([...starts.values()], events)) {
       if (!run.selected) continue;
       flags.set(run.selected, { fix, owner, retry });
-      if (fix) gates.set(gate!, (gates.get(gate!) ?? 0) + 1);
+      if (!fix) continue;
+      gates.set(gate!, (gates.get(gate!) ?? 0) + 1);
+      const { id: taskId, title, project } = byTask.get(id)!;
+      const group = evidence.get(project) ?? { total: 0, review: 0, findings: [] };
+      evidence.set(project, group);
+      group.total++;
+      if (gate !== 'review') continue;
+      group.review++;
+      const record = recordsByTask.get(id)?.findLast(r => r.gate === gate && r.at <= failure!.t);
+      const findings = record?.result === 'failed' ? record.findings.filter(f => !f.correction) : failure!.data.findings;
+      if (Array.isArray(findings)) for (const finding of findings) {
+        const text = typeof finding === 'string' ? finding : finding?.text;
+        if (typeof text === 'string') group.findings.push({ task: { id: taskId, title }, text });
+      }
     }
-    const changes = events.filter(e => ownerChange(e) && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length;
-    if (changes >= 3 && (!changesTask || changes > changesTask.changes)) changesTask = { title: byTask.get(id)!.title, changes, project: byTask.get(id)!.project };
   }
   const reworkTokens = usage.reduce((n, u) => n + (flags.get(u)?.fix || flags.get(u)?.owner ? tokens(u) : 0), 0);
   const stepModels = new Map<string, { step: string; model: string; effort: string | null; receipts: Usage[] }>();
@@ -296,7 +301,7 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
       fix_rounds: own.filter(u => flags.get(u)?.fix).length, retries: own.filter(u => flags.get(u)?.retry).length,
       reviews: own.filter(u => u.step === 'review' || u.step === 'security' || u.step === 'chat' && ['review', 'security'].includes(u.chat_step ?? '')).length };
   }).sort((a, b) => b.new_tokens - a.new_tokens || a.title.localeCompare(b.title)).slice(0, 10);
-  const suggestions: Suggestion[] = [];
+  const suggestions = (await Promise.all(projects.map(p => evidence.has(p.id) ? reviewSuggestions(store, p, evidence.get(p.id)!) : []))).flat();
   const groups = new Map<string, Sample[]>();
   for (const [id, { events, runs }] of history) {
     const task = byTask.get(id)!;
@@ -311,18 +316,9 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     const { size, step, agent, model, effort } = group[0];
     return { size, step, agent, model, effort, ...metrics(group) };
   });
-  for (const step of [...new Set(usage.map(u => u.step))]) {
-    const own = usage.filter(u => u.step === step), i = own.reduce((n, u) => n + u.tokens.input, 0), c = own.reduce((n, u) => n + u.tokens.cached, 0);
-    if (own.length >= 3 && i >= 10000 && c / i < 0.2) suggestions.push({ title: `Reuse more context in ${step}`, why: `Only ${percent(c / i)} of ${count(i)} input tokens were cached across ${own.length} ${step} runs. Keep repeated instructions stable and review lengthy project context.` });
-  }
-  const fixCount = [...gates.values()].reduce((a, b) => a + b, 0), topGate = [...gates].sort((a, b) => b[1] - a[1])[0];
-  if (topGate && topGate[1] >= 2 && topGate[1] / fixCount > 0.5) suggestions.push({ title: `Check ${topGate[0]} earlier`, why: `${topGate[0]} caused ${topGate[1]} of ${fixCount} fix rounds (${percent(topGate[1] / fixCount)}). Add its expectations to the task before work starts.`, action: { href: filters.project ? `/p/${encodeURIComponent(filters.project)}/settings` : '/settings' } });
-  if (changesTask) suggestions.push({ title: 'Stop at the plan for similar work', project: changesTask.project, project_name: names.get(changesTask.project) ?? changesTask.project, why: `“${changesTask.title}” needed ${changesTask.changes} owner change requests in this period. Agree on the expected behavior before starting similar tasks.`, action: { href: `/p/${encodeURIComponent(changesTask.project)}/settings` } });
-  const helpers = usage.filter(u => u.step === 'chat' || /rule.?helper|rules?[:_-]/i.test(u.task)), helperTokens = helpers.reduce((n, u) => n + tokens(u), 0);
-  if (helpers.length >= 3 && total && helperTokens / total > 0.3) suggestions.push({ title: 'Review time spent in chat and rule help', why: `${helpers.length} helper runs used ${count(helperTokens)} new tokens (${percent(helperTokens / total)} of this period). Put recurring answers in short project notes.` });
   const fixKeys = new Set([...flags].filter(([, f]) => f.fix).map(([u]) => JSON.stringify([u.task, u.run, u.started])));
   return { project_test_minutes: projectTestMinutes(taskHistory, since, until), test_minutes: testMinutes(taskHistory, since, until), landing_minutes: landingMinutes(taskHistory, since, until), reviews: reviewReport(taskHistory.flatMap(t => t.reviews)), stuck: reworkReport(taskHistory, since, until, days, gates), ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys), context_trials: await contextTrialReports(store, filters.project) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
     by_step_model, effort_outcomes, by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
     by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id), tasks: taskTotals,
-    rework: { push_retries: taskHistory.reduce((n, { events }) => n + events.filter(e => e.type === 'landing-retry' && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length, 0), fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions: [...suggestions.filter(s => s.project), ...suggestions.filter(s => !s.project).slice(0, 5)] };
+    rework: { push_retries: taskHistory.reduce((n, { events }) => n + events.filter(e => e.type === 'landing-retry' && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length, 0), fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions };
 }

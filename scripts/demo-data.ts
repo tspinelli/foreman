@@ -70,6 +70,17 @@ else {
           exit: ended ? (state === 'stuck' ? 1 : 0) : null, tokens: { input: 18000 + index * 1200, cached: 8000, output: 2400 + index * 200 }, commits: [], session_id: 'demo-' + task.id },
         { prompt: request + '\n\n' + (await store.getTask(task.id)).plan + '\n\nNotes index (read files when relevant):\n' + note + ': Project conventions — ' + notePath,
           transcript: JSON.stringify({ message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: notePath } }] } }) + '\n' });
+        if (project === 'field-guide') {
+          const fixStarted = new Date(Date.parse(started) + 125000).toISOString();
+          await store.appendEvent(task.id, { t: new Date(Date.parse(fixStarted) - 1000).toISOString(), type: 'gate-finished',
+            text: 'Review requested fixes.', data: { gate: 'review', status: 'failed', findings: [
+              { text: 'The diff includes unrelated edits to the search page.' },
+              { text: 'Missing test for the changed offline download behaviour.' },
+            ] } });
+          await store.recordRun(task.id, { run: 2, agent: task.agent, model: 'subscription-default', step: 'code', started: fixStarted,
+            ended: new Date(Date.parse(fixStarted) + 15000).toISOString(), exit: 0, tokens: { input: 3000, cached: 2000, output: 500 },
+            commits: [], session_id: 'demo-' + task.id });
+        }
       }
     }
     if (process.argv[3]) {

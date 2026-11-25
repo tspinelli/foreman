@@ -48,7 +48,7 @@ test('graph connects a note and a finished task to a changed file, without writi
   assert.deepEqual(await snapshot(dir), before);
 });
 
-test('insights aggregates new tokens and suggests better cache reuse with measured evidence', async t => {
+test('insights measures cache reuse without suggesting changes that have no action', async t => {
   const { store, json } = await fixture(t);
   const task = await store.createTask('ibird-react', { title: 'Bird names', request: 'Fix names.' });
   const now = Date.now();
@@ -66,7 +66,7 @@ test('insights aggregates new tokens and suggests better cache reuse with measur
   assert.equal(data.tasks[0].fix_rounds, 1);
   assert.equal(data.rework.new_tokens, 11000);
   assert.equal(data.rework.share, 1 / 3);
-  assert.ok(data.suggestions.some((s: any) => s.title === 'Reuse more context in code' && s.why.includes('10%')));
+  assert.deepEqual(data.suggestions, []);
   assert.equal((await json('/api/insights?days=bad')).status, 400);
   assert.equal((await json('/api/insights?project=missing')).status, 404);
   assert.equal((await json('/api/insights?days=0')).data.totals.runs, 3);
@@ -132,10 +132,51 @@ test('insights separates first pass, owner changes, retries and reviews and hand
   assert.equal(data.rework.new_tokens, 300);
   assert.equal(data.tasks[0].retries, 1);
   assert.equal(data.tasks[0].reviews, 3);
-  assert.ok(!data.suggestions.some((s: any) => s.apply));
-  const planSuggestion = data.suggestions.find((s: any) => s.title === 'Stop at the plan for similar work');
-  assert.ok(planSuggestion);
-  assert.equal(planSuggestion.project, task.project);
-  assert.equal(planSuggestion.project_name, (await store.getProject(task.project)).name);
+  assert.deepEqual(data.suggestions, []);
   assert.equal((await json('/api/insights', 'PUT', {})).status, 405);
+});
+
+test('Usage suggests actions for recurring blocking review findings across tasks', async t => {
+  const { store, json } = await fixture(t);
+  const project = await store.getProject('ibird-react');
+  await store.writeProject({ ...project, plan_critic: false });
+  const started = new Date(Date.now() - 1000).toISOString();
+  const failed = new Date(Date.parse(started) - 1).toISOString();
+  const addFix = async (title: string, findings: string[]) => {
+    const task = await store.createTask(project.id, { title, request: 'Make a focused change.' });
+    await store.appendEvent(task.id, { t: failed, type: 'gate-finished', text: 'Review failed.', data: {
+      gate: 'review', status: 'failed', findings: findings.map(text => ({ text })), notes: [{ text: 'Unrelated edits in the diff.' }],
+    } });
+    await store.recordRun(task.id, { run: 1, agent: 'codex', model: '', step: 'code', started, ended: started, exit: 0,
+      tokens: { input: 100, cached: 0, output: 50 }, commits: [], session_id: 'fixture' });
+    return { id: task.id, title };
+  };
+  await addFix('Fix the first bird label', ['The label is truncated.']);
+  await addFix('Fix the second bird label', ['A stale name is shown.']);
+  const suggestions = async () => (await json('/api/insights?days=0')).data.suggestions;
+  assert.deepEqual(await suggestions(), []);
+
+  const first = await addFix('Keep the selected bird', ['Unrelated changes in the diff.', 'Missing test for the changed behaviour.', 'A plan item was not implemented.']);
+  const second = await addFix('Restore the saved bird', ['The diff includes unrequested edits.', 'No regression test covers the restored selection.', 'The approved plan leaves the last step unfinished.']);
+  const groups = await suggestions();
+  assert.deepEqual(groups.map((s: any) => [s.apply.key, s.apply.planCheck]), [['scope', false], ['tests', false], ['plan', true]]);
+  for (const group of groups) {
+    assert.equal(group.project_name, project.name);
+    assert.equal(group.review.total, 4);
+    assert.equal(group.review.rounds, 4);
+    assert.deepEqual(group.review.examples.map((task: { id: string }) => task.id).sort(), [first.id, second.id].sort());
+    assert.match(group.why, /2 times/);
+  }
+
+  const route = `/api/projects/${project.id}/review-rule`;
+  const apply = () => json(route, 'POST', { key: 'scope' });
+  const { status, data: { proposal } } = await apply();
+  assert.equal(status, 200);
+  assert.equal(proposal.status, 'open');
+  assert.equal(proposal.kind, 'rule-add');
+  assert.equal(proposal.after, '- Before handing off, check the diff and remove edits outside the approved task scope.');
+  assert.equal((await suggestions()).find((s: any) => s.apply.key === 'scope').apply.proposalId, proposal.id);
+  assert.equal((await json(`/api/proposals/${proposal.id}/reject`, 'POST', {})).data.proposal.status, 'rejected');
+  assert.equal((await suggestions()).find((s: any) => s.apply.key === 'scope').apply.proposalId, undefined);
+  assert.notEqual((await apply()).data.proposal.id, proposal.id);
 });
