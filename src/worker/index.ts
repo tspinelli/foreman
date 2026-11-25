@@ -48,7 +48,7 @@ import { testFile, weakenedTests } from './test-weakening.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, fullSuite, commandDir, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatSources, taskButtons } from './chat-context.ts';
 import { reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
-import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
+import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
 import { captureTaskPage, screenshotPage } from './screenshot.ts';
 import { firstLine, Interrupted, landBatch, landTask, landingCheckWait, landingKey, landingOrder, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, resolveTaskBase, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
@@ -90,14 +90,6 @@ export function validatePlan(value: any) {
     else if (value.stages.length > 2 && value.stages[0].outcome === 'decision' && value.stages.slice(1).every((stage: any) => stage.outcome === 'code')) value.stages = [value.stages[0], { outcome: 'code', what: value.stages.slice(1).map((stage: any) => stage.what.trim()).join('\n') }];
   }
   if (value.outcome === 'staged' && !(Array.isArray(value.stages) && value.stages.length === 2 && value.stages.every((stage: any, i: number) => object(stage) && stage.outcome === (i ? 'code' : 'decision') && typeof stage.what === 'string' && stage.what.trim()))) throw new Error('The planner returned invalid stages.');
-}
-
-async function reviewText(root: string, file: string) {
-  const path = await safePath(root, file);
-  if (!(await lstat(path)).isFile()) throw new Error(`Cannot review ${file} as a text file`);
-  const bytes = await readFile(path);
-  if (bytes.includes(0) || !Buffer.from(bytes.toString('utf8')).equals(bytes)) throw new Error(`Cannot review binary file ${file}`);
-  return bytes;
 }
 
 class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunReceipt) { super('Owner steering'); this.receipt = receipt; } }
@@ -226,7 +218,7 @@ export class Worker {
   #pumping = false;
   #pass = new WorkerPass();
   #finishedProposals = new FinishedProposals();
-  #paused = false;
+  #paused = false; #restartMode?: 'between-steps' | 'drain';
   #nextStart = 0;
   #nextProviderCheck = 0;
   #nextSample = 0;
@@ -247,16 +239,19 @@ export class Worker {
     this.store = store;
     this.#improvements = new ImprovementRunner(store);
   }
-  async pauseWhenIdle(): Promise<boolean> {
+  async pauseWhenIdle(restartMode?: 'between-steps' | 'drain'): Promise<boolean> {
+    this.#restartMode = restartMode;
     this.#paused = true;
     while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
     if (!this.#active.size && !this.#chats.size && !this.#improvements.active.size) { await this.#nightly.stop(); return true; }
-    this.resume(); return false;
+    if (!restartMode) this.resume();
+    return false;
   }
   live() {
     return { active: [...this.#active.keys()], chats: [...this.#chats.keys()], improvements: this.#improvements.active.size, paused: this.#paused, closed: this.#closed };
   }
-  resume() { this.#paused = false; this.#pass.request(); void this.#pump(); }
+  resume() { this.#restartMode = undefined; this.#paused = false; this.#pass.request(); void this.#pump(); }
+  #restartCheckpoint() { if (this.#restartMode && (this.#restartMode === 'drain' || this.#active.size === 1)) throw new Interrupted('Foreman is restarting between steps.'); }
   async start(): Promise<void> {
     if (!this.#closed) return;
     this.#closed = false;
@@ -403,7 +398,7 @@ export class Worker {
         availability = await providerState(this.store, settings, false, tasks);
         this.#nextProviderCheck = Date.now() + 15 * 60000;
       }
-      await this.#pumpChats(tasks, settings);
+      if (!this.#paused) await this.#pumpChats(tasks, settings);
       const capacity = settings.concurrency ?? 3;
       const working = () => [...this.#active.values()].filter(ctx => ctx.building === undefined).length;
       const scheduled = tasks.map(task => task.state === 'queued' && this.#active.has(task.id) ? { ...task, state: 'running' as const } : task);
@@ -925,6 +920,7 @@ export class Worker {
     return false;
   }
   async #flow(ctx: Context): Promise<void> {
+    this.#restartCheckpoint();
     let task = await this.#task(ctx);
     const project = storyProject(await this.store.getProject(task.project), task);
     const attempt = task.snapshot_update;
@@ -1069,6 +1065,7 @@ export class Worker {
       task = await this.#move(ctx, 'plan-ready');
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }
+    this.#restartCheckpoint();
     if (task.state === 'queued' && task.plan_version !== PLAN_VERSION) {
       // Only a plan the change really affects stops for the owner: one that has not run yet and names a Foreman-owned folder or a report/research note as its output.
       if (!task.worker?.result && !task.gates?.length && /\.foreman\b|\b(?:report|research) note\b/i.test(task.plan ?? '')) { await this.#move(ctx, 'plan-stale'); return; }
@@ -1107,7 +1104,6 @@ export class Worker {
         }
         if (!task.worker?.result) task = await this.#freshStart(ctx, project, task);
         task = await this.#copyFromBranch(ctx, task);
-        const cwd = await workdir(task.worktree!, project.subdir);
         await this.#event(ctx.id, 'setup-started', 'Getting the project ready.');
         await this.#prepareTaskCopy(ctx, project, task);
         await this.#prepareNpm(ctx, task);
@@ -1118,6 +1114,7 @@ export class Worker {
         await this.#event(ctx.id, 'setup-failed', reason);
         await this.#move(ctx, 'stuck', reason); return;
       }
+      this.#restartCheckpoint();
       const cwd = await workdir(task.worktree!, project.subdir);
       const decidedGate = (['review', 'security'] as const).find(key => task.arbitration?.[key]?.phase === 'decision');
       if (decidedGate) {
@@ -1168,6 +1165,7 @@ export class Worker {
         }
         task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
       }
+      this.#restartCheckpoint();
       if (!rechecking) await this.#prepareTaskCopy(ctx, project, task);
       if (!task.gates && rechecking) await this.#saveRemainingChanges(ctx, task);
       if (task.lane === 'fast') task = await this.#recordWeakening(ctx, project, task, changeSource);
@@ -1648,7 +1646,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     rule = selected;
     const independence = !author ? undefined : rule.agent !== author.agent ? 'other-provider'
       : rule.model !== author.model ? 'other-model' : 'fresh-session';
-
     if (!instructionsOnly && (step === 'research' || step === 'code' || step === 'fix')) await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await this.#prepareTaskCopy(ctx, project, task);
     if (step === 'fix') await this.#prepareNpm(ctx, task);
@@ -2004,6 +2001,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     return result;
   }
   async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> {
+    this.#restartCheckpoint();
     const task = await this.#task(ctx);
     let pending = task.worker!.pending_fix!;
     if (!pending.before_commit) {
@@ -2139,6 +2137,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     return this.#save(ctx, current => ({ ...current, test_weakening: findings }));
   }
   async #verify(ctx: Context, project: Project, cwd: string, source: string): Promise<void> {
+    this.#restartCheckpoint();
     let task = await this.#task(ctx);
     if (!task.gates) {
       const files = await changedFiles(task, project, ctx.controller.signal);
@@ -2155,6 +2154,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     task = await this.#task(ctx);
     if (task.worker!.pending_fix) await this.#fixGate(ctx, project, cwd);
     for (;;) {
+      this.#restartCheckpoint();
       task = await this.#task(ctx);
       task = await this.#refreshScreenshotEvidence(ctx, task);
       task = await this.#recordWeakening(ctx, project, task, source);

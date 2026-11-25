@@ -92,13 +92,17 @@ function unplannedBacklog(task: Task) {
   return task.backlog && !task.declined && !task.kind && (!task.plan.trim() || task.lane === 'fast' && !task.started_at) && ['inbox', 'queued'].includes(task.state);
 }
 
-export function uiVersion(dir: string): string {
+function uiSnapshot(dir: string) {
   const hash = createHash('sha256');
-  for (const name of readdirSync(dir).sort()) {
+  const files = new Map<string, Buffer>();
+  const names = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name);
+  for (const name of names.sort()) {
+    if (name.startsWith('.')) continue;
     const content = readFileSync(join(dir, name));
+    files.set(name, content);
     hash.update(JSON.stringify([name, content.length])).update(content);
   }
-  return hash.digest('hex').slice(0, 12);
+  return { version: hash.digest('hex').slice(0, 12), files };
 }
 
 export function createServer(store: ForemanStore, options: { intake?: typeof inferIntake; uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; workerEnabled?: boolean; loginItem?: LoginItemOptions; models?: ModelOptions; selfUpdate?: SelfUpdate } = {}): Server {
@@ -114,7 +118,8 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   const cleanup = new CleanupSweep(store);
   const tuning = new AutoTuning(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
-  let ui_version = uiVersion(uiDir);
+  let ui = uiSnapshot(uiDir);
+  const uiVersions = new Map([[ui.version, ui.files]]);
   const stream = new LiveStream(store);
   const contextCache = new Map<string, { value: ReturnType<typeof projectContext>; expires: number }>();
   const onStoreChange = (change: Change) => {
@@ -126,11 +131,6 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (shared) contextCache.clear();
       else if (change.project) contextCache.delete(change.project);
     }
-    if (change.path !== join(store.root, 'self-update.json')) return;
-    const version = uiVersion(uiDir);
-    if (version === ui_version) return;
-    ui_version = version;
-    stream.uiUpdated(version);
   };
   store.changes.on('change', onStoreChange);
   const trying = options.trying ?? new TryManager(store);
@@ -143,12 +143,12 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     return options.worker ? options.worker.pauseWhenIdle() : true;
   }
   const storage = async (id: string) => { const project = await store.getProject(id); return { ...await releases.storage(id), prepared: await preparationStorage(store, project), builds: await buildStorage(store, project) }; };
-  let changingLoginItem = false;
+  let changingLoginItem = false, restartDraining = false;
   let cliMaintenance = false, cliReserved = false, activeRequests = 0;
   const cliUpdates = new CliUpdates(store, {
     enabled: selfUpdate.enabled && !process.env.NODE_TEST_CONTEXT && resolve(store.root) === resolve(selfUpdate.root, 'data'),
     idle: async () => {
-      if (changingLoginItem || activeRequests || agentRunsActive()) return false;
+      if (changingLoginItem || restartDraining || activeRequests || agentRunsActive()) return false;
       cliReserved = true;
       try {
         if (!await idle(true)) return false;
@@ -172,12 +172,30 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (pause?.kind === 'upgrade' && pause.until > Date.now()) throw new ForemanError(agent + ' failed its upgrade check. Open Settings to test again.', 409);
   };
   const updateExit = selfUpdate.options.exit;
-  Object.assign(selfUpdate.options, { exit: () => { changingLoginItem = true; updateExit?.(); }, idle: async () => {
+  const resumeAfterRestartCheck = () => {
+    if (!restartDraining) return;
+    restartDraining = changingLoginItem = false;
+    options.worker?.resume();
+  };
+  const restartBlocked = () => trying.alive || releases.alive || activeRequests;
+  Object.assign(selfUpdate.options, { exit: (reexec?: boolean) => { changingLoginItem = true; updateExit?.(reexec); }, idle: async urgent => {
     if (cliReserved || cliMaintenance || changingLoginItem) return false;
+    if (restartBlocked()) { resumeAfterRestartCheck(); return false; }
+    restartDraining = true;
+    try {
+      const workerIdle = await options.worker?.pauseWhenIdle(urgent ? 'drain' : 'between-steps') ?? true;
+      if (restartBlocked() || agentRunsActive()) { resumeAfterRestartCheck(); return false; }
+      if (!workerIdle) return false;
+    } catch (error) { resumeAfterRestartCheck(); throw error; }
     changingLoginItem = true;
-    try { const ready = await idle(); if (!ready) changingLoginItem = false; return ready; }
-    catch (error) { changingLoginItem = false; throw error; }
-  }, releasing: () => releases.alive, resume: () => { changingLoginItem = false; options.worker?.resume(); } });
+    return true;
+  }, refreshUi: () => {
+    const next = uiSnapshot(uiDir);
+    if (next.version === ui.version) return;
+    ui = next;
+    uiVersions.set(ui.version, ui.files);
+    stream.uiUpdated(ui.version);
+  }, releasing: () => releases.alive, resume: resumeAfterRestartCheck });
   async function taskList(project?: string) {
     return store.listTaskSummaries(project, taskSummary);
   }
@@ -188,7 +206,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         .then(([settings, tasks]) => providerState(store, settings, false, tasks)),
     ]);
     const { checked_at, items } = await health.view(waiting);
-    return { ...overview, recent: overview.recent.slice(0, 5), recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
+    return { ...overview, recent: overview.recent.slice(0, 5), recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -204,9 +222,11 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (method !== 'GET' && method !== 'HEAD') throw new ForemanError('Use GET to read this page.', 405);
       const notePage = /^\/p\/[a-z0-9-]+\/notes\/(?:research\/|map\/)?[^/]+\.md$/.test(path);
       const asset = /^\/assets\/([a-f0-9]{12})\/([a-z][a-z0-9-]*\.(?:js|css))$/.exec(path);
-      if (asset && asset[1] !== ui_version) throw new ForemanError('Foreman was updated. Reload to use the new version.', 404);
-      return staticFile(res, uiDir, asset ? '/' + asset[2] : notePage ? '/index.html' : path, {
-        head: method === 'HEAD', version: ui_version, immutable: Boolean(asset), acceptEncoding: req.headers['accept-encoding'],
+      const version = asset?.[1] ?? ui.version;
+      const files = uiVersions.get(version);
+      if (!files) throw new ForemanError('Foreman was updated. Reload to use the new version.', 404);
+      return staticFile(res, files, asset ? '/' + asset[2] : notePage ? '/index.html' : path, {
+        head: method === 'HEAD', version, immutable: Boolean(asset), acceptEncoding: req.headers['accept-encoding'],
       });
     }
     if (method === 'GET' && path === '/api/stream') return stream.connect(res);
@@ -264,6 +284,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (path === '/api/settings/login-item' && method === 'POST') {
       const { enabled } = await body(req);
       if (typeof enabled !== 'boolean') throw new ForemanError('Choose whether to start Foreman when you log in.');
+      if (restartDraining) throw new ForemanError('Foreman is waiting to restart. Try again in a moment.', 409);
       // Reserve the handover across filesystem and launchctl awaits, including queued worker starts.
       if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
       changingLoginItem = true;
@@ -937,7 +958,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);
   }
   const server = httpServer((req, res) => {
-    const mutation = !['GET', 'HEAD'].includes(req.method ?? 'GET') && !req.url?.startsWith('/api/cli-updates/');
+    const mutation = !['GET', 'HEAD'].includes(req.method ?? 'GET') && !req.url?.startsWith('/api/cli-updates/') && !req.url?.startsWith('/api/self-update/');
     if (mutation) activeRequests++;
     void route(req, res).finally(() => { if (mutation) activeRequests--; }).catch(error => {
       if (res.headersSent) { res.destroy(); return; }

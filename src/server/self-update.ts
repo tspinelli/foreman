@@ -1,6 +1,7 @@
 import { realpath, readFile, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -11,15 +12,28 @@ import { smokeTest } from './smoke.ts';
 import { subscriptionEnvironment } from '../worker/runner.ts';
 
 type Receipt = { previous: string; since: string; updates: number; tasks: { id: string; title: string }[] };
-type Update = { prior?: Receipt; updates?: number; since?: string; dismissed?: boolean; previous: string; current: string; project: string; tasks: { id: string; title: string }[]; restart: boolean; at: string; state: string; message?: string; recovery?: string; changed?: boolean; smoke?: { commit: string; error: string; fixes: string[] } };
-type Options = { smoke?: typeof smokeTest; root?: string; enabled?: boolean; exit?: () => void; launchd?: () => Promise<boolean>; idle?: () => Promise<boolean>; releasing?: () => boolean; resume?: () => void };
+type Update = { pending_since?: string; pending_changes?: number; restart_requested?: boolean; restart_notice?: string; prior?: Receipt; updates?: number; since?: string; dismissed?: boolean; previous: string; current: string; project: string; tasks: { id: string; title: string }[]; restart: boolean; at: string; state: string; message?: string; recovery?: string; changed?: boolean; smoke?: { commit: string; error: string; fixes: string[] } };
+type Options = { smoke?: typeof smokeTest; root?: string; enabled?: boolean; exit?: (reexec?: boolean) => void; reexec?: boolean; launchd?: () => Promise<boolean>; idle?: (urgent: boolean) => Promise<boolean>; releasing?: () => boolean; resume?: () => void; refreshUi?: () => void };
+const restartWait = 20 * 60000;
+function scratchUpdates(root: string) {
+  const { FOREMAN_SELF_UPDATE, FOREMAN_DATA, FOREMAN_PORT } = process.env;
+  if (FOREMAN_SELF_UPDATE !== 'on' || !FOREMAN_DATA || !FOREMAN_PORT || Number(FOREMAN_PORT) === 4317) return false;
+  try {
+    const temp = realpathSync(tmpdir());
+    return [root, FOREMAN_DATA].every(folder => {
+      const path = relative(temp, realpathSync(folder));
+      return path && path !== '..' && !path.startsWith('../') && !isAbsolute(path);
+    });
+  } catch { return false; }
+}
 export class SelfUpdate {
   store: ForemanStore; options: Options; root: string; enabled: boolean;
   #project?: string; #state?: Update; #running = ''; #queue: Promise<unknown> = Promise.resolve(); #timer?: ReturnType<typeof setInterval>; #seen = new Set<string>();
   constructor(store: ForemanStore, options: Options = {}) {
     this.store = store; this.options = options;
     this.root = resolve(options.root ?? fileURLToPath(new URL('../../', import.meta.url)));
-    this.enabled = options.enabled ?? (!process.env.NODE_TEST_CONTEXT && (!process.env.FOREMAN_PORT || process.env.FOREMAN_PORT === '4317') && (!process.env.FOREMAN_DATA || resolve(process.env.FOREMAN_DATA) === resolve(this.root, 'data')));
+    this.enabled = options.enabled ?? (!process.env.NODE_TEST_CONTEXT && (scratchUpdates(this.root) ||
+      (!process.env.FOREMAN_PORT || process.env.FOREMAN_PORT === '4317') && (!process.env.FOREMAN_DATA || resolve(process.env.FOREMAN_DATA) === resolve(this.root, 'data'))));
   }
   #git(args: string[]) { return git(this.root, args, AbortSignal.timeout(30000)); }
   #serial<T>(fn: () => Promise<T>): Promise<T> { const next = this.#queue.then(fn); this.#queue = next.catch(() => {}); return next; }
@@ -34,7 +48,14 @@ export class SelfUpdate {
   }
   view() {
     const s = this.#state;
-    return { self_project: this.#project, state: !this.enabled && s?.state !== 'applied' ? 'disabled' : s?.state, message: !this.enabled && s?.state !== 'applied' ? 'Self-update is off for this test copy of Foreman.' : s?.message,
+    const pending = s?.state === 'restart-pending';
+    const count = s?.pending_changes ?? s?.tasks.length ?? 0;
+    const waiting = count === 1 ? '1 landed change is waiting.' : `${count} landed changes are waiting.`;
+    const detail = pending && s.restart_notice && (s.smoke || s.recovery)
+      ? `${s.message ?? ''} ${s.restart_notice}`
+      : (pending ? s.restart_notice : undefined) ?? s?.message;
+    const message = pending && !s.recovery ? `Foreman is running older code. ${waiting} ${detail ?? ''}` : detail;
+    return { self_project: this.#project, state: !this.enabled && s?.state !== 'applied' ? 'disabled' : s?.state, message: !this.enabled && s?.state !== 'applied' ? 'Self-update is off for this test copy of Foreman.' : message,
       at: s?.at, since: s?.since, updates: s?.updates, dismissed: s?.dismissed, recovery: s?.recovery, failed: Boolean(s?.smoke),
       current: s?.current, previous: s?.previous, tasks: s?.tasks ?? [], actions: !this.enabled || !this.#project ? [] : [...(s?.state === 'available' ? ['apply'] : []), ...(s?.state === 'restart-pending' ? ['restart'] : []), ...(s?.changed && s.previous !== s.current && s.state !== 'available' ? ['go-back'] : [])] };
   }
@@ -58,7 +79,7 @@ export class SelfUpdate {
   };
   async #applied(s: Update) {
     if (s.recovery) { await this.#save({ ...s, state: 'rolled-back', tasks: [], changed: false, at: new Date().toISOString(), message: `Foreman went back to ${s.current.slice(0, 7)}. ${s.recovery}` }); return; }
-    const { prior, ...state } = s;
+    const { prior, pending_since, pending_changes, restart_requested, restart_notice, ...state } = s;
     const tasks = [...new Map([...(prior?.tasks ?? []), ...s.tasks].map(task => [task.id, task])).values()];
     const at = new Date().toISOString();
     const message = tasks.length === 1 ? `Now running: ${tasks[0].title}.` :
@@ -88,6 +109,7 @@ export class SelfUpdate {
   }
   check(reason: string, force = false) { return this.#serial(async () => {
     if (!this.enabled) return this.view();
+    const previousPending = this.#state?.state === 'restart-pending' ? this.#state : undefined;
     let state = this.#state;
     try {
       const p = await this.#self(); if (!p) return this.view();
@@ -102,7 +124,15 @@ export class SelfUpdate {
       let remote = 'origin'; try { remote = await this.#git(['config', '--get', `branch.${base}.remote`]); } catch {}
       if (remote === '.') throw new Error('The base branch has no remote. Configure its remote before updating.');
       try { await this.#git(['fetch', '--no-tags', remote, `refs/heads/${base}`]); } catch { throw new Error(`Could not fetch ${base}. Check the remote connection and try again.`); }
-      const old = await this.#git(['rev-parse', 'HEAD']), current = await this.#git(['rev-parse', 'FETCH_HEAD']);
+      const checkout = await this.#git(['rev-parse', 'HEAD']), fetched = await this.#git(['rev-parse', 'FETCH_HEAD']);
+      let old = checkout, current = fetched;
+      const known = previousPending?.current ?? this.#running;
+      if (branch === base && known && known !== checkout) {
+        await this.#git(['merge-base', '--is-ancestor', known, checkout]);
+        // The checkout can already contain a landing while this process still runs the old version.
+        old = known;
+        current = checkout;
+      }
       state = { smoke: this.#state?.smoke, previous: old, current, project: p.id, tasks: [], restart: false, at: new Date().toISOString(), state: 'available' };
       let upToDate = false;
       try { await this.#git(['merge-base', '--is-ancestor', current, old]); upToDate = true; } catch {}
@@ -116,12 +146,13 @@ export class SelfUpdate {
       state.prior = last?.state === 'applied' && !last.dismissed
         ? { previous: last.previous, since: last.since ?? last.at, updates: last.updates ?? 1, tasks: last.tasks }
         : last?.prior;
-      if (!force && (await this.store.readSettings()).self_update_auto === false) {
+      if (!force && checkout !== current && (await this.store.readSettings()).self_update_auto === false) {
+        if (previousPending) { await this.#maybeRestart(); return this.view(); }
         const message = 'An update is ready';
         const at = last?.state === 'available' && last.message === message && last.current === current ? last.at : state.at;
         await this.#save({ ...state, at, message }); return this.view();
       }
-      const files = (await this.#git(['diff', '--name-only', `${old}..${current}`])).split('\n');
+      const files = (await this.#git(['diff', '--name-only', '--no-renames', '-z', `${old}..${current}`])).split('\0');
       try {
         if (!force && state.smoke?.commit === current) throw new Error(state.smoke.error);
         await this.#smoke(state, files.includes('package-lock.json'));
@@ -140,27 +171,45 @@ export class SelfUpdate {
           fixes.push((await this.store.createTask(p.id, { title: `Fix again: ${task?.title ?? 'Foreman update ' + current.slice(0, 7)}`, request })).id);
         }
         const titles = state.tasks.length > 1 ? `${state.tasks.length} tasks` : state.tasks[0]?.title || 'the latest changes';
-        const applied = this.#state?.changed && this.#state.current === old ? this.#state : undefined;
+        const applied = this.#state?.changed && this.#state.current === checkout ? this.#state : undefined;
+        if (previousPending && !applied) this.options.resume?.();
         const pending = applied?.state === 'restart-pending';
         const running = this.#running || (pending ? applied.previous : old);
         await this.#save({ ...(applied ?? state), state: pending ? 'restart-pending' : 'blocked', smoke: { commit: current, error: detail, fixes },
           message: `Foreman did not update. The new version failed its start-up check after ${titles} landed: ${detail}. Foreman keeps running ${running.slice(0, 7)}.${fixes.length ? ' Created Fix again: ' + fixes.join(', ') + '.' : ''}` });
         return this.view();
       }
-      if (await this.#git(['rev-parse', 'HEAD']) !== old || await this.#git(['branch', '--show-current']) !== base || await this.#git(['status', '--porcelain'])) throw new Error('The Foreman checkout changed during its start-up check. Check for updates again.');
+      if (await this.#git(['rev-parse', 'HEAD']) !== checkout || await this.#git(['branch', '--show-current']) !== base || await this.#git(['status', '--porcelain'])) throw new Error('The Foreman checkout changed during its start-up check. Check for updates again.');
       delete state.smoke;
       const pending = this.#state?.state === 'restart-pending' ? this.#state : undefined;
       state.previous = pending?.previous ?? old;
+      state.pending_since = pending?.pending_since ?? pending?.at;
+      state.restart_requested = pending?.restart_requested;
+      state.restart_notice = pending?.restart_notice;
+      state.pending_changes = (pending?.pending_changes ?? pending?.tasks.length ?? 0) +
+        (state.tasks.length ? state.tasks.filter(t => !pending?.tasks.some(x => x.id === t.id)).length
+          : Number(await this.#git(['rev-list', '--count', '--first-parent', `${old}..${current}`])));
       state.tasks = [...(pending?.tasks ?? []), ...state.tasks.filter(t => !pending?.tasks.some(x => x.id === t.id))];
-      state.restart = Boolean(pending || (this.#state?.smoke && !this.#state.changed && this.#state.restart)) || files.includes('package-lock.json') || files.some(f => f.startsWith('src/') && !f.startsWith('src/ui/'));
+      state.restart = Boolean(pending || (this.#state?.smoke && !this.#state.changed && this.#state.restart)) || files.some(f => f === 'package.json' || f === 'package-lock.json' || f.startsWith('src/') && !f.startsWith('src/ui/'));
       // Save recovery information before changing the checkout or dependencies.
       await this.#save({ ...state, state: 'available', message: 'Applying Foreman update' });
-      await this.#git(['merge', '--ff-only', current]);
+      if (checkout !== current) await this.#git(['merge', '--ff-only', current]);
       state.changed = true;
       if (files.includes('package-lock.json')) try { await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: this.root, timeout: 300000, env: { ...process.env, npm_config_cache: await this.store.path('self-update-npm-cache'), npm_config_update_notifier: 'false' } }); } catch { throw new Error('Dependency installation failed. Run npm ci --ignore-scripts in the Foreman folder before restarting, or go back to the previous version.'); }
-      if (state.restart) { await this.#save({ ...state, state: 'restart-pending', message: 'Update ready; Foreman will restart when the current work finishes' }); await this.#maybeRestart(); }
-      else await this.#applied(state);
+      if (state.restart) {
+        await this.#save({ ...state, pending_since: state.pending_since ?? new Date().toISOString(), state: 'restart-pending', message: 'Foreman will restart between steps and resume your tasks.' });
+        await this.#maybeRestart();
+      } else {
+        this.options.refreshUi?.();
+        if (this.#running) this.#running = current;
+        await this.#applied(state);
+      }
     } catch (error: any) {
+      if (previousPending && !state?.changed) {
+        await this.#save({ ...previousPending, message: `Could not apply the newer update: ${error.message}. Foreman will restart between steps.` });
+        return this.view();
+      }
+      if (previousPending) this.options.resume?.();
       if (state) await this.#save({ ...state, ...(this.#state && this.#state.state !== 'available' ? { previous: this.#state.previous, tasks: this.#state.tasks, changed: state.changed || this.#state.changed } : {}), state: 'blocked', message: `Could not update Foreman: ${error.message}` });
     }
     return this.view();
@@ -168,13 +217,36 @@ export class SelfUpdate {
   maybeRestart() { return this.#serial(() => this.#maybeRestart()); }
   async #maybeRestart(force = false) {
     if (!this.enabled || !this.#project || this.#state?.state !== 'restart-pending') return;
-    if (this.options.releasing?.()) { if (force) throw new ForemanError('Wait until the release or make finishes before restarting.', 409); return; }
-    if (!await this.options.launchd?.()) { if (this.#state.smoke && !this.#state.recovery) return; await this.#save({ ...this.#state, message: `${this.#state.recovery ? this.#state.recovery + ' ' : ''}Restart Foreman to finish updating` }); return; }
-    if (!force && !await this.options.idle?.()) return;
-    if (this.options.releasing?.()) { this.options.resume?.(); if (force) throw new ForemanError('Wait until the release or make finishes before restarting.', 409); return; }
-    try { await this.#save({ ...this.#state, state: 'restarting' });
+    const state = this.#state;
+    if (this.options.releasing?.() && force) {
+      this.options.resume?.();
+      throw new ForemanError('Wait until the release or make finishes before restarting.', 409);
+    }
+    const managed = await this.options.launchd?.();
+    if (!managed && !this.options.reexec) {
+      if (state.smoke && !state.recovery) return;
+      const message = `${state.recovery ? state.recovery + ' ' : ''}Restart Foreman to finish updating`;
+      if (state.message !== message) await this.#save({ ...state, message });
+      return;
+    }
+    const overdue = Date.now() - Date.parse(state.pending_since ?? state.at) >= restartWait;
+    if (force || overdue) {
+      const message = force || state.restart_requested
+        ? 'Restart requested. Foreman will restart at the next safe point and resume your tasks.'
+        : 'This update has waited 20 minutes. Foreman will restart at the next safe point and resume your tasks.';
+      if (state.restart_notice !== message) await this.#save({ ...state, restart_requested: force || state.restart_requested, restart_notice: message });
+    }
+    if (await this.#git(['rev-parse', 'HEAD']) !== state.current) {
+      this.options.resume?.();
+      return;
+    }
+    if (this.options.releasing?.()) { this.options.resume?.(); return; }
+    if (!await this.options.idle?.(force || overdue || state.restart_requested === true)) return;
+    try {
+      if (await this.#git(['rev-parse', 'HEAD']) !== state.current) { this.options.resume?.(); return; }
+      await this.#save({ ...this.#state, state: 'restarting' });
       if (this.options.releasing?.()) { await this.#save({ ...this.#state, state: 'restart-pending' }); this.options.resume?.(); if (force) throw new ForemanError('Wait until the release or make finishes before restarting.', 409); return; }
-      this.options.exit?.(); }
+      this.options.exit?.(!managed); }
     catch (e) { this.options.resume?.(); throw e; }
   }
   restartNow() { return this.#serial(async () => { await this.#maybeRestart(true); return this.view(); }); }
@@ -189,7 +261,7 @@ export class SelfUpdate {
     let base = p.base || '';
     if (!base) try { base = (await this.#git(['symbolic-ref', 'refs/remotes/origin/HEAD'])).replace('refs/remotes/origin/', ''); } catch {}
     if (!base) for (const name of ['main', 'master']) { try { await this.#git(['show-ref', '--verify', `refs/heads/${name}`]); base = name; break; } catch {} }
-    await this.#save({ ...this.#state, current: previous, tasks: [], changed: false, restart: true, state: 'restart-pending', recovery: `Foreman now runs from branch ${branch}. Updates pause until you switch back to ${base || 'the base branch'} (git switch ${base || '<base>'}).`, message: `Foreman now runs from branch ${branch}. Updates pause until you switch back to ${base || 'the base branch'} (git switch ${base || '<base>'}). Restart Foreman to finish updating.` });
+    await this.#save({ ...this.#state, current: previous, tasks: [], pending_since: new Date().toISOString(), restart_requested: false, restart_notice: undefined, changed: false, restart: true, state: 'restart-pending', recovery: `Foreman now runs from branch ${branch}. Updates pause until you switch back to ${base || 'the base branch'} (git switch ${base || '<base>'}).`, message: `Foreman now runs from branch ${branch}. Updates pause until you switch back to ${base || 'the base branch'} (git switch ${base || '<base>'}). Restart Foreman to finish updating.` });
     if (files.includes('package-lock.json')) try { await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: this.root, timeout: 300000, env: { ...process.env, npm_config_cache: await this.store.path('self-update-npm-cache'), npm_config_update_notifier: 'false' } }); } catch {
       await this.#save({ ...this.#state!, state: 'blocked', message: `${this.#state!.recovery} Dependency installation failed while going back. Run npm ci --ignore-scripts in the Foreman folder before restarting.` });
       return this.view();

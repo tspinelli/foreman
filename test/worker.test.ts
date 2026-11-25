@@ -1466,6 +1466,31 @@ test('restart waits for an unverifiable surviving process group instead of launc
   await f.state('ready'); assert.equal((await f.store.readRuns(f.task.id)).length, 2);
 });
 
+test('scenario: restart waits for the running step and leaves queued work for the next worker', async t => {
+  const f = await fixture(t, 'Fix answer.js', true, 'touch .fake-setup-started; until test -f .fake-setup-continue; do sleep 0.05; done');
+  const settings = await f.store.readSettings();
+  await f.store.writeSettings({ ...settings, concurrency: 1 });
+  const worker = await f.start();
+  const tree = await until(async () => {
+    const { worktree } = await f.store.getTask(f.task.id);
+    return worktree && existsSync(join(worktree, '.fake-setup-started')) && worktree;
+  });
+  const queued = await f.store.createTask('trial', { title: 'Waiting task', request: 'Fix answer.js' });
+  await f.store.updateTask(queued.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
+  assert.equal(await worker.pauseWhenIdle('between-steps'), false);
+  await writeFile(join(tree, '.fake-setup-continue'), '');
+  await until(async () => worker.pauseWhenIdle('between-steps'));
+  assert.equal((await f.store.getTask(queued.id)).state, 'queued');
+  assert.equal((await f.store.getTask(f.task.id)).state, 'running');
+  assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 0);
+  await worker.stop();
+  // The setup latch held the first step open. Queued work must be able to run after restart.
+  await f.store.writeProject({ ...await f.store.getProject('trial'), setup: '' });
+  await f.start();
+  await f.state('ready');
+  assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 1);
+});
+
 test('configured concurrency holds the second task until a running slot is released', async t => {
   const f = await fixture(t, 'hang', true); const settings = await f.store.readSettings();
   await f.store.writeSettings({ ...settings, concurrency: 1 });

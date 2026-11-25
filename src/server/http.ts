@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extname, join, relative, resolve, sep } from 'node:path';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { extname } from 'node:path';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { ForemanError } from '../core/index.ts';
@@ -51,42 +50,29 @@ export function guardHost(req: IncomingMessage): void {
 
 const compress = promisify(gzip);
 
-export async function staticFile(res: ServerResponse, root: string, pathname: string, { head, version, immutable, acceptEncoding }: {
+export async function staticFile(res: ServerResponse, files: ReadonlyMap<string, Buffer>, pathname: string, { head, version, immutable, acceptEncoding }: {
   head: boolean; version: string; immutable: boolean; acceptEncoding?: string;
 }): Promise<void> {
-  const candidate = resolve(root, '.' + pathname);
-  const rel = relative(root, candidate);
-  if (rel === '..' || rel.startsWith('..' + sep) || pathname.includes('\\') || pathname.includes('\0') || pathname.split('/').some(part => part.startsWith('.'))) throw new ForemanError('That file could not be found.', 404);
-  let file = candidate;
-  try { if (!(await stat(file)).isFile()) file = join(root, 'index.html'); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error;
-    if (extname(pathname)) throw new ForemanError('That file could not be found.', 404);
-    file = join(root, 'index.html');
+  if (pathname.includes('\\') || pathname.includes('\0') || pathname.split('/').some(part => part.startsWith('.'))) throw new ForemanError('That file could not be found.', 404);
+  const name = pathname.slice(1);
+  const actual = files.has(name) || immutable || extname(name) ? name : 'index.html';
+  let bytes = files.get(actual);
+  if (!bytes) throw new ForemanError('That file could not be found.', 404);
+  const extension = extname(actual);
+  if (extension === '.html') {
+    bytes = Buffer.from(bytes.toString('utf8').replaceAll('/assets/UI_VERSION/', `/assets/${version}/`));
   }
-  try {
-    const actual = await realpath(file); const realRoot = await realpath(root); const inside = relative(realRoot, actual);
-    if (inside === '..' || inside.startsWith('..' + sep)) throw new ForemanError('That file could not be found.', 404);
-    let bytes = await readFile(actual);
-    const extension = extname(actual);
-    if (extension === '.html') {
-      bytes = Buffer.from(bytes.toString('utf8').replaceAll('/assets/UI_VERSION/', `/assets/${version}/`));
-    }
-    const compressible = ['.html', '.js', '.css'].includes(extension);
-    const encodings = (acceptEncoding ?? '').toLowerCase().split(',').map(value => value.trim().split(/\s*;\s*/));
-    const encoding = encodings.find(([name]) => name === 'gzip') ?? encodings.find(([name]) => name === '*');
-    const zipped = compressible && encoding && (!encoding[1] || Number(encoding[1].replace(/^q=/, '')) > 0);
-    if (zipped) bytes = await compress(bytes);
-    res.writeHead(200, {
-      'Content-Type': contentType(actual),
-      'Cache-Control': immutable && (extension === '.js' || extension === '.css') ? 'public, max-age=31536000, immutable' : 'no-cache',
-      'Content-Length': bytes.length,
-      ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
-      ...(zipped ? { 'Content-Encoding': 'gzip' } : {}),
-    });
-    res.end(head ? undefined : bytes);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new ForemanError('The UI files are not available yet.', 404);
-    throw error;
-  }
+  const compressible = ['.html', '.js', '.css'].includes(extension);
+  const encodings = (acceptEncoding ?? '').toLowerCase().split(',').map(value => value.trim().split(/\s*;\s*/));
+  const encoding = encodings.find(([name]) => name === 'gzip') ?? encodings.find(([name]) => name === '*');
+  const zipped = compressible && encoding && (!encoding[1] || Number(encoding[1].replace(/^q=/, '')) > 0);
+  if (zipped) bytes = await compress(bytes);
+  res.writeHead(200, {
+    'Content-Type': contentType(actual),
+    'Cache-Control': immutable && (extension === '.js' || extension === '.css') ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'Content-Length': bytes.length,
+    ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
+    ...(zipped ? { 'Content-Encoding': 'gzip' } : {}),
+  });
+  res.end(head ? undefined : bytes);
 }

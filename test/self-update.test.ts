@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ForemanStore } from '../src/core/index.ts';
+import { createServer } from '../src/server/app.ts';
+import { Worker } from '../src/worker/index.ts';
+import { TryManager } from '../src/worker/try.ts';
 import { SelfUpdate } from '../src/server/self-update.ts';
 import { smokeTest } from '../src/server/smoke.ts';
 
@@ -76,6 +79,45 @@ test('busy work defers restart and release refuses Restart now', async t => {
   const g = await fixture(t); g.release(); await g.change('src/server/example.ts'); await g.updater.check('landed');
   await assert.rejects(g.updater.restartNow(), /release or make/); assert.equal(g.exits(), 0);
 });
+test('a pending restart uses worker readiness between steps while tasks remain queued', async t => {
+  const f = await fixture(t);
+  const queued = await f.store.createTask('ibird-react', { title: 'Still queued', request: '' });
+  const checking = await f.store.createTask('ibird-react', { title: 'Between code and checks', request: '' });
+  await f.store.updateTask(queued.id, task => ({ ...task, state: 'queued' }));
+  await f.store.updateTask(checking.id, task => ({ ...task, state: 'checking' }));
+  const worker = new Worker(f.store);
+  const trying = new TryManager(f.store);
+  let tryRunning = true;
+  t.mock.getter(trying, 'alive', () => tryRunning);
+  const server = createServer(f.store, { worker, workerEnabled: false, selfUpdate: f.updater, trying });
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+  const idle = f.updater.options.idle!;
+  f.updater.options.idle = async () => false;
+  await f.change('src/server/example.ts');
+  await f.updater.check('landed');
+  assert.match(f.updater.view().message!, /running older code.*1 landed change is waiting/);
+  assert.deepEqual(f.updater.view().actions, ['restart', 'go-back']);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 21 * 60000 });
+  // A UI-only follow-up must stay behind the pending server update and keep its original deadline.
+  f.updater.options.refreshUi = () => assert.fail('UI refreshed while a server restart was pending');
+  await f.change('src/ui/example.js');
+  await f.updater.check('landed');
+  assert.match(f.updater.view().message!, /2 landed changes are waiting/);
+  await f.updater.maybeRestart();
+  assert.match(f.updater.view().message!, /waited 20 minutes.*next safe point/);
+  assert.equal(f.exits(), 0);
+  f.updater.options.idle = idle;
+  await f.updater.maybeRestart();
+  assert.equal(f.exits(), 0);
+  assert.equal(worker.live().paused, false);
+  tryRunning = false;
+  await f.updater.maybeRestart();
+  assert.equal(f.exits(), 1);
+  assert.equal(worker.live().paused, true);
+  assert.equal((await f.store.getTask(queued.id)).state, 'queued');
+  assert.equal((await f.store.getTask(checking.id)).state, 'checking');
+});
+
 test('automatic updates off waits for explicit apply', async t => {
   const f = await fixture(t); await f.store.writeSettings({ ...await f.store.readSettings(), self_update_auto: false });
   await f.change('src/ui/example.js'); const old = await f.git(f.root, 'rev-parse', 'HEAD');
@@ -134,11 +176,21 @@ test('checking clears a resolved block and preserves rollback information', asyn
 
 test('landed self task triggers update and next startup reports its receipt in the summary', async t => {
   const f = await fixture(t); await f.updater.start();
+  const exit = f.updater.options.exit!;
+  Object.assign(f.updater.options, { launchd: async () => false, reexec: true, exit: (reexec?: boolean) => { assert.equal(reexec, true); exit(); } });
+  f.busy();
   const task = await f.store.createTask('ibird-react', { title: 'Server improvement', request: '' });
   const commit = await f.change('src/server/example.ts', `Server improvement\n\nForeman task ${task.id}`);
+  // A landing that advances the local checkout still needs the running version to catch up.
+  await f.git(f.root, 'fetch', 'origin', 'main');
+  await f.git(f.root, 'merge', '--ff-only', 'FETCH_HEAD');
   await f.store.updateTask(task.id, task => ({ ...task, state: 'done', landed_commit: commit }));
   const until = Date.now() + 5000;
-  while (!f.exits() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 10));
+  while (f.updater.view().state !== 'restart-pending' && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.match(f.updater.view().message!, /running older code.*1 landed change is waiting/);
+  assert.equal(f.exits(), 0);
+  f.free();
+  await f.updater.maybeRestart();
   assert.equal(f.exits(), 1); f.updater.stop();
   const next = new SelfUpdate(f.store, { root: f.root, enabled: true }); t.after(() => next.stop());
   await next.start(); assert.equal(next.view().state, 'applied'); assert.match(next.view().message!, /Server improvement/);

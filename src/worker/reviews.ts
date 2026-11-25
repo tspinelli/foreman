@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseRulings, rulingCounts, scopedFix } from '../core/arbitration.ts';
+import { safePath } from '../core/files.ts';
 import type { Agent, Arbitration, ForemanStore, Project, ReviewGate, ReviewRecord, RunReceipt, Task } from '../core/index.ts';
 import { modelCatalog } from '../core/models.ts';
 import { classify, formatFindings, normalizeReview } from '../core/review-rounds.ts';
@@ -13,6 +14,14 @@ import { gitPodChanges, podReport } from './pods.ts';
 import { generatedInScope, generatedPairs, generatedReviewNote, inspectPreparation } from './preparation.ts';
 import { promptFor } from './prompts.ts';
 import { providerName, providerState } from './providers.ts';
+
+export async function reviewText(root: string, file: string) {
+  const path = await safePath(root, file);
+  if (!(await lstat(path)).isFile()) throw new Error(`Cannot review ${file} as a text file`);
+  const bytes = await readFile(path);
+  if (bytes.includes(0) || !Buffer.from(bytes.toString('utf8')).equals(bytes)) throw new Error(`Cannot review binary file ${file}`);
+  return bytes;
+}
 
 // A reviewer may agree with several updates in one note: "U2 and U3 agreed: …" or "U7, U8 agreed: …".
 export function agreedKeys(note: string) {

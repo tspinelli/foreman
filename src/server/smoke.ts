@@ -33,7 +33,7 @@ export async function smokeTest({ code, data, project, task, signal }: Options) 
     } finally { store.close(); }
     const port = await tryPort();
     if (port === 4317) throw new Error('Could not reserve a spare port.');
-    const env = { ...subscriptionEnvironment(), FOREMAN_PORT: String(port), FOREMAN_WORKER: 'off', FOREMAN_DATA: copy };
+    const env = { ...subscriptionEnvironment(), FOREMAN_SELF_UPDATE: 'off', FOREMAN_PORT: String(port), FOREMAN_WORKER: 'off', FOREMAN_DATA: copy };
     child = spawn(process.execPath, ['src/server/index.ts'], { cwd: code, env, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
     child.stderr!.on('data', chunk => { stderr = (stderr + chunk).slice(-3000); });
     const stopped = new AbortController();

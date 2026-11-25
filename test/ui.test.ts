@@ -171,7 +171,7 @@ test('live task changes update the shared overview without refreshing unrelated 
       const callback = scheduled;
       scheduled = undefined;
       return callback?.();
-    }, scrollWait: () => 0,
+    }, scrollWait: () => 0, uiStale: () => false,
     loadOverview: () => calls.push('overview'),
     setTimeout(callback: () => Promise<void>) { scheduled = callback; return 1; },
   });
@@ -774,13 +774,13 @@ test('task numbers accept short and case-insensitive input', async () => {
 
 test('a stale UI shows a reload notice in place of loading or errors without clearing forms', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const helpers = source.slice(source.indexOf('let loadedUi;'), source.indexOf('addEventListener("unhandledrejection", showStale)'));
+  const helpers = source.slice(source.indexOf('function uiStale()'), source.indexOf('addEventListener("unhandledrejection", showStale)'));
   const loading = { textContent: 'Loading…', outerHTML: '<p>Loading…</p>', hidden: false, matches: () => true };
   const error = { textContent: 'Request failed', outerHTML: '<p>Request failed</p>', hidden: false, matches: () => false };
   const emptyError = { ...error, textContent: '', outerHTML: '<p hidden></p>', hidden: true };
   const view = { innerHTML: '<form>Owner draft</form>', querySelectorAll: () => [loading, error, emptyError] };
   const store = { overview: { ui_version: 'first' } };
-  const { showStale, uiStale } = runInNewContext(helpers + '\nloadedUi = "first"; ({ showStale, uiStale });', { store, view, holdAnchor: (write: Function) => write() });
+  const { showStale, uiStale } = runInNewContext('let loadedUi = "first";\n' + helpers + '\n({ showStale, uiStale });', { store, view, holdAnchor: (write: Function) => write() });
   assert.equal(uiStale(), false);
   showStale();
   assert.equal(loading.outerHTML, '<p>Loading…</p>');

@@ -3642,7 +3642,7 @@ document.addEventListener("click", async (e) => {
 });
 
 // ---------- live updates ----------
-let loadedUi;
+let loadedUi = /^\/assets\/([a-f0-9]{12})\/app\.js$/.exec(new URL(import.meta.url).pathname)?.[1];
 function uiStale() { return !!loadedUi && !!store.overview.ui_version && store.overview.ui_version !== loadedUi; }
 const staleHtml = () => '<div class="card notice meta-line" role="status"><span>Foreman was updated. Reload to use the new version.</span><button type="button" class="primary" data-reload>Reload</button></div>';
 function showStale() {
@@ -3707,7 +3707,7 @@ async function refreshAll() {
       again = false;
       const page = current;
       await loadOverview();
-      if (current === page) await page.refresh();
+      if (!uiStale() && current === page) await page.refresh();
       showStale();
     } while (again);
   } finally { refreshing = false; }
@@ -3729,7 +3729,7 @@ function refreshSoon() {
       const listChanges = changes.filter(change => !change.detail_only);
       const refreshOverview = reconnect || overview || listChanges.length > 0;
       if (refreshOverview) await loadOverview();
-      if (current !== page) return;
+      if (uiStale() || current !== page) return;
       if (document.hidden) { liveReconnect = true; return; }
       if (page === views.home) {
         if (!refreshOverview) return;
@@ -3787,7 +3787,7 @@ function connect() {
   es.addEventListener("overview", (e) => {
     try {
       const { ui_version, project } = JSON.parse(e.data);
-      if (ui_version) { store.overview.ui_version = ui_version; showStale(); return; }
+      if (ui_version) { store.overview.ui_version = ui_version; paintNav(); showStale(); return; }
       if (project) liveProjects.add(project);
       liveOverview = overviewDirty = true; refreshSoon();
     } catch {}

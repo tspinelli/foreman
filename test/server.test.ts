@@ -4,7 +4,7 @@ import { readFile, writeFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promis
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resolveTarget, terminalFolderAllowed } from '../src/server/folders.ts';
-import { uiVersion } from '../src/server/app.ts';
+import { SelfUpdate } from '../src/server/self-update.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
@@ -623,17 +623,20 @@ test('manual cleanup is refused when the worker is disabled', async t => {
   await assert.rejects(readFile(await store.path('cleanup.json')), { code: 'ENOENT' });
 });
 
-test('overview caches the served UI version and notifies open pages after an in-place self-update', async t => {
+test('serves startup UI through checkout changes and refreshes it only for a UI-only update', async t => {
   const uiDir = await mkdtemp(join(tmpdir(), 'foreman-ui-'));
   t.after(() => rm(uiDir, { recursive: true, force: true }));
   await writeFile(join(uiDir, 'index.html'), '<script type="module" src="/assets/UI_VERSION/app.js"></script>');
   await writeFile(join(uiDir, 'app.js'), '// first version');
-  const version = uiVersion(uiDir);
-  assert.match(version, /^[a-f0-9]{12}$/);
-  const { json, store, fetch, base, beforeClose } = await fixture(t, () => ({ uiDir, workerEnabled: false }));
+  let updater!: SelfUpdate;
+  const { json, store, fetch, base, beforeClose } = await fixture(t, store => {
+    updater = new SelfUpdate(store, { enabled: false });
+    return { uiDir, workerEnabled: false, selfUpdate: updater };
+  });
   const response = await json('/api/overview');
   assert.equal(response.status, 200);
-  assert.equal(response.data.ui_version, version);
+  const version = response.data.ui_version;
+  assert.match(version, /^[a-f0-9]{12}$/);
   const assetPath = '/assets/' + version + '/app.js';
   assert.ok((await (await fetch(base + '/')).text()).includes(assetPath));
   const asset = await fetch(base + assetPath, { headers: { 'Accept-Encoding': 'gzip' } });
@@ -648,13 +651,18 @@ test('overview caches the served UI version and notifies open pages after an in-
   const stream = await fetch(base + '/api/stream', { signal: abort.signal });
   const reader = stream.body!.getReader();
   await writeFile(join(uiDir, 'app.js'), '// next version');
-  const updatedVersion = uiVersion(uiDir);
-  assert.notEqual(updatedVersion, version);
-  assert.equal((await json('/api/overview')).data.ui_version, version);
-  // SelfUpdate saves and emits this change after applying UI-only updates without restarting.
+  await writeFile(join(uiDir, 'index.html'), '<script type="module" src="/assets/UI_VERSION/app.js"></script><p>Next UI</p>');
+  // A server update also writes this receipt, but the running UI must stay pinned.
+  await writeFile(await store.path('self-update.json'), JSON.stringify({ state: 'restart-pending' }));
   store.changes.emit('change', { path: join(store.root, 'self-update.json') });
-  assert.equal((await json('/api/overview')).data.ui_version, updatedVersion);
-  assert.equal((await fetch(base + assetPath)).status, 404);
+  assert.equal((await json('/api/overview')).data.ui_version, version);
+  assert.equal(await (await fetch(base + assetPath)).text(), '// first version');
+  assert.doesNotMatch(await (await fetch(base + '/usage')).text(), /Next UI/);
+
+  updater.options.refreshUi!();
+  const updatedVersion = (await json('/api/overview')).data.ui_version;
+  assert.notEqual(updatedVersion, version);
+  assert.equal(await (await fetch(base + assetPath)).text(), '// first version');
   assert.equal(await (await fetch(base + '/assets/' + updatedVersion + '/app.js')).text(), '// next version');
   const timeout = setTimeout(() => abort.abort(), 5000);
   try {
