@@ -2275,6 +2275,41 @@ test('scenario: setup can pass another project’s running check while checks st
   await f.state('ready');
 });
 
+test('scenario: checks waiting for the test lane leave task slots and time budgets free', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  await f.store.writeSettings({ ...await f.store.readSettings(), concurrency: 2, heavy_at_once: 1 });
+  const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
+  const release = await acquireBuildSlot('other-0001', AbortSignal.timeout(10000), undefined, {
+    kind: 'task-check', project: 'other', label: 'a check for other-0001',
+  });
+  const waiting = async (id: string) => (await f.store.readEvents(id)).some(event =>
+    event.type === 'activity' && /^Waiting for the Mac: a check for .* (is running|is ahead in the queue)\.$/.test(event.text));
+  const queue = async (title: string) => {
+    const task = await f.store.createTask('trial', { title, request: f.task.request, backlog: true });
+    return f.store.updateTask(task.id, task => ({ ...task, backlog: false, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: f.task.plan }));
+  };
+  const ids = [f.task.id];
+  try {
+    await f.start();
+    await until(() => waiting(f.task.id));
+    ids.push((await queue('Second change')).id);
+    await until(() => waiting(ids[1]));
+    ids.push((await queue('Third change')).id);
+    await until(() => waiting(ids[2]), 10000);
+    assert.ok(!(await f.store.readEvents(ids[2])).some(event => event.text === 'Waiting for another task to finish before starting.'));
+
+    const { worker, budget } = await f.store.getTask(f.task.id);
+    const limit = worker!.spent_ms + 1000;
+    await f.store.updateTask(f.task.id, task => ({ ...task, budget: { ...budget, minutes: limit / 60000 } }));
+    await new Promise(resolve => setTimeout(resolve, 1250));
+    const stillWaiting = await f.store.getTask(f.task.id);
+    assert.equal(stillWaiting.state, 'checking');
+    assert.ok(stillWaiting.worker!.spent_ms < limit);
+    await f.store.updateTask(f.task.id, task => ({ ...task, budget }));
+  } finally { await release(); }
+  for (const id of ids) await until(async () => (await f.store.getTask(id)).state === 'ready');
+});
+
 test('project check suites wait for one another when enabled', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 2 });

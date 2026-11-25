@@ -16,6 +16,7 @@ import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { NightlySuite } from './suite-check.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { FinishedProposals, WorkerPass } from './worker-pass.ts';
+import { budgetReason, resumeBudget } from './task-budget.ts';
 import { prepareProposal, recheckQueuedProposals } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
@@ -156,7 +157,7 @@ function projectMismatch(value: any): Task['mismatch'] {
 const mismatchReason = (mismatch: NonNullable<Task['mismatch']>) => `Wrong project: this work belongs in ${mismatch.project}. ${mismatch.reason} Hand it off to that project; nothing was implemented here.`;
 export interface Context {
   id: string; epoch: string; controller: AbortController; started: number;
-  spent: number; tokens: number; lastSave: number; building?: number;
+  spent: number; tokens: number; lastSave: number; building?: number; // Start of an admission wait, shared by capacity and budget accounting.
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
 }
 type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
@@ -311,7 +312,7 @@ export class Worker {
         const task = tasks.find(task => task.id === ctx.id);
         if (!task || !activeStates.includes(task.state) || task.worker?.epoch !== ctx.epoch) ctx.controller.abort(new Interrupted('The owner changed the task.'));
         else {
-          const reason = this.#budgetReason(ctx, task);
+          const reason = budgetReason(ctx, task);
           if (reason) ctx.controller.abort(new BudgetStop(reason));
           if (!ctx.controller.signal.aborted && Date.now() - ctx.lastSave > 1000) { ctx.lastSave = Date.now(); await this.#save(ctx, task => task); }
         }
@@ -404,6 +405,7 @@ export class Worker {
       }
       await this.#pumpChats(tasks, settings);
       const capacity = settings.concurrency ?? 3;
+      const working = () => [...this.#active.values()].filter(ctx => ctx.building === undefined).length;
       const scheduled = tasks.map(task => task.state === 'queued' && this.#active.has(task.id) ? { ...task, state: 'running' as const } : task);
       const eligible = new Set<string>();
       const nextLanding = new Map<string, string>();
@@ -480,7 +482,7 @@ export class Worker {
         }
         eligible.add(task.id);
         const held = this.#taskWaits.get(task.id);
-        const full = this.#active.size >= capacity;
+        const full = working() >= capacity;
         const reading = full ? undefined : await readMachine();
         const busy = reading && overloaded(reading);
         const since = held?.since || Date.now();
@@ -501,7 +503,7 @@ export class Worker {
         this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
       }
       for (const [id, held] of this.#taskWaits) if (!eligible.has(id)) { held.untrack(); this.#taskWaits.delete(id); }
-      if (!this.#closed && !this.#paused) await this.#improvements.pump(capacity - this.#active.size);
+      if (!this.#closed && !this.#paused) await this.#improvements.pump(capacity - working());
       this.#nightly.pump(this.store, tasks, () => !this.#closed && !this.#paused && !this.#active.size && !this.#chats.size && !this.#improvements.active.size && !this.releasing?.() && !tasks.some(task => task.trying?.running || task.state !== 'inbox' && activeStates.includes(task.state) && !task.backlog));
     } catch (error) {
       // Keep the scheduler alive if an owner is halfway through a hand edit.
@@ -727,11 +729,6 @@ export class Worker {
     }
     if (['planning', 'running', 'checking', 'landing'].includes(task.state)) await this.#event(task.id, 'recovered', 'Foreman restarted and picked this back up.');
     return true;
-  }
-  #budgetReason(ctx: Context, task: Task): string | undefined {
-    if (task.state === 'landing' || ctx.building) return;
-    if (ctx.spent + Date.now() - ctx.started >= task.budget.minutes * 60000) return 'Ran out of its time budget.';
-    if (ctx.tokens >= task.budget.tokens) return 'Ran out of its token budget.';
   }
   async #save(ctx: Context, update: (task: Task) => Task): Promise<Task> {
     return this.store.updateTask(ctx.id, task => {
@@ -1278,8 +1275,11 @@ export class Worker {
     });
     try {
       if (previous) {
-        await this.store.activity(ctx.id, `Waiting to land behind ${previous.holder}`, true);
-        await Promise.race([previous.tail, aborted(ctx.controller.signal, promise)]);
+        ctx.building ??= Date.now();
+        try {
+          await this.store.activity(ctx.id, `Waiting to land behind ${previous.holder}`, true);
+          await Promise.race([previous.tail, aborted(ctx.controller.signal, promise)]);
+        } finally { resumeBudget(ctx); }
       }
       ctx.controller.signal.throwIfAborted();
       return resolve;
@@ -1375,9 +1375,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await run(['commit', '--no-edit']);
     return true;
   }
-  #resumeBudget(ctx: Context) {
-    if (ctx.building) { ctx.started += Date.now() - ctx.building; ctx.building = undefined; }
-  }
   async #shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false) {
     await this.#task(ctx);
     let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string } | undefined;
@@ -1402,19 +1399,20 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const signal = gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : ctx.controller.signal;
     const checkRelease = () => { if (this.releasing?.()) releaseAbort.abort(); };
     const buildDir = await buildDirectory(this.store, project);
-    ctx.building ??= Date.now();
     if (log) await mkdir(dirname(log), { recursive: true });
     const beforeSnapshots = watchMissing ? new Set(await untrackedSnapshots()) : undefined;
     const file = log ? await open(log, 'w') : undefined;
     let writes = Promise.resolve();
     const output = (chunk: string) => { if (file) writes = writes.then(async () => { await file.write(chunk); }); };
     try {
+      ctx.building ??= Date.now();
       release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
         kind: origin, clearBy, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
         project: native ? undefined : project.id,
         capacity: gateBuild || exclusive ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
         onWait: reason => this.store.activity(ctx.id, landingCheckWait(origin, task.landing?.checks_pending) ?? reason, true),
       });
+      resumeBudget(ctx);
       if (gateBuild) {
         checkRelease();
         signal.throwIfAborted();
@@ -1423,7 +1421,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         if (!useBuildCopy) throw new Error("Foreman needs a task copy before it can run the Build gate.");
       }
       await this.store.activity(ctx.id, 'Running ' + (native ? 'the build.' : 'the check.'), true);
-      if (!native) this.#resumeBudget(ctx);
       if (native) {
         const markers = (await this.store.listTasks()).filter(other => other.project === project.id && other.id !== task.id).map(other => other.trying ?? {});
         const leftovers = await findBuilds(buildDir, markers);
@@ -1472,7 +1469,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       } finally {
         try { await release?.(); }
         finally {
-          this.#resumeBudget(ctx);
+          resumeBudget(ctx);
           await writes.finally(() => file?.close());
           await this.#save(ctx, task => { delete task.worker!.process; return task; }).catch(() => {});
         }
@@ -1715,7 +1712,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const kind = continuation ? 'chat' : step === 'plan' ? 'plan' : ['review', 'security', 'critic', 'arbiter'].includes(step) ? 'review' : 'agent';
       outcome = await runAvailableAgent(this.store, settings, { lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
         onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true); },
-        onAdmitted: () => { this.#resumeBudget(ctx); ctx.admitWaitMs = undefined; },
+        onAdmitted: () => { resumeBudget(ctx); ctx.admitWaitMs = undefined; },
         ...rule, project, withheld: withheldPaths(project), requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
@@ -1800,7 +1797,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (task.worktree && step !== 'research') {
         try { await rm(await safePath(task.worktree, '.foreman', 'context'), { recursive: true, force: true }); } catch {}
       }
-      this.#resumeBudget(ctx);
+      resumeBudget(ctx);
       if (ctx.turnInterrupt === turnInterrupt) { delete ctx.turnInterrupt; delete ctx.chatId; }
       await activityWrites.catch(() => {});
       receipt.ended = new Date().toISOString(); receipt.exit ??= -1;
@@ -1862,7 +1859,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         return { ...result, detail: text };
       }
       return { ...result, detail: '' };
-    } finally { this.#resumeBudget(ctx); }
+    } finally { resumeBudget(ctx); }
   }
   async #confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun): Promise<{ confirmed: string[]; flaky: string[]; learned?: string[]; cannotRun?: boolean; output?: string }> {
     const parallel = parallelFiles(tests);
@@ -1991,7 +1988,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       onSlotWait: waiting => {
         if (budgetAlreadyPaused) return;
         if (waiting) ctx.building = Date.now();
-        else this.#resumeBudget(ctx);
+        else resumeBudget(ctx);
       },
     });
   }
@@ -2236,7 +2233,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
           try {
             await this.store.activity(ctx.id, 'Waiting for the Mac: a release is running.', true);
             while (this.releasing?.()) await sleep(2000, undefined, { signal: ctx.controller.signal });
-          } finally { this.#resumeBudget(ctx); }
+          } finally { resumeBudget(ctx); }
         };
         const path = join(dirname(await this.store.taskFile(ctx.id)), 'runs', log);
         let result;
