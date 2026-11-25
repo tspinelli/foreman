@@ -42,11 +42,11 @@ export async function inspectPreparation(project: Project, tree: string): Promis
     const dir = join(root, folder);
     const entries = await readdir(dir, { withFileTypes: true });
     const names = new Set(entries.map(entry => entry.name));
-    const foundLocks = packageLocks.filter(name => names.has(name));
-    if (foundLocks.length) packages.push(folder || '.');
-    locks.push(...foundLocks.map(name => join(folder, name)));
-    if (names.has('package.json')) {
+    if (entries.some(entry => entry.name === 'package.json' && !entry.isDirectory())) {
       const manifest = await inside(root, join(folder, 'package.json'));
+      const foundLocks = packageLocks.filter(name => names.has(name));
+      if (foundLocks.length) packages.push(folder || '.');
+      locks.push(...foundLocks.map(name => join(folder, name)));
       try {
         const pkg = JSON.parse(await readFile(manifest, 'utf8'));
         if (pkg.dependencies?.['react-native'] || pkg.devDependencies?.['react-native'] || pkg.codegenConfig) reactNative = true;
@@ -170,7 +170,14 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
     if (resolve(root, path) === root || path.split(sep).some(part => part === '.git' || /^\.env(?:\.|$)/.test(part) || part === 'secrets.json')) throw new PreparationError('Prepared output must be an ignored folder inside this copy, never project files.');
     if (await git(root, ['ls-files', '-z', '--', path], signal)) throw new PreparationError(`Cannot replace ${path}: it contains tracked project files.`);
     try { await git(root, ['check-ignore', '--quiet', '--', path.replace(/\/$/, '') + '/'], signal); }
-    catch { throw new PreparationError(`Add ${path}/ to this project's ignore rules before Foreman prepares it.`); }
+    catch {
+      const pod = info.pods.find(dir => join(dir, 'Pods') === path || (!project.prepare?.generated && join(dir, 'build/generated') === path));
+      const podLock = pod === undefined ? undefined : join(pod, 'Podfile.lock');
+      const lock = info.locks?.find(file => join(dirname(file), 'node_modules') === path)
+        ?? (podLock && await exists(join(root, podLock)) ? podLock : undefined);
+      const reason = lock ? ` because of ${dirname(lock) === '.' ? basename(lock) + ' at the top level' : lock}` : '';
+      throw new PreparationError(`Foreman expects to prepare ${path}/${reason}. Add ${path}/ to this project's ignore rules, or turn that folder off under Project settings, Preparation.`);
+    }
   }
   await mkdir(dirname(logFile), { recursive: true });
   const log = async (text: string) => { await appendFile(logFile, text + '\n'); if (options.taskId) await store.activity(options.taskId, text, true); await options.log?.(text); };

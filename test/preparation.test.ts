@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { ForemanStore } from '../src/core/index.ts';
 import type { Project } from '../src/core/index.ts';
+import { repoCheck } from '../src/core/repositories.ts';
 import { prepareCopy, inspectPreparation, generatedPairs, generatedInScope, generatedReviewNote, preparationStorage, clearPrepared } from '../src/worker/preparation.ts';
 
 async function fixture(t: any) {
@@ -46,6 +47,23 @@ test('preparation installs nested packages, clones a cache hit, and invalidates 
   await clearPrepared(f.store, project);
   assert.equal((await preparationStorage(f.store, project)).bytes, 0);
   assert.equal(f.git('status', '--porcelain'), '');
+});
+
+test('a stray yarn.lock does not trigger package setup or preparation', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.repo, '.gitignore'), '');
+  await writeFile(join(f.repo, 'yarn.lock'), '');
+  const tree = await f.tree('first');
+  const { suggestion } = await repoCheck(f.repo);
+  assert.equal(suggestion.setup, '');
+  assert.deepEqual(suggestion.prepare.packages, []);
+  assert.deepEqual(suggestion.prepare.generated_from, {});
+  const prepared = await prepareCopy(f.store, f.project, tree);
+  assert.deepEqual(prepared.packages, []);
+  assert.deepEqual(prepared.locks, []);
+
+  await writeFile(join(tree, 'package.json'), '{}');
+  await assert.rejects(prepareCopy(f.store, f.project, tree), /node_modules\/ because of yarn\.lock at the top level.*Project settings, Preparation/);
 });
 
 test('CocoaPods restores only rewritten tracked files, preserving task edits, and caches generated output', async t => {

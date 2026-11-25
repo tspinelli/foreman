@@ -186,7 +186,8 @@ export async function repoCheck(path: unknown): Promise<any> {
   const branches = (await git(repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads')).split('\n').filter(Boolean).sort();
   const current = await git(repo, 'branch', '--show-current');
   const exists = async (name: string) => { try { return (await stat(join(folder, name))).isFile(); } catch { return false; } };
-  let setup = await exists('package-lock.json') ? 'npm ci --ignore-scripts' : await exists('pnpm-lock.yaml') ? 'pnpm install --frozen-lockfile' : await exists('yarn.lock') ? 'yarn install --frozen-lockfile' : '';
+  let setup = '';
+  if (await exists('package.json')) setup = await exists('package-lock.json') ? 'npm ci --ignore-scripts' : await exists('pnpm-lock.yaml') ? 'pnpm install --frozen-lockfile' : await exists('yarn.lock') ? 'yarn install --frozen-lockfile' : '';
   const reasons: Record<string, string> = { name: 'The folder name.', base: 'The preferred branch available in this repository.' };
   const notes: string[] = [];
   let remote = ''; try { remote = (await git(repo, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD')).replace(/^origin\//, ''); } catch { /* No remote default. */ }
@@ -334,9 +335,11 @@ export async function repoCheck(path: unknown): Promise<any> {
     } else if (folders.size) notes.push(`ESLint is set up in several folders (${[...folders].join(', ')}). Choose which folder to lint in project settings.`);
     else notes.push('No linter is set up in this project, so there is no lint check. Foreman will not add one. Ask for one in a task if you want it.');
   }
-  const packageFolders = inventory.filter(path => /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/.test(path)).map(path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.');
+  const inventoryPaths = new Set(inventory);
+  const locks = inventory.filter(path => packageLocks.includes(basename(path)) && inventoryPaths.has(join(dirname(path), 'package.json')));
+  const packageFolders = locks.map(path => dirname(path));
   const podFolders = inventory.filter(path => /(?:^|\/)Podfile\.lock$/.test(path)).map(path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.');
-  const prepare = { generated_from: defaultGeneratedPairs(inventory.filter(path => packageLocks.includes(basename(path))), podFolders), packages: [...new Set(packageFolders)], pods: [...new Set(podFolders)], generated: deps['react-native'] ? podFolders.map(path => (path === '.' ? '' : path + '/') + 'build/generated') : [] };
+  const prepare = { generated_from: defaultGeneratedPairs(locks, podFolders), packages: [...new Set(packageFolders)], pods: [...new Set(podFolders)], generated: deps['react-native'] ? podFolders.map(path => (path === '.' ? '' : path + '/') + 'build/generated') : [] };
   for (const dir of prepare.packages.filter(path => path !== '.')) {
     try {
       const nested = JSON.parse(await setupSource(folder, dir + '/package.json'));
