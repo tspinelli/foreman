@@ -2,18 +2,24 @@ import { ForemanError, type ForemanStore, type Task } from '../core/index.ts';
 import { getProposal, saveProposal, type Proposal } from '../core/proposals.ts';
 
 const safetyInterval = 10_000;
+const activeInterval = 1_000;
 
 export class WorkerPass {
   #pending = true;
   #poll = false;
   #nextSafety = 0;
+  #nextActive = 0;
 
   request() { this.#pending = true; }
   keepPolling() { this.#poll = true; }
 
-  begin(active: boolean) {
+  begin(active: boolean, activeEvery = activeInterval) {
     const now = Date.now();
     if (!this.#pending && !this.#poll && !active && now < this.#nextSafety) return false;
+    // Active work alone (tasks running or waiting in a queue) needs a look about once a second for budgets
+    // and stops, not four full scans a second; a change or an explicit poll still runs at once.
+    if (!this.#pending && !this.#poll && active && now < this.#nextActive) return false;
+    this.#nextActive = now + activeEvery;
     // Consume the wakeup before the scan so changes during it stay pending.
     this.#pending = this.#poll = false;
     this.#nextSafety = now + safetyInterval;

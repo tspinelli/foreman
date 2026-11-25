@@ -213,7 +213,7 @@ export class Worker {
   #recoveredChats = new Set<string>();
   #endingChats = new Set<string>();
   #chats = new Map<string, { controller: AbortController; promise: Promise<void> }>();
-  #timer?: ReturnType<typeof setInterval>;
+  #timer?: ReturnType<typeof setInterval>; #pollMs = 250;
   #closed = true;
   #pumping = false;
   #pass = new WorkerPass();
@@ -261,7 +261,7 @@ export class Worker {
     const settings = await this.store.readSettings();
     await providerState(this.store, settings, true);
     this.#nextProviderCheck = Date.now() + 15 * 60000;
-    this.#timer = setInterval(() => { void this.#pump(); }, Math.max(20, settings.worker?.poll_ms ?? 250));
+    this.#pollMs = Math.max(20, settings.worker?.poll_ms ?? 250); this.#timer = setInterval(() => { void this.#pump(); }, this.#pollMs);
     this.#timer.unref();
     this.#pass.request();
     await this.#pump();
@@ -288,7 +288,7 @@ export class Worker {
   #featureUpdates = new FeatureUpdates();
   async #pump(): Promise<void> {
     if (this.#closed || this.#paused || this.#pumping) return;
-    if (!this.#pass.begin(Boolean(this.#active.size || this.#chats.size || this.#improvements.active.size || this.#taskWaits.size))) return;
+    if (!this.#pass.begin(Boolean(this.#active.size || this.#chats.size || this.#improvements.active.size || this.#taskWaits.size), this.#pollMs * 4)) return;
     this.#pumping = true;
     try {
       let [tasks, settings] = await Promise.all([this.store.listTasks(), this.store.readSettings()]);
