@@ -106,3 +106,19 @@ test('a failed check under load gets one retry after pressure clears', async t =
   assert.deepEqual(result.load_related, { retried: true, passed: true });
   assert.equal(loads.length, 0);
 });
+
+test('a check waiting for its own project does not hold back a setup that uses something else', async t => {
+  setMachineReader(() => idle); t.after(() => setMachineReader());
+  const signal = AbortSignal.timeout(5000);
+  const running = await acquireBuildSlot('check-a', signal, undefined, { label: 'check a', kind: 'task-check', project: 'p', resource: 'tests:p', capacity: 2 });
+  t.after(running);
+  const waited = Promise.withResolvers<string>();
+  const second = queueBuild('check-b', signal, undefined, { label: 'check b', kind: 'task-check', project: 'p', resource: 'tests:p', capacity: 2, onWait: waited.resolve });
+  await waited.promise;
+  const setup = await acquireBuildSlot('setup', signal, undefined, { label: 'setup', kind: 'prepare', project: 'p', resource: 'prepare:p', capacity: 2 });
+  assert.deepEqual(heavyLane().running, ['check a', 'setup']);
+  await setup();
+  await running();
+  const next = await second.ready; t.after(next);
+  assert.deepEqual(heavyLane().running, ['check b']);
+});

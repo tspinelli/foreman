@@ -115,7 +115,11 @@ function independentSetupAndCheck(setup: Job, check: Job) {
 }
 function blocker(entry: Job, running: Job[], waiting: Job[]) {
   const competes = (job: Job) => !independentSetupAndCheck(entry, job) && !independentSetupAndCheck(job, entry);
-  const first = waiting.filter(competes).sort(byPriority)[0];
+  // A waiter that is only held up by its own resource (another check of the same project is running)
+  // must not hold back later jobs that use something else, or setups starve behind alternating checks.
+  const held = (job: Job) => job.token !== entry.token && Boolean(job.resource) && job.resource !== entry.resource
+    && kind(job) !== 'release' && running.some(other => other.resource === job.resource);
+  const first = waiting.filter(competes).filter(job => !held(job)).sort(byPriority)[0];
   if (first && first.token !== entry.token) return { job: first, queued: true };
   running = running.filter(competes);
   if (!running.length) return;
