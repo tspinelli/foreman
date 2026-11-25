@@ -21,6 +21,9 @@ else {
     await store.writeNote('field-guide', oldNote, '# Download controls\n\nThe retry button keeps the last complete download available.\n');
     const oldDate = new Date(Date.now() - 31 * 86400000);
     await utimes(await store.path('projects', 'field-guide', 'notes', oldNote), oldDate, oldDate);
+    const upcoming = 'topic-offline.md', upcomingDate = new Date(Date.now() - 26 * 86400000);
+    await store.writeNote('field-guide', upcoming, '# Offline troubleshooting\n\nCheck how much space is available before downloading again.\n');
+    await utimes(await store.path('projects', 'field-guide', 'notes', upcoming), upcomingDate, upcomingDate);
     const examples = [
       ['Keep tapped species headings visible', 'When I tap Description, scroll that heading to the top without moving the tab bar.'],
       ['Remember the last bird comparison', 'Restore the two selected species when I return from a detail page.'],

@@ -818,3 +818,34 @@ test('reports render aligned tables and nested lists with escaped text', async (
   assert.match(report, /&lt;script&gt;/);
   assert.match(report, /<ol start="3"><li>One<ul><li>&quot;&gt;&lt;img onerror&gt;<\/li><\/ul><\/li><li>Two/);
 });
+
+test('Notes counts matching kinds, selects a row, and removes a kept note from Retiring soon', async () => {
+  const source = await readFile(new URL('../src/ui/page-notes.js', import.meta.url), 'utf8');
+  const { noteSelection, setNoteRetirement } = runInNewContext(
+    source.slice(source.indexOf('const filters'), source.indexOf('export const notes'))
+      .replaceAll('export ', '') + '\n({ noteSelection, setNoteRetirement })',
+  );
+  const topic = { file: 'topic-offline.md', kind: 'Topic', content: '# Offline reading', retiring_on: '2026-11-28', retired: false };
+  const facts = { file: 'guide-0001-facts.md', kind: 'Task facts', content: '# Download retry\nUsed for offline reading' };
+  const research = { file: 'research/layout.md', kind: 'Research', content: '# Layout' };
+  const notes = [topic, facts, research];
+
+  const match = noteSelection(notes, 'offline', 'all', '', facts.file);
+  assert.deepEqual([...match.counts], [2, 1, 1, 0, 1]);
+  assert.equal(match.selected, facts);
+  assert.equal(noteSelection(notes, '', 'Research', '', null).selected, research);
+  assert.equal(noteSelection(notes, '', 'soon', '', null).selected, topic);
+
+  const calls: unknown[] = [];
+  const api = async (path: string, options: any) => calls.push([path, options.method, options.body.file, options.body.action]);
+  await assert.rejects(setNoteRetirement(async () => { throw new Error('Try again'); }, 'guide', topic, 'keep'), /Try again/);
+  assert.equal(noteSelection(notes, '', 'soon', '', null).selected, topic);
+  await setNoteRetirement(api, 'guide', topic, 'keep');
+  assert.equal(noteSelection(notes, '', 'soon', '', null).visible.length, 0);
+  await setNoteRetirement(api, 'guide', topic, 'retire');
+  assert.equal(noteSelection(notes, '', 'all', '', topic.file).selected.retired, true);
+  assert.deepEqual(calls, [
+    ['/api/projects/guide/context/retired-note', 'POST', topic.file, 'keep'],
+    ['/api/projects/guide/context/retired-note', 'POST', topic.file, 'retire'],
+  ]);
+});

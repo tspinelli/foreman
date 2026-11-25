@@ -10,7 +10,7 @@ import { assignContextLists, contextList, contextTrialState } from './context-tr
 import { appendLesson, enabledNote, eventLesson } from './context.ts';
 import { recordMapUsage } from './map-usage.ts';
 import { detectSkillsUsed } from './skill-usage.ts';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sharedEntries } from './shared.ts';
 import { relatedTestCommands, validateRepo } from './repositories.ts';
 import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess } from './validation.ts';
@@ -895,13 +895,36 @@ export class ForemanStore {
     for (const folder of ['research', 'map', ...(includeSources ? ['sources'] : [])]) names.push(...(await entries(join(dir, folder))).filter(e => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.md')).map(e => `${folder}/${e.name}`));
     return Promise.all(names.sort().map(name => this.readNote(project, name)));
   }
-  async writeNote(project: string, file: string, content: string, expected?: string): Promise<Note> {
+  #noteAuthorPath(path: string) {
+    return join(dirname(path), '.note-author-' + createHash('sha256').update(basename(path)).digest('hex'));
+  }
+  async noteUpdater(project: string, note: Note): Promise<string | null> {
+    const path = await this.path('projects', project, 'notes', this.#noteName(note.file));
+    const metadata = await safePath(this.root, this.#noteAuthorPath(path));
+    const [updated, author] = (await textFile(metadata, '')).split('\n');
+    return updated === note.updated && author ? author : null;
+  }
+  async writeNote(project: string, file: string, content: string, expected?: string, author = 'Foreman'): Promise<Note> {
     string(content, 'note'); await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
-    return withLock(path, async () => { if (expected !== undefined && await textFile(path, '') !== expected) throw new ForemanError('The note changed during the improvement pass.', 409); await this.#write(path, content); return this.readNote(project, file); });
+    return withLock(path, async () => {
+      if (expected !== undefined && await textFile(path, '') !== expected) throw new ForemanError('The note changed during the improvement pass.', 409);
+      await atomicWrite(path, content);
+      const note = await this.readNote(project, file);
+      // Markdown is authoritative. A missing attribution can be shown as unknown.
+      await atomicWrite(this.#noteAuthorPath(path), note.updated + '\n' + author)
+        .catch(error => this.changes.emit('warning', String(error)));
+      this.#notify(path);
+      return note;
+    });
   }
   async deleteNote(project: string, file: string, expected: string): Promise<void> {
     await this.getProject(project); const path = await this.path('projects', project, 'notes', this.#noteName(file));
-    await withLock(path, async () => { if (await textFile(path, '') !== expected) throw new ForemanError('The note changed during the improvement pass.', 409); await rm(path, { force: true }); this.#notify(path); });
+    await withLock(path, async () => {
+      if (await textFile(path, '') !== expected) throw new ForemanError('The note changed during the improvement pass.', 409);
+      await rm(path, { force: true });
+      await rm(this.#noteAuthorPath(path), { force: true }).catch(error => this.changes.emit('warning', String(error)));
+      this.#notify(path);
+    });
   }
   async overview(): Promise<Overview>;
   async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask: (task: Readonly<Task>) => T): Promise<Omit<Overview, 'needs_you' | 'running' | 'recent'> & { needs_you: T[]; running: T[]; recent: T[] }>;

@@ -2408,147 +2408,13 @@ const views = {
     refresh() {},
   },
   notes: {
-    async load({ p, file }) {
-      this.query = ""; this.tag = ""; this.p = p; this.file = file || null; this.editing = false; this.saved = false;
-      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Notes</h1>
-        <p class="lede">What this project has learned. Agents read these before they start and add to them when they finish.</p></div>
-        <form id="knowledge-notes" class="form" role="search" aria-label="Project knowledge">
-          <label for="notes-query">Search project knowledge</label><input type="search" id="notes-query" name="q" required aria-describedby="notes-search-hint">
-          <p class="hint" id="notes-search-hint">Enter words or a quoted phrase to find notes, research, project map entries and finished tasks in this project.</p><button>Search notes</button>
-        </form><div id="notes-results" class="knowledge-results" aria-live="polite"></div>
-        <details class="adv card"><summary>Add to knowledge</summary>
-        <form class="form" id="source-add"><label>Choose or drop files <input type="file" multiple id="source-files"></label>
-        <label>Web addresses, one per line <textarea id="source-urls" rows="3"></textarea></label>
-        <p class="hint">Add up to 20 Markdown, text, email or HTML files (.md, .txt, .eml, .html, .htm) and web addresses. Each file can be up to 10 MB and each web page up to 5 MB. Originals stay on this Mac. One subscription agent run receives extracted text to write a summary and tags.</p>
-        <button class="primary">Add</button><p role="status" id="source-message"></p></form></details><div id="notes-body"><p class="empty">Loading…</p></div>`;
-      document.getElementById("knowledge-notes").onsubmit = e => {
-        e.preventDefault();
-        showKnowledge(document.getElementById("notes-results"), e.currentTarget.elements.q.value.trim(), p);
-      };
-      document.title = "Notes — " + projectName(p);
-      const form = document.getElementById("source-add"), picker = form.querySelector("input");
-      form.ondragover = e => e.preventDefault();
-      form.ondrop = e => { e.preventDefault(); picker.files = e.dataTransfer.files; };
-      form.onsubmit = async e => {
-        e.preventDefault();
-        const message = form.querySelector("[role=status]"), button = form.querySelector("button");
-        button.disabled = true;
-        let added = 0;
-        try {
-          const urls = form.querySelector("textarea").value.split(/\s+/).filter(Boolean);
-          const count = picker.files.length + urls.length;
-          if (!count || count > 20) throw new Error("Choose between 1 and 20 files or web addresses.");
-          const endpoint = `/api/projects/${encodeURIComponent(p)}/sources`;
-          // Submit files individually to stay within the server's JSON request limit.
-          for (const file of [...picker.files]) {
-            if (file.size > 10 * 1024 * 1024) throw new Error("Choose a file of 10 MB or smaller.");
-            message.textContent = "Adding " + file.name + "…";
-            const base64 = await new Promise((ok, fail) => {
-              const reader = new FileReader(); reader.onload = () => ok(reader.result.split(",")[1]);
-              reader.onerror = () => fail(new Error("Choose the file again.")); reader.readAsDataURL(file);
-            });
-            await api(endpoint, { method: "POST", body: { files: [{ name: file.name, base64 }] } }); added++;
-            const remaining = new DataTransfer();
-            for (const f of [...picker.files].slice(1)) remaining.items.add(f);
-            picker.files = remaining.files;
-          }
-          if (urls.length) { await api(endpoint, { method: "POST", body: { urls } }); added += urls.length; }
-          form.reset(); message.textContent = `Added ${added} to Sources.`;
-        } catch (error) { message.textContent = (added ? `Added ${added}. ` : "") + error.message; }
-        finally { button.disabled = false; if (form.isConnected) await this.refresh(); }
-      };
-      await this.refresh();
+    async load(params) {
+      this.module = (await import("./page-notes.js")).notes;
+      if (current === this) await this.module.load.call(this, params);
     },
-    async refresh() {
-      if (this.editing || document.getElementById("source-rename")?.open || document.activeElement?.matches("#source-search, #source-tag")) return; // never pull the page out from under an edit
-      try { this.list = (await api(`/api/notes/${encodeURIComponent(this.p)}`)).notes; this.error = null; } catch (e) { this.error = e.message; }
-      this.paint();
-      clearTimeout(this.summaryTimer);
-      if (this.list?.some(n => n.source?.summary === "pending")) {
-        this.summaryTimer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
-      }
-    },
-    paint() {
-      const body = document.getElementById("notes-body"); if (!body) return;
-      if (this.error) return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`);
-      const list = this.list || [];
-      const cur = list.find((n) => n.file === this.file) || (this.file ? null : list[0]);
-      const href = (f) => `/p/${esc(this.p)}/notes/${encodeURIComponent(f)}`;
-      const side = `<nav class="card note-nav" aria-label="Notes"><h2>Project notes</h2>${[["", ""], ["research/", "Research"], ["map/", "Project map"]].map(([prefix, heading]) => {
-        const notes = list.filter(n => prefix ? n.file.startsWith(prefix) : !n.file.includes("/"));
-        return (heading && notes.length ? `<h2>${heading}</h2>` : "") + notes.map(n => `<a href="${href(n.file)}" ${cur && n.file === cur.file ? 'aria-current="true"' : ""}>${esc(n.file.slice(prefix.length).replace(/\.md$/, ""))}</a>`).join("");
-      }).join("")}
-        <h2>Sources</h2><label>Search sources <input id="source-search" type="search" value="${esc(this.query)}"></label>
-        <label>Filter by tag <select id="source-tag"><option value="">All tags</option>${[...new Set(list.flatMap(n => n.source?.tags || []))].sort().map(t => `<option ${t === this.tag ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
-        <div id="source-list" class="stack"></div>
-        <form id="new-note" class="form inset-top"><label for="nn">New note</label><input id="nn" type="text" placeholder="Name" required><button>Create</button></form></nav>`;
-      let main;
-      if (!cur) main = `<p class="empty">${list.length ? "That note doesn't exist; choose a note or create one." : "No notes yet. Create the first one, or let a finished task write it."}</p>`;
-      else if (this.editing) main = `<div class="card editor"><h2>${esc(cur.source?.title || cur.file.replace(/\.md$/, ""))}</h2><label for="note-text" class="soft">${cur.source ? "Extracted text" : "Markdown"}</label><textarea id="note-text">${esc(this.draft ?? cur.content)}</textarea>
-        <div class="actions"><button class="primary" id="note-save">Save note</button><button class="quiet" id="note-cancel">Discard changes</button></div><p class="inline-error" id="note-err" role="alert" hidden></p></div>`;
-      else if (cur.source) {
-        const h = cur.source, endpoint = `/api/projects/${encodeURIComponent(this.p)}/sources/${encodeURIComponent(cur.file.slice(8, -3))}`;
-        main = `<section class="card editor"><h2>${esc(h.title)}</h2>
-          <p>${h.url ? `<a href="${esc(h.url)}" target="_blank" rel="noreferrer">Open web page</a> <span class="soft">(fetched ${esc(when(h.fetched))})</span>` : `Added ${esc(when(h.added))}`}<br><a href="${endpoint}/original" download>Download ${esc(h.original)}</a></p>
-          <p role="status">${h.summary === "done" ? esc(h.description) : h.summary === "pending" ? "Writing summary and tags…" : esc(h.error)}</p>
-          ${h.tags.length ? `<p>Tags: ${esc(h.tags.join(", "))}</p>` : ""}
-          <details class="adv" id="source-text"><summary>Read extracted text</summary><div class="source-text">${esc(cur.content)}</div></details>
-          <label><input id="source-agents" type="checkbox" ${h.agents ? "checked" : ""}> Use for agents</label><p class="hint">Allow this reference to appear in the notes list when it matches a task.</p>
-          <details class="adv" id="source-rename"><summary>Rename</summary><form class="form"><label>Source title <input required maxlength="200" value="${esc(h.title)}"></label><button>Save title</button></form></details>
-          <div class="actions"><button id="note-edit">Edit note</button>${h.url ? '<button data-source="refresh">Refresh page</button>' : ""}${h.summary === "error" ? '<button data-source="summarise">Summarise again</button>' : ""}<button data-source="delete">Delete source</button></div>
-          <p class="inline-error" role="alert" id="source-error"></p></section>`;
-      }
-      else main = `<div class="card editor"><div class="composer-foot"><h2>${esc(cur.source?.title || cur.file.replace(/\.md$/, ""))}</h2><span>${this.saved ? `<span class="saved" role="status">Saved</span> ` : `<span class="soft">Updated ${esc(when(cur.updated))}</span> `}<button id="note-edit">Edit note</button></span></div><div class="prose">${md(cur.content) || `<p class="soft">Edit this note to add what the project should remember.</p>`}</div></div>`;
-      const reading = body.querySelector("#source-text")?.open;
-      body.innerHTML = `<div class="notes">${side}<div>${main}</div></div>`;
-      if (reading && body.querySelector("#source-text")) body.querySelector("#source-text").open = true;
-      const filter = () => {
-        const sources = list.filter(n => n.source && (!this.tag || n.source.tags.includes(this.tag)) && [n.source.title, n.source.description, n.content].some(s => s.toLowerCase().includes(this.query.toLowerCase())));
-        body.querySelector("#source-list").innerHTML = sources.map(n => `<a href="${href(n.file)}" ${n === cur ? 'aria-current="true"' : ""}>${esc(n.source.title)}</a>`).join("") || `<p class="empty">${list.some(n => n.source) ? "No matches. Change the search or tag." : "Open Add to knowledge to save your first source."}</p>`;
-      };
-      filter();
-      for (const control of body.querySelectorAll("#source-search, #source-tag")) control.onblur = () => {
-        if (list.some(n => n.source?.summary === "pending")) {
-          clearTimeout(this.summaryTimer);
-          this.summaryTimer = pollWhenVisible(() => { if (current === this) this.refresh(); }, 3000);
-        }
-      };
-      body.querySelector("#source-search").oninput = e => { this.query = e.target.value; filter(); };
-      body.querySelector("#source-tag").onchange = e => { this.tag = e.target.value; filter(); };
-      if (cur?.source && !this.editing) {
-        const endpoint = `/api/projects/${encodeURIComponent(this.p)}/sources/${encodeURIComponent(cur.file.slice(8, -3))}`;
-        const act = async (action, input, control) => {
-          control.disabled = true;
-          try {
-            await api(endpoint + (["refresh", "summarise"].includes(action) ? "/" + action : ""), { method: action === "delete" ? "DELETE" : action === "update" ? "PATCH" : "POST", body: input });
-            if (action === "delete") return go(`/p/${this.p}/notes`);
-            body.querySelector("#source-rename").open = false; await this.refresh();
-          } catch (err) {
-            body.querySelector("#source-error").textContent = err.message;
-            if (control.type === "checkbox") control.checked = cur.source.agents;
-          } finally { control.disabled = false; }
-        };
-        body.querySelector("#source-agents").onchange = e => act("update", { agents: e.target.checked }, e.target);
-        body.querySelector("#source-rename form").onsubmit = e => { e.preventDefault(); act("update", { title: e.target.querySelector("input").value }, e.submitter); };
-        for (const button of body.querySelectorAll("[data-source]")) button.onclick = () => {
-          const action = button.dataset.source;
-          if (action !== "delete" || confirm("Delete this source note and its saved original?")) act(action, {}, button);
-        };
-      }
-      document.getElementById("new-note").addEventListener("submit", async (e) => {
-        e.preventDefault(); const name = document.getElementById("nn").value.trim().replace(/[^\w .-]+/g, "").replace(/\s+/g, "-").toLowerCase(); if (!name) return;
-        const file = name.endsWith(".md") ? name : name + ".md";
-        try { await api(`/api/notes/${encodeURIComponent(this.p)}/${encodeURIComponent(file)}`, { method: "PUT", body: { content: `# ${name.replace(/-/g, " ")}\n` } }); go(`/p/${this.p}/notes/${encodeURIComponent(file)}`); } catch (ex) { this.error = ex.message; this.paint(); }
-      });
-      document.getElementById("note-edit")?.addEventListener("click", () => { this.editing = true; this.saved = false; this.draft = cur.content; this.paint(); document.getElementById("note-text").focus(); });
-      document.getElementById("note-text")?.addEventListener("input", (e) => { this.draft = e.target.value; });
-      document.getElementById("note-cancel")?.addEventListener("click", () => { this.editing = false; this.draft = null; this.paint(); });
-      document.getElementById("note-save")?.addEventListener("click", async (e) => {
-        e.target.disabled = true; e.target.textContent = "Saving…";
-        try { await api(`/api/notes/${encodeURIComponent(this.p)}/${encodeURIComponent(cur.file)}`, { method: "PUT", body: { content: this.draft } }); this.editing = false; this.draft = null; this.saved = true; await this.refresh(); }
-        catch (ex) { const er = document.getElementById("note-err"); er.textContent = ex.message; er.hidden = false; e.target.disabled = false; e.target.textContent = "Save note"; }
-      });
-    },
+    async refresh() { await this.module?.refresh.call(this); },
+    paint() { this.module?.paint.call(this); },
+    unmount() { this.module?.unmount.call(this); },
   },
 
   usage: {
@@ -3827,4 +3693,4 @@ async function start() {
 }
 void start();
 
-export { view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible };
+export { view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, showKnowledge, when, md, go };

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, mkdtemp, rm, symlink, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resolveTarget, terminalFolderAllowed } from '../src/server/folders.ts';
@@ -263,6 +263,36 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
 });
 
 // Catches missing notifications for API writes and external atomic edits, or wrong SSE payloads.
+test('Notes uses saved run evidence and persists keeping and retiring', async t => {
+  const { json, store } = await fixture(t);
+  const project = 'ibird-react', file = 'topic-offline.md';
+  const task = await store.createTask(project, { title: 'Save pages', request: 'Make them available offline.' });
+  const { updated } = await store.writeNote(project, file, '# Offline');
+  const old = new Date(Date.parse(updated) - 26 * 86400000);
+  const path = await store.path('projects', project, 'notes', file);
+  await utimes(path, old, old);
+  await store.appendUsage({
+    task: task.id, project, run: 1, agent: 'codex', model: '', step: 'code', started: old.toISOString(),
+    ended: old.toISOString(), exit: 0, commits: [], session_id: 'notes-demo', tokens: { input: 1, cached: 0, output: 1 },
+    notes_opened: [file], notes_index_chars: 10,
+  });
+  const notes = async () => (await json(`/api/notes/${project}`)).data.notes[0];
+  const change = async (action: string) => (await json(`/api/projects/${project}/context/retired-note`, 'POST', { file, action })).status;
+  const upcoming = await notes();
+  assert.equal(upcoming.runs, 1);
+  assert.deepEqual(upcoming.tasks, [task.id]);
+  assert.ok(upcoming.retiring_on);
+  assert.equal(await change('keep'), 200);
+  assert.equal((await notes()).retiring_on, null);
+  assert.equal(await change('retire'), 200);
+  assert.equal((await notes()).retired, true);
+  assert.equal((await notes()).content, '# Offline');
+  assert.equal(await change('keep'), 200);
+  assert.equal((await notes()).retired, false);
+  await json(`/api/notes/${project}/${file}`, 'PUT', { content: '# Offline pages' });
+  assert.equal((await notes()).updated_by, 'You');
+});
+
 test('SSE identifies task changes and external edits and delivers owner-readable activity', async t => {
   const { store, base, json, fetch } = await fixture(t);
   const existing = await store.createTask('ibird-react', { title: 'Existing task', request: 'Check the external edit.' });

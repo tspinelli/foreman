@@ -58,8 +58,8 @@ import { stat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { ForemanError, ownerActions } from '../core/index.ts';
 import type { ForemanStore, Action, Task, TaskEvent, RunReceipt, Change } from '../core/index.ts';
-import { approveTopicProposal, topicProposal } from '../core/topic-notes.ts';
-import { changeRetiredNote } from '../core/note-usage.ts';
+import { approveTopicProposal, taskNote, topicProposal } from '../core/topic-notes.ts';
+import { changeRetiredNote, noteSettings, noteUsage, retirementDate, retiredNote } from '../core/note-usage.ts';
 import { searchKnowledge } from '../core/knowledge.ts';
 import { send, body, guardHost, staticFile, contentType } from './http.ts';
 import { LiveStream } from './stream.ts';
@@ -221,7 +221,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (changingLoginItem && !['GET', 'HEAD'].includes(method)) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);
     if (!path.startsWith('/api/') && path !== '/api') {
       if (method !== 'GET' && method !== 'HEAD') throw new ForemanError('Use GET to read this page.', 405);
-      const notePage = /^\/p\/[a-z0-9-]+\/notes\/(?:research\/|map\/)?[^/]+\.md$/.test(path);
+      const notePage = /^\/p\/[a-z0-9-]+\/notes\/(?:(?:research|map|sources)\/)?[^/]+\.md$/.test(path);
       const asset = /^\/assets\/([a-f0-9]{12})\/([a-z][a-z0-9-]*\.(?:js|css))$/.exec(path);
       const version = asset?.[1] ?? ui.version;
       const files = uiVersions.get(version);
@@ -369,7 +369,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/retired-note$/)) && method === 'POST') {
       const project = await store.getProject(match[1]);
       const { file, action } = await body(req);
-      if (typeof file !== 'string' || !['restore', 'delete'].includes(action)) throw new ForemanError('Choose a retired note and an action.');
+      if (typeof file !== 'string' || !['restore', 'delete', 'keep', 'retire'].includes(action)) throw new ForemanError('Choose a note and an action.');
       const remove = file.startsWith('sources/') ? () => sourceAction(store, project, file.slice(8, -3), 'delete', {}) : undefined;
       return send(res, await changeRetiredNote(store, project.id, file, action, remove));
     }
@@ -913,12 +913,24 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       }
     }
     if ((match = path.match(/^\/api\/notes\/([^/]+)$/)) && method === 'GET') {
-      const id = match[1], notes = await store.listNotes(id);
-      return send(res, { notes: notes.map(n => {
-        if (!n.file.startsWith('sources/')) return n;
+      const id = match[1];
+      const [notes, { opened, pending }, { pins }] = await Promise.all([
+        store.listNotes(id), noteUsage(store, id, false), noteSettings(store, id),
+      ]);
+      const now = Date.now();
+      return send(res, { history_pending: pending, notes: await Promise.all(notes.map(async n => {
+        const usage = opened.get(n.file), pin = pins[n.file], last = usage?.last ?? null;
+        const end = retirementDate(n.updated, last, pin);
+        const retired = Boolean(pin && 'folded' in pin) || !pending && retiredNote(n.updated, last, pin, now);
+        const kind = taskNote(n.file) ? 'Task facts' : n.file.startsWith('research/') ? 'Research'
+          : n.file.startsWith('map/') ? 'Project map' : n.file.startsWith('sources/') ? 'Source' : 'Topic';
+        const note = { ...n, kind, updated_by: await store.noteUpdater(id, n),
+          runs: usage?.count ?? 0, tasks: [...(usage?.tasks ?? [])], retired,
+          retiring_on: !pending && !retired && end <= now + 7 * 86400000 ? new Date(end).toISOString() : null };
+        if (kind !== 'Source') return note;
         const { header, text } = sourceView(n.content);
-        return { ...n, content: text, source: sourceStatus(store.root, id, n.file.slice(8, -3), header) };
-      }) });
+        return { ...note, content: text, source: sourceStatus(store.root, id, n.file.slice(8, -3), header) };
+      })) });
     }
     if ((match = path.match(/^\/api\/notes\/([^/]+)\/((?:(?:research|map|sources)\/)?[^/]+)$/))) {
       if (method === 'GET') return send(res, await store.readNote(match[1], match[2]));
@@ -928,7 +940,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
           return send(res, await store.readNote(match[1], match[2]));
         }
         if (match[2].startsWith('map/')) await store.readNote(match[1], match[2]);
-        const input = await body(req); return send(res, await store.writeNote(match[1], match[2], input.content));
+        const input = await body(req); return send(res, await store.writeNote(match[1], match[2], input.content, undefined, 'You'));
       }
     }
     if (path === '/api/usage' && method === 'GET') {

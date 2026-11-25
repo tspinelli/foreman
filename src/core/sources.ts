@@ -139,7 +139,7 @@ export async function addSources(store: ForemanStore, p: Project, { files = [], 
     await mkdir(key, { recursive: true });
     try {
       await atomicWrite(join(key, name), bytes);
-      await store.writeNote(p.id, filename(slug), render(header, text), '');
+      await store.writeNote(p.id, filename(slug), render(header, text), '', 'You');
     } catch (e) { await rm(key, { recursive: true, force: true }); throw e; }
     added.push(slug); start(store, p, slug, key, text);
   }
@@ -159,7 +159,7 @@ export async function sourceAction(store: ForemanStore, p: Project, slug: string
       }
       if (typeof input.agents === 'boolean') header.agents = input.agents;
       if (input.content !== undefined && typeof input.content !== 'string') throw new ForemanError('Enter text for the source.');
-      await store.writeNote(p.id, file, render(header, capped(input.content ?? text)), note.content); return;
+      await store.writeNote(p.id, file, render(header, capped(input.content ?? text)), note.content, 'You'); return;
     }
     if (action === 'delete') {
       await store.deleteNote(p.id, file, note.content); await rm(key, { recursive: true, force: true }); return;
@@ -172,7 +172,7 @@ export async function sourceAction(store: ForemanStore, p: Project, slug: string
       next = capped(extract('page.html', bytes)); await atomicWrite(original, bytes); header.fetched = new Date().toISOString();
     }
     Object.assign(header, { summary: 'pending', description: '', tags: [] }); delete header.error;
-    await store.writeNote(p.id, file, render(header, next), note.content); start(store, p, slug, key, next);
+    await store.writeNote(p.id, file, render(header, next), note.content, 'You'); start(store, p, slug, key, next);
   });
 }
 export function sourceStatus(root: string, project: string, slug: string, header: Record<string, any>) {

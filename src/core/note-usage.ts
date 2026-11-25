@@ -15,18 +15,22 @@ export async function noteSettings(store: ForemanStore, project: string): Promis
   return { ...state, pins: Object.assign(Object.create(null), state.pins) };
 }
 
-export function retiredNote(updated: string, last: string | null, pin?: Pin, now = Date.now()) {
-  if (pin && 'folded' in pin) return true;
-  return Math.max(Date.parse(updated), Date.parse(last ?? '') || 0, Date.parse(pin?.restored ?? '') || 0) <= now - 30 * day;
+export function retirementDate(updated: string, last: string | null, pin?: Pin) {
+  return Math.max(Date.parse(updated), Date.parse(last ?? '') || 0,
+    pin && 'restored' in pin ? Date.parse(pin.restored) || 0 : 0) + 30 * day;
 }
 
-export async function noteUsage(store: ForemanStore, project: string) {
+export function retiredNote(updated: string, last: string | null, pin?: Pin, now = Date.now()) {
+  return Boolean(pin && 'folded' in pin) || retirementDate(updated, last, pin) <= now;
+}
+
+export async function noteUsage(store: ForemanStore, project: string, backfill = true) {
   const path = await store.path('projects', project, 'note-usage.json');
   const cache: Record<string, Evidence | null> = JSON.parse(await textFile(path, '{}'));
   const key = (run: Usage) => JSON.stringify([run.task, run.run, run.started]);
   const runs = [...new Map((await store.readUsage({ project })).filter(run => run.ended).map(run => [key(run), run])).values()];
   const missing = runs.filter(run => run.notes_index_chars === undefined && taskRun(run) && !Object.hasOwn(cache, key(run)));
-  if (missing.length && !jobs.has(path)) {
+  if (backfill && missing.length && !jobs.has(path)) {
     jobs.add(path);
     setImmediate(async () => {
       try {
@@ -45,16 +49,19 @@ export async function noteUsage(store: ForemanStore, project: string) {
       finally { jobs.delete(path); }
     });
   }
-  const opened = new Map<string, { count: number; last: string }>();
+  const opened = new Map<string, { count: number; last: string; tasks: Set<string> }>();
   const before: { at: string; chars: number; read: boolean }[] = [], after: typeof before = [];
   for (const run of runs) {
     const legacy = cache[key(run)];
     const ids = run.notes_opened ?? legacy?.notes_opened ?? run.map_notes_opened;
     const chars = run.notes_index_chars ?? legacy?.notes_index_chars;
     if (ids && chars !== undefined && taskRun(run)) (run.notes_index_chars === undefined ? before : after).push({ at: run.started, chars, read: ids.length > 0 });
-    for (const file of ids ?? []) {
-      const prior = opened.get(file);
-      opened.set(file, { count: (prior?.count ?? 0) + 1, last: prior && prior.last > run.ended! ? prior.last : run.ended! });
+    for (const file of new Set(ids)) {
+      const activity = opened.get(file) ?? { count: 0, last: run.ended!, tasks: new Set<string>() };
+      activity.count++;
+      if (activity.last < run.ended!) activity.last = run.ended!;
+      if (taskRun(run)) activity.tasks.add(run.task);
+      opened.set(file, activity);
     }
   }
   function report(rows: typeof before) {
@@ -67,16 +74,20 @@ export async function noteUsage(store: ForemanStore, project: string) {
   return { opened, pending: missing.length > 0, metrics: { before: report(before), after: report(after) } };
 }
 
-export async function changeRetiredNote(store: ForemanStore, project: string, file: string, action: 'restore' | 'delete', remove?: () => Promise<unknown>) {
+export async function changeRetiredNote(store: ForemanStore, project: string, file: string, action: 'restore' | 'delete' | 'keep' | 'retire', remove?: () => Promise<unknown>) {
   const path = await noteSettingsPath(store, project);
   return withLock(path, async () => {
     const note = await store.readNote(project, file);
-    const [prefs, history] = await Promise.all([noteSettings(store, project), noteUsage(store, project)]);
-    if (!retiredNote(note.updated, history.opened.get(file)?.last ?? null, prefs.pins[file]) ||
-      history.pending && !(prefs.pins[file] && 'folded' in prefs.pins[file])) {
-      throw new ForemanError('This note is no longer retired. Refresh Context to see its current status.', 409);
+    const prefs = await noteSettings(store, project);
+    if (action === 'restore' || action === 'delete') {
+      const history = await noteUsage(store, project);
+      if (!retiredNote(note.updated, history.opened.get(file)?.last ?? null, prefs.pins[file]) ||
+        history.pending && !(prefs.pins[file] && 'folded' in prefs.pins[file])) {
+        throw new ForemanError('This note is no longer retired. Refresh Context to see its current status.', 409);
+      }
     }
-    if (action === 'restore') prefs.pins[file] = { restored: new Date().toISOString() };
+    if (action === 'restore' || action === 'keep') prefs.pins[file] = { restored: new Date().toISOString() };
+    else if (action === 'retire') prefs.pins[file] = { folded: true };
     else {
       if (remove) await remove(); else await store.deleteNote(project, file, note.content);
       delete prefs.pins[file];
