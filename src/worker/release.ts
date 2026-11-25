@@ -147,7 +147,7 @@ export class ReleaseManager {
   }
   async nextBuild(id: string) {
     const project = await this.store.getProject(id);
-    const fromBase = await nextBuild(project.repo, project.base);
+    const fromBase = await nextBuild(project.repo, project.base, project.subdir);
     await this.#recover();
     const recorded = this.#buildFloor(id);
     return recorded === undefined ? fromBase : String(Math.max(Number(fromBase) || 0, recorded + 1));
@@ -243,8 +243,8 @@ export class ReleaseManager {
     // A release that failed after its version commit is left as it is, so the command can pick up where it stopped.
     const resuming = previous?.ok === false && (await git(copy, ['rev-list', '--count', source + '..HEAD'], this.#signal())) !== '0';
     if (!resuming) await git(copy, ['reset', '--hard', source], this.#signal());
-    const onBranch = await buildNumber(copy, source, this.#signal());
-    const onBase = state.feature ? await nextBuild(project.repo, project.base) : undefined;
+    const onBranch = await buildNumber(copy, source, this.#signal(), project.subdir);
+    const onBase = state.feature ? await nextBuild(project.repo, project.base, project.subdir) : undefined;
     const before = onBase === undefined ? onBranch : Math.max(onBranch ?? 0, Number(onBase) - 1);
     const recorded = this.#buildFloor(id);
     state.build = before === undefined && recorded === undefined ? '' : String(Math.max(before === undefined ? 0 : before + 1, recorded === undefined ? 0 : recorded + 1));
@@ -272,7 +272,7 @@ export class ReleaseManager {
     const endBytes = await available();
     if (startBytes !== undefined && endBytes !== undefined) state.disk_used = Math.max(0, startBytes - endBytes);
     const builtCommit = await git(copy, ['rev-parse', 'HEAD'], signal());
-    const built = await buildNumber(copy, builtCommit, signal());
+    const built = await buildNumber(copy, builtCommit, signal(), project.subdir);
     state.commit = builtCommit;
     if (built !== undefined) state.build = String(built);
     if (state.feature) {
@@ -333,7 +333,7 @@ export class ReleaseManager {
       // Built from the base branch as it is now; a release that stopped after its version commit is left alone.
       await git(copy, ['fetch', 'origin', project.base!], this.#signal());
       if ((await git(copy, ['rev-list', '--count', 'FETCH_HEAD..HEAD'], this.#signal())) === '0') await git(copy, ['reset', '--hard', 'FETCH_HEAD'], this.#signal());
-      const build = await buildNumber(copy, 'HEAD', this.#signal()); state.build = build === undefined ? '' : String(build);
+      const build = await buildNumber(copy, 'HEAD', this.#signal(), project.subdir); state.build = build === undefined ? '' : String(build);
       await shareFiles(project, copy);
       state.output = '';
       const cwd = await workdir(copy, project.subdir);

@@ -16,22 +16,27 @@ export async function git(repo: string, args: string[], signal: AbortSignal, tim
   if (result.exit) throw new Error([pushOutput.trim() || result.output.trim(), combined.aborted ? String(combined.reason) : ''].filter(Boolean).join('\n') || `git ${args[0]} failed`);
   return args.includes('-z') ? stdout : stdout.trim();
 }
-// The build after the one recorded on the base branch (iOS projects); undefined when there is none.
-export async function nextBuild(repo: string, base = ''): Promise<string | undefined> {
+// The build after the one recorded on the base branch; undefined when there is none.
+export async function nextBuild(repo: string, base = '', subdir = ''): Promise<string | undefined> {
   const signal = AbortSignal.timeout(5000);
   try {
     let ref: string;
     try { ref = await git(repo, ['rev-parse', '--verify', `refs/remotes/origin/${base}^{commit}`], signal); } catch { ref = await baseHead(repo, signal, base); }
-    const current = await buildNumber(repo, ref, signal);
+    const current = await buildNumber(repo, ref, signal, subdir);
     return current === undefined ? undefined : String(current + 1);
   } catch { return undefined; }
 }
-/** The build number recorded in the Xcode project at a commit. */
-export async function buildNumber(repo: string, ref: string, signal: AbortSignal): Promise<number | undefined> {
+/** The build number recorded at a commit, with Xcode taking precedence over BUILD. */
+export async function buildNumber(repo: string, ref: string, signal: AbortSignal, subdir = ''): Promise<number | undefined> {
   let found = '';
-  try { found = await git(repo, ['grep', '-h', '-o', '-E', 'CURRENT_PROJECT_VERSION = [0-9]+', ref, '--', '*.pbxproj'], signal); } catch { return undefined; }
+  try { found = await git(repo, ['grep', '-h', '-o', '-E', 'CURRENT_PROJECT_VERSION = [0-9]+', ref, '--', '*.pbxproj'], signal); } catch {}
   const current = Math.max(...[...found.matchAll(/\d+/g)].map(m => Number(m[0])));
-  return Number.isFinite(current) ? current : undefined;
+  if (Number.isFinite(current)) return current;
+  try {
+    const value = await git(repo, ['cat-file', 'blob', `${ref}:${join(subdir, 'BUILD')}`], signal);
+    const build = Number(value);
+    return /^\d+$/.test(value) && Number.isSafeInteger(build) ? build : undefined;
+  } catch { return undefined; }
 }
 
 export async function featureHead(repo: string, branch: string, signal: AbortSignal): Promise<string> {
