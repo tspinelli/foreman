@@ -218,7 +218,7 @@ export class Worker {
   #pumping = false;
   #pass = new WorkerPass();
   #finishedProposals = new FinishedProposals();
-  #paused = false; #restartMode?: 'between-steps' | 'drain';
+  #paused = false;
   #nextStart = 0;
   #nextProviderCheck = 0;
   #nextSample = 0;
@@ -239,19 +239,18 @@ export class Worker {
     this.store = store;
     this.#improvements = new ImprovementRunner(store);
   }
-  async pauseWhenIdle(restartMode?: 'between-steps' | 'drain'): Promise<boolean> {
-    this.#restartMode = restartMode;
-    this.#paused = true;
+  pauseForRestart() { this.#paused = true; }
+  async pauseWhenIdle(): Promise<boolean> {
+    this.pauseForRestart();
     while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
     if (!this.#active.size && !this.#chats.size && !this.#improvements.active.size) { await this.#nightly.stop(); return true; }
-    if (!restartMode) this.resume();
+    this.resume();
     return false;
   }
   live() {
     return { active: [...this.#active.keys()], chats: [...this.#chats.keys()], improvements: this.#improvements.active.size, paused: this.#paused, closed: this.#closed };
   }
-  resume() { this.#restartMode = undefined; this.#paused = false; this.#pass.request(); void this.#pump(); }
-  #restartCheckpoint() { if (this.#restartMode && (this.#restartMode === 'drain' || this.#active.size === 1)) throw new Interrupted('Foreman is restarting between steps.'); }
+  resume() { this.#paused = false; this.#pass.request(); void this.#pump(); }
   async start(): Promise<void> {
     if (!this.#closed) return;
     this.#closed = false;
@@ -802,7 +801,7 @@ export class Worker {
       return latest;
     });
     const checkpoint = current.worker!;
-    if (this.#closed) return;
+    if (this.#closed || this.#paused) return;
     if (parallel.length) {
       await this.store.updateTask(task.id, latest => ({ ...latest, overlap_ran: [...new Set([...(latest.overlap_ran ?? []), ...parallel])] }));
       await this.#event(task.id, 'overlap-parallel', 'Started alongside ' + parallel.join(', ') + ' with shared files.');
@@ -920,7 +919,6 @@ export class Worker {
     return false;
   }
   async #flow(ctx: Context): Promise<void> {
-    this.#restartCheckpoint();
     let task = await this.#task(ctx);
     const project = storyProject(await this.store.getProject(task.project), task);
     const attempt = task.snapshot_update;
@@ -1065,7 +1063,6 @@ export class Worker {
       task = await this.#move(ctx, 'plan-ready');
       if (task.state === 'plan-ready' || task.after?.length || task.files?.length) return;
     }
-    this.#restartCheckpoint();
     if (task.state === 'queued' && task.plan_version !== PLAN_VERSION) {
       // Only a plan the change really affects stops for the owner: one that has not run yet and names a Foreman-owned folder or a report/research note as its output.
       if (!task.worker?.result && !task.gates?.length && /\.foreman\b|\b(?:report|research) note\b/i.test(task.plan ?? '')) { await this.#move(ctx, 'plan-stale'); return; }
@@ -1114,7 +1111,6 @@ export class Worker {
         await this.#event(ctx.id, 'setup-failed', reason);
         await this.#move(ctx, 'stuck', reason); return;
       }
-      this.#restartCheckpoint();
       const cwd = await workdir(task.worktree!, project.subdir);
       const decidedGate = (['review', 'security'] as const).find(key => task.arbitration?.[key]?.phase === 'decision');
       if (decidedGate) {
@@ -1165,7 +1161,6 @@ export class Worker {
         }
         task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
       }
-      this.#restartCheckpoint();
       if (!rechecking) await this.#prepareTaskCopy(ctx, project, task);
       if (!task.gates && rechecking) await this.#saveRemainingChanges(ctx, task);
       if (task.lane === 'fast') task = await this.#recordWeakening(ctx, project, task, changeSource);
@@ -2001,7 +1996,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     return result;
   }
   async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> {
-    this.#restartCheckpoint();
     const task = await this.#task(ctx);
     let pending = task.worker!.pending_fix!;
     if (!pending.before_commit) {
@@ -2137,7 +2131,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     return this.#save(ctx, current => ({ ...current, test_weakening: findings }));
   }
   async #verify(ctx: Context, project: Project, cwd: string, source: string): Promise<void> {
-    this.#restartCheckpoint();
     let task = await this.#task(ctx);
     if (!task.gates) {
       const files = await changedFiles(task, project, ctx.controller.signal);
@@ -2154,7 +2147,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     task = await this.#task(ctx);
     if (task.worker!.pending_fix) await this.#fixGate(ctx, project, cwd);
     for (;;) {
-      this.#restartCheckpoint();
       task = await this.#task(ctx);
       task = await this.#refreshScreenshotEvidence(ctx, task);
       task = await this.#recordWeakening(ctx, project, task, source);

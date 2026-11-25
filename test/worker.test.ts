@@ -7,6 +7,8 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createServer } from '../src/server/app.ts';
+import { SelfUpdate } from '../src/server/self-update.ts';
 import { StuckOperator } from '../src/server/operator.ts';
 import { TryManager } from '../src/worker/try.ts';
 import type { Gate, Screenshot } from '../src/core/types.ts';
@@ -1466,25 +1468,23 @@ test('restart waits for an unverifiable surviving process group instead of launc
   await f.state('ready'); assert.equal((await f.store.readRuns(f.task.id)).length, 2);
 });
 
-test('scenario: restart waits for the running step and leaves queued work for the next worker', async t => {
+test('scenario: a pending restart lets queued work start while a command runs', async t => {
   const f = await fixture(t, 'Fix answer.js', true, 'touch .fake-setup-started; until test -f .fake-setup-continue; do sleep 0.05; done');
-  const settings = await f.store.readSettings();
-  await f.store.writeSettings({ ...settings, concurrency: 1 });
   const worker = await f.start();
-  const tree = await until(async () => {
+  const updater = new SelfUpdate(f.store, { enabled: false });
+  const server = createServer(f.store, { worker, workerEnabled: false, selfUpdate: updater });
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  await until(async () => {
     const { worktree } = await f.store.getTask(f.task.id);
-    return worktree && existsSync(join(worktree, '.fake-setup-started')) && worktree;
+    return worktree && existsSync(join(worktree, '.fake-setup-started'));
   });
+  assert.equal(await updater.options.idle!(false), false);
+  assert.equal(worker.live().paused, false);
   const queued = await f.store.createTask('trial', { title: 'Waiting task', request: 'Fix answer.js' });
   await f.store.updateTask(queued.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
-  assert.equal(await worker.pauseWhenIdle('between-steps'), false);
-  await writeFile(join(tree, '.fake-setup-continue'), '');
-  await until(async () => worker.pauseWhenIdle('between-steps'));
-  assert.equal((await f.store.getTask(queued.id)).state, 'queued');
-  assert.equal((await f.store.getTask(f.task.id)).state, 'running');
-  assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 0);
+  await until(async () => worker.live().active.includes(queued.id));
+  assert.equal(await updater.options.idle!(true), true);
   await worker.stop();
-  // The setup latch held the first step open. Queued work must be able to run after restart.
   await f.store.writeProject({ ...await f.store.getProject('trial'), setup: '' });
   await f.start();
   await f.state('ready');

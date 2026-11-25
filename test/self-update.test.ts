@@ -27,14 +27,18 @@ async function fixture(t: test.TestContext, enabled = true) {
   const store = await ForemanStore.open(join(dir, 'data'), { watch: false });
   await store.writeProject({ ...await store.getProject('ibird-react'), repo: root, base: 'main' });
   let exits = 0, idle = true, releasing = false;
-  const updater = new SelfUpdate(store, { root, smoke: async () => {}, ...(enabled ? { enabled: true } : {}), idle: async () => idle, launchd: async () => true, releasing: () => releasing, exit: () => { exits++; } });
+  const updater = new SelfUpdate(store, { root, smoke: async () => {}, ...(enabled ? { enabled: true } : {}), idle: async urgent => urgent || idle, launchd: async () => true, releasing: () => releasing, exit: () => { exits++; } });
   t.after(async () => { updater.stop(); store.close(); await rm(dir, { recursive: true, force: true }); });
   const change = async (file: string, message = 'update') => { await mkdir(join(source, file, '..'), { recursive: true }); await writeFile(join(source, file), 'new'); await git(source, 'add', '.'); await git(source, 'commit', '-m', message); await git(source, 'push', 'origin', 'main'); return git(source, 'rev-parse', 'HEAD'); };
-  return { source, root, store, updater, git, change, exits: () => exits, busy: () => { idle = false; }, free: () => { idle = true; }, release: () => { releasing = true; } };
+  return { source, root, store, updater, git, change, exits: () => exits, busy: () => { idle = false; }, free: () => { idle = true; }, release: () => { releasing = true; }, finishRelease: () => { releasing = false; } };
 }
-test('clean server update fast-forwards and requests one restart', async t => {
-  const f = await fixture(t); await f.change('src/server/example.ts'); await f.updater.check('landed');
+test('scenario: clean server update fast-forwards and requests one restart after the landing window', async t => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() }); await f.change('src/server/example.ts'); await f.updater.check('landed');
   assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), await f.git(f.root, 'rev-parse', 'FETCH_HEAD'));
+  assert.equal(f.exits(), 0);
+  t.mock.timers.tick(60000);
+  await f.updater.maybeRestart();
   assert.equal(f.exits(), 1); await f.updater.maybeRestart(); assert.equal(f.exits(), 1);
 });
 test('undismissed updates merge task receipts and dismissal starts a fresh notice', async t => {
@@ -72,14 +76,31 @@ for (const mode of ['dirty', 'diverged', 'off-base']) test(`${mode} folder is le
   assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), old); assert.equal(f.updater.view().state, 'blocked');
   assert.match(f.updater.view().message!, mode === 'dirty' ? /uncommitted/ : mode === 'diverged' ? /diverged/ : /Switch back/); assert.equal(f.exits(), 0);
 });
-test('busy work defers restart and release refuses Restart now', async t => {
-  const f = await fixture(t); f.busy(); await f.change('src/server/example.ts'); await f.updater.check('landed');
-  assert.equal(f.updater.view().state, 'restart-pending'); assert.equal(f.exits(), 0);
-  f.free(); await f.updater.maybeRestart(); assert.equal(f.exits(), 1);
+test('scenario: a five-minute fallback interrupts busy work, and a release holds restart indefinitely', async t => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  f.busy(); await f.change('src/server/example.ts'); await f.updater.check('landed');
+  assert.equal(f.updater.view().state, 'restart-pending');
+  t.mock.timers.tick(299999); await f.updater.maybeRestart();
+  assert.equal(f.exits(), 0);
+  t.mock.timers.tick(1); await f.updater.maybeRestart();
+  assert.equal(f.exits(), 1);
+
   const g = await fixture(t); g.release(); await g.change('src/server/example.ts'); await g.updater.check('landed');
-  await assert.rejects(g.updater.restartNow(), /release or make/); assert.equal(g.exits(), 0);
+  await assert.rejects(g.updater.restartNow(), /release or make/);
+  t.mock.timers.tick(30 * 60000); await g.updater.maybeRestart();
+  assert.equal(g.exits(), 0);
+  g.finishRelease(); await g.updater.maybeRestart();
+  assert.equal(g.exits(), 1);
 });
-test('a pending restart uses worker readiness between steps while tasks remain queued', async t => {
+test('scenario: Restart now interrupts busy work inside the landing window', async t => {
+  const f = await fixture(t);
+  f.busy(); await f.change('src/server/example.ts'); await f.updater.check('landed');
+  assert.equal(f.exits(), 0);
+  await f.updater.restartNow();
+  assert.equal(f.exits(), 1);
+});
+test('scenario: two landings share a restart, and Try it holds it even past the deadline', async t => {
   const f = await fixture(t);
   const queued = await f.store.createTask('ibird-react', { title: 'Still queued', request: '' });
   const checking = await f.store.createTask('ibird-react', { title: 'Between code and checks', request: '' });
@@ -87,30 +108,33 @@ test('a pending restart uses worker readiness between steps while tasks remain q
   await f.store.updateTask(checking.id, task => ({ ...task, state: 'checking' }));
   const worker = new Worker(f.store);
   const trying = new TryManager(f.store);
-  let tryRunning = true;
+  let tryRunning = false;
   t.mock.getter(trying, 'alive', () => tryRunning);
   const server = createServer(f.store, { worker, workerEnabled: false, selfUpdate: f.updater, trying });
   t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
-  const idle = f.updater.options.idle!;
-  f.updater.options.idle = async () => false;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   await f.change('src/server/example.ts');
   await f.updater.check('landed');
-  assert.match(f.updater.view().message!, /running older code.*1 landed change is waiting/);
+  assert.match(f.updater.view().message!, /Restarting in about 5 min to pick up 1 landed change/);
   assert.deepEqual(f.updater.view().actions, ['restart', 'go-back']);
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 21 * 60000 });
-  // A UI-only follow-up must stay behind the pending server update and keep its original deadline.
+  t.mock.timers.tick(45000);
+  // A UI-only follow-up must stay behind the pending server update.
   f.updater.options.refreshUi = () => assert.fail('UI refreshed while a server restart was pending');
   await f.change('src/ui/example.js');
   await f.updater.check('landed');
-  assert.match(f.updater.view().message!, /2 landed changes are waiting/);
+  t.mock.timers.tick(15000);
   await f.updater.maybeRestart();
-  assert.match(f.updater.view().message!, /waited 20 minutes.*next safe point/);
+  assert.match(f.updater.view().message!, /2 landed changes/);
   assert.equal(f.exits(), 0);
-  f.updater.options.idle = idle;
+  assert.equal(worker.live().paused, false);
+  tryRunning = true;
+  await assert.rejects(f.updater.restartNow(), /Try it/);
+  t.mock.timers.tick(4 * 60000);
   await f.updater.maybeRestart();
   assert.equal(f.exits(), 0);
   assert.equal(worker.live().paused, false);
   tryRunning = false;
+  await f.updater.maybeRestart();
   await f.updater.maybeRestart();
   assert.equal(f.exits(), 1);
   assert.equal(worker.live().paused, true);
@@ -187,10 +211,10 @@ test('landed self task triggers update and next startup reports its receipt in t
   await f.store.updateTask(task.id, task => ({ ...task, state: 'done', landed_commit: commit }));
   const until = Date.now() + 5000;
   while (f.updater.view().state !== 'restart-pending' && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.match(f.updater.view().message!, /running older code.*1 landed change is waiting/);
+  assert.match(f.updater.view().message!, /Restarting in about [1-5] min to pick up 1 landed change/);
   assert.equal(f.exits(), 0);
   f.free();
-  await f.updater.maybeRestart();
+  await f.updater.restartNow();
   assert.equal(f.exits(), 1); f.updater.stop();
   const next = new SelfUpdate(f.store, { root: f.root, enabled: true }); t.after(() => next.stop());
   await next.start(); assert.equal(next.view().state, 'applied'); assert.match(next.view().message!, /Server improvement/);
@@ -202,6 +226,7 @@ test('manual process stays running and going back creates a recovery branch with
   const task = await f.store.createTask('ibird-react', { title: 'Undone improvement', request: '' });
   const previous = await f.git(f.root, 'rev-parse', 'HEAD'); await f.change('src/server/example.ts', `Foreman task ${task.id}`); await f.updater.check('landed');
   assert.equal(f.updater.view().tasks[0].id, task.id);
+  await f.updater.restartNow();
   const current = await f.git(f.root, 'rev-parse', 'main'); assert.equal(f.exits(), 0); assert.match(f.updater.view().message!, /Restart Foreman to finish updating/);
   await f.updater.goBack(); assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), previous);
   assert.equal(await f.git(f.root, 'rev-parse', 'main'), current); assert.match(await f.git(f.root, 'branch', '--show-current'), /^foreman-previous-/);
@@ -321,7 +346,7 @@ test('a rejected landing preserves the previous update and its pending restart',
   assert.match(pending.message!, new RegExp('bad module.*keeps running ' + running.slice(0, 7)));
   assert.equal(f.exits(), 0);
   f.free();
-  await f.updater.maybeRestart();
+  await f.updater.restartNow();
   assert.equal(f.exits(), 1);
 });
 

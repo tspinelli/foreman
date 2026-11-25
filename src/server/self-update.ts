@@ -12,9 +12,10 @@ import { smokeTest } from './smoke.ts';
 import { subscriptionEnvironment } from '../worker/runner.ts';
 
 type Receipt = { previous: string; since: string; updates: number; tasks: { id: string; title: string }[] };
-type Update = { pending_since?: string; pending_changes?: number; restart_requested?: boolean; restart_notice?: string; prior?: Receipt; updates?: number; since?: string; dismissed?: boolean; previous: string; current: string; project: string; tasks: { id: string; title: string }[]; restart: boolean; at: string; state: string; message?: string; recovery?: string; changed?: boolean; smoke?: { commit: string; error: string; fixes: string[] } };
-type Options = { smoke?: typeof smokeTest; root?: string; enabled?: boolean; exit?: (reexec?: boolean) => void; reexec?: boolean; launchd?: () => Promise<boolean>; idle?: (urgent: boolean) => Promise<boolean>; releasing?: () => boolean; resume?: () => void; refreshUi?: () => void };
-const restartWait = 20 * 60000;
+type Update = { pending_since?: string; pending_latest?: string; pending_changes?: number; restart_requested?: boolean; restart_notice?: string; prior?: Receipt; updates?: number; since?: string; dismissed?: boolean; previous: string; current: string; project: string; tasks: { id: string; title: string }[]; restart: boolean; at: string; state: string; message?: string; recovery?: string; changed?: boolean; smoke?: { commit: string; error: string; fixes: string[] } };
+type Options = { smoke?: typeof smokeTest; root?: string; enabled?: boolean; exit?: (reexec?: boolean) => void; reexec?: boolean; launchd?: () => Promise<boolean>; idle?: (urgent: boolean) => Promise<boolean>; releasing?: () => boolean; restartBlocked?: () => string | undefined; restartBusy?: () => boolean; resume?: () => void; refreshUi?: () => void };
+const restartWait = 5 * 60000;
+const landingQuiet = 60000;
 function scratchUpdates(root: string) {
   const { FOREMAN_SELF_UPDATE, FOREMAN_DATA, FOREMAN_PORT } = process.env;
   if (FOREMAN_SELF_UPDATE !== 'on' || !FOREMAN_DATA || !FOREMAN_PORT || Number(FOREMAN_PORT) === 4317) return false;
@@ -29,6 +30,7 @@ function scratchUpdates(root: string) {
 export class SelfUpdate {
   store: ForemanStore; options: Options; root: string; enabled: boolean;
   #project?: string; #state?: Update; #running = ''; #queue: Promise<unknown> = Promise.resolve(); #timer?: ReturnType<typeof setInterval>; #seen = new Set<string>();
+  #restartTick = false;
   constructor(store: ForemanStore, options: Options = {}) {
     this.store = store; this.options = options;
     this.root = resolve(options.root ?? fileURLToPath(new URL('../../', import.meta.url)));
@@ -50,11 +52,16 @@ export class SelfUpdate {
     const s = this.#state;
     const pending = s?.state === 'restart-pending';
     const count = s?.pending_changes ?? s?.tasks.length ?? 0;
-    const waiting = count === 1 ? '1 landed change is waiting.' : `${count} landed changes are waiting.`;
-    const detail = pending && s.restart_notice && (s.smoke || s.recovery)
-      ? `${s.message ?? ''} ${s.restart_notice}`
-      : (pending ? s.restart_notice : undefined) ?? s?.message;
-    const message = pending && !s.recovery ? `Foreman is running older code. ${waiting} ${detail ?? ''}` : detail;
+    let message = s?.message;
+    if (pending && !s.recovery && !message?.includes('Restart Foreman to finish updating')) {
+      const remaining = this.#restartDeadline(s) - Date.now();
+      const blocked = this.#restartBlocked();
+      const changes = count === 1 ? '1 landed change' : `${count} landed changes`;
+      const timing = blocked ? `Foreman will restart after ${blocked.includes('Try it') ? 'Try it' : 'the release or make'} finishes`
+        : !s.restart_requested && remaining > 0 ? `Restarting in about ${Math.ceil(remaining / 60000)} min` : 'Restarting as soon as possible';
+      const sooner = !blocked && !s.restart_requested && remaining > 0 ? ' Foreman can restart sooner between steps.' : '';
+      message = `${timing} to pick up ${changes}.${sooner}` + (s.smoke ? ` ${s.message ?? ''}` : '');
+    }
     return { self_project: this.#project, state: !this.enabled && s?.state !== 'applied' ? 'disabled' : s?.state, message: !this.enabled && s?.state !== 'applied' ? 'Self-update is off for this test copy of Foreman.' : message,
       at: s?.at, since: s?.since, updates: s?.updates, dismissed: s?.dismissed, recovery: s?.recovery, failed: Boolean(s?.smoke),
       current: s?.current, previous: s?.previous, tasks: s?.tasks ?? [], actions: !this.enabled || !this.#project ? [] : [...(s?.state === 'available' ? ['apply'] : []), ...(s?.state === 'restart-pending' ? ['restart'] : []), ...(s?.changed && s.previous !== s.current && s.state !== 'available' ? ['go-back'] : [])] };
@@ -68,7 +75,17 @@ export class SelfUpdate {
       if (this.#state?.project !== this.#project) this.#state = undefined;
       if (this.#state && ['restarting', 'restart-pending'].includes(this.#state.state) && this.#running === this.#state.current) await this.#applied(this.#state);
       this.store.changes.on('change', this.#changed);
-      this.#timer = setInterval(() => { void this.#serial(() => this.#maybeRestart()).catch(() => {}); }, 30000); this.#timer.unref();
+      let message = this.view().message;
+      this.#timer = setInterval(() => {
+        const next = this.view().message;
+        if (next !== message) {
+          message = next;
+          this.store.changes.emit('change', { path: this.store.root + '/self-update.json' });
+        }
+        if (this.#state?.state !== 'restart-pending' || this.#restartTick) return;
+        this.#restartTick = true;
+        void this.maybeRestart().catch(() => {}).finally(() => { this.#restartTick = false; });
+      }, 1000); this.#timer.unref();
       await this.check('startup');
     } catch { /* A failed update must never prevent Foreman from starting. */ }
   }
@@ -79,7 +96,7 @@ export class SelfUpdate {
   };
   async #applied(s: Update) {
     if (s.recovery) { await this.#save({ ...s, state: 'rolled-back', tasks: [], changed: false, at: new Date().toISOString(), message: `Foreman went back to ${s.current.slice(0, 7)}. ${s.recovery}` }); return; }
-    const { prior, pending_since, pending_changes, restart_requested, restart_notice, ...state } = s;
+    const { prior, pending_since, pending_latest, pending_changes, restart_requested, restart_notice, ...state } = s;
     const tasks = [...new Map([...(prior?.tasks ?? []), ...s.tasks].map(task => [task.id, task])).values()];
     const at = new Date().toISOString();
     const message = tasks.length === 1 ? `Now running: ${tasks[0].title}.` :
@@ -185,7 +202,6 @@ export class SelfUpdate {
       state.previous = pending?.previous ?? old;
       state.pending_since = pending?.pending_since ?? pending?.at;
       state.restart_requested = pending?.restart_requested;
-      state.restart_notice = pending?.restart_notice;
       state.pending_changes = (pending?.pending_changes ?? pending?.tasks.length ?? 0) +
         (state.tasks.length ? state.tasks.filter(t => !pending?.tasks.some(x => x.id === t.id)).length
           : Number(await this.#git(['rev-list', '--count', '--first-parent', `${old}..${current}`])));
@@ -197,7 +213,7 @@ export class SelfUpdate {
       state.changed = true;
       if (files.includes('package-lock.json')) try { await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: this.root, timeout: 300000, env: { ...process.env, npm_config_cache: await this.store.path('self-update-npm-cache'), npm_config_update_notifier: 'false' } }); } catch { throw new Error('Dependency installation failed. Run npm ci --ignore-scripts in the Foreman folder before restarting, or go back to the previous version.'); }
       if (state.restart) {
-        await this.#save({ ...state, pending_since: state.pending_since ?? new Date().toISOString(), state: 'restart-pending', message: 'Foreman will restart between steps and resume your tasks.' });
+        await this.#save({ ...state, pending_since: state.pending_since ?? state.at, pending_latest: state.at, state: 'restart-pending', message: 'Foreman will restart between steps and resume your tasks.' });
         await this.#maybeRestart();
       } else {
         this.options.refreshUi?.();
@@ -215,13 +231,19 @@ export class SelfUpdate {
     return this.view();
   }); }
   maybeRestart() { return this.#serial(() => this.#maybeRestart()); }
+  #restartDeadline(state: Update) { return Date.parse(state.pending_since ?? state.at) + restartWait; }
+  #restartBlocked() { return this.options.restartBlocked?.() ?? (this.options.releasing?.() ? 'Wait until the release or make finishes before restarting.' : undefined); }
   async #maybeRestart(force = false) {
     if (!this.enabled || !this.#project || this.#state?.state !== 'restart-pending') return;
     const state = this.#state;
-    if (this.options.releasing?.() && force) {
-      this.options.resume?.();
-      throw new ForemanError('Wait until the release or make finishes before restarting.', 409);
+    const blocked = this.#restartBlocked();
+    if (blocked) {
+      if (force) throw new ForemanError(blocked, 409);
+      return;
     }
+    const urgent = force || state.restart_requested === true || Date.now() >= this.#restartDeadline(state);
+    if (!urgent && !state.recovery && Date.now() - Date.parse(state.pending_latest ?? state.at) < landingQuiet) return;
+    if (!urgent && this.options.restartBusy?.()) return;
     const managed = await this.options.launchd?.();
     if (!managed && !this.options.reexec) {
       if (state.smoke && !state.recovery) return;
@@ -229,25 +251,25 @@ export class SelfUpdate {
       if (state.message !== message) await this.#save({ ...state, message });
       return;
     }
-    const overdue = Date.now() - Date.parse(state.pending_since ?? state.at) >= restartWait;
-    if (force || overdue) {
-      const message = force || state.restart_requested
-        ? 'Restart requested. Foreman will restart at the next safe point and resume your tasks.'
-        : 'This update has waited 20 minutes. Foreman will restart at the next safe point and resume your tasks.';
-      if (state.restart_notice !== message) await this.#save({ ...state, restart_requested: force || state.restart_requested, restart_notice: message });
-    }
-    if (await this.#git(['rev-parse', 'HEAD']) !== state.current) {
-      this.options.resume?.();
+    if (await this.#git(['rev-parse', 'HEAD']) !== state.current) return;
+    const protection = this.#restartBlocked();
+    if (protection && force) throw new ForemanError(protection, 409);
+    if (protection) return;
+    if (!await this.options.idle?.(urgent)) {
+      if (force && !state.restart_requested) await this.#save({ ...state, restart_requested: true });
       return;
     }
-    if (this.options.releasing?.()) { this.options.resume?.(); return; }
-    if (!await this.options.idle?.(force || overdue || state.restart_requested === true)) return;
     try {
-      if (await this.#git(['rev-parse', 'HEAD']) !== state.current) { this.options.resume?.(); return; }
-      await this.#save({ ...this.#state, state: 'restarting' });
-      if (this.options.releasing?.()) { await this.#save({ ...this.#state, state: 'restart-pending' }); this.options.resume?.(); if (force) throw new ForemanError('Wait until the release or make finishes before restarting.', 409); return; }
-      this.options.exit?.(!managed); }
-    catch (e) { this.options.resume?.(); throw e; }
+      await this.#save({ ...state, state: 'restarting' });
+      const protection = this.#restartBlocked();
+      if (protection || !urgent && this.options.restartBusy?.()) {
+        await this.#save(state);
+        this.options.resume?.();
+        if (protection && force) throw new ForemanError(protection, 409);
+        return;
+      }
+      this.options.exit?.(!managed);
+    } catch (e) { this.options.resume?.(); throw e; }
   }
   restartNow() { return this.#serial(async () => { await this.#maybeRestart(true); return this.view(); }); }
   goBack() { return this.#serial(async () => {

@@ -176,6 +176,9 @@ export function commandPriority(command: string, args: string[], background?: bo
   return { command: process.platform === 'darwin' ? '/usr/bin/nice' : 'nice', args: ['-n', '10', command, ...args] };
 }
 
+let activeCommands = 0;
+export const commandsActive = () => activeCommands > 0;
+
 /** One process group per command, so cancellation and budgets terminate spawned tools as well. */
 export async function runProcess(command: string, args: string[], options: {
   cwd: string; signal: AbortSignal; background?: boolean; slot?: BuildRelease; input?: string; env?: NodeJS.ProcessEnv;
@@ -189,6 +192,7 @@ export async function runProcess(command: string, args: string[], options: {
     ? commandPriority('/bin/sh', ['-c', 'read -r foreman_start || exit 1; "$@"; code=$?; exit "$code"', 'foreman-cmd-' + marker, command, ...args], options.background)
     : commandPriority(command, args, options.background);
   const input = marker ? 'start\n' + (options.input ?? '') : options.input;
+  activeCommands++;
   return new Promise<{ exit: number; output: string }>((resolve, reject) => {
     const child = spawn(invocation.command, invocation.args, { cwd: options.cwd, env: marker ? { ...(options.env ?? subscriptionEnvironment()), FOREMAN_COMMAND_ID: marker } : options.env ?? subscriptionEnvironment(), detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = ''; let spawnError: Error | undefined;
@@ -216,7 +220,7 @@ export async function runProcess(command: string, args: string[], options: {
     child.on('error', error => { spawnError = error; });
     child.stdin.on('error', () => {}); if (!options.onSpawn && !options.slot) child.stdin.end(input);
     child.on('close', code => { void metadata.catch(() => {}).then(() => { options.signal.removeEventListener('abort', stop); if (child.pid && !processGroupAlive(child.pid)) clearTimeout(killTimer); if (spawnError) reject(spawnError); else resolve({ exit: code ?? 1, output }); }); });
-  }).finally(() => git?.untrack());
+  }).finally(() => { activeCommands--; git?.untrack(); });
 }
 
 // Count direct Settings and project-map runs as well as worker-owned runs.

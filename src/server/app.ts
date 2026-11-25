@@ -14,7 +14,7 @@ import { mapReviewState } from '../core/map-usage.ts';
 import { waitingItems } from './waiting.ts';
 import { HealthCheck } from './health.ts';
 import { CliUpdates } from './cli-updates.ts';
-import { agentRunsActive, cliAdmission } from '../worker/runner.ts';
+import { commandsActive, agentRunsActive, cliAdmission } from '../worker/runner.ts';
 import { addSources, sourceAction, sourceView, sourceStatus } from '../core/sources.ts';
 import { conflictMarkers, resolveTarget, terminalFolderAllowed } from './folders.ts';
 import { git, resolveBase } from '../worker/git.ts';
@@ -178,17 +178,13 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     restartDraining = changingLoginItem = false;
     options.worker?.resume();
   };
-  const restartBlocked = () => trying.alive || releases.alive || activeRequests;
+  const restartBlocked = () => trying.alive ? 'Wait until Try it finishes before restarting.'
+    : releases.alive ? 'Wait until the release or make finishes before restarting.' : undefined;
+  const restartBusy = () => agentRunsActive() || commandsActive();
   Object.assign(selfUpdate.options, { exit: (reexec?: boolean) => { changingLoginItem = true; updateExit?.(reexec); }, idle: async urgent => {
-    if (cliReserved || cliMaintenance || changingLoginItem) return false;
-    if (restartBlocked()) { resumeAfterRestartCheck(); return false; }
-    restartDraining = true;
-    try {
-      const workerIdle = await options.worker?.pauseWhenIdle(urgent ? 'drain' : 'between-steps') ?? true;
-      if (restartBlocked() || agentRunsActive()) { resumeAfterRestartCheck(); return false; }
-      if (!workerIdle) return false;
-    } catch (error) { resumeAfterRestartCheck(); throw error; }
-    changingLoginItem = true;
+    if (cliReserved || cliMaintenance || changingLoginItem || activeRequests || restartBlocked() || !urgent && restartBusy()) return false;
+    restartDraining = changingLoginItem = true;
+    options.worker?.pauseForRestart();
     return true;
   }, refreshUi: () => {
     const next = uiSnapshot(uiDir);
@@ -196,7 +192,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     ui = next;
     uiVersions.set(ui.version, ui.files);
     stream.uiUpdated(ui.version);
-  }, releasing: () => releases.alive, resume: resumeAfterRestartCheck });
+  }, releasing: () => releases.alive, restartBlocked, restartBusy, resume: resumeAfterRestartCheck });
   async function taskList(project?: string) {
     return store.listTaskSummaries(project, taskSummary);
   }
