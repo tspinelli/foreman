@@ -40,6 +40,17 @@ test('trials independently draw and keep the notes and map assignments across pl
   }
 });
 
+test('context trials keep collecting when a large gap is within the spread of task costs', () => {
+  const noisy = samples(15, 15).map((sample, i) => {
+    const cost = i % 15 % 2 ? 100 : 10;
+    return { ...sample, exploration: cost, tokens: cost, minutes: cost };
+  });
+  assert.equal(contextTrialReport('notes', noisy).verdict, null);
+  // Either arm can get the outlier, so this gap is common under random assignment.
+  noisy[0] = { ...noisy[0], exploration: 10000, tokens: 10000, minutes: 10000 };
+  assert.equal(contextTrialReport('notes', noisy).verdict, null);
+});
+
 test('context trials need both groups and only turn off a list after owner approval', async t => {
   assert.equal(contextTrialReport('notes', samples(15, 14)).verdict, null);
   assert.equal(contextTrialReport('notes', samples(15, 15, 20)).verdict, 'helps');
@@ -47,8 +58,11 @@ test('context trials need both groups and only turn off a list after owner appro
   const { store } = await fixture(t);
   await advanceContextTrial(store, 'trial', 'notes', contextTrialReport('notes', samples(30, 29)));
   assert.deepEqual(await listProposals(store, 'trial'), []);
-  const report = contextTrialReport('notes', samples(30, 30));
-  assert.equal(report.verdict, 'no measurable difference');
+  await advanceContextTrial(store, 'trial', 'notes', contextTrialReport('notes', samples(30, 30)));
+  await advanceContextTrial(store, 'trial', 'notes', contextTrialReport('notes', samples(30, 29, 5)));
+  assert.deepEqual(await listProposals(store, 'trial'), []);
+  const report = contextTrialReport('notes', samples(30, 30, 5));
+  assert.equal(report.verdict, 'worse');
   await advanceContextTrial(store, 'trial', 'notes', report);
   await advanceContextTrial(store, 'trial', 'notes', report);
   const proposals = await listProposals(store, 'trial');

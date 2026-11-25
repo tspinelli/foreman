@@ -40,14 +40,7 @@ function measure(rows: Sample[]) {
     fixes: rows.length ? mean('fixes') : null, stuck: rows.length ? mean('stuck') : null };
 }
 
-export function contextTrialReport(list: ContextList, samples: ContextSample[]) {
-  const groups = sizes.map(size => {
-    const rows = samples.filter(s => s.size === size);
-    return { size, with: measure(rows.filter(s => s.assignment[list] === 'with')),
-      without: measure(rows.filter(s => s.assignment[list] === 'without')) };
-  });
-  const count = (side: 'with' | 'without') => groups.reduce((sum, group) => sum + group[side].n, 0);
-  const withCount = count('with'), withoutCount = count('without');
+function trialScore(groups: { with: ReturnType<typeof measure>; without: ReturnType<typeof measure> }[]) {
   const comparable = groups.filter(group => group.with.n && group.without.n);
   const scores = metrics.flatMap(metric => {
     let sum = 0, weight = 0;
@@ -61,10 +54,44 @@ export function contextTrialReport(list: ContextList, samples: ContextSample[]) 
     }
     return weight ? [sum / weight] : [];
   });
-  const score = scores.reduce((sum, value) => sum + value, 0) / scores.length;
-  const verdict = Math.min(withCount, withoutCount) < 15 || !comparable.length ? null
-    : score >= 0.1 ? 'helps' : score <= -0.1 ? 'worse' : 'no measurable difference';
+  return scores.reduce((sum, value) => sum + value, 0) / scores.length;
+}
+
+export function contextTrialReport(list: ContextList, samples: ContextSample[]) {
+  const strata = sizes.map(size => {
+    const rows = samples.filter(sample => sample.size === size);
+    return { size, with: rows.filter(sample => sample.assignment[list] === 'with'),
+      without: rows.filter(sample => sample.assignment[list] === 'without') };
+  });
+  const groups = strata.map(group => ({ size: group.size, with: measure(group.with), without: measure(group.without) }));
+  const withCount = groups.reduce((sum, group) => sum + group.with.n, 0);
+  const withoutCount = groups.reduce((sum, group) => sum + group.without.n, 0);
+  const score = trialScore(groups);
+  const verdict = Math.min(withCount, withoutCount) >= 15 && Math.abs(score) >= 0.1
+    && passesPermutationCheck(strata, Math.abs(score)) ? (score > 0 ? 'helps' : 'worse') : null;
   return { groups, withCount, withoutCount, verdict };
+}
+
+function passesPermutationCheck(strata: { with: Sample[]; without: Sample[] }[], observed: number) {
+  // Shuffle whole tasks within each size, preserving arm counts and correlations between measures.
+  const groups = strata.filter(group => group.with.length && group.without.length)
+    .map(group => ({ rows: [...group.with, ...group.without], split: group.with.length }));
+  // Fixed seed keeps the same evidence from yielding different verdicts on refresh.
+  let seed = 1;
+  let asExtreme = 1;
+  for (let draw = 0; draw < 399; draw++) {
+    const shuffled = groups.map(({ rows, split }) => {
+      for (let i = rows.length - 1; i > 0; i--) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const j = Math.floor(seed / 2 ** 32 * (i + 1));
+        [rows[i], rows[j]] = [rows[j], rows[i]];
+      }
+      return { with: measure(rows.slice(0, split)), without: measure(rows.slice(split)) };
+    });
+    // Include ties and use a two-sided 5% cutoff with the observed assignment included.
+    if (Math.abs(trialScore(shuffled)) + 1e-12 >= observed && ++asExtreme > 20) return false;
+  }
+  return true;
 }
 
 export async function advanceContextTrial(store: ForemanStore, project: string, list: ContextList, report: ReturnType<typeof contextTrialReport>) {

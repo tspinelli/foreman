@@ -124,7 +124,7 @@ function metrics(samples: Sample[]) {
 type Metrics = ReturnType<typeof metrics>;
 export async function contextTrialReports(store: ForemanStore, project: string) {
   const state = await contextTrialState(store, project);
-  const tasks = (await store.listTasks(project)).filter(task => task.context_trial && ['done', 'cancelled', 'stuck'].includes(task.state));
+  const tasks = (await store.listTasks(project)).filter(task => task.context_trial && task.state === 'done');
   const runs = new Map<string, Usage[]>();
   if (tasks.length) {
     const ids = new Set(tasks.map(task => task.id));

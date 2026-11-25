@@ -92,15 +92,15 @@ function contextTrialsHtml(trials, project) {
     <div><dt>Agent minutes</dt><dd>${value(a.minutes)}</dd></div><div><dt>Fix rounds</dt><dd>${value(a.fixes)}</dd></div>
     <div><dt>Got stuck</dt><dd>${value(a.stuck, share)}</dd></div></dl></div>`;
   return `<section class="card"><details class="adv" id="usage-context-trials"><summary>Do the notes and project map help?</summary>
-    <p class="hint">Each list is assigned independently when a task is created. Tasks assigned to receive a list still get only the notes relevant to their work. Foreman compares tasks across the whole trial, including stuck or cancelled work that reached an agent. The numbers are per-task averages by size. Tasks differ, so small gaps mean nothing.</p>
-    <p class="hint">The verdict compares sizes represented on both sides and weighs exploration, tokens, agent minutes, fix rounds and stuck rates equally. A gap below 10% on this combined measure counts as no measurable difference.</p>
+    <p class="hint">Each list is assigned independently when a task is created. Tasks assigned to receive a list still get only the notes relevant to their work. Foreman compares finished tasks across the whole trial. Cancelled tasks are excluded. A stuck task counts after it finishes, with its full usage and a mark that it got stuck. The numbers are per-task averages by size.</p>
+    <p class="hint">The verdict compares sizes represented on both sides and weighs exploration, tokens, agent minutes, fix rounds and stuck rates equally. A verdict needs a gap of at least 10% that would be unusual if tasks of the same size were randomly swapped between the two groups.</p>
     ${trials.map(t => {
-      const moreWith = Math.max(0, 15 - t.withCount), moreWithout = Math.max(0, 15 - t.withoutCount);
-      const verdict = t.verdict || (moreWith || moreWithout
-        ? `More tasks needed for a verdict. With the list: ${moreWith}. Without the list: ${moreWithout}.`
-        : 'A verdict needs at least one task size represented on both sides.');
-      return `<details class="adv"><summary>${t.list === 'map' ? 'Map notes' : 'Notes index'} — ${t.verdict || 'Collecting evidence'}</summary>
-        <p>${t.withCount} tasks with the list and ${t.withoutCount} without. ${t.verdict ? '' : verdict}</p>
+      const active = t.phase === 'trial' || t.phase === 'monitoring';
+      const holdout = t.phase === 'monitoring' ? 20 : 5;
+      const more = Math.ceil(Math.max(0, holdout * (15 - t.withoutCount), (15 - t.withCount) / (1 - 1 / holdout)));
+      return `<details class="adv"><summary>${t.list === 'map' ? 'Map notes' : 'Notes index'} — ${t.verdict || 'No measurable difference yet'}${!t.verdict && active ? ` · about ${more || holdout} more tasks needed` : ''}</summary>
+        <p>${t.withCount} tasks with the list and ${t.withoutCount} without.</p>
+        ${!t.verdict && active ? '<p class="hint">This estimate is for reaching 15 finished tasks on each side or, once there, adding about one more task without the list. A verdict may take longer and needs tasks of the same size on both sides.</p>' : ''}
         <p class="hint">${phase[t.phase]} ${t.phase === 'stopped' ? `<a href="/p/${esc(project)}/context">Open Context to review the recommendation</a>.` : ''}</p>
         ${t.groups.map(g => `<details class="adv"><summary>${esc(g.size)} tasks (${g.with.n} with, ${g.without.n} without)</summary>
           ${side('With the list', g.with)}${side('Without the list', g.without)}</details>`).join('')}</details>`;
