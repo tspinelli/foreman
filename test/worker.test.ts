@@ -2259,11 +2259,17 @@ test('a flaky check is confirmed on the task even when the original revision als
   const project = await f.store.getProject('trial');
   const baselineAttempt = join(f.root, 'baseline-attempt');
   const idle = await readMachine();
-  let observedBusy = false;
+  let checksStarted = 0, baselineStarting = false;
+  const activity = f.store.activity.bind(f.store);
+  t.mock.method(f.store, 'activity', async (...args: Parameters<typeof activity>) => {
+    await activity(...args);
+    // This activity fires after admission and just before observeCheck.
+    if (args[1] === 'Running the check.' && ++checksStarted === 2) baselineStarting = true;
+  });
   setMachineReader(() => {
-    if (observedBusy || !existsSync(baselineAttempt)) return idle;
-    observedBusy = true;
-    return { ...idle, pressure: 'warn' };
+    if (!baselineStarting) return idle;
+    baselineStarting = false;
+    return { ...idle, pressure: 'critical' };
   });
   t.after(() => setMachineReader(() => idle));
   const command = `marker=.fake-checked

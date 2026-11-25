@@ -83,12 +83,11 @@ export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachi
     await sleep(Math.min(pollMs, remaining), undefined, { signal });
   }
 }
-/** Measure at execution, after the command actually wins its slot. */
+/** Measure after the check wins its slot so its own load cannot mark its failure as load-related. */
 export async function observeCheck(run: () => Promise<{ exit: number; output: string }>) {
-  const before = overloaded(await readMachine(true));
+  const busy = overloaded(await readMachine(true));
   const result = await run();
-  const after = overloaded(await readMachine(true));
-  return { ...result, busy: before || after };
+  return { ...result, busy };
 }
 export class MachineStillBusy extends Error {}
 export type LoadRelated = { retried: true; passed: boolean } | { retried: false; reason: string };

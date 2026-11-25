@@ -93,7 +93,7 @@ test('a heavy job reports machine pressure and waits until the load drops', asyn
 });
 
 test('a failed check under load gets one retry after pressure clears', async t => {
-  const loads = [0, 20, 0, 0, 0];
+  const loads = [20, 0, 0];
   setMachineReader(() => ({ ...idle, load: [loads.shift() ?? 0, 0, 0] }));
   t.after(() => setMachineReader());
   const attempts: boolean[] = [];
@@ -105,6 +105,20 @@ test('a failed check under load gets one retry after pressure clears', async t =
   assert.equal(result.exit, 0);
   assert.deepEqual(result.load_related, { retried: true, passed: true });
   assert.equal(loads.length, 0);
+});
+
+test('load that rises during a failed check does not trigger a pressure wait or retry', async t => {
+  let load = 0;
+  setMachineReader(() => ({ ...idle, load: [load, 0, 0] }));
+  t.after(() => setMachineReader());
+  const attempts: boolean[] = [];
+  const result = await retryBusyCheck(retry => observeCheck(async () => {
+    attempts.push(retry);
+    load = retry ? 0 : 20;
+    return { exit: 1, output: 'check failed' };
+  }), AbortSignal.timeout(1000), () => assert.fail('Unexpected pressure wait'));
+  assert.deepEqual(attempts, [false]);
+  assert.deepEqual(result, { exit: 1, output: 'check failed', busy: false, load_related: undefined });
 });
 
 test('a check waiting for its own project does not hold back a setup that uses something else', async t => {
