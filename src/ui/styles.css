@@ -493,10 +493,9 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 .meta-line > .pick { margin: 0; }
 .bar-column { width: 45%; }
 .tone-card { background: color-mix(in srgb, var(--tone) 9%, var(--sheet)); border-color: color-mix(in srgb, var(--tone) 32%, var(--sheet)); }
-.tools { grid-auto-rows: 1fr; gap: var(--s4); }
-.tool { padding: var(--s5); min-height: 9rem; }
-.tool strong { align-items: flex-start; }
-.tool span.soft { margin-top: var(--s2); line-height: 1.5; }
+.grid.tools { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
+.tool { padding: var(--s2); color: var(--accent); cursor: pointer; }
+.tool strong { flex-wrap: wrap; gap: var(--s1); }
 .tnum { font: 0.82em/1.4 var(--mono); color: var(--soft); white-space: nowrap; font-weight: 400; }
 .jira-key { font: 600 0.84rem/1.5 var(--mono); color: var(--accent); }
 .jira-rows { background: color-mix(in srgb, var(--soft) 3%, var(--sheet)); }
@@ -525,7 +524,6 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
   .filters select { width: 100%; min-width: 0; }
   .grid { grid-template-columns: minmax(0, 1fr); }
   .summary .rows.two-col { grid-template-columns: minmax(0, 1fr); }
-  .tool { min-height: 0; }
   .log { padding-inline: var(--s3); }
   .log li { grid-template-columns: 4.5rem minmax(0, 1fr); gap: var(--s2); }
   .dv-head { flex-wrap: wrap; }

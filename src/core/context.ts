@@ -49,6 +49,9 @@ export function inspectSkill(name: string, content: string) {
   return { description: description.replace(/\s+/g, ' '), problems };
 }
 export async function listSkills(store: ForemanStore, project: Project, root = project.repo) {
+  return (await skillInventory(store, project, root)).skills;
+}
+async function skillInventory(store: ForemanStore, project: Project, root = project.repo) {
   const result: any[] = [], seen = new Set<string>();
   const promoted = new Set((await listProposals(store, project.id)).filter(p => p.kind === 'skill-promote' && p.status === 'approved').map(p => p.path));
   // A project's skills may live in any of the folders the CLIs and repos commonly use; the first copy of a name wins.
@@ -74,7 +77,7 @@ export async function listSkills(store: ForemanStore, project: Project, root = p
     skill.runs_since_added = runs.filter(r => Date.parse(r.started) >= Date.parse(added)).length;
     skill.history_pending = usage.pending;
   }
-  return result;
+  return { skills: result, recent: runs.slice(0, 100) };
 }
 export async function readSkill(store: ForemanStore, project: Project, name: string) {
   skillName(name); const skill = (await listSkills(store, project)).find(s => s.name === name);
@@ -163,8 +166,11 @@ export function renderNotesIndex(notes: Awaited<ReturnType<typeof selectNotes>>,
 export async function contextIndex(store: ForemanStore, project: Project, root = project.repo, includeRules = true, notesDir = join(store.root, 'projects', project.id, 'notes'), includeSources = true, selected?: Awaited<ReturnType<typeof selectNotes>>, assignment?: ContextAssignment) {
   const rules = await rulesInfo(project, root), skills = await listSkills(store, project, root), agents = await listAgents(project, root);
   const notes = (selected ?? await selectNotes(store, project, 'task')).filter(n => includeSources || !n.file.startsWith('sources/'));
-  const noteIndex = renderNotesIndex(notes, notesDir, assignment);
-  return `${includeRules ? `Project rules (${await repoPath(project, 'AGENTS.md', root)}):\n${rules.managed}\n\n` : ''}${noteIndex && noteIndex + '\n\n'}Skills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}${agents.length ? `\n\nAgents index (files available to read; delegation is not enabled by Foreman's launcher):\n${agents.map(a => `${a.name}: ${a.description} — ${join(root, a.path)}`).join('\n')}` : ''}`;
+  const index = renderListsIndex(renderNotesIndex(notes, notesDir, assignment), skills);
+  return `${includeRules ? `Project rules (${await repoPath(project, 'AGENTS.md', root)}):\n${rules.managed}\n\n` : ''}${index}${agents.length ? `\n\nAgents index (files available to read; delegation is not enabled by Foreman's launcher):\n${agents.map(a => `${a.name}: ${a.description} — ${join(root, a.path)}`).join('\n')}` : ''}`;
+}
+function renderListsIndex(noteIndex: string, skills: Awaited<ReturnType<typeof listSkills>>) {
+  return `${noteIndex && noteIndex + '\n\n'}Skills index (read SKILL.md when relevant):\n${skills.filter(s => s.enabled).map(s => `${s.name}: ${s.description || '(missing description)'} — ${s.path}`).join('\n')}`;
 }
 export async function prepareTaskContext(store: ForemanStore, project: Project, task: Task, tree: string, namedNotes?: Awaited<ReturnType<typeof selectNotes>>) {
   const dir = await safePath(tree, '.foreman', 'context');
@@ -274,24 +280,29 @@ export async function projectContext(store: ForemanStore, id: string) {
   const finished = tasks.filter(t => t.state === 'done' && (!state.last_pass || t.updated > state.last_pass));
   const created = tasks.map(t => t.created).sort()[0] ?? (await stat(await store.path('projects', id, 'project.md'))).birthtime.toISOString();
   const reason = finished.length >= 10 ? '10-tasks' : Date.now() - Date.parse(state.last_pass ?? created) >= 7 * 86400000 ? 'weekly' : null;
-  const skills = await listSkills(store, project);
+  const [{ skills, recent }, rulesData, agents] = await Promise.all([
+    skillInventory(store, project), rulesInfo(project), listAgents(project),
+  ]);
   const usage = await store.readUsage({ project: id });
   const week = (date: string) => { const d = new Date(date); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); return d.toISOString().slice(0, 10); };
   const median = (numbers: number[]) => { numbers.sort((a, b) => a - b); const n = numbers.length; return n ? (numbers[Math.floor(n / 2)] + numbers[Math.floor((n - 1) / 2)]) / 2 : 0; };
+  const tokensByTask = new Map<string, number>();
+  for (const run of usage) tokensByTask.set(run.task, (tokensByTask.get(run.task) ?? 0) + run.tokens.input + run.tokens.output);
   const scorecard = [];
   for (const w of [...new Set(tasks.map(t => week(t.created)))].sort().reverse()) {
     const own = tasks.filter(t => week(t.created) === w), done = own.filter(t => t.state === 'done');
     const events = new Map(await Promise.all(own.map(async t => [t.id, await store.readEvents(t.id)] as const)));
-    scorecard.push({ week: w, tasks: done.length, tokens_per_task: median(done.map(t => usage.filter(u => u.task === t.id).reduce((sum, u) => sum + u.tokens.input + u.tokens.output, 0))),
+    scorecard.push({ week: w, tasks: done.length, tokens_per_task: median(done.map(t => tokensByTask.get(t.id) ?? 0)),
       retries_per_task: done.length ? done.reduce((sum, t) => sum + events.get(t.id)!.filter(e => e.type === 'retried').length, 0) / done.length : 0,
       sent_back: own.filter(t => events.get(t.id)!.some(e => e.data.from === 'ready' && e.data.to === 'queued')).length / own.length,
       stuck: own.filter(t => events.get(t.id)!.some(e => e.type === 'stuck')).length / own.length });
   }
   // Skills agents opened that this page does not manage (installed on this Mac outside the project).
-  const known = new Set(skills.map(s => s.name)), recent = (await skillUsage(store, id)).runs.slice(0, 100), other = new Map<string, { name: string; used: number; last_used: string }>();
+  const known = new Set(skills.map(s => s.name)), other = new Map<string, { name: string; used: number; last_used: string }>();
   for (const run of recent) for (const name of run.names) if (!known.has(name)) { const o = other.get(name) ?? { name, used: 0, last_used: run.started }; o.used++; other.set(name, o); }
   const files = await repositoryRules(project), shared = files[0].included ? files[0] : null;
-  const index = await contextIndex(store, project);
+  const notes = await selectNotes(store, project, 'task');
+  const index = renderListsIndex(renderNotesIndex(notes, join(store.root, 'projects', id, 'notes')), skills);
   const { notesIndex, notes_index, map_index, skills_index } = indexParts(index);
   const rules = [...files.slice(1).filter(file => file.included).map(file => file.content), project.rules];
   const sizes = contextSizes(shared?.content ?? '', rules, index);
@@ -316,5 +327,5 @@ export async function projectContext(store: ForemanStore, id: string) {
       retired: (!noteHistory.pending || Object.hasOwn(notePrefs.pins, n.file)) && retiredNote(n.updated, opened?.last ?? null, notePrefs.pins[n.file]) };
   });
   return { note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
-    can_fold_notes: !notePrefs.folded && allNotes.some(n => taskNote(n.file)), receives, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: await rulesInfo(project), agents: await listAgents(project), skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
+    can_fold_notes: !notePrefs.folded && allNotes.some(n => taskNote(n.file)), receives, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents, skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
 }

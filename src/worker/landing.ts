@@ -147,7 +147,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       const member = members[index];
       if (!member) {
         await host.task(ctx);
-        await run(['push', `--force-with-lease=${ref}:${fetched}`, remote, `${tip}:${ref}`]);
+        await run(['push', remote, `${tip}:${ref}`]);
         pushed = true;
         return;
       }

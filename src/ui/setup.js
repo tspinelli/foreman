@@ -1,4 +1,4 @@
-import { mountDiff } from "./diff.js";
+import { buildTime } from "./ui-helpers.js";
 
 // Suggestions stay in the form until the owner saves. Release commands always need an explicit choice.
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -11,10 +11,6 @@ export function buildStorageHtml(project, builds, folderPath) {
 }
 export function retentionField(project) {
   return `<div><label for="pf-keep-finished">Keep finished copies for N days</label><input id="pf-keep-finished" type="number" min="0" max="30" step="1" value="${esc(project.keep_finished_days ?? 1)}"><p class="hint">Remaining finished copies, their build logs and an idle chat copy without changes expire after this many days. Finished task build output is cleared immediately. Active, Ready, Stuck, release and fixed build copies stay available.</p><label><input id="pf-keep-release-cache" type="checkbox" ${project.keep_release_cache !== false ? 'checked' : ''}> Keep the release build cache</label><p class="hint">Keeps Xcode’s release build files so the next release builds faster. Turn off to free the space after each release.</p></div>`;
-}
-export function buildTime(ms) {
-  const seconds = Math.round(ms / 1000);
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 export function setupProject(check) {
   const s = check.suggestion;
@@ -44,7 +40,7 @@ function hint(field, changed = false) {
   p.textContent = `${changed ? 'Changed by the agent. ' : ''}${field.why}`;
   input.insertAdjacentElement('afterend', p);
 }
-export function mountSetup(host, { api, folder, project, initial, adding = false }) {
+export function mountSetup(host, { api, mountDiff, folder, project, initial, adding = false }) {
   host.innerHTML = `<h2>${adding ? 'What Foreman found' : "Check this project's setup"}</h2><p class="hint">Foreman checks how this project is built and tested, and suggests changes. Look again re-reads the files for free; Ask an agent uses one read-only agent run. Suggestions are not saved until you save the project.</p><div class="actions"><button type="button" data-setup="look">Look again</button><button type="button" data-setup="agent">${adding ? 'Ask an agent to work out the setup' : 'Ask an agent'}</button></div><div data-setup-result aria-live="polite"></div><div class="form" data-preparation-info></div>`;
   function testPickers(files) {
     for (const select of document.querySelectorAll('[data-test-picker]')) {

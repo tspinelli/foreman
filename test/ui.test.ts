@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { taskSummary } from '../src/server/task-summary.ts';
 import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
+import { fitText } from '../src/ui/ui-helpers.js';
 
 test('image previews retain the original source and are labeled buttons', () => {
   const html = imagePreview('/api/image?file=a&version=2', 'Before "home".png');
@@ -46,6 +47,9 @@ test('page modules are imported by the shell and use exported helpers', async ()
   const shell = await readFile(new URL('app.js', ui), 'utf8');
   const names = (list: string) => list.split(',').map(name => name.trim()).filter(Boolean);
   const exports = new Set(names(shell.match(/^export\s*\{([^}]*)\}/m)![1]));
+  for (const name of ['chat', 'setup', 'build-errors', 'insights', 'features', 'diff', 'conflicts']) {
+    assert.ok(!shell.split('\n').some(line => line.startsWith('import ') && line.includes(`"./${name}.js"`)));
+  }
   const imports = [...shell.matchAll(/import\(["']\.\/([^"']+)["']\)/g)].map(match => match[1]);
   for (const file of (await readdir(ui)).filter(file => /^page-.*\.js$/.test(file))) {
     assert.ok(imports.includes(file), `app.js must import ${file} on demand`);
@@ -129,7 +133,7 @@ test('board and project render statuses, actions and backlog from task summaries
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
-    bind() {}, showFeatures() {}, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
+    bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, _: number, html: string) => `<section><h2>${name}</h2>${html}</section>`,
     when: String, esc: String, tnum: String,
     patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event,
@@ -264,7 +268,7 @@ test('opened research reports remain reachable on the project page until finishe
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
     ticket: (t: { id: string }) => t.id, row: (t: { id: string }) => t.id,
     finishedRow: (t: { id: string }) => t.id, recentRows, steady: (tasks: unknown[]) => tasks,
-    showFeatures() {},
+    featuresModule: { showFeatures() {} },
     patch: (element: unknown, html: string) => { if (element === afterList) afterList.innerHTML = html; else rendered = html; },
   });
   let rendered = '';
@@ -669,8 +673,13 @@ test('research pages keep the original question, details and attachments visible
   assert.match(rendered, /href="\/attachment"/);
 });
 
-test('chat repaint preserves a long draft, focus, selection and internal scroll', async () => {
+async function loadChatInSandbox(globals: Record<string, unknown>) {
   const source = await readFile(new URL('../src/ui/chat.js', import.meta.url), 'utf8');
+  const script = source.replace(/^(?:import |export \{).*\n/gm, '').replace(/^export (?=function )/gm, '');
+  return runInNewContext(script + '\nmountChat', { ...globals, fitText, imagePreview });
+}
+
+test('chat repaint preserves a long draft, focus, selection and internal scroll', async () => {
   const listeners = new Map<string, Function>();
   const document = { activeElement: null as any };
   const draft = 'A long prompt with wrapped lines. '.repeat(200);
@@ -688,7 +697,7 @@ test('chat repaint preserves a long draft, focus, selection and internal scroll'
     querySelector: () => textarea,
     addEventListener(event: string, callback: Function) { listeners.set(event, callback); },
   };
-  const mount = runInNewContext(source.replace(/export /g, '') + '\nmountChat', {
+  const mount = await loadChatInSandbox({
     document, sessionStorage: { getItem: () => '', removeItem() {} },
     addEventListener() {}, removeEventListener() {}, clearTimeout() {},
   });
@@ -723,14 +732,13 @@ test('chat repaint preserves a long draft, focus, selection and internal scroll'
 });
 
 test('chat accepts clipboard image items when the files list is empty', async () => {
-  const source = await readFile(new URL('../src/ui/chat.js', import.meta.url), 'utf8');
   const listeners = new Map<string, Function[]>();
   const host = {
     innerHTML: '', isConnected: false, contains: () => false,
     querySelector: () => ({ style: {}, scrollHeight: 100, offsetHeight: 102, clientHeight: 100 }),
     addEventListener(event: string, callback: Function) { listeners.set(event, [...(listeners.get(event) || []), callback]); },
   };
-  const mount = runInNewContext(source.replace(/export /g, '') + '\nmountChat', {
+  const mount = await loadChatInSandbox({
     document: { activeElement: null }, sessionStorage: { getItem: () => '', removeItem() {} },
     addEventListener() {}, removeEventListener() {}, clearTimeout() {},
     FileReader: class {

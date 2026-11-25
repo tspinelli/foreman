@@ -132,6 +132,25 @@ test('cancelling keeps the task record and removes the decline route', async t =
   assert.equal((await json(`/api/tasks/${task.id}/decline`, 'POST', {})).status, 404);
 });
 
+test('Context reuses a snapshot until the project changes', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  store.close(); // Use the store's synchronous change events without duplicate watcher events.
+  const task = await store.createTask('ibird-react', { title: 'Context history', request: '' });
+  const readUsage = t.mock.method(store, 'readUsage');
+  const readRuns = t.mock.method(store, 'readRuns');
+  const path = '/api/projects/ibird-react/context';
+  const first = await json(path);
+  assert.equal(first.status, 200);
+  assert.deepEqual(readRuns.mock.calls.map(call => call.arguments), [[task.id]]);
+  const reads = readUsage.mock.callCount();
+  assert.ok(reads > 0);
+  assert.deepEqual(await json(path), first);
+  assert.equal(readUsage.mock.callCount(), reads);
+  await store.writeNote('ibird-react', 'cache-check.md', '# Cache check');
+  const updated = await json(path);
+  assert.ok(updated.data.note_activity.some(note => note.file === 'cache-check.md'));
+});
+
 // Catches wrong routes/envelopes, non-persisted transitions, unsafe inputs and omitted records.
 test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a task', async t => {
   const { store, dir, base, json, fetch } = await fixture(t);
@@ -202,9 +221,22 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
   assert.equal((await json('/api/notes/ibird-react/patterns.md', 'PUT', { content: '# Scroll helpers\n' })).status, 200);
   assert.equal((await json('/api/notes/ibird-react')).data.notes.length, 1);
   assert.equal((await json('/api/notes/ibird-react/patterns.md')).data.content, '# Scroll helpers\n');
-  assert.equal((await json('/api/usage?project=ibird-react')).data.totals.input, 100);
-  assert.equal((await json('/api/usage?project=ibird-react')).data.titles[id], (await store.getTask(id)).title);
-  assert.equal((await json('/api/usage?project=other')).data.usage.length, 0);
+  const started = '2020-05-02T02:00:00.000Z';
+  const fallback = { reason: 'off' as const, from: 'claude' };
+  await store.appendUsage({ ...receipt, project: 'ibird-react', task: id, started, ended: started, fallback });
+  const usagePath = '/api/usage?project=ibird-react&tz=America%2FNew_York';
+  const { data: recent } = await json(usagePath + '&from=2020-05-03');
+  assert.deepEqual(recent.totals, { runs: 1, input: 100, cached: 20, output: 30 });
+  assert.equal(recent.titles[id], (await store.getTask(id)).title);
+  assert.equal(recent.biggest[0].project, 'ibird-react');
+  assert.equal(recent.usage, undefined);
+  assert.deepEqual(recent.fallbackRuns, []);
+  const { data: all } = await json(usagePath);
+  assert.equal(all.totals.runs, 2);
+  assert.deepEqual(all.fallbackRuns, [{ task: id, step: 'code', agent: 'codex', model: '', fallback }]);
+  assert.equal(all.days.at(-1).k, '2020-05-01');
+  assert.equal(all.models[0].runs, 2);
+  assert.equal((await json('/api/usage?project=other')).data.totals.runs, 0);
   assert.equal((await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Unsafe', request: 'No', attachments: [{ name: '../escape', base64: 'aGk=' }] })).status, 400);
   assert.equal((await json('/api/projects/ibird-react/tasks', 'POST', { title: '' })).status, 400);
   assert.equal((await json(`/api/tasks/${id}/actions/start`, 'POST', {})).status, 400);

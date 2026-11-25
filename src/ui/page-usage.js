@@ -1,6 +1,22 @@
-import { buildTime } from "./setup.js";
-import { view, store, esc, api, patch, pc, pdot, projectName, wireTuningCards, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks } from "./app.js";
+import { buildTime } from "./ui-helpers.js";
+import { view, store, esc, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks } from "./app.js";
 import { outcomeText, insightsHtml, suggestionKey } from "./insights.js";
+
+function wireTuningCards(host, suggestions, states, paint, changed, agent = false) {
+  host.querySelectorAll("[data-tuning-action]").forEach((button) => bind(button, "click", async () => {
+    const s = suggestions[Number(button.closest("[data-tuning-card]").dataset.tuningCard)], key = suggestionKey(s);
+    const state = states.get(key) || {}; if (state.busy) return;
+    const action = button.dataset.tuningAction;
+    state.busy = true; state.action = action; state.error = ""; states.set(key, state); paint();
+    try {
+      const result = await api(`/api/projects/${encodeURIComponent(s.apply.project)}/tuning/${action}`, { method: "POST", body: action === "undo" ? { id: state.appliedId } : agent ? { changes: s.apply.changes } : { key: s.apply.key } });
+      if (action === "apply") { state.appliedId = result.applied?.id || result.history?.at(-1)?.id; state.undone = false; }
+      else if (action === "undo") { delete state.appliedId; state.undone = true; }
+      state.busy = false; await changed(s, result, action);
+    } catch (e) { state.error = e.message; }
+    finally { state.busy = false; paint(); }
+  }));
+}
 
 function reviewsHtml(report) {
   const labels = { fixed: "Fixed", overruled: "Overruled", "arbiter-overruled": "Overruled by arbiter", withdrawn: "Withdrawn", foreman: "Foreman-caused", accepted: "Accepted", unresolved: "Unresolved" };
@@ -34,7 +50,7 @@ export const usage = {
       const version = this.version = (this.version || 0) + 1;
       const progress = document.getElementById("usage-progress");
       if (progress) { progress.textContent = "Updating usage…"; progress.hidden = false; }
-      const q = new URLSearchParams(); if (this.project) q.set("project", this.project);
+      const q = new URLSearchParams({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone }); if (this.project) q.set("project", this.project);
       if (this.days) {
         const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - this.days + 1);
         q.set("from", start.toISOString());
@@ -54,7 +70,7 @@ export const usage = {
       const host = document.getElementById("insights-body");
       patch(host, insightsHtml({ ...this.insights, suggestions }, { project: this.project, states: this.tuningStates, allowDismiss: true, projectChip: (s) => !this.project && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" }));
       wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
-      const { usage, totals, builds } = this.data;
+      const { days, models, biggest, totals, builds } = this.data;
       const minutes = this.insights.test_minutes;
       const testTime = minutes ? section("Test minutes", null, `<p class="hint">Median elapsed time for completed test checks in this period, including retries within each check. An exact-tree pass reused at landing has no new test run.</p><dl class="totals">${[["Before", minutes.before], ["After", minutes.after]].flatMap(([label, period]) => [["test gate", period.gate], ["landing", period.landing]].map(([name, group]) => `<div><dt>${label}, ${name}</dt><dd>${group.median == null ? "—" : group.median.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " min"}, ${group.runs} run${group.runs === 1 ? "" : "s"}</dd></div>`)).join("")}</dl>${minutes.after.gate.runs || minutes.after.landing.runs ? "" : '<p class="empty">Run a test gate or land a task with this version to start the comparison.</p>'}`) : "";
       const landing = this.insights.landing_minutes;
@@ -62,16 +78,11 @@ export const usage = {
       const appBuilds = section("App builds", null, `<p class="hint">Foreman compiles tasks that changed native files. Build time is counted separately from agent tokens.</p>${builds?.runs
         ? `<dl class="totals"><div><dt>Builds</dt><dd>${builds.runs}</dd></div><div><dt>Failed</dt><dd>${builds.failed}</dd></div><div><dt>Mac time</dt><dd>${buildTime(builds.ms)}</dd></div></dl>`
         : '<p class="empty">No app builds in this period. Choose a longer period to see earlier builds.</p>'}`);
-      if (!usage.length) return patch(body, `${allowanceSection(this.data)}${appBuilds}${testTime}${landingTime}${reviewsHtml(this.insights.reviews)}<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
-      const group = (keyFn) => { const m = new Map(); for (const u of usage) { const k = keyFn(u); const g = m.get(k) || { k, runs: 0, i: 0, c: 0, o: 0 }; g.runs++; g.i += u.tokens?.input || 0; g.c += u.tokens?.cached || 0; g.o += u.tokens?.output || 0; m.set(k, g); } return [...m.values()]; };
-      const localDay = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
-      const days = group((u) => localDay(u.started)).sort((a, b) => b.k.localeCompare(a.k));
-      const models = group((u) => `${u.agent} ${u.model || "default"}`).sort((a, b) => b.i + b.o - (a.i + a.o));
-      const tasks = group((u) => u.task).sort((a, b) => b.i + b.o - (a.i + a.o)).slice(0, 15);
+      if (!totals.runs) return patch(body, `${allowanceSection(this.data)}${appBuilds}${testTime}${landingTime}${reviewsHtml(this.insights.reviews)}<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
       const max = Math.max(...days.map((d) => d.i + d.o), 1);
       const stepModels = this.insights.by_step_model || [];
       const estimatedCost = (n) => n == null ? "—" : `≈ $${n.toFixed(2)}`;
-      const cache = cacheUsage(usage);
+      const cache = cacheUsage(this.data.cache);
       const share = (cache.ratio * 100).toFixed(1);
       const table = (head, rows, label) => `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${g.runs}</td><td class="num">${tokens(g.i)}</td><td class="num">${tokens(g.c)}</td><td class="num">${tokens(g.o)}</td></tr>`).join("")}</tbody></table></div>`;
       patch(body, `
@@ -83,7 +94,7 @@ export const usage = {
         ${reviewsHtml(this.insights.reviews)}
         ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
         ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
-        ${section("Biggest tasks", null, table("Task", tasks, (g) => { if (g.k.startsWith("source:")) return "Source summary"; if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && usage.find((u) => u.task === g.k)?.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
+        ${section("Biggest tasks", null, table("Task", biggest, (g) => { if (g.k.startsWith("source:")) return "Source summary"; if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && g.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
         <section class="sheet"><details class="adv" id="effort-outcomes"><summary>Effort outcomes by task</summary>
           <p class="hint">Each task counts once per step, using its first effort for that step. Accepted tasks finished without owner changes or review and check fixes. Tokens include every run, including retries and fixes.</p>
           ${this.insights.effort_outcomes?.length ? `<ul class="rows">${this.insights.effort_outcomes.map(g => `<li><div><strong>${esc(g.size)}, ${esc(g.step === "critic" ? "Plan check" : g.step)}, ${esc(g.agent)} ${esc(g.model || "default")}, ${esc(g.effort || "Agent default")}</strong><p>${outcomeText(g)}</p>${g.enough ? "" : '<p class="hint">Not enough evidence yet. Five finished tasks are needed.</p>'}</div></li>`).join("")}</ul>` : '<p class="empty">Not enough evidence yet. Finish tasks or choose a longer period to see outcomes.</p>'}

@@ -60,8 +60,8 @@ try {
   assert.ok(JSON.stringify(diff).includes('42')); assert.match(result.task.result, /passed/);
   assert.ok(result.runs.every((r: any) => r.ended && r.exit === 0 && r.session_id));
   assert.ok(result.runs.some((r: any) => r.step === 'code' && r.commits.length));
-  const usage = await json('/api/usage?project=trial'); assert.equal(usage.usage.length, result.runs.length);
-  const report = { mode: fake ? 'fake' : 'real', root, task: task.id, state: result.task.state, branch: result.task.branch, worktree, result: result.task.result, runs: result.runs, usage: usage.usage, diff };
+  const usage = await json('/api/usage?project=trial'); assert.equal(usage.totals.runs, result.runs.length);
+  const report = { mode: fake ? 'fake' : 'real', root, task: task.id, state: result.task.state, branch: result.task.branch, worktree, result: result.task.result, runs: result.runs, usage: usage.totals, diff };
   await mkdir('.build', { recursive: true });
   await writeFile(`.build/brief-2-${fake ? 'fake' : 'real'}-trial.json`, JSON.stringify(report, null, 2) + '\n');
   console.log('Verified ready, correct diff, result, committed branch, receipts and usage.');

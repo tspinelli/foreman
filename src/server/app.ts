@@ -1,6 +1,7 @@
 import { createFeature, listFeatures, featureAction } from './features.ts';
 import { taskSummary } from './task-summary.ts';
 import { reviewRounds, formatFindings, suggestSplit } from '../core/review-rounds.ts';
+import { summarizeUsage } from './usage-summary.ts';
 import { usagePeriod } from '../core/store.ts';
 import { TASK_CATEGORIES, taskCategory, plannedCategory } from '../core/task-kinds.ts';
 import { fileAccess } from '../core/shared.ts';
@@ -52,9 +53,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { ForemanError, ownerActions } from '../core/index.ts';
-import type { ForemanStore, Action, Task, TaskEvent, RunReceipt } from '../core/index.ts';
+import type { ForemanStore, Action, Task, TaskEvent, RunReceipt, Change } from '../core/index.ts';
 import { approveTopicProposal, topicProposal } from '../core/topic-notes.ts';
 import { changeRetiredNote } from '../core/note-usage.ts';
 import { searchKnowledge } from '../core/knowledge.ts';
@@ -110,14 +111,23 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
   let ui_version = uiVersion(uiDir);
   const stream = new LiveStream(store);
-  const refreshUiVersion = (change: { path: string }) => {
+  const contextCache = new Map<string, { value: ReturnType<typeof projectContext>; expires: number }>();
+  const onStoreChange = (change: Change) => {
+    if (!change.activity) {
+      const [area, project, entry] = relative(store.root, change.path).split('/');
+      // A proposal or project configuration can affect shared rules and skills.
+      const shared = ['', 'skills', 'context', 'foreman.json', 'usage.jsonl'].includes(area) ||
+        area === 'projects' && (!project || !entry || entry === 'project.md' || entry === 'proposals');
+      if (shared) contextCache.clear();
+      else if (change.project) contextCache.delete(change.project);
+    }
     if (change.path !== join(store.root, 'self-update.json')) return;
     const version = uiVersion(uiDir);
     if (version === ui_version) return;
     ui_version = version;
     stream.uiUpdated(version);
   };
-  store.changes.on('change', refreshUiVersion);
+  store.changes.on('change', onStoreChange);
   const trying = options.trying ?? new TryManager(store);
   const operator = new StuckOperator(store, trying);
   const loginItem = new LoginItem(options.loginItem);
@@ -309,7 +319,21 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (method === 'PUT') return send(res, await telegram.connect(match[1], await body(req)));
       if (method === 'DELETE') return send(res, await telegram.disconnect(match[1]));
     }
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context$/)) && method === 'GET') return send(res, await projectContext(store, match[1]));
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/context$/)) && method === 'GET') {
+      const id = match[1], cached = contextCache.get(id);
+      if (cached && cached.expires > Date.now()) return send(res, await cached.value);
+      const entry = { value: projectContext(store, id), expires: Infinity };
+      contextCache.set(id, entry);
+      try {
+        const data = await entry.value;
+        // Repository edits outside Foreman may not emit a store change.
+        entry.expires = Date.now() + 60_000;
+        return send(res, data);
+      } catch (error) {
+        if (contextCache.get(id) === entry) contextCache.delete(id);
+        throw error;
+      }
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/context\/topic-notes$/))) {
       if (method === 'GET') return send(res, { proposal: await topicProposal(store, match[1]) });
       if (method === 'POST') return send(res, await approveTopicProposal(store, match[1], (await body(req)).token));
@@ -877,7 +901,9 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         if (filters.project && error instanceof ForemanError && error.status === 404) return [];
         throw error;
       })]);
-      const taskIds = new Set(usage.map(line => line.task));
+      const summary = summarizeUsage(usage, url.searchParams.get('tz') ?? undefined);
+      const fallbackRuns = usage.flatMap(({ task, step, agent, model, fallback }) => fallback ? [{ task, step, agent, model, fallback }] : []);
+      const taskIds = new Set([...summary.biggest.map(group => group.k), ...fallbackRuns.map(run => run.task)]);
       const titles = Object.fromEntries(tasks.filter(task => taskIds.has(task.id)).map(task => [task.id, task.title]));
       const builds = { runs: 0, failed: 0, ms: 0 };
       for (const task of tasks) for (const run of task.build_runs ?? []) {
@@ -891,7 +917,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       for (const id of taskIds) if (id.startsWith('source:')) titles[id] = 'Source summary';
       const readings = await store.readAllowance(), limits = ceilings(await store.readSettings());
       const allowance = Object.fromEntries((['codex', 'claude'] as const).map(agent => [agent, { ...readings[agent], percent: currentReading(readings[agent])?.percent, ceiling: limits[agent] }]));
-      return send(res, { allowance, usage, titles, builds, totals: usage.reduce((total, line) => ({ runs: total.runs + 1, input: total.input + line.tokens.input, cached: total.cached + line.tokens.cached, output: total.output + line.tokens.output }), { runs: 0, input: 0, cached: 0, output: 0 }) });
+      return send(res, { allowance, titles, builds, fallbackRuns, ...summary });
     }
     const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/merge-diff|\/console|\/snapshot|\/watch|\/watched|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);
@@ -906,6 +932,6 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     });
   });
   server.on('listening', () => { if (cliUpdates.options.enabled) cliAdmission.check = admit; health.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
-  server.on('close', () => { health.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', refreshUiVersion); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('close', () => { health.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

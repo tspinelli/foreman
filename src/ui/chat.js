@@ -1,3 +1,6 @@
+import { fitText, imagePreview } from "./ui-helpers.js";
+export { imagePreview } from "./ui-helpers.js";
+
 // Conversations with agents: on a task (steer it while it runs, or ask about a plan or result)
 // and per project. Messages arrive live through the board's event stream.
 
@@ -5,15 +8,6 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const SUGGEST = { "change-plan": "Change the plan with this", "request-changes": "Request these changes", retry: "Try again with this note" };
 const mounted = new Set();
-
-export function imagePreview(url, name) {
-  return `<button type="button" class="image-preview" data-image-preview title="View at original size" aria-label="View ${esc(name)} at original size"><img loading="lazy" src="${esc(url)}" alt="${esc(name)}"></button>`;
-}
-
-export function fitText(t) {
-  t.style.height = 'auto';
-  t.style.height = `${t.scrollHeight + t.offsetHeight - t.clientHeight}px`;
-}
 
 // Called by the board for every `chat` event from the server.
 export function chatEvent(data) { for (const m of mounted) if (m.scope === data.scope && m.id === data.id) m.receive(data.message); }
