@@ -29,20 +29,16 @@ test('light and dark theme text tokens meet 4.5:1 contrast', async () => {
     'System and selected dark theme declarations must match',
   );
 
-  // Project initials sit on the solid swatches. The -bg tokens are mixed tints.
-  const swatches = Object.keys(light).filter(name => name.startsWith('--pc-'));
-  assert.ok(swatches.length, 'Project swatches must exist');
   const backgrounds = {
-    '--ink': ['--bg', '--sheet', '--accent-soft', '--add', '--del'],
+    '--ink': ['--bg', '--sheet', '--add', '--del'],
     '--soft': ['--bg', '--sheet', '--add', '--del'],
-    '--accent': ['--bg', '--sheet', '--accent-soft', '--add', '--del'],
+    '--accent': ['--bg', '--sheet', '--add', '--del'],
     '--accent-hover': ['--bg', '--sheet'],
-    '--wait-ink': ['--wait'],
-    '--bad-ink': ['--bg', '--sheet', '--add', '--del'],
+    '--wait-ink': ['--wait', '--sheet'],
+    '--bad-ink': ['--bg', '--sheet', '--bad', '--add', '--del'],
     '--accent-ink': ['--accent', '--accent-hover'],
     '--rail-ink': ['--rail-bg', '--rail-current'],
-    '--rail-error': ['--rail-bg'],
-    '--project-letter': swatches,
+    '--rail-error': ['--rail-bg', '--rail-current'],
   };
 
   const dark = { ...light, ...hexTokens(selectedDark) };
