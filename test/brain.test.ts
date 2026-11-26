@@ -12,6 +12,8 @@ test('graph connects a note and a finished task to a changed file, without writi
   await store.writeProject({ ...project, repo, subdir: '', rules: 'Read src/bird.ts.' });
   const task = await store.createTask(project.id, { title: 'Fix bird', request: 'Fix bird.' });
   await store.updateTask(task.id, task => ({ ...task, state: 'done', result: 'Changed `src/bird.ts`.', needs_you: false }));
+  const landed = new Date().toISOString();
+  await store.appendEvent(task.id, { t: landed, type: 'done', text: 'Landed the accepted work.', data: { action: 'landed', from: 'landing', to: 'done' } });
   await store.writeNote(project.id, 'birds.md', `# Birds\nSee src/bird.ts and ${task.id}.`);
   const snapshot = async (folder: string): Promise<Record<string, string>> => {
     const result: Record<string, string> = {};
@@ -35,6 +37,8 @@ test('graph connects a note and a finished task to a changed file, without writi
   const note = nodes.find((n: any) => n.kind === 'note');
   const item = nodes.find((n: any) => n.id === `task:${task.id}`);
   assert.equal(item.state, 'done');
+  assert.equal(item.created, task.created);
+  assert.equal(item.landed, landed);
   assert.equal(nodes.find((n: any) => n.label === 'running-false').state, 'running');
   assert.equal(nodes.find((n: any) => n.label === 'running-true').state, 'waiting');
   assert.equal(nodes.find((n: any) => n.label === 'stuck-true').state, 'stuck');
@@ -103,10 +107,10 @@ test('graph reads a live diff, skill reads, lessons and rules, and caps shared f
   // A separate store has a separate cache even for the same project id.
   const { projectGraph } = await import('../src/server/graph.ts');
   const { ForemanStore } = await import('../src/core/store.ts');
-  for (let i = 0; i < 65; i++) await writeFile(join(repo, `source-${i}.ts`), '');
+  for (let i = 0; i < 2000; i++) await writeFile(join(repo, `source-${i}.ts`), '');
   const uncached = new ForemanStore(dir);
   const capped = await projectGraph(uncached, p.id);
-  assert.equal(capped.nodes.filter(n => n.kind === 'file').length, 60);
+  assert.equal(capped.nodes.filter(n => n.kind === 'file').length, 2000);
 });
 
 test('insights separates first pass, owner changes, retries and reviews and handles empty usage', async t => {

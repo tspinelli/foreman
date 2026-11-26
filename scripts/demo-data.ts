@@ -26,7 +26,7 @@ else {
       { name: 'Background Assets', branch: 'feature/background-assets', start: '0'.repeat(40), state: 'open' },
     ]));
     await store.writeNote('ibird-react', 'scrolling.md', '# Species navigation\n\nThe section list shares its scroll container with the details pane. Measure headings after images finish loading.\n');
-    await store.writeNote('field-guide', 'offline.md', '# Offline reading\n\nSave guide pages as a set, and retain the previous copy until a download completes.\n');
+    await store.writeNote('field-guide', 'offline.md', '# Offline reading\n\nSave guide pages as a set, and retain the previous copy until a download completes. See src/ui/downloads.ts.\n');
     const oldNote = 'field-guide-0001-facts.md';
     await store.writeNote('field-guide', oldNote, '# Download controls\n\nThe retry button keeps the last complete download available.\n');
     const oldDate = new Date(Date.now() - 31 * 86400000);
@@ -65,7 +65,9 @@ else {
       const [title, request] = examples[index];
       const task = await store.createTask(project, { title, request, attachments: [{ name: 'reproduction.txt', base64: Buffer.from('Open a species page, rotate the phone, then tap the section heading.\n').toString('base64') }] });
       await store.updateTask(task.id, current => ({ ...current,
-        plan: '1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.',
+        plan: '1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.'
+          + (state === 'stuck' ? '\n\nFiles: `src/ui/downloads.ts`, `src/core/offline-cache.ts`, `test/downloads.test.ts`.'
+            : state === 'done' || state === 'running' || state === 'ready' ? '\n\nFiles: `src/ui/guide.ts`, `test/guide.test.ts`.' : ''),
         result: state === 'ready' || state === 'done'
           ? 'Updated the existing screen and checked the requested behavior.\n\nHow to test: open the guide on phone and tablet and repeat the steps in Request.\n\nProject checks passed.\n\nBranch: `foreman/' + task.id + '`\nBase: `main`\nWorktree: `/private/tmp/foreman-demo-worktrees/' + task.id + '`'
           : state === 'stuck' ? 'The first check found a failing layout assertion. Retry will continue with a fresh agent session.' : '',
@@ -77,6 +79,7 @@ else {
       }
       if (['running', 'checking', 'ready', 'stuck', 'done'].includes(state)) {
         const started = new Date(Date.now() - (index + 1) * 180000).toISOString();
+        await store.updateTask(task.id, current => ({ ...current, started_at: started }));
         const ended = state === 'running' ? null : new Date(Date.parse(started) + 120000).toISOString();
         await store.appendEvent(task.id, { t: started, type: 'setup-started', text: 'Getting the project ready with its setup command.', data: {} });
         await store.appendEvent(task.id, { t: started, type: 'activity', text: state === 'running' ? 'Reading the existing screen and its scroll helpers.' : 'Updated the existing component and ran the project checks.', data: {} });

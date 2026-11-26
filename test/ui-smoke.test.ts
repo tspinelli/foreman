@@ -114,6 +114,11 @@ class Element extends EventTarget {
   hasAttribute(name: string) { return this.attributes.has(name); }
   setAttribute(name: string, value: unknown) { this.attributes.set(name, String(value)); }
   removeAttribute(name: string) { this.attributes.delete(name); }
+  toggleAttribute(name: string, force?: boolean) {
+    const on = force ?? !this.attributes.has(name);
+    if (on) this.attributes.set(name, ''); else this.attributes.delete(name);
+    return on;
+  }
   matches(selector: string): boolean {
     return this.nodeType === 1 && selector.split(',').some(part => {
       let simple = part.trim();

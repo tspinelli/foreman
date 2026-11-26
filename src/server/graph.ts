@@ -7,7 +7,7 @@ import type { Task } from '../core/types.ts';
 import { listSkills, repoPath } from '../core/context.ts';
 import { frontMatter, jsonLines, textFile } from '../core/files.ts';
 
-interface Item { id: string; kind: 'note' | 'skill' | 'rules' | 'task' | 'file'; label: string; href?: string; detail?: string; state?: Task['state'] | 'waiting'; weight: number }
+interface Item { id: string; kind: 'note' | 'skill' | 'rules' | 'task' | 'file'; label: string; href?: string; detail?: string; state?: Task['state'] | 'waiting'; created?: string; started?: string; updated?: string; landed?: string; landed_work?: boolean; unlanded?: boolean; weight: number }
 interface Graph { nodes: Item[]; edges: { from: string; to: string; why: string }[] }
 const run = promisify(execFile);
 const cache = new WeakMap<ForemanStore, Map<string, { until: number; value: Promise<Graph> }>>();
@@ -46,7 +46,11 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
     }
   }
   if (project.rules.trim()) add({ id: 'rules:owner', kind: 'rules', label: 'Rules for agents', href: `${home}/context`, detail: 'Rules from the project owner' }, project.rules);
-  for (const task of tasks) add({ id: `task:${task.id}`, kind: 'task', label: task.title, href: `/t/${encodeURIComponent(task.id)}`, detail: `Task · ${task.state}`, state: task.state === 'stuck' || task.state === 'done' || task.state === 'cancelled' ? task.state : task.needs_you ? 'waiting' : task.state }, `${task.plan}\n${task.result}`, [task.id, task.jira_key ?? '']);
+  const taskItems = new Map<string, Item>();
+  for (const task of tasks) {
+    add({ id: `task:${task.id}`, kind: 'task', label: task.title, href: `/t/${encodeURIComponent(task.id)}`, detail: `Task · ${task.state}`, created: task.created, started: task.started_at, updated: task.updated, unlanded: !!task.unlanded, state: task.state === 'stuck' || task.state === 'done' || task.state === 'cancelled' ? task.state : task.needs_you ? 'waiting' : task.state }, `${task.plan}\n${task.result}`, [task.id, task.jira_key ?? '']);
+    taskItems.set(task.id, nodes.at(-1)!);
+  }
   const pathLinks = new Map<string, Set<string>>(), changed = new Set<string>();
   const cleanPath = (raw: string) => {
     let path = raw.replaceAll('\\', '/').replace(/[.,:;]+$/, '').replace(/^\.\//, '').replace(/\/$/, '');
@@ -82,6 +86,12 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
   };
   for (const task of tasks) {
     const from = `task:${task.id}`, events = await store.readEvents(task.id);
+    const item = taskItems.get(task.id)!;
+    if (task.state === 'done' && !task.unlanded) {
+      const finish = events.findLast(event => event.data.to === 'done' && typeof event.data.action === 'string');
+      item.landed_work = finish ? finish.data.action === 'landed' : !!task.landed_commit || (!task.kind && !task.outcome);
+      if (item.landed_work) item.landed = finish?.t ?? task.updated;
+    }
     await mentions(from, [task.plan, task.result, ...events.map(e => e.text + ' ' + JSON.stringify(e.data))].join('\n'), true);
     let found = false;
     const tree = task.worktree || field(task, '(?:Worktree|Worktree path)');
@@ -121,7 +131,7 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
     for (const note of notes) if (normalized(note.content).includes(normalized(lesson.text)) && lesson.text.trim()) connect(`task:${lesson.task}`, `note:${note.file}`, 'Added a learned fact');
   }
   for (const item of nodes) if (item.kind !== 'task') await mentions(item.id, texts.get(item.id) ?? '');
-  const files = [...pathLinks].filter(([path, sources]) => changed.has(path) || sources.size >= 2).sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0])).slice(0, 60);
+  const files = [...pathLinks].filter(([path, sources]) => changed.has(path) || sources.size >= 2).sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0])).slice(0, 2000);
   for (const [path] of files) add({ id: `file:${path}`, kind: 'file', label: path, detail: 'Source file or folder' });
   const byId = new Map(nodes.map(n => [n.id, n]));
   const kept = edges.filter(e => byId.has(e.from) && byId.has(e.to));
