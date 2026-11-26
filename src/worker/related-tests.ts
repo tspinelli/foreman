@@ -112,15 +112,17 @@ export async function selectTests(store: ForemanStore, project: Project, cwd: st
   cwd = await realpath(cwd);
   paths ??= await inventory(cwd, signal);
   if (changed.every(documentFile)) return { files: [], skipped: (suite ?? paths.filter(testFile)).length, full: false, reason: 'Only documentation changed.', unresolved: [] };
+  const always = [...(project.gates?.tests_always ?? [])];
+  const pageSmoke = 'test/ui-smoke.test.ts';
+  if (paths.includes(pageSmoke) && changed.some(file => file.startsWith('src/ui/'))) always.push(pageSmoke);
   try {
     const map = await importMap(store, project, cwd, paths, changed, signal);
-    const always = project.gates?.tests_always ?? [];
     const tests = [...new Set([...map.tests, ...always.filter(file => paths.includes(file))])];
     return await selectMapped({ ...map, tests: suite ?? tests }, changed, always, cwd, base, signal, alone);
   } catch {
     signal.throwIfAborted();
     const tests = suite ?? paths.filter(testFile);
-    const files = smokeFiles(tests, project.gates?.tests_always ?? [], {}, alone);
+    const files = smokeFiles(tests, always, {}, alone);
     return { full: false, reason: 'The import map could not be read. Running smoke tests.', files, skipped: tests.length - files.length, unresolved: [] };
   }
 }

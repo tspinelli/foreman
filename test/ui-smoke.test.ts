@@ -1,0 +1,307 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { ForemanStore } from '../src/core/index.ts';
+import { createServer } from '../src/server/app.ts';
+import { httpFetch, memoryAgent } from './http-fixture.ts';
+
+const ui = new URL('../src/ui/', import.meta.url);
+const noop = () => {};
+const voidTags = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
+
+// A small tree for the shell's HTML patches and initial event binding.
+class Element extends EventTarget {
+  children: Element[] = [];
+  parentNode: Element | null = null;
+  data = '';
+  style = { setProperty: noop };
+  attributes = new Map<string, string>();
+  hidden = false;
+  open = false;
+  checked = false;
+  selected = false;
+  private inputValue: string | undefined;
+  scrollHeight = 0;
+  clientHeight = 0;
+  offsetHeight = 0;
+  localName: string;
+  nodeType: number;
+  constructor(localName: string, nodeType = 1) {
+    super();
+    this.localName = localName;
+    this.nodeType = nodeType;
+  }
+  get nodeName() { return this.localName.toUpperCase(); }
+  get childNodes() { return this.children; }
+  get id() { return this.getAttribute('id') ?? ''; }
+  set id(value) { this.setAttribute('id', value); }
+  get className() { return this.getAttribute('class') ?? ''; }
+  set className(value) { this.setAttribute('class', value); }
+  get classList() {
+    return {
+      contains: (name: string) => this.className.split(/\s+/).includes(name),
+      add: (...names: string[]) => { this.className = [this.className, ...names].join(' '); },
+      remove: (...names: string[]) => { this.className = this.className.split(/\s+/).filter(name => !names.includes(name)).join(' '); },
+      toggle: (name: string, on = !this.classList.contains(name)) => { this.classList[on ? 'add' : 'remove'](name); return on; },
+    };
+  }
+  dataset = new Proxy({} as Record<string, string>, {
+    get: (_, key: string) => this.getAttribute(this.dataAttribute(key)) ?? undefined,
+    set: (_, key: string, value: string) => { this.setAttribute(this.dataAttribute(key), value); return true; },
+  });
+  private dataAttribute(key: string) { return 'data-' + key.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); }
+  get nextSibling() { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] ?? null; }
+  get nextElementSibling() {
+    const siblings = this.parentNode?.children ?? [];
+    return siblings.slice(siblings.indexOf(this) + 1).find(node => node.nodeType === 1);
+  }
+  get isConnected(): boolean { return this.localName === 'document' || !!this.parentNode?.isConnected; }
+  get firstElementChild() { return this.children.find(node => node.nodeType === 1); }
+  get previousElementSibling() {
+    const siblings = this.parentNode?.children ?? [];
+    return siblings.slice(0, siblings.indexOf(this)).findLast(node => node.nodeType === 1);
+  }
+  get value(): string { return this.inputValue ?? (this.localName === 'select' ? this.selectedOptions[0]?.value ?? '' : this.defaultValue); }
+  set value(value: string) { this.inputValue = value; }
+  get selectedOptions() {
+    const options = this.options;
+    const selected = options.filter(option => option.selected);
+    return selected.length ? selected : options.slice(0, 1);
+  }
+  get options() { return this.querySelectorAll('option'); }
+  get defaultSelected() { return this.hasAttribute('selected'); }
+  get defaultChecked() { return this.hasAttribute('checked'); }
+  get defaultValue() { return this.getAttribute('value') ?? ''; }
+  get type() { return this.getAttribute('type') ?? ''; }
+  get textContent(): string { return this.nodeType === 3 ? this.data : this.children.map(node => node.textContent).join(''); }
+  set textContent(value) { const text = new Element('#text', 3); text.data = String(value); this.replaceChildren(text); }
+  get innerHTML(): string {
+    return this.children.map(node => node.nodeType === 3 ? node.data : `<${node.localName}>${node.innerHTML}</${node.localName}>`).join('');
+  }
+  set innerHTML(html) {
+    this.replaceChildren();
+    const stack: Element[] = [this];
+    for (const [token] of html.matchAll(/<!--[\s\S]*?-->|<![^>]*>|<\/?[a-z][\w-]*(?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+|</gi)) {
+      if (token.startsWith('<!')) continue;
+      const tag = /^<(\/?)([\w-]+)/.exec(token);
+      if (!tag) {
+        const text = new Element('#text', 3); text.data = token; stack.at(-1)!.append(text);
+      } else if (tag[1]) {
+        const index = stack.findLastIndex(node => node.localName === tag[2]);
+        if (index > 0) stack.length = index;
+      } else {
+        const node = new Element(tag[2]);
+        for (const [, key, double, single, bare] of token.slice(tag[0].length, -1).matchAll(/([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]+)))?/g))
+          node.setAttribute(key, double ?? single ?? bare ?? '');
+        node.checked = node.defaultChecked;
+        node.selected = node.defaultSelected;
+        node.open = node.hasAttribute('open');
+        node.hidden = node.hasAttribute('hidden');
+        stack.at(-1)!.append(node);
+        if (!voidTags.has(tag[2])) stack.push(node);
+      }
+    }
+  }
+  get content() { return this; } // template fragment consumed by patch()
+  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  getAttributeNames() { return [...this.attributes.keys()]; }
+  hasAttribute(name: string) { return this.attributes.has(name); }
+  setAttribute(name: string, value: unknown) { this.attributes.set(name, String(value)); }
+  removeAttribute(name: string) { this.attributes.delete(name); }
+  matches(selector: string): boolean {
+    return this.nodeType === 1 && selector.split(',').some(part => {
+      let simple = part.trim();
+      if (simple.endsWith(':checked')) {
+        if (!this.checked) return false;
+        simple = simple.slice(0, -8);
+      }
+      const descendant = /^([^\s[\]]+)\s+(.+)$/.exec(simple);
+      if (descendant) return this.matches(descendant[2]) && !!this.parentNode?.closest(descendant[1]);
+      const tokens = simple.match(/\[[^\]]+\]|[.#]?[\w-]+/g) ?? [];
+      if (!tokens.length || tokens.join('') !== simple) return false;
+      return tokens.every(token => {
+        if (token.startsWith('#')) return this.id === token.slice(1);
+        if (token.startsWith('.')) return this.classList.contains(token.slice(1));
+        if (token.startsWith('[')) {
+          const [, key, operator, value] = /^\[([\w-]+)(?:([\^$]?=)["']?([^"']*)["']?)?\]$/.exec(token) ?? [];
+          const attr = this.getAttribute(key);
+          return attr !== null && (!operator || (operator === '^=' ? attr.startsWith(value) : operator === '$=' ? attr.endsWith(value) : attr === value));
+        }
+        return this.localName === token;
+      });
+    });
+  }
+  querySelectorAll(selector: string): Element[] {
+    return this.children.flatMap(node => [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]);
+  }
+  querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; }
+  closest(selector: string): Element | null { return this.matches(selector) ? this : this.parentNode?.closest(selector) ?? null; }
+  contains(node: Element | null): boolean { return !!node && (node === this || this.contains(node.parentNode)); }
+  insertBefore(node: Element, before: Element | null) {
+    node.remove();
+    node.parentNode = this;
+    this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, node);
+  }
+  append(...nodes: Element[]) { for (const node of nodes) this.insertBefore(node, null); }
+  replaceChildren(...nodes: Element[]) { for (const node of [...this.children]) node.remove(); this.append(...nodes); }
+  remove() {
+    if (!this.parentNode) return;
+    this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1);
+    this.parentNode = null;
+  }
+  before(node: Element) { this.parentNode?.insertBefore(node, this); }
+  after(node: Element) { this.parentNode?.insertBefore(node, this.nextSibling); }
+  add(node: Element) { this.append(node); }
+  insertAdjacentHTML(position: 'beforebegin' | 'beforeend', html: string) {
+    const fragment = new Element('template');
+    fragment.innerHTML = html;
+    for (const node of [...fragment.children]) {
+      if (position === 'beforebegin') this.before(node);
+      else this.append(node);
+    }
+  }
+  focus = noop;
+  getBoundingClientRect() { return { top: 0, bottom: 0, width: 0, height: 0 }; }
+  getContext() { return { fillStyle: '#000000', fillRect: noop, createRadialGradient: () => ({ addColorStop: noop }) }; }
+}
+
+test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-ui-smoke-'));
+  let dispose = async () => {};
+  t.after(async () => { try { await dispose(); } finally { await rm(dir, { recursive: true, force: true }); } });
+  await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../scripts/demo-data.ts', import.meta.url)), dir], {
+    env: { ...process.env, FOREMAN_DATA: dir, FOREMAN_WORKER: 'off' }, timeout: 5000,
+  });
+  const store = await ForemanStore.open(dir, { watch: false });
+  for (const project of await store.listProjects())
+    await store.writeProject({ ...project, repo: join(dir, project.id), shared_rules: '' });
+  const server = createServer(store, { workerEnabled: false, models: { codex: '/usr/bin/false', claude: '/usr/bin/false' },
+    loginItem: { home: dir, checkout: dir, launchctl: '/usr/bin/false' } });
+  const agent = memoryAgent(server);
+  dispose = async () => {
+    agent.destroy();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close();
+  };
+  const fetch = httpFetch(agent);
+  const pending = new Set<Promise<Response>>();
+  const requests: string[] = [];
+
+  const document = new Element('document');
+  document.innerHTML = await readFile(new URL('index.html', ui), 'utf8');
+  const root = document.querySelector('html')!;
+  const body = document.querySelector('body')!;
+  const view = document.querySelector('#view')!;
+  const origin = 'http://127.0.0.1:14317';
+  const location = new URL('/', origin);
+  const storage = { getItem: () => null, setItem: noop, removeItem: noop };
+  class Observer { observe = noop; disconnect = noop; }
+  const globals = {
+    document: Object.assign(document, { body, documentElement: root, activeElement: null, hidden: false, title: '',
+      getElementById: (id: string) => document.querySelector('#' + id), createElement: (tag: string) => new Element(tag) }),
+    location, history: {
+      pushState: (_state: unknown, _title: string, path: string) => { location.href = new URL(path, origin).href; },
+      replaceState: noop,
+    }, localStorage: storage, sessionStorage: storage,
+    window: { addEventListener: noop, removeEventListener: noop, getSelection: () => null },
+    addEventListener: noop, removeEventListener: noop, scrollY: 0, scrollTo: noop,
+    ResizeObserver: Observer, MutationObserver: Observer, IntersectionObserver: Observer,
+    EventSource: class { addEventListener = noop; }, HTMLElement: Element, customElements: { get: () => undefined, define: noop },
+    requestAnimationFrame: () => 1, cancelAnimationFrame: noop, matchMedia: () => ({ matches: true, addEventListener: noop }),
+    getComputedStyle: () => ({ getPropertyValue: () => '#000000' }),
+    Option: class extends Element { constructor(label: string, value: string) { super('option'); this.textContent = label; this.value = value; } },
+    fetch: (path: string, options?: Parameters<typeof fetch>[1]) => {
+      const url = new URL(path, origin);
+      assert.equal(url.origin, origin);
+      assert.equal(options?.method ?? 'GET', 'GET', 'page opens should only read demo data');
+      requests.push(url.pathname);
+      const request = fetch(url.href, options).then(async response => {
+        // Drain the response before tracking it as complete so background mounts can settle.
+        return new Response(await response.text(), { status: response.status, headers: response.headers });
+      });
+      pending.add(request);
+      void request.then(() => pending.delete(request), () => pending.delete(request));
+      return request;
+    },
+  };
+  // These browser globals exist only in the isolated Node test file.
+  for (const [key, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else Reflect.deleteProperty(globalThis, key); });
+  }
+
+  const shell = await import('../src/ui/app.js');
+  await shell.started;
+  assert.doesNotMatch(view.textContent, /Reload the page to try again/);
+  const task = (await store.listTasks()).find(task => task.project === 'field-guide' && task.state === 'planning');
+  assert.ok(task, 'demo data includes a Field Guide task');
+  const project = '/p/field-guide';
+  const paths: Record<string, string> = {
+    home: '/', project, task: '/t/' + task.id, projectEdit: project + '/settings', settings: '/settings',
+    usage: '/usage', context: project + '/context', notes: project + '/notes', search: '/search?q=offline',
+    graph: project + '/graph', release: project + '/release', projectChat: project + '/chat',
+    projectNew: '/projects/new', tickets: project + '/tickets',
+  };
+  const modules = new Map<string, { load: Function }>();
+  for (const file of (await readdir(ui)).filter(file => /^page-.*\.js$/.test(file))) {
+    const exports = await import(new URL(file, ui).href);
+    // A page module exports one object with load(); its export name is its route name.
+    // Files that only hold a part of a page (models, merge review) export no such object.
+    const found = Object.entries(exports).find(([, value]) => !!value && typeof (value as { load?: unknown }).load === 'function') as [string, { load: Function }] | undefined;
+    if (!found || found[0] === 'missing') continue; // "missing" is shown for unknown addresses and has no route.
+    const name = found[0] === 'projectSettings' ? 'projectEdit' : found[0];
+    const path = paths[name];
+    const route = path && shell.routes.find(([pattern, routeName]) => routeName === name && pattern.test(new URL(path, origin).pathname));
+    assert.ok(route && path, `Provide a demo URL for ${file}`);
+    modules.set(name, found[1]);
+  }
+
+  async function open(path: string) {
+    requests.length = 0;
+    location.href = origin + path;
+    await shell.render();
+    do {
+      await Promise.all(pending);
+      await setImmediate();
+    } while (pending.size);
+    assert.doesNotMatch(view.textContent, /Reload the page to try again/);
+    assert.ok(view.querySelector('h1'), 'expected a rendered page heading');
+    assert.doesNotMatch(view.textContent, /That page doesn't exist/);
+  }
+
+  for (const [route, name] of shell.routes) {
+    await t.test(`opens ${name}`, async subtest => {
+      assert.ok(paths[name] && route.test(new URL(paths[name], origin).pathname), `Provide a demo URL for ${name}`);
+      const page = modules.get(name);
+      const load = page && subtest.mock.method(page, 'load');
+      await open(paths[name]);
+      // The board opened once at start-up, and the router keeps the load function it imported then,
+      // so a later mock on the module is not seen for it. Its heading is still checked by open().
+      if (load && name !== 'home') assert.equal(load.mock.callCount(), 1, 'the discovered page module loaded through the router');
+      if (name === 'usage') {
+        assert.ok(requests.includes('/api/usage'));
+        assert.match(view.querySelector('#usage-body')!.textContent, /Test minutes per task/);
+      }
+      if (name === 'tickets') assert.equal(location.pathname, project);
+      if (name === 'task') assert.equal(view.querySelector('h1')!.textContent, task.title);
+      if (name === 'search') assert.match(view.textContent, /matching passages? shown/);
+      if (name === 'projectChat') assert.ok(view.querySelector('.chat-form'));
+      if (name === 'settings') assert.match(view.querySelector('#kind-models')!.textContent, /Models by kind of task/);
+      if (name === 'graph') assert.doesNotMatch(view.querySelector('[data-status]')!.textContent, /Loading the map|Could not load the map/);
+    });
+  }
+
+  await t.test('a broken Usage paint fails the page-open check', async subtest => {
+    const { usage } = await import('../src/ui/page-usage.js');
+    subtest.mock.method(usage, 'paint', function (this: { paintBreakdown: () => void }) { this.paintBreakdown(); });
+    await assert.rejects(open('/usage'), /Reload the page to try again/);
+    assert.match(view.textContent, /paintBreakdown is not a function/);
+  });
+});

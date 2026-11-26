@@ -37,6 +37,19 @@ test('related selection follows transitive imports through cycles and invalidate
   assert.match((await select('direct.test.ts')).reason!, /aliases/);
 });
 
+test('UI changes add the page smoke test to the configured smoke tests', async t => {
+  const { store, repo } = await fixture(t);
+  await mkdir(join(repo, 'src/ui'), { recursive: true });
+  await mkdir(join(repo, 'test'));
+  await writeFile(join(repo, 'src/ui/styles.css'), '');
+  await writeFile(join(repo, 'test/always.test.ts'), '');
+  await writeFile(join(repo, 'test/ui-smoke.test.ts'), '');
+  const project = { ...await store.getProject('trial'), gates: { tests_always: ['test/always.test.ts'] } };
+  const select = (file: string) => selectTests(store, project, repo, [file], t.signal);
+  assert.deepEqual((await select('src/ui/styles.css')).files, ['test/always.test.ts', 'test/ui-smoke.test.ts']);
+  assert.deepEqual((await select('base.txt')).files, ['test/always.test.ts']);
+});
+
 test('scenario: native related runners resolve aliases from changed source paths', async t => {
   const { store, repo, git } = await fixture(t);
   await writeFile(join(repo, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '@/*': ['./*'] } } }));
