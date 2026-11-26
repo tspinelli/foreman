@@ -119,7 +119,8 @@ export interface ResearchReport {
   findings: { title: string; detail: string; sources: { title: string; url?: string; path?: string; accessed?: string }[] }[];
   options: { name: string; tradeoffs: string }[];
   recommendation: string; uncertain: string[];
-  proposals: { title: string; request: string; size: Task['size']; finding: number }[]; flags: string[];
+  proposals: { title: string; request: string; size: Task['size']; finding: number; alternative?: boolean; order_reason?: string }[]; flags: string[];
+  feature_name?: string; suggestion_note?: string;
 }
 export type ReviewGate = 'review' | 'security';
 export interface Ruling {
@@ -156,6 +157,8 @@ export interface Task {
   batch?: { items: string[]; plans?: { category?: Category; task: string; size: Task['size']; steps: Step[]; plan: string; files: string[]; areas?: Task['areas']; after: string[] }[]; order?: string[]; notes?: string; approved?: string[] };
   approved_in_batch?: string;
   from_research?: string;
+  suggested_from?: { source: string; index: number; selection: string; released?: boolean; position?: number; total?: number };
+  suggestion_links?: string[];
   mismatch?: { project: string; reason: string; handoff?: string };
   research?: { report?: ResearchReport; note?: string; created?: string[]; seen?: boolean; follow_up?: string };
   id: string; project: string; title: string; state: State; needs_you: boolean; needs_you_reason: string; circling_warning?: string;
@@ -242,7 +245,7 @@ export interface RunFiles { prompt: string; transcript: string }
 export interface Usage extends RunReceipt { project: string; task: string }
 export interface Note { file: string; content: string; updated: string }
 export type ChatSuggestion = (
-  | { type: 'task' | 'research'; title: string; request: string; project?: string; reason?: string; after?: number[] }
+  | { type: 'task' | 'research'; title: string; request: string; project?: string; reason?: string; after?: number[]; alternative?: boolean; order_reason?: string; feature_name?: string; suggestion_note?: string }
   | { type: 'amend' | 'rule'; text: string }
   | { type: 'project-setting' | 'setting'; changes: Record<string, unknown> }
   | { type: 'skill' | 'agent'; name: string; content: string }

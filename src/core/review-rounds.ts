@@ -2,6 +2,7 @@ import type { TaskEvent } from './types.ts';
 
 export interface ReviewFinding {
   id: string; priority: 'P1' | 'P2' | 'P3'; text: string; file?: string; previous?: number; preexisting?: boolean;
+  order_reason?: string; alternative?: boolean; feature_name?: string; suggestion_note?: string;
 }
 function finding(value: unknown): ReviewFinding {
   const item: Partial<ReviewFinding> = typeof value === 'string' ? { text: value } : value as Partial<ReviewFinding>;
@@ -14,7 +15,17 @@ function finding(value: unknown): ReviewFinding {
 }
 export function normalizeReview(raw: { blocking?: unknown; notes?: unknown }) {
   if (!Array.isArray(raw?.blocking) || !Array.isArray(raw.notes)) throw new Error('The reviewer did not return the required review JSON.');
-  return { blocking: raw.blocking.map(finding), notes: raw.notes.map(finding) };
+  const notes = raw.notes.map(value => {
+    const note = finding(value);
+    const metadata = value as Partial<ReviewFinding>;
+    for (const key of ['order_reason', 'suggestion_note', 'feature_name'] as const) {
+      const text = metadata[key];
+      if (typeof text === 'string' && text.trim() && text.length <= (key === 'feature_name' ? 100 : 250)) note[key] = text;
+    }
+    if (metadata.alternative === true) note.alternative = true;
+    return note;
+  });
+  return { blocking: raw.blocking.map(finding), notes };
 }
 export function parseFindings(detail: string) {
   const match = detail.match(/failed: (\d+) blocking findings?: ([\s\S]*)/);

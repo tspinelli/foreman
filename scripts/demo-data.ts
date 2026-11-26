@@ -2,6 +2,8 @@ import { utimes } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ForemanStore, atomicWrite } from '../src/core/index.ts';
 import { propose } from '../src/core/proposals.ts';
+import { renderResearch } from '../src/core/research.ts';
+import type { ResearchReport } from '../src/core/types.ts';
 import type { Action, State } from '../src/core/index.ts';
 
 const destination = process.argv[2];
@@ -96,6 +98,25 @@ else {
         }
       }
     }
+    for (const alternatives of [false, true]) {
+      const title = alternatives ? 'Choose how to store downloaded guides' : 'Make field guides available offline';
+      const task = await store.createTask('field-guide', { title, request: title, kind: 'research' });
+      const names = alternatives ? ['Store a copy as files', 'Store a copy in a database'] : ['Save the field guide', 'Open the saved guide', 'Test offline reading'];
+      const proposals: ResearchReport['proposals'] = names.map((name, index) => ({
+        title: name, request: name + '.', size: 'small', finding: index + 1, ...(alternatives ? { alternative: true } : {}),
+        ...(!alternatives && index > 0 ? { order_reason: index === 1 ? '2 builds on 1 because the offline reader opens the saved guide.' : '3 builds on 2 because the tests need an offline reader.' } : {}),
+      }));
+      const recommendation = alternatives ? 'Choose one storage approach.' : 'Save the guide, open it offline, then test the full flow.';
+      const report: ResearchReport = {
+        question: title, short_answer: recommendation, recommendation, uncertain: [], options: [], flags: [], proposals,
+        findings: names.map(name => ({ title: name, detail: name + '.', sources: [{ title: 'Guide notes', path: 'offline.md' }] })),
+        ...(alternatives ? {} : { feature_name: 'Offline Field Guide', suggestion_note: 'These tasks build the same offline reading flow.' }),
+      };
+      const note = `research/${task.id}.md`;
+      const content = renderResearch(report, { date: new Date().toISOString().slice(0, 10), model: 'Demo', task: task.id });
+      await store.writeNote('field-guide', note, content);
+      await store.updateTask(task.id, current => ({ ...current, state: 'ready', result: content, research: { report, note } }));
+    }
     if (process.argv[3]) {
       const match = /^--update=([1-9]\d*)$/.exec(process.argv[3]);
       if (!match) throw new Error('Use --update=N with a positive task count.');
@@ -110,7 +131,7 @@ else {
       await atomicWrite(await store.path('self-update.json'), JSON.stringify({ state: 'applied', project: 'field-guide', at: new Date().toISOString(),
         current: 'e170d8f', previous: '5d7f1b3', tasks, restart: false }));
     }
-    console.log(`Created ${states.length} demo tasks across two projects in ${store.root}.`);
+    console.log(`Created ${states.length + 2} demo tasks across two projects in ${store.root}.`);
   } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }
   finally { store.close(); }
 }

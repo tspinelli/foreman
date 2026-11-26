@@ -2,6 +2,7 @@
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
 import { fitText, imagePreview } from "./ui-helpers.js";
+import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
 
 let chatModule, setupModule, buildErrors, insightsModule, featuresModule;
 
@@ -147,6 +148,7 @@ const STATE_WORDS = {
 };
 const LIVE = new Set(["planning", "running", "checking", "landing"]);
 const stateWord = (t) => t.state === "done" && t.unlanded ? "Done (code not landed)" : (t.kind === "batch" && { running: "Planning the batch", ready: "Batch plan ready" }[t.state]) || (t.kind === "research" ? { running: "Researching", ready: "Report ready" }[t.state] : "") || STATE_WORDS[t.state] || t.state;
+installSuggestionLists(api, stateWord);
 const stateClass = (t) => (LIVE.has(t.state) ? "live tone-info" : t.state === "stuck" ? "bad tone-bad" : t.needs_you || t.state === "done" && t.unlanded ? "wait tone-wait" : t.state === "done" ? "tone-good" : "tone-quiet");
 function statusSentence(t) {
   if (t.state === "done" && t.unlanded) return `Code not landed: ${t.unlanded} changed ${t.unlanded === 1 ? "file remains" : "files remain"} on branch ${t.branch} or in the task copy. Land it now checks the changes and gets them ready to accept.`;
@@ -500,7 +502,7 @@ function morph(root, fresh, protectedNodes, userAction = false, reading = [], de
         if (match.data !== child.data) edits.push(() => { match.data = child.data; });
         continue;
       }
-      if (match.hasAttribute("data-diff-host") && child.hasAttribute("data-diff-host")) continue;
+      if ((match.hasAttribute("data-diff-host") && child.hasAttribute("data-diff-host")) || match.localName === "foreman-suggestions") continue;
       // An open section on screen stays as it is until the owner closes it. One still showing
       // its first "Loading…" placeholder (data-loading) may fill in once.
       const frozen = !userAction && reading.includes(match) && !match.hasAttribute("data-loading"), mark = edits.length;
@@ -967,13 +969,12 @@ function reviewFindings(rounds, gate, taskId, selectable) {
   const last = rounds?.at(-1);
   const omitted = reviewOmissions.get(taskId);
   if (!last) return "";
-  const row = (f, i, note) => `<li><div><strong>${esc(f.priority)}</strong> ${f.file ? `<code>${esc(f.file)}</code>` : ""} ${esc(f.text)}
-    ${note ? `<button type="button" class="quiet" data-review-note="${i}" data-review-gate="${esc(gate)}" data-review-task="${esc(taskId)}">Make a follow-up task</button>` : selectable ? `<label><input type="checkbox" data-review-pick="${i}" data-review-gate="${esc(gate)}" data-review-task="${esc(taskId)}" ${omitted?.has(f.id) ? "" : "checked"}> Fix this</label>` : ""}</div></li>`;
-  const rows = last.findings.map((f,i) => row(f,i,false));
+  const rows = last.findings.map((f, i) => `<li><div><strong>${esc(f.priority)}</strong> ${f.file ? `<code>${esc(f.file)}</code>` : ""} ${esc(f.text)}
+    ${selectable ? `<label><input type="checkbox" data-review-pick="${i}" data-review-gate="${esc(gate)}" data-review-task="${esc(taskId)}" ${omitted?.has(f.id) ? "" : "checked"}> Fix this</label>` : ""}</div></li>`);
   return `<div class="card prose"><h3>${gate === "security" ? "Security review" : "Adversarial review"}</h3>
     ${rows.length ? `<ul class="rows">${rows.slice(0,5).join("")}</ul>${rows.length > 5 ? `<details class="adv"><summary>Show all ${rows.length} findings</summary><ul class="rows">${rows.slice(5).join("")}</ul></details>` : ""}
     ${selectable ? '<p class="hint">Keep findings ticked to fix them here. Untick the ones to move to a follow-up.</p>' : ""}` : '<p class="empty">This round passed with no blocking findings.</p>'}
-    ${last.notes.length ? `<details class="adv"><summary>Notes, not blocking: ${last.notes.length}</summary><p class="hint">These can wait. Create a backlog task to address a note after this task.</p><ul class="rows">${last.notes.map((f,i) => row(f,i,true)).join("")}</ul></details>` : ""}
+    ${last.notes.length ? `<details class="adv"><summary>Follow-up notes (${last.notes.length})</summary>${suggestionList("tasks", taskId, "review", gate + "-" + last.round)}</details>` : ""}
     <details class="adv"><summary>Review history: ${rounds.length} rounds</summary><ul class="rows">${rounds.map(r => `<li><details class="adv"><summary>Round ${r.round}, ${esc(r.model)}, ${r.findings.length} blocking, ${r.fixed} fixed, ${r.repeated} repeated, ${r.new} new</summary><ul>${r.findings.map(f => `<li>${r.repeatedIds.includes(f.id) ? "Repeated" : "New"}: ${esc(f.line)}</li>`).join("")}${r.fixedFindings.map(f => `<li>Fixed: ${esc(f.text)}</li>`).join("")}</ul></details></li>`).join("")}</ul>${rounds.length > 1 && rounds.every(r => !r.repeated && r.new) ? '<p class="hint">Each round reported different findings. Use the task actions to choose what to fix.</p>' : ""}</details>
     ${rounds[0].split ? '<p class="hint">The first review found defects across several files. Consider splitting this work.</p>' : ""}</div>`;
 }
@@ -993,19 +994,6 @@ document.addEventListener("change", event => {
   const omitted = reviewOmissions.get(taskId) || new Set();
   input.checked ? omitted.delete(item.id) : omitted.add(item.id);
   reviewOmissions.set(taskId, omitted);
-});
-document.addEventListener("click", async event => {
-  const button = event.target.closest("[data-review-note]");
-  if (!button) return;
-  const taskId = button.dataset.reviewTask;
-  const task = knownTasks.get(taskId);
-  button.disabled = true;
-  try {
-    const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId) + "?view=review");
-    const item = detail.review_rounds[button.dataset.reviewGate].at(-1).notes[Number(button.dataset.reviewNote)];
-    const result = await reviewFollowUp(task, [item]);
-    go("/t/" + result.task.id);
-  } catch (error) { store.errors.set(task.id, error.message); current.paint(); }
 });
 function gateReviewHtml(gate, reviews) {
   const latest = reviews?.findLast(record => record.gate === gate.key);
@@ -1101,7 +1089,7 @@ function reportHtml(report, id) {
   return `<div class="prose report-preview">${md(lines.slice(0, 25).join("\n"))}</div><details class="adv" id="report-${esc(id)}"><summary>Show the whole report</summary><div class="prose">${md(report)}</div></details>`;
 }
 function taskLinks(t) {
-  return (t.after?.length ? `<p>Starts after: ${esc(t.after.join(", "))}</p>` : "") + (t.links || []).map(link => `<p><a href="${/^[a-z0-9]+-\d{4}$/.test(link) ? "/t/" + esc(link) : esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a></p>`).join("");
+  return (t.after?.length ? `<p>Starts after: ${esc(t.after.join(", "))}</p>` : "") + [...new Set([...(t.links || []), ...(t.suggestion_links || [])])].map(link => `<p><a href="${/^[a-z0-9]+-\d{4}$/.test(link) ? "/t/" + esc(link) : esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a></p>`).join("");
 }
 function taskEditor(t) {
   const full = t.state === "inbox";
@@ -2019,7 +2007,7 @@ const views = {
       this.conflictPanel = panel;
       this.paint();
     },
-    async load({ id }) { this.id = id; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; consolePoll = null; this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.researchPicks = new Set(); this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
+    async load({ id }) { this.id = id; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; consolePoll = null; this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     async refresh(taskOnly = false, tabOnly = false) {
       const tab = ["checks", "history"].includes(this.tab) ? this.tab : "overview";
       const request = this.detailRequest = api(`/api/tasks/${encodeURIComponent(this.id)}?view=${tab}`);
@@ -2164,20 +2152,12 @@ const views = {
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join("")}</div>` : ""}`)}
           ${r ? `<div class="card prose">${r.flags.map(x => `<p class="inline-error" role="alert">${esc(x)}</p>`).join("")}${md((t.result || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").replace(/^## Sources\r?\n[\s\S]*?(?=^## |$(?![\s\S]))/gm, "")).replaceAll('rel="noopener"', 'rel="noopener noreferrer"')}</div>
           <section class="card form"><h2>Sources</h2><ul>${r.findings.flatMap(f => f.sources).map(s => `<li>${s.url && /^https?:\/\//.test(s.url) ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a> — accessed ${esc(s.accessed)}` : `<code>${esc(s.path)}</code>`}</li>`).join("")}</ul></section>
-          <section class="card form"><h2>Proposed follow-up tasks</h2>${r.proposals.map((p, i) => `<div class="card"><label class="dv-check"><input type="checkbox" data-research-pick="${i}" ${this.researchPicks?.has(i) ? "checked" : ""}> ${esc(p.title)} (${esc(p.size)}, finding ${p.finding})</label><p>${esc(p.request)}</p></div>`).join("")}<div class="actions"><button class="primary" id="research-create">Create the ticked tasks</button></div><p class="inline-error" id="research-error" role="alert" hidden></p></section>` : ""}
+          ${r.proposals.length && ["ready", "done"].includes(t.state) ? `<section class="card"><h2>Proposed follow-up tasks</h2>${suggestionList("tasks", t.id, "research")}</section>` : ""}` : ""}
           ${(t.research?.created || []).length ? `<section class="card"><h2>Tasks from this research</h2><ul>${t.research.created.map(id => { const child = this.children?.find(c => c.id === id); return `<li><a href="/t/${esc(id)}">${tnum(id)}${esc(child?.title || "Task")}</a> — ${esc(child ? stateWord(child) : "Loading")}</li>`; }).join("")}</ul></section>` : ""}`);
         wireTaskControls();
         patch(document.getElementById("task-rest"), history);
         document.getElementById("conversation").hidden = true;
         document.getElementById("diff-host").hidden = true;
-        root.querySelectorAll("[data-research-pick]").forEach(c => bind(c, "change", () => { this.researchPicks ||= new Set(); c.checked ? this.researchPicks.add(Number(c.dataset.researchPick)) : this.researchPicks.delete(Number(c.dataset.researchPick)); }));
-        bind(document.getElementById("research-create"), "click", async e => {
-          const indexes = [...root.querySelectorAll("[data-research-pick]:checked")].map(c => Number(c.dataset.researchPick));
-          if (!indexes.length) return;
-          e.target.disabled = true;
-          try { await api(`/api/tasks/${encodeURIComponent(t.id)}/research-tasks`, { method: "POST", body: { indexes } }); this.researchPicks.clear(); await this.refresh(); }
-          catch (error) { const el = document.getElementById("research-error"); el.textContent = error.message; el.hidden = false; e.target.disabled = false; }
-        });
         wireTaskEditor(t, () => this.refresh());
         return;
       }
@@ -2225,7 +2205,7 @@ const views = {
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
         ${tryHtml(t, this.project)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
-        ${t.options?.length ? section("Choose an option", t.options.length, `<div class="stack">${t.options.map((o, i) => `<div class="card"><h3>${esc(o.title)}</h3><p class="soft">${esc(o.size)}</p><div class="prose">${md(o.request)}</div><div class="actions">${o.task ? `Task created: <a href="/t/${esc(o.task)}">${esc(o.task)}</a>` : `<button type="button" data-option-task="${i}">Create a task for this option</button>`}</div></div>`).join("")}</div><p class="inline-error" id="option-error" role="alert" hidden></p>`) : ""}
+        ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
         ${tabBar}`);
       showUndo(document.getElementById("undo-host"), t);
       wireTaskControls();
@@ -2249,13 +2229,6 @@ const views = {
           await this.refresh();
         } catch (error) { document.getElementById("wait-error").textContent = error.message; waitButton.disabled = false; }
       };
-      root.querySelectorAll("[data-option-task]").forEach(button => bind(button, "click", async () => {
-        button.disabled = true;
-        const error = document.getElementById("option-error");
-        error.hidden = true;
-        try { await api(`/api/tasks/${encodeURIComponent(t.id)}/option-task`, { method: "POST", body: { index: Number(button.dataset.optionTask) } }); await this.refresh(); }
-        catch (ex) { error.textContent = ex.message; error.hidden = false; button.disabled = false; }
-      }));
       updatePinHeight();
       // Conversation with the agent: steer it while it works, or ask about a plan or result.
       const conversation = document.getElementById("conversation");
@@ -3297,6 +3270,7 @@ function connect() {
   es.addEventListener("task", e => {
     try {
       const change = JSON.parse(e.data);
+      if (change.id) refreshSuggestionState(change.id);
       if (!change.detail_only) overviewDirty = true;
       else if (current !== views.task || current.id !== change.id) return;
       const key = change.id || change.project;

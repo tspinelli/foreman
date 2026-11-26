@@ -20,7 +20,9 @@ export function chatSuggestions(input: unknown, scope: 'task' | 'project'): Chat
     positions.set(index, positions.size);
     if (['task', 'research'].includes(s.type) && str('title', 100) && str('request', 30000)) {
       const after = earlierPositions(s.after, index).filter(n => positions.has(n)).map(n => positions.get(n)!);
-      return [{ type: s.type, ...(after.length ? { after } : {}), title: s.title, request: s.request, ...(typeof s.project === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s.project) ? { project: s.project } : {}), ...(typeof s.reason === 'string' && s.reason.length <= 500 ? { reason: s.reason } : {}) }];
+      return [{ type: s.type, ...(after.length && s.alternative !== true ? { after } : {}),
+        ...(s.alternative === true ? { alternative: true } : {}), ...(str('order_reason', 250) ? { order_reason: s.order_reason } : {}),
+        ...(str('feature_name', 100) ? { feature_name: s.feature_name } : {}), ...(str('suggestion_note', 250) ? { suggestion_note: s.suggestion_note } : {}), title: s.title, request: s.request, ...(typeof s.project === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s.project) ? { project: s.project } : {}), ...(typeof s.reason === 'string' && s.reason.length <= 500 ? { reason: s.reason } : {}) }];
     }
     if ((s.type === 'rule' || s.type === 'amend' && scope === 'task') && str('text', 30000)) return [{ type: s.type, text: s.text }];
     if (['skill', 'agent'].includes(s.type) && str('name', 100) && str('content', 30000)) return [{ type: s.type, name: s.name, content: s.content }];
@@ -45,7 +47,7 @@ export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | '
       if (target !== projectId && target !== s.project) throw new ForemanError('Choose the suggested project or the current project.', 400);
       await store.getProject(target);
       const after: string[] = [];
-      if ('after' in suggestion) {
+      if ('after' in suggestion && !s.alternative) {
         for (const n of earlierPositions(suggestion.after, index)) {
           const earlier = message.suggestions![n];
           if (!earlier.done) {
@@ -55,7 +57,8 @@ export async function applyChatSuggestion(store: ForemanStore, scope: 'task' | '
           if (earlier.done !== 'Done') after.push(earlier.done);
         }
       }
-      task = await store.createTask(target, { after, title: s.title.length > 70 ? fallbackTitle(s.title) : s.title, request: s.request, ...(s.type === 'research' ? { kind: 'research' as const } : {}) }); done = task.id;
+      task = await store.createTask(target, { after, links: scope === 'task' ? [id] : [], title: s.title.length > 70 ? fallbackTitle(s.title) : s.title, request: s.request, ...(s.type === 'research' ? { kind: 'research' as const } : {}) }); done = task.id;
+      if (scope === 'task') await store.updateTask(id, t => ({ ...t, suggestion_links: [...(t.suggestion_links ?? []), done] }));
       if (s.title.length > 70) void retitleLater(store, task, intake(store, target, s.request));
     } else if (s.type === 'amend') {
       task = await store.amendTask(id, s.text); done = task.id;

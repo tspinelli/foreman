@@ -455,6 +455,59 @@ test('research proposals create ordinary tasks with reports and links in both di
   assert.equal((await store.getTask(task.id)).needs_you, false);
 });
 
+test('suggested research tasks respect display order, run mode and pick-one alternatives', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  for (const mode of ['ordered', 'parallel', 'backlog', 'alternative']) {
+    const proposals = [1, 2, 3].map(n => ({ title: `Proposal ${n}`, request: `Do change ${n}`, size: 'small' as const, finding: 1,
+      ...(mode === 'alternative' ? { alternative: true } : n === 2 ? { order_reason: '2 builds on 1.' } : {}) }));
+    const source = await store.createTask('ibird-react', { title: 'Research', request: '', kind: 'research' });
+    const note = 'research/answer.md';
+    await store.writeNote('ibird-react', note, '# Report');
+    await store.updateTask(source.id, task => ({ ...task, state: 'ready', research: { note,
+      report: { question: 'How?', short_answer: 'Take three steps.', recommendation: 'Start here.',
+        findings: [{ title: 'Related changes', detail: 'The changes share the same starting point.', sources: [{ title: 'Implementation', path: 'src/index.ts' }] }],
+        options: [], uncertain: [], flags: [], proposals } } }));
+    const path = `/api/tasks/${source.id}/suggested-tasks/research`;
+    const list = (await json(path)).data;
+    assert.equal(list.rows[1].alternative, mode === 'alternative' ? true : undefined);
+    const input = { indexes: [2, 0, 1], mode: mode === 'alternative' ? 'ordered' : mode, feature: '', revision: list.revision };
+    if (mode === 'alternative') {
+      assert.equal((await json(path, 'POST', input)).status, 400);
+      assert.equal((await store.listTasks('ibird-react')).filter(task => task.from_research === source.id).length, 0);
+      assert.equal((await json(path, 'POST', { indexes: [1] })).status, 200);
+      continue;
+    }
+    const created = await json(path, 'POST', input);
+    assert.equal(created.status, 200);
+    const { tasks, rows } = created.data;
+    assert.deepEqual(tasks.map(task => task.title), ['Proposal 3', 'Proposal 1', 'Proposal 2']);
+    assert.deepEqual(tasks.map(task => task.after ?? []), mode === 'ordered' ? [[], [tasks[0].id], [tasks[1].id]] : [[], [], []]);
+    assert.ok(tasks.every(task => task.state === 'inbox' && Boolean(task.backlog) === (mode === 'backlog') && !task.plan));
+    assert.deepEqual(rows.map(row => row.task.position), [1, 2, 3]);
+    assert.deepEqual((await store.getTask(source.id)).research?.created, tasks.map(task => task.id));
+    const retry = await json(path, 'POST', input);
+    assert.deepEqual(retry.data.tasks.map(task => task.id), tasks.map(task => task.id));
+    const refreshed = (await json(path)).data;
+    assert.deepEqual(refreshed.rows.map(row => row.task.position), [2, 3, 1]);
+  }
+});
+
+test('queued review follow-ups wait for the reviewed task', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  const source = await store.createTask('ibird-react', { title: 'Reviewed task', request: '' });
+  for (const mode of ['ordered', 'parallel']) {
+    await store.appendEvent(source.id, { t: new Date().toISOString(), type: 'gate-finished', text: 'Review passed',
+      data: { gate: 'review', findings: [], notes: ['First note', 'Second note'].map((text, index) => ({ id: String(index), priority: 'P3', text })) } });
+    const round = mode === 'ordered' ? 1 : 2;
+    const result = await json(`/api/tasks/${source.id}/suggested-tasks/review/review-${round}`, 'POST', { indexes: [0, 1], mode });
+    assert.equal(result.status, 200);
+    const [first, second] = result.data.tasks;
+    assert.deepEqual(first.after, [source.id]);
+    assert.deepEqual(second.after, [mode === 'ordered' ? first.id : source.id]);
+    assert.ok(!first.backlog && !second.backlog);
+  }
+});
+
 test('task options create one follow-up task with the source plan', async t => {
   const { store, json } = await fixture(t);
   const { task } = (await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Audit answer', request: 'Give options' })).data;
@@ -759,4 +812,14 @@ test('creating a feature branches from the remote base without moving the checko
   assert.deepEqual((await json(projectUrl)).data.features, [
     { name: 'Background Assets', branch: 'feature/background-assets', state: 'open', ahead: 0, behind: 0 },
   ]);
+
+  await store.saveChat('project', 'ibird-react', { id: 'feature-suggestions', t: new Date().toISOString(), role: 'agent',
+    text: 'Related changes', state: 'answered', suggestions: ['Prepare', 'Render', 'Verify'].map(title => ({ type: 'task', title, request: title, feature_name: 'Suggested Assets' })) });
+  const batch = await json(projectUrl + '/suggested-tasks/chat/feature-suggestions', 'POST', {
+    indexes: [0, 1, 2], mode: 'ordered', new_feature: 'Suggested Assets',
+  });
+  assert.equal(batch.status, 200);
+  assert.ok(batch.data.tasks.every(task => task.feature === 'feature/suggested-assets'));
+  assert.deepEqual(batch.data.tasks[1].after, [batch.data.tasks[0].id]);
+  assert.deepEqual(batch.data.message.suggestions.map(s => s.done), batch.data.tasks.map(task => task.id));
 });

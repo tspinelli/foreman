@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { taskSummary } from '../src/server/task-summary.ts';
 import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
+import { suggestionList } from '../src/ui/suggested-tasks.js';
 import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
 import { fitText } from '../src/ui/ui-helpers.js';
 import { settingSaves } from '../src/ui/settings-controls.js';
@@ -288,7 +289,7 @@ test('board and project render statuses, actions and backlog from task summaries
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
-    bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
+    api() {}, installSuggestionLists() {}, bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, _: number, html: string) => `<section><h2>${name}</h2>${html}</section>`,
     when: String, esc: String, tnum: String,
     patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event,
@@ -754,9 +755,9 @@ test('research page uses task styling, live history and usage without note metad
   const cacheUsage = runInNewContext(source.slice(source.indexOf('const PRICES ='), source.indexOf('const projectName =')) + '\ncacheUsage');
   const start = source.indexOf('    paint() {', source.indexOf('\n  task: {'));
   const end = source.indexOf('\n  graph: {', start);
-  const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host', 'research-create'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
+  const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n({' + source.slice(start, source.lastIndexOf('\n  },', end)) + '}).paint', {
-    bind() {}, api() {}, featuresModule: { taskFeatureControls, bindTaskFeature }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+    bind() {}, api() {}, suggestionList, featuresModule: { taskFeatureControls, bindTaskFeature }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
@@ -764,18 +765,39 @@ test('research page uses task styling, live history and usage without note metad
     stateClass: () => 'tone-info', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => 'Investigating', actionsHtml: () => '',
     md: (s: string) => s, patch: (el: { innerHTML: string }, html: string) => { el.innerHTML = html; },
   });
-  paint.call({ data: { task: { id: 'r', kind: 'research', project: 'trial', title: 'Question', state: 'running', result: '---\ndescription: private metadata\n---\n## Short answer\nAnswer\n## Sources\nDuplicate URL\n\n## Follow-up: More\nMore answer\n## Sources\nOther duplicate', research: { report: { flags: [], findings: [], proposals: [{ title: 'Next', request: 'Do it', size: 'small', finding: 1 }] } } }, events: [{ t: 'today', text: 'Started' }], runs: [{ step: 'research', tokens: { input: 10 } }] } });
+  const page = { data: { task: { id: 'r', kind: 'research', project: 'trial', title: 'Question', state: 'ready', result: '---\ndescription: private metadata\n---\n## Short answer\nAnswer\n## Sources\nDuplicate URL\n\n## Follow-up: More\nMore answer\n## Sources\nOther duplicate', research: { report: { flags: [], findings: [], proposals: [{ title: 'Next', request: 'Do it', size: 'small', finding: 1 }] } } }, events: [{ t: 'today', text: 'Started' }], runs: [{ step: 'research', tokens: { input: 10 } }] } };
+  paint.call(page);
   assert.match(elements.task.innerHTML, /status-panel tone-card tone-info/);
   assert.match(elements.task.innerHTML, /class="page-head pinned task-bar"[^>]*><button.*Copy task number.*task-bar-title.*Researching<\/span><\/div>/);
   assert.match(elements.task.innerHTML, /class="page-head"[^>]*><h1[^>]*>Question<\/h1><div class="meta-line"/);
-  assert.match(elements.task.innerHTML, /class="primary" id="research-create"/);
-  assert.match(elements.task.innerHTML, /class="dv-check"/);
-  assert.match(elements.task.innerHTML, /id="research-error" role="alert" hidden/);
+  assert.match(elements.task.innerHTML, /<foreman-suggestions data-key="\/api\/tasks\/r\/suggested-tasks\/research">/);
   assert.doesNotMatch(elements.task.innerHTML, /private metadata|Duplicate URL|Other duplicate/);
   assert.match(elements.task.innerHTML, /More answer/);
   assert.match(elements['task-rest'].innerHTML, /What happened.*Started/);
+  page.data.task.state = 'running';
+  paint.call(page);
   assert.match(elements['task-rest'].innerHTML, /Reading official docs/);
   assert.match(elements['task-rest'].innerHTML, /id="usage-detail"/);
+});
+
+test('suggestion controls default dependent work to ordered and offer alternatives individually', async () => {
+  const source = await readFile(new URL('../src/ui/suggested-tasks.js', import.meta.url), 'utf8');
+  class Element { innerHTML = ''; }
+  let List: any;
+  runInNewContext(source.replace(/^export /gm, '') + '\ninstallSuggestionLists(() => {}, () => "Queued");', {
+    HTMLElement: Element, customElements: { define: (_name: string, constructor: unknown) => { List = constructor; } },
+  });
+  const list = new List();
+  list.data = { project: 'trial', source_project: 'trial', feature_name: 'Offline reading', features: [] };
+  list.rows = [{ index: 0, title: 'Save' }, { index: 1, title: 'Open', order_reason: '2 builds on 1.' }];
+  list.paint();
+  assert.match(list.innerHTML, /value="ordered" selected/);
+  assert.match(list.innerHTML, /Make all 2 tasks/);
+  assert.match(list.innerHTML, /A new feature: Offline reading/);
+  list.rows.forEach(row => { row.alternative = true; });
+  list.paint();
+  assert.doesNotMatch(list.innerHTML, /data-batch|data-mode|data-feature/);
+  assert.equal((list.innerHTML.match(/Make this a task/g) ?? []).length, 2);
 });
 
 test('task history keeps the same row keys when the oldest visible event rolls off', async () => {

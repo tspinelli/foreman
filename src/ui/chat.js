@@ -1,3 +1,4 @@
+import { suggestionList } from "./suggested-tasks.js";
 import { fitText, imagePreview } from "./ui-helpers.js";
 export { imagePreview } from "./ui-helpers.js";
 
@@ -43,7 +44,12 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
       clearTimeout(freshTimer); freshTimer = setTimeout(() => { fresh = null; host.querySelectorAll(".fresh").forEach((el) => el.classList.remove("fresh")); }, 4000);
     }
     if (i >= 0) state.messages[i] = message; else state.messages.push(message);
-    paint(); if (reply && nearBottom) jumpToReply(false); if (message.role === "agent") onChange?.();
+    paint();
+    if (i >= 0 && message.suggestions?.some(createsTask)) {
+      const element = [...host.querySelectorAll("[data-reply]")].find(el => el.dataset.reply === message.id);
+      element?.querySelector("foreman-suggestions")?.reload();
+    }
+    if (reply && nearBottom) jumpToReply(false); if (message.role === "agent") onChange?.();
   }
   async function load() {
     try { const d = await api(base); state.messages = d.messages || []; state.error = null; onChange?.(d); } catch (e) { state.error = e.message; }
@@ -71,21 +77,12 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     } catch (e) { state.error = e.message; }
     paint();
   }
-  const labels = { task: 'Create task', research: 'Start research', amend: 'Add to this task', 'project-setting': 'Apply project setting', setting: 'Apply setting', rule: 'Apply rule', skill: 'Apply skill', agent: 'Apply agent' };
+  const labels = { amend: 'Add to this task', 'project-setting': 'Apply project setting', setting: 'Apply setting', rule: 'Apply rule', skill: 'Apply skill', agent: 'Apply agent' };
   function suggestionCard(s, message, index) {
     const summary = s.title || s.text || s.name || JSON.stringify(s.changes);
-    const current = project || id, createsTask = s.type === 'task' || s.type === 'research';
-    const elsewhere = createsTask && s.project && s.project !== current;
-    const destination = createsTask ? elsewhere ? `<p class="hint">Belongs in <b>${esc(s.project)}</b>${s.reason ? `: ${esc(s.reason)}` : ''}</p>` : `<p class="hint">Destination: ${esc(current)}</p>` : '';
-    const dependencies = (s.after || []).map(n => {
-      const earlier = message.suggestions[n];
-      const title = esc(earlier.title || `earlier suggestion ${n + 1}`);
-      if (!earlier.done) return `<p class="hint">Create “${title}” first so this task can start after it.</p>`;
-      return earlier.done === 'Done' ? '' : `<p class="hint">Starts after “${title}”</p>`;
-    }).join('');
-    const choices = elsewhere ? `<button type="button" class="primary" data-apply="${esc(message.id)}" data-index="${index}" data-project="${esc(s.project)}" ${state.applying ? 'disabled' : ''}>Create in ${esc(s.project)}</button> <button type="button" class="quiet" data-apply="${esc(message.id)}" data-index="${index}" data-project="${esc(current)}" ${state.applying ? 'disabled' : ''}>Keep in ${esc(current)}</button>` : `<button type="button" class="primary" data-apply="${esc(message.id)}" data-index="${index}" ${state.applying ? 'disabled' : ''}>${esc(labels[s.type] || 'Apply')}</button>`;
-    return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.request ? `<p>${esc(s.request)}</p>` : ''}${dependencies}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? `: <a class="tnum" href="/t/${encodeURIComponent(s.done)}">${esc(s.done)}</a>` : ''}</p>` : `${destination}${choices}`}</div>`;
+    return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? `: <a class="tnum" href="/t/${encodeURIComponent(s.done)}">${esc(s.done)}</a>` : ''}</p>` : `<button type="button" class="primary" data-apply="${esc(message.id)}" data-index="${index}" ${state.applying ? 'disabled' : ''}>${esc(labels[s.type] || 'Apply')}</button>`}</div>`;
   }
+  const createsTask = s => s.type === "task" || s.type === "research";
   function paint() {
     const previous = host.querySelector("textarea");
     const hadFocus = previous && previous === document.activeElement;
@@ -97,7 +94,8 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
         ${list.length ? `<ol class="chat-log">${list.map((m) => `<li tabindex="-1" data-reply="${esc(m.id)}" class="${m.role === "you" ? "me" : "agent"}${fresh === m.id ? " fresh" : ""}"><div class="who"><span>${m.role === "you" ? "You" : "Agent"}</span><time>${esc(clock(m.t))}</time></div>
           <div class="prose">${m.role === "agent" && md ? md(m.text) : `<p>${esc(m.text)}</p>`}</div>
           ${m.attachments?.length ? `<div class="attachments">${m.attachments.map(a => imagePreview(a.url, a.name)).join('')}</div>` : ''}
-          ${(m.suggestions || []).map((s, i) => suggestionCard(s, m, i)).join('')}
+          ${(m.suggestions || []).map((s, i) => createsTask(s) ? "" : suggestionCard(s, m, i)).join('')}
+          ${m.suggestions?.some(createsTask) ? suggestionList(scope === "task" ? "tasks" : "projects", id, "chat", m.id) : ""}
           <div class="actions compact"><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="research">Research this</button>${scope === 'task' ? `<button type="button" class="quiet" data-message="${esc(m.id)}" data-work="amend">Add to this task</button>` : ''}</div>
           ${m.state === "failed" ? `<p class="inline-error">This message didn't go through.</p>` : ""}
           ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions compact"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}</li>`).join("")}

@@ -27,6 +27,7 @@ import { speedHints } from './speed-hints.ts';
 import { StuckOperator } from './operator.ts';
 import { buildStorage, CleanupSweep, sweep } from '../worker/cleanup.ts';
 import { applyChatSuggestion } from './chat-suggestions.ts';
+import { suggestedTasks } from './suggested-tasks.ts';
 import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
 import { projectGraph } from './graph.ts';
@@ -413,6 +414,9 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/proposals\/([^/]+)\/(approve|reject)$/)) && method === 'POST') { await body(req); return send(res, { proposal: await decideProposal(store, match[1], match[2] === 'approve') }); }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'GET') return send(res, await improvementStatus(store, match[1]));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/improve$/)) && method === 'POST') { await body(req); return send(res, await requestImprovement(store, match[1])); }
+    if ((match = path.match(/^\/api\/(tasks|projects)\/([^/]+)\/suggested-tasks\/(research|review|chat|options)(?:\/([^/]+))?$/)) && ['GET', 'POST'].includes(method)) {
+      return send(res, await suggestedTasks(store, match[1] === 'tasks' ? 'task' : 'project', match[2], match[3] as 'research' | 'review' | 'chat' | 'options', match[4], method === 'POST' ? await body(req) : undefined));
+    }
     if ((match = path.match(/^\/api\/(tasks|projects)\/([^/]+)\/chat\/suggestions\/([^/]+)\/(\d+)$/)) && method === 'POST') {
       const input = await body(req); return send(res, await applyChatSuggestion(store, match[1] === 'tasks' ? 'task' : 'project', match[2], match[3], Number(match[4]), typeof input.project === 'string' ? input.project : undefined, intake));
     }
@@ -651,21 +655,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       return send(res, { task: await store.updateTask(match[1], task => task.kind === 'research' && task.state === 'ready' ? { ...task, needs_you: false, needs_you_reason: '', research: { ...task.research, seen: true } } : task) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/research-tasks$/)) && method === 'POST') {
-      const id = match[1], input = await body(req);
-      return send(res, await withLock(`research-proposals:${id}`, async () => {
-        const task = await store.getTask(id), report = task.research?.report;
-        if (task.kind !== 'research' || !report || !task.research?.note || !['ready', 'done'].includes(task.state)) throw new ForemanError('Open a completed research report first.');
-        if (!Array.isArray(input.indexes) || input.indexes.some((i: any) => !Number.isInteger(i) || i < 0 || i >= report.proposals.length)) throw new ForemanError('Choose proposals from this report.');
-        const content = (await store.readNote(task.project, task.research.note)).content;
-        const created: Task[] = [];
-        for (const i of new Set<number>(input.indexes)) {
-          const p = report.proposals[i];
-          const child = await store.createTask(task.project, { title: p.title, feature: task.feature, request: `${p.request}\n\nFrom research: ${task.title} (${task.id})`, backlog: true, attachments: [{ name: 'research-report.md', base64: Buffer.from(content).toString('base64') }] }, t => ({ ...t, size: p.size, from_research: id }));
-          created.push(child);
-          await store.updateTask(id, t => ({ ...t, research: { ...t.research, created: [...(t.research?.created ?? []), child.id] } }));
-        }
-        return { tasks: created };
-      }));
+      return send(res, await suggestedTasks(store, 'task', match[1], 'research', '', await body(req)));
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/option-task$/)) && method === 'POST') {
       const id = match[1], input = await body(req);
@@ -673,7 +663,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         const task = await store.getTask(id), o = task.options?.[input.index];
         if (!Number.isInteger(input.index) || input.index < 0 || !o) throw new ForemanError('Choose an option from this task.');
         if (o.task) throw new ForemanError('A task has already been created for this option.', 409);
-        const child = await store.createTask(task.project, { title: o.title, feature: task.feature, request: `${o.request}\n\nChosen option from: ${task.title} (${task.id})`, backlog: true, attachments: [{ name: 'options-source-plan.md', base64: Buffer.from(task.plan).toString('base64') }] }, t => ({ ...t, size: o.size }));
+        const child = await store.createTask(task.project, { title: o.title, feature: task.feature, request: `${o.request}\n\nChosen option from: ${task.title} (${task.id})`, backlog: true, links: [task.id], attachments: [{ name: 'options-source-plan.md', base64: Buffer.from(task.plan).toString('base64') }] }, t => ({ ...t, size: o.size }));
         await store.updateTask(id, t => ({ ...t, options: t.options?.map((option, index) => index === input.index ? { ...option, task: child.id } : option) }));
         return { task: child };
       }));

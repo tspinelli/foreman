@@ -255,7 +255,10 @@ export function researchReport(value: any): import('./types.ts').ResearchReport 
   if (!object(value) || !['question', 'short_answer', 'recommendation'].every(k => text(value[k])) ||
       !list(value.findings, f => object(f) && text(f.title) && text(f.detail) && list(f.sources, s => object(s) && text(s.title) && (text(s.path) || text(s.url) && /^https?:\/\//.test(s.url) && text(s.accessed) && Number.isFinite(Date.parse(s.accessed))))) ||
       !list(value.options, o => object(o) && text(o.name) && text(o.tradeoffs)) || !strings(value.uncertain) || !strings(value.flags) ||
-      !list(value.proposals, p => object(p) && text(p.title) && text(p.request) && ['small', 'medium', 'large'].includes(p.size) && Number.isInteger(p.finding) && p.finding >= 1 && p.finding <= value.findings.length)) throw new ForemanError('The research report has missing or invalid fields.');
+      value.feature_name !== undefined && (!text(value.feature_name) || value.feature_name.length > 100) ||
+      value.suggestion_note !== undefined && (!text(value.suggestion_note) || value.suggestion_note.length > 250) ||
+      !list(value.proposals, p => object(p) && text(p.title) && text(p.request) && ['small', 'medium', 'large'].includes(p.size) && (p.alternative === undefined || typeof p.alternative === 'boolean') &&
+        (p.order_reason === undefined || text(p.order_reason) && p.order_reason.length <= 250) && Number.isInteger(p.finding) && p.finding >= 1 && p.finding <= value.findings.length)) throw new ForemanError('The research report has missing or invalid fields.');
   const report = structuredClone(value);
   report.findings.forEach((f: any, i: number) => { if (!f.sources.length) report.flags.push(`Finding ${i + 1} has no sources`); });
   report.flags = [...new Set(report.flags)];

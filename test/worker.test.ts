@@ -2570,6 +2570,23 @@ test('scenario: planning waits for landing and a cancelled dependency needs the 
   assert.equal((await f.state('ready')).after, undefined);
 });
 
+test('scenario: an ordered suggestion waits for landing and asks for approval even for a small plan', async t => {
+  const f = await fixture(t);
+  const first = await f.store.createTask('trial', { title: 'First suggestion', request: '' },
+    task => ({ ...task, state: 'done', unlanded: 1 }));
+  await f.store.updateTask(f.task.id, task => ({ ...task, after: [first.id],
+    suggested_from: { source: 'test', index: 1, selection: '[[], "ordered", null, null]', position: 2, total: 2 } }));
+  await f.start();
+  assert.deepEqual((await f.store.getTask(f.task.id)).after, [first.id]);
+  assert.equal((await f.store.getTask(f.task.id)).state, 'inbox');
+  assert.deepEqual(await f.store.readRuns(f.task.id), []);
+  await f.store.updateTask(first.id, task => ({ ...task, unlanded: undefined }));
+  const planned = await f.state('plan-ready');
+  assert.equal(planned.size, 'small');
+  assert.equal(planned.after, undefined);
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(run => run.step), ['plan']);
+});
+
 for (const changed of [false, true]) test(`scenario: replan after landing with changed files=${changed}`, async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const dependency = await f.store.createTask('trial', { title: 'First', request: '' }, task => ({ ...task, state: 'done' }));

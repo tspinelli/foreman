@@ -39,3 +39,12 @@ export async function chatSources(store: ForemanStore, project: Project, task?: 
   }
   return 'Sources (read relevant files that exist):\n' + paths.join('\n');
 }
+
+
+const suggestionFormat = 'Return STRICT JSON with reply and optional suggestions (at most 3): {type:task|research,title,request,project?,reason?,after?,order_reason?,alternative?,feature_name?,suggestion_note?}, {type:amend,text} (task only), {type:project-setting|setting,changes:object}, {type:rule,text}, {type:skill|agent,name,content}. List work that builds on earlier suggestions in dependency order. Set after to the 0-based positions of earlier prerequisites, and give a one-line order_reason such as “2 builds on 1 because it uses the new API.” Omit after and order_reason for independent work. In the first task suggestion, give a one-line suggestion_note explaining what the suggestions share or why they can run independently. Mark every pick-one option alternative:true. Give related work a short feature_name when it makes sense to land them together. Suggestions are only applied when the owner uses their controls; never apply them yourself. Project settings may only change gates, base, model_rules, model_rules_small, research_web, research_budget, checks_one_at_a_time. For gates only sensitive patterns may change; never suggest gate commands. If the request belongs in another Foreman project, set project to that project’s id and reason to a short plain explanation of the mismatch; do not read or change that project’s code.';
+
+
+export async function chatSuggestionInstruction(store: ForemanStore) {
+  const projects = (await store.listProjects()).map(({ id, name }) => ({ id, name }));
+  return suggestionFormat + '\nAvailable Foreman projects (ids and names): ' + JSON.stringify(projects);
+}
