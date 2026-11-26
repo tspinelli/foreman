@@ -284,7 +284,6 @@ export class Worker {
   #stopChat = (id: string, pending: Promise<void>[]) => { this.#endingChats.add(id); const chat = this.#chats.get(`project:${id}`); if (chat) { chat.controller.abort(); pending.push(chat.promise); } };
   #changed = (change: Change) => { if (change.path.endsWith('/improvement.json')) this.#improvements.wake(); if (!change.activity) { this.#pass.request(); void this.#pump(); } };
   async #event(id: string, type: string, text: string, data: Record<string, unknown> = {}) {
-    if (type === 'cleanup-failed' && (await this.store.readEvents(id)).at(-1)?.text === text) return;
     await this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data });
   }
   #featureUpdates = new FeatureUpdates();
@@ -403,7 +402,7 @@ export class Worker {
             // No force: unexpected untracked work is kept and reported.
             const { removed, branchRemoved: gone } = await removeCopy(this.store, project, { worktree: task.worktree, branch: task.branch, keepBranchUnlessPushed: true, taskId: task.id });
             countRemoved(task, removed);
-            await this.#event(task.id, 'worktree-removed', gone ? "Removed the task's working copy and branch." : 'Removed the accepted worktree and kept the branch.');
+            if (gone || removed.some(entry => entry.path === resolve(task.worktree!))) await this.#event(task.id, 'worktree-removed', gone ? "Removed the task's working copy and branch." : 'Removed the accepted worktree and kept the branch.');
           } catch (error) { await this.#event(task.id, 'cleanup-failed', `Kept the worktree: ${firstLine(error)}.`); }
         }
       }

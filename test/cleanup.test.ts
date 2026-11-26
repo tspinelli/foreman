@@ -45,6 +45,29 @@ async function fixture(t: any) {
 }
 const present = (path: string) => lstat(path).then(() => true, () => false);
 
+test('cleanup retries append only a new removal or a changed failure reason', async t => {
+  const f = await fixture(t), task = await f.copy('done');
+  const event = (type: string, text: string) => ({ t: new Date().toISOString(), type, text, data: {} });
+  const removed = event('worktree-removed', 'Removed the accepted worktree and kept the branch.');
+  const failed = event('cleanup-failed', 'Kept the worktree: Permission denied.');
+  const changed = event('cleanup-failed', 'Kept the worktree: Directory is not empty.');
+  const activity = event('owner-note', 'Checked the working copy.');
+  const path = join(dirname(await f.store.taskFile(task.id)), 'events.jsonl');
+  const legacy = [failed, activity, failed].map(entry => JSON.stringify(entry) + '\n').join('');
+  await writeFile(path, legacy);
+
+  const removedAgain = { ...removed, text: 'Removed the finished working copy after its retention period.' };
+  const retries = [failed, changed, activity, changed, failed, removed, removedAgain, failed];
+  for (const retry of retries) await f.store.appendEvent(task.id, retry);
+  const saved = await readFile(path, 'utf8');
+  assert.ok(saved.startsWith(legacy));
+  const newCleanup = (await f.store.readEvents(task.id)).slice(3).filter(entry => entry.type !== 'owner-note');
+  const before = retries.filter(entry => entry.type !== 'owner-note').length;
+  t.diagnostic(`Cleanup events from the replay: ${before} before deduplication, ${newCleanup.length} after`);
+  assert.equal(before, 7);
+  assert.deepEqual(newCleanup, [changed, failed, removed, removedAgain, failed]);
+});
+
 test('removing a copy removes its plist-matched build folder and preparation state, but preserves owner builds', async t => {
   const f = await fixture(t), task = await f.copy();
   const folder = await f.build('arbitrary-name', join(task.worktree!, 'App.xcworkspace'));

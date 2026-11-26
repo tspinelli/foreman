@@ -10,6 +10,7 @@ import { assignContextLists, contextList, contextTrialState } from './context-tr
 import { appendLesson, enabledNote, eventLesson } from './context.ts';
 import { recordMapUsage } from './map-usage.ts';
 import { detectSkillsUsed } from './skill-usage.ts';
+import { isRepeatedCleanupEvent } from './cleanup-events.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { sharedEntries } from './shared.ts';
 import { relatedTestCommands, validateRepo } from './repositories.ts';
@@ -926,6 +927,7 @@ export class ForemanStore {
   async #appendEvent(id: string, event: TaskEvent) {
     eventFile(event); const path = await this.#insideTask(id, 'events.jsonl');
     const previous = await textFile(path, '');
+    if (isRepeatedCleanupEvent(previous, event)) return;
     await this.#write(path, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + JSON.stringify(event) + '\n', { event });
     await eventLesson(this, (await this.getTask(id)).project, id, event);
   }
