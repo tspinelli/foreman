@@ -48,6 +48,7 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
   });
   assert.match(quick, /data-task-stage="Plan"[\s\S]*?data-stage-state="idle" aria-pressed="true"[\s\S]*?Skipped, quick change/);
   assert.match(quick, /id="task-stage-plan-panel" aria-labelledby="task-stage-plan">[\s\S]*?Not needed/);
+  assert.match(quick, /data-task-stage="Build"[^>]*>(?:(?!<\/button>)[\s\S])*?<span class="stage-label">In progress<\/span>/);
 
   const landed = rail('done', 'Ship', null, Object.fromEntries(
     ['Plan', 'Build', 'Verify', 'You', 'Ship'].map(name => [name, { state: 'done', label: 'Done in 1 min', working_ms: 60000 }]),

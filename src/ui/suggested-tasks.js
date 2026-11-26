@@ -67,11 +67,11 @@ export function installSuggestionLists(api, stateWord) {
         return `<li class="card suggestion-row" data-index="${row.index}" ${draggable ? 'draggable="true"' : ""}>
           <strong>${esc(row.title)}</strong>
           ${row.alternative ? '<p class="hint">Alternative. Pick one option.</p>' : ""}
-          ${row.order_reason ? `<p class="hint">Agent’s order · ${esc(row.order_reason)}</p>` : ""}
-          ${row.size ? `<p class="hint">${esc(row.size)}${row.finding ? " · finding " + esc(row.finding) : ""}</p>` : ""}
+          ${row.order_reason ? `<p class="hint"><span class="actions flush"><span>Agent’s order</span><span>${esc(row.order_reason)}</span></span></p>` : ""}
+          ${row.size ? `<p class="hint"><span class="actions flush"><span>${esc(row.size)}</span>${row.finding ? `<span>Finding ${esc(row.finding)}</span>` : ""}</span></p>` : ""}
           <details class="adv"><summary>Task details</summary><p>${esc(row.request)}</p></details>
           ${earlier.length && !row.task ? `<p class="hint">When making this task individually, create ${esc(earlier.map(r => r.title).join(", "))} first.</p>` : ""}
-          ${destination ? `<p class="hint">Suggested project · ${esc(row.project)}${row.reason ? " · " + esc(row.reason) : ""}</p>` : ""}
+          ${destination ? `<p class="hint"><span class="actions flush"><span>Suggested project: ${esc(row.project)}</span>${row.reason ? `<span>${esc(row.reason)}</span>` : ""}</span></p>` : ""}
           <div class="actions compact">
             ${row.task ? this.result(row.task) : `<button type="button" class="quiet" ${pending ? "disabled" : ""} data-single ${row.project ? `data-project="${esc(row.project)}"` : ""}>Make this a task</button>${destination ? `<button type="button" class="quiet" ${pending ? "disabled" : ""} data-single data-project="${esc(source_project)}">Make in ${esc(source_project)}</button>` : ""}`}
             ${draggable ? `<button type="button" class="quiet" data-move="-1" aria-label="Move ${esc(row.title)} up" ${position === 0 ? "disabled" : ""}>Move up</button>
@@ -92,7 +92,7 @@ export function installSuggestionLists(api, stateWord) {
 
     result(task) {
       const state = task.backlog ? "In the backlog" : stateWord(task);
-      return `<span class="hint" data-created="${esc(task.id)}"><a href="/t/${encodeURIComponent(task.id)}">${esc(task.id)}</a>${task.position ? ` · ${task.position} of ${task.total}` : ""} <span data-created-state>· ${esc(state)}</span></span>`;
+      return `<span class="hint actions flush" data-created="${esc(task.id)}"><a href="/t/${encodeURIComponent(task.id)}">${esc(task.id)}</a>${task.position ? `<span>${task.position} of ${task.total}</span>` : ""}<span data-created-state>${esc(state)}</span></span>`;
     }
 
     async updateState(id) {
@@ -101,7 +101,7 @@ export function installSuggestionLists(api, stateWord) {
         const { task } = await api(`/api/tasks/${encodeURIComponent(id)}?summary=related`);
         for (const row of this.rows.filter(row => row.task?.id === id)) Object.assign(row.task, task);
         const status = [...this.querySelectorAll("[data-created]")].find(el => el.dataset.created === id)?.querySelector("[data-created-state]");
-        if (status) status.textContent = "· " + (task.backlog ? "In the backlog" : stateWord(task));
+        if (status) status.textContent = task.backlog ? "In the backlog" : stateWord(task);
       } catch {}
     }
 

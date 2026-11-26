@@ -34,7 +34,7 @@ function stageTime(stage) {
 }
 
 function stageLine(stage, status) {
-  const label = stage.label;
+  const label = stage.label.toLowerCase() === `${stage.name} ${status}`.toLowerCase() ? status : stage.label;
   const line = label.toLowerCase().startsWith(status.toLowerCase()) ? label : `${status}. ${label}`;
   const left = stage.expected_ms - (stage.working_ms || 0);
   return stage.state === "in progress" && !stage.waiting_reason && left > 0 && !/\bleft\b/.test(label)

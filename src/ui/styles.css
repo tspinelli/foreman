@@ -172,6 +172,7 @@ section > .sec-head + * { margin-top: var(--s3); }
 foreman-suggestions { display: block; min-width: 0; overflow-wrap: anywhere; }
 foreman-suggestions .rows li { grid-template-columns: minmax(0, 1fr); }
 .suggestion-row[draggable="true"] { cursor: grab; }
+.suggestion-row button.quiet[data-move]:disabled { background: transparent; border-color: transparent; color: var(--soft); opacity: 0.6; cursor: default; text-decoration: none; }
 .suggestion-row details p { white-space: pre-wrap; max-width: 52rem; }
 .suggestion-options label { display: grid; min-width: 0; max-width: 100%; gap: var(--s1); }
 .suggestion-options select { min-width: 0; max-width: 100%; }
@@ -872,6 +873,11 @@ html { overflow-anchor: none; }
 .settings-layout > *, #pe > *, #pe .form > * { min-width: 0; }
 :is(#pe, .settings-panel) .form .two:has(> div > .setting-row) { grid-template-columns: minmax(0, 1fr); }
 #pe :is(label, .hint, summary, .file), .settings-panel :is(summary, .hint, .file) { overflow-wrap: anywhere; }
+.project-folder > .actions { display: contents; }
+.project-folder.prose :is(button, .hint) { margin: 0; }
+.project-folder .file, .project-folder .hint { flex-basis: 100%; }
+.project-folder .hint { order: 1; }
+.project-folder .hint:empty { display: none; }
 @media (max-width: 44rem) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); }
   .settings-nav { flex-direction: row; flex-wrap: wrap; }

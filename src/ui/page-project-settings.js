@@ -22,7 +22,7 @@ function projectPanels(project, branches, path) {
   const fields = projectFieldGroups(project, branches);
   const card = body => `<div class="card form">${body}</div>`;
   return [
-    panel("basics", card(`<div class="setting-row"><div><strong>Repository</strong><p class="hint">Open this project’s folder on this Mac.</p></div><div class="setting-control prose actions flush">${folderPath(path)}<button type="button" class="quiet" data-open-folder="${esc(project.id)}" data-folder="project">Open in Finder</button></div></div>
+    panel("basics", card(`<div class="setting-row"><div><strong>Repository</strong><p class="hint">Open this project’s folder on this Mac.</p></div><div class="setting-control prose actions flush project-folder">${folderPath(path)}<button type="button" class="quiet" data-open-folder="${esc(project.id)}" data-folder="project">Open in Finder</button></div></div>
       ${fields.basics}`)),
     panel("checks", card(`${fields.tests}${fields.extraChecks}${fields.build}
       <details class="adv"><summary>Review</summary><div id="project-review-model" class="form"><p class="empty">Loading the review model…</p></div></details>
