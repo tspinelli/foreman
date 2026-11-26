@@ -9,9 +9,70 @@ import { suggestionList } from '../src/ui/suggested-tasks.js';
 import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
 import { backlogHtml, bindBacklog } from '../src/ui/backlog-rows.js';
 import { fitText } from '../src/ui/ui-helpers.js';
-import { stageRail } from '../src/ui/stage-rail.js';
+import { stageRail, stageTimeBar } from '../src/ui/stage-rail.js';
+import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
+
+test('Usage loads demo totals through the router and switches the token breakdown', async () => {
+  const source = await readFile(new URL('../src/ui/page-usage.js', import.meta.url), 'utf8');
+  const date = '2026-11-25';
+  const data = { days: [{ k: date, i: 70e6, c: 2e6, o: 700000, runs: 2 }], models: [], biggest: [], totals: { runs: 2, output: 700000 } };
+  const insights = {
+    headlines: {
+      new_tokens: 68.7e6, tokens_per_landed: 68.7e6, change: 0.25, rework_share: 0.2,
+      average_time: { working_ms: 120250, waiting_ms: 10800000 },
+      stages: [
+        { name: 'Plan', working_ms: 250, waiting_ms: 0 },
+        { name: 'Build', working_ms: 120000, waiting_ms: 10800000 },
+        { name: 'Ship', working_ms: 0, waiting_ms: 0 },
+      ],
+    },
+    by_step: [{ label: 'code', new_tokens: 68.7e6, share: 1 }],
+    by_model: [{ label: 'codex default', new_tokens: 68.7e6, share: 1 }],
+    suggestions: [], totals: data.totals,
+    rework: { first_pass_share: 0.8, first_pass_tokens: 54.96e6, share: 0.2, new_tokens: 13.74e6 },
+  };
+  let focused = false;
+  const model = { dataset: { usageBreakdown: 'model' }, click: () => {}, focus() { focused = true; } };
+  const nodes = new Map(['u-p', 'usage-progress', 'usage-body', 'usage-headlines', 'usage-breakdown', 'usage-time', 'insights-body', 'usage-by-step'].map(id => [id, {
+    innerHTML: '', addEventListener() {},
+    querySelectorAll: () => id === 'usage-breakdown' ? [model] : [],
+    querySelector: (selector: string) => selector === '[data-usage-breakdown="model"]' ? model : null,
+  }]));
+  const page = runInNewContext(source.replace(/^import .*;\n/gm, '').replace('export const usage', 'const usage') + '\nusage', {
+    URLSearchParams, location: { search: '' }, view: { querySelectorAll: () => [] },
+    document: { getElementById: (id: string) => nodes.get(id) },
+    store: { overview: { projects: [] } },
+    api: async (path: string) => path.startsWith('/api/usage?') ? data : insights,
+    patch: (node: { innerHTML: string }, html: string) => { node.innerHTML = html; },
+    bind: (button: typeof model, event: 'click', handler: () => void) => { button[event] = handler; },
+    stageTimeBar, insightsHtml, stepName, suggestionsHtml,
+    esc: String, tokens: String, dayLabel: String, MODELS: {},
+    section: (_title: string, _action: null, html: string) => html,
+    allowanceSection: () => '', cacheUsage: () => ({ ratio: 0, dollars: null }),
+  });
+  // The router gives the first call and subsequent refreshes its own page state.
+  const route = { refresh() { return page.refresh.call(this); }, paint() { page.paint.call(this); } };
+  await page.load.call(route);
+
+  const headlines = nodes.get('usage-headlines')!.innerHTML;
+  assert.match(headlines, /New tokens<\/dt><dd>68\.7M/);
+  assert.match(headlines, /Tokens per landed task<\/dt><dd>68\.7M<\/dd>[\s\S]*?25% higher/);
+  assert.match(headlines, /Share spent on rework<\/dt><dd>20%/);
+  assert.match(headlines, /Average time per task<\/dt><dd>3 h<\/dd>[\s\S]*?2 min working, 3 h waiting per landed task/);
+  assert.match(headlines, /Busiest day: 2026-11-25, 68\.7M new tokens/);
+  const time = nodes.get('usage-time')!.innerHTML;
+  assert.match(time, /Build waited longest, at 3 h/);
+  assert.match(time, /Stage time legend"><li>Working<\/li><li>Waiting<\/li>/);
+  assert.match(time, /Plan<\/strong><span class="hint">Under 1 s working, no waiting time<\/span><\/div><div class="ins-track stage-time-track"[^>]*>\s*<span style="width:0\.\d+%"><\/span>\s*<\/div>/);
+  assert.match(time, /2 min working, 3 h waiting<\/span><\/div><div class="ins-track stage-time-track"[^>]*>\s*<span style="width:1\.\d+%"><\/span>\s*<span data-stage-state="wait" style="width:98\.\d+%"><\/span>/);
+  assert.match(time, /Ship<\/strong><span class="hint">No working time, no waiting time<\/span><\/div><\/li>/);
+  assert.match(nodes.get('usage-breakdown')!.innerHTML, /Coding<\/span><span class="hint">68\.7M tokens \(100%\)/);
+  model.click();
+  assert.match(nodes.get('usage-breakdown')!.innerHTML, /Codex, Default model<\/span><span class="hint">68\.7M tokens \(100%\)/);
+  assert.equal(focused, true);
+});
 
 test('task rail shows running checks, owner actions, stuck reasons and skipped quick plans', () => {
   const rail = (state: string, current_stage: string, selected: string | null, overrides: Record<string, object> = {}, options = {}) => stageRail({

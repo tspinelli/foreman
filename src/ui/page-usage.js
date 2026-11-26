@@ -1,7 +1,66 @@
 import { buildTime } from "./ui-helpers.js";
-import { view, store, patch, pc, pdot, projectName, bind, allowanceSection, tnum, knownTasks } from "./app.js";
+import { view, store, patch, pc, pdot, projectName, bind, allowanceSection, tnum, knownTasks, MODELS } from "./app.js";
 import { esc, api, cacheUsage, section, tokens, dayLabel } from "./view-helpers.js";
-import { outcomeText, insightsHtml, suggestionKey } from "./insights.js";
+import { outcomeText, insightsHtml, stepName, suggestionsHtml, suggestionKey } from "./insights.js";
+import { stageTimeBar } from "./stage-rail.js";
+
+const periods = [[7, "7 days"], [14, "14 days"], [30, "30 days"], [0, "All time"]];
+const breakdowns = [["step", "By step"], ["model", "By model"], ["project", "By project"]];
+const percent = value => `${Math.round(value * 100)}%`;
+const compact = value => value >= 1e6 ? `${(value / 1e6).toFixed(1)}M` : tokens(Math.round(value));
+function duration(ms) {
+  if (ms > 0 && ms < 1000) return "Under 1 s";
+  if (ms < 60000) return `${+(ms / 1000).toFixed(1)} s`;
+  if (ms < 3600000) return `${+(ms / 60000).toFixed(1)} min`;
+  return `${+(ms / 3600000).toFixed(1)} h`;
+}
+const timeSplit = (work, wait) => [
+  work > 0 ? `${duration(work)} working` : "No working time",
+  wait > 0 ? `${duration(wait)} waiting` : "no waiting time",
+].join(", ");
+const choices = (label, key, options, selected) => `<div class="usage-choices" role="group" aria-label="${label}">${options.map(([value, text]) =>
+  `<button class="quiet" type="button" data-usage-${key}="${value}" aria-pressed="${value === selected}">${text}</button>`).join("")}</div>`;
+const disclosure = (title, content) => `<section class="card" data-key="${esc(title)}"><details class="adv"><summary>${esc(title)}</summary>${content}</details></section>`;
+const modelName = label => {
+  const [agent, ...parts] = label.split(" ");
+  const model = parts.join(" ");
+  const name = MODELS[agent]?.find(option => option.id === model)?.name;
+  return `${agent === "codex" ? "Codex" : "Claude"}, ${name || (model === "default" || model === "subscription-default" ? "Default model" : model)}`;
+};
+
+function usageFigures(h, days) {
+  const delta = h.change === null ? (days ? "No comparable previous period" : "All time has no previous period")
+    : h.change === 0 ? "Same as the previous period" : `${percent(Math.abs(h.change))} ${h.change > 0 ? "higher" : "lower"} than the previous period`;
+  const metric = (label, value, hint) => `<div><dt>${label}</dt><dd>${value}</dd><p class="hint">${hint}</p></div>`;
+  return `<dl class="totals usage-figures">
+    ${metric("New tokens", compact(h.new_tokens), "New input plus output. Cached input is excluded.")}
+    ${metric("Tokens per landed task", h.tokens_per_landed == null ? "—" : compact(h.tokens_per_landed), delta + ". Counts tokens used this period by tasks that landed this period.")}
+    ${metric("Share spent on rework", h.rework_share == null ? "—" : percent(h.rework_share), "Fix rounds and changes you requested.")}
+    ${metric("Average time per task", h.average_time ? duration(h.average_time.working_ms + h.average_time.waiting_ms) : "—",
+      h.average_time ? `${timeSplit(h.average_time.working_ms, h.average_time.waiting_ms)} per landed task.` : "Land a task to see its working and waiting time.")}
+  </dl>`;
+}
+
+function dayChart(days) {
+  const rows = [...days].reverse().map(d => ({ date: d.k, total: d.i - d.c + d.o }));
+  const peak = rows.reduce((best, row) => !best || row.total > best.total ? row : best, null);
+  return `<section class="card stack"><h2>Tokens by day</h2>${peak?.total > 0
+    ? `<p class="hint">Busiest day: ${esc(dayLabel(peak.date))}, ${compact(peak.total)} new tokens.</p>
+      <ol class="usage-day-bars" role="list" aria-label="New tokens by recorded day">${rows.map(row =>
+        `<li><span class="sr-only">${esc(row.date)}, ${row.total.toLocaleString()} new tokens</span><span aria-hidden="true" title="${esc(row.date)}, ${compact(row.total)} new tokens" style="height:${100 * row.total / peak.total}%"></span></li>`).join("")}</ol>
+      <div class="usage-chart-dates hint" aria-hidden="true"><span>${esc(dayLabel(rows[0].date))}</span>${rows.length > 1 ? `<span>${esc(dayLabel(rows.at(-1).date))}</span>` : ""}</div>`
+    : '<p class="empty">No new tokens recorded. Choose a longer period to see earlier work.</p>'}</section>`;
+}
+
+function timeChart(stages) {
+  const longest = stages.reduce((best, stage) => !best || stage.waiting_ms > best.waiting_ms ? stage : best, null);
+  const max = Math.max(1, ...stages.map(stage => stage.working_ms + stage.waiting_ms));
+  return `<section class="card stack"><h2>Where the time went</h2>${stages.length
+    ? `<p class="hint">${longest.waiting_ms ? `${esc(longest.name)} waited longest, at ${duration(longest.waiting_ms)} across landed tasks.` : "No waiting time was recorded for these tasks."}</p>
+      <ul class="usage-time-legend hint" aria-label="Stage time legend"><li>Working</li><li>Waiting</li></ul>
+      <ul class="ins-bars">${stages.map(stage => stageTimeBar(stage, max, esc, timeSplit)).join("")}</ul>`
+    : '<p class="empty">No tasks landed in this period. Choose a longer period to see earlier work.</p>'}</section>`;
+}
 
 function wireTuningCards(host, suggestions, states, paint, changed, agent = false) {
   host.querySelectorAll("[data-tuning-action]").forEach((button) => bind(button, "click", async () => {
@@ -47,68 +106,100 @@ function reviewsHtml(report) {
 
 export const usage = {
     async load() {
-      this.project = new URLSearchParams(location.search).get("project") || ""; this.days = 14; this.tuningStates = new Map(); this.appliedSuggestions = new Map();
-      view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">Tokens used by every agent run. Cached input is context the model had already seen, which costs far less.</p></div>
+      this.project = new URLSearchParams(location.search).get("project") || ""; this.days = 14; this.breakdown = "step"; this.tuningStates = new Map(); this.appliedSuggestions = new Map();
+      view.innerHTML = `<div class="page-head"><h1>Usage</h1><p class="lede">See how many new tokens Foreman used and where tasks spent their time.</p></div>
         <div class="card filters"><div><label for="u-p">Project</label><select id="u-p"><option value="">All projects</option>${store.overview.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === this.project ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
-        <div><label for="u-d">Period</label><select id="u-d"><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option><option value="0">All time</option></select></div></div>
-        <p id="usage-progress" class="hint" role="status" hidden></p><div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div>`;
+        <div><span class="hint">Period</span>${choices("Usage period", "period", periods, this.days)}</div></div>
+        <p id="usage-progress" class="hint" role="status" hidden></p><div id="usage-headlines" class="stack"></div><div id="usage-breakdown"></div><div id="usage-time"></div>
+        <div id="insights-body" class="stack"></div><div id="usage-body" class="stack"><p class="empty">Loading…</p></div>`;
       document.title = "Usage — Foreman";
-      document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; this.tuningStates.clear(); this.appliedSuggestions.clear(); history.replaceState(null, "", this.project ? `/usage?project=${this.project}` : "/usage"); this.refresh(); });
-      document.getElementById("u-d").addEventListener("change", (e) => { this.days = Number(e.target.value); this.tuningStates.clear(); this.appliedSuggestions.clear(); this.refresh(); });
+      document.getElementById("u-p").addEventListener("change", (e) => { this.project = e.target.value; this.tuningStates.clear(); this.appliedSuggestions.clear(); history.replaceState(null, "", this.project ? `/usage?project=${encodeURIComponent(this.project)}` : "/usage"); this.refresh(); });
+      view.querySelectorAll("[data-usage-period]").forEach(button => bind(button, "click", () => {
+        const days = Number(button.dataset.usagePeriod);
+        if (days === this.days) return;
+        this.days = days;
+        view.querySelectorAll("[data-usage-period]").forEach(option => option.setAttribute("aria-pressed", String(option === button)));
+        this.tuningStates.clear(); this.appliedSuggestions.clear(); this.refresh();
+      }));
       await this.refresh();
     },
     async refresh() {
       const version = this.version = (this.version || 0) + 1;
       const progress = document.getElementById("usage-progress");
       if (progress) { progress.textContent = "Updating usage…"; progress.hidden = false; }
-      const q = new URLSearchParams({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone }); if (this.project) q.set("project", this.project);
+      const now = new Date();
+      const q = new URLSearchParams({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone, to: now.toISOString() }); if (this.project) q.set("project", this.project);
       if (this.days) {
-        const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - this.days + 1);
+        const start = new Date(now); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - this.days + 1);
         q.set("from", start.toISOString());
+        start.setDate(start.getDate() - this.days);
+        q.set("previousFrom", start.toISOString());
       }
-      try { const [data, insights] = await Promise.all([api(`/api/usage?${q}`), api(`/api/insights?${new URLSearchParams({ project: this.project, days: String(this.days) })}`)]); if (version !== this.version) return; this.data = data; this.insights = insights; this.error = null; } catch (e) { if (version !== this.version) return; this.error = e.message; }
+      try { const [data, insights] = await Promise.all([api(`/api/usage?${q}`), api(`/api/insights?${new URLSearchParams({ ...Object.fromEntries(q), dashboard: "1", days: String(this.days) })}`)]); if (version !== this.version) return; this.data = data; this.insights = insights; this.error = null; } catch (e) { if (version !== this.version) return; this.error = e.message; }
       if (progress) progress.hidden = true;
       this.paint();
     },
+    paintBreakdown() {
+      const host = document.getElementById("usage-breakdown");
+      const rows = this.insights[`by_${this.breakdown}`];
+      patch(host, `<section class="card stack"><h2>Where the tokens went</h2>
+        ${choices("Token breakdown", "breakdown", breakdowns, this.breakdown)}
+        <div aria-live="polite">${rows.length ? `<ul class="ins-bars">${rows.map(row => {
+          const label = this.breakdown === "step" ? stepName(row.label) : this.breakdown === "model" ? modelName(row.label) : row.label;
+          return `<li><div><span>${row.project ? pdot(row.project) : ""}${esc(label)}</span><span class="hint">${compact(row.new_tokens)} tokens (${percent(row.share)})</span></div>
+            <div class="ins-track" aria-hidden="true"><span style="width:${row.share * 100}%"></span></div></li>`;
+        }).join("")}</ul>` : '<p class="empty">No tokens recorded. Choose a longer period to see earlier work.</p>'}</div></section>`);
+      host.querySelectorAll("[data-usage-breakdown]").forEach(button => bind(button, "click", () => {
+        this.breakdown = button.dataset.usageBreakdown;
+        usage.paintBreakdown.call(this);
+        host.querySelector(`[data-usage-breakdown="${this.breakdown}"]`).focus();
+      }));
+    },
     paint() {
       const body = document.getElementById("usage-body"); if (!body) return;
-      if (this.error) { patch(document.getElementById("insights-body"), ""); return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`); }
+      if (this.error) {
+        for (const id of ["usage-headlines", "usage-breakdown", "usage-time", "insights-body"]) patch(document.getElementById(id), "");
+        return patch(body, `<p class="inline-error" role="alert">${esc(this.error)} Choose another filter or reload Usage to try again.</p>`);
+      }
+      const { headlines } = this.insights;
+      patch(document.getElementById("usage-headlines"), usageFigures(headlines, this.days) + dayChart(this.data.days));
+      usage.paintBreakdown.call(this);
+      patch(document.getElementById("usage-time"), timeChart(headlines.stages));
       const suggestions = [...this.insights.suggestions];
       for (const [key, s] of this.appliedSuggestions) if (this.tuningStates.get(key)?.appliedId && (!this.project || s.apply.project === this.project)) {
         const index = suggestions.findIndex((item) => suggestionKey(item) === key);
         if (index >= 0) suggestions[index] = s; else suggestions.push(s);
       }
       const host = document.getElementById("insights-body");
-      patch(host, insightsHtml({ ...this.insights, suggestions }, { project: this.project, states: this.tuningStates, allowDismiss: true, projectChip: (s) => (!this.project || s.review) && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" }));
+      const options = { project: this.project, states: this.tuningStates, allowDismiss: true, quietApply: true, projectChip: (s) => (!this.project || s.review) && s.project ? `<p><a class="pchip" style="${pc(s.project)}" href="/p/${esc(s.project)}/settings">${pdot(s.project)}${esc(s.project_name || projectName(s.project))}</a></p>` : "" };
+      patch(host, section("Suggestions", null, suggestionsHtml(suggestions, options)) + insightsHtml(this.insights, options));
       wireTuningCards(host, suggestions, this.tuningStates, () => this.paint(), async (s, result, action) => { if (action === "apply") this.appliedSuggestions.set(suggestionKey(s), s); await this.refresh(); });
       const { days, models, biggest, totals, builds } = this.data;
       const testNumber = (value) => value.toLocaleString(undefined, { maximumFractionDigits: 1 });
       const testCell = (stats) => stats ? `${stats.running == null ? "—" : testNumber(stats.running) + " min"} running<br>${stats.waiting == null ? "—" : testNumber(stats.waiting) + " min"} waiting<br>${testNumber(stats.runs)} runs` : "—";
-      const testTime = section("Test minutes per task", null, `<p class="hint">For each project and test mode, this shows average minutes with test commands running, average minutes waiting for the first command to start, and average completed test checks per task.</p>${this.insights.project_test_minutes?.length
+      const testTime = disclosure("Test minutes per task", `<p class="hint">For each project and test mode, this shows average minutes with test commands running, average minutes waiting for the first command to start, and average completed test checks per task.</p>${this.insights.project_test_minutes?.length
         ? `<div class="table-wrap"><table><thead><tr><th scope="col">Project</th><th scope="col" style="white-space:normal">Full suite</th><th scope="col" style="white-space:normal">Related tests only</th></tr></thead><tbody>${this.insights.project_test_minutes.map(row => `<tr><th scope="row" style="white-space:normal;overflow-wrap:anywhere">${esc(projectName(row.project))}</th>${[row.full, row.related].map(stats => `<td style="white-space:normal">${testCell(stats)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
         : '<p class="empty">Complete a test check to start tracking time for its project.</p>'}`);
       const landing = this.insights.landing_minutes;
-      const landingTime = landing ? section("Minutes from acceptance to landing", null, `<p class="hint">Median time until a task landed, including waiting and checks. Choose a longer period to see earlier landings.</p><dl class="totals">${[["Landed separately", landing.separate], ["Landed together", landing.together]].map(([label, group]) => `<div><dt>${label}</dt><dd>${group.median == null ? "—" : group.median.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " min"}, ${group.tasks} task${group.tasks === 1 ? "" : "s"}</dd></div>`).join("")}</dl>`) : "";
-      const appBuilds = section("App builds", null, `<p class="hint">Foreman compiles tasks that changed native files. Build time is counted separately from agent tokens.</p>${builds?.runs
+      const landingTime = landing ? disclosure("Minutes from acceptance to landing", `<p class="hint">Median time until a task landed, including waiting and checks. Choose a longer period to see earlier landings.</p><dl class="totals">${[["Landed separately", landing.separate], ["Landed together", landing.together]].map(([label, group]) => `<div><dt>${label}</dt><dd>${group.median == null ? "—" : group.median.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " min"}, ${group.tasks} task${group.tasks === 1 ? "" : "s"}</dd></div>`).join("")}</dl>`) : "";
+      const appBuilds = disclosure("App builds", `<p class="hint">Foreman compiles tasks that changed native files. Build time is counted separately from agent tokens.</p>${builds?.runs
         ? `<dl class="totals"><div><dt>Builds</dt><dd>${builds.runs}</dd></div><div><dt>Failed</dt><dd>${builds.failed}</dd></div><div><dt>Mac time</dt><dd>${buildTime(builds.ms)}</dd></div></dl>`
         : '<p class="empty">No app builds in this period. Choose a longer period to see earlier builds.</p>'}`);
-      if (!totals.runs) return patch(body, `${allowanceSection(this.data)}${appBuilds}${testTime}${landingTime}${reviewsHtml(this.insights.reviews)}<p class="empty">Agent runs appear here after a task starts; choose a longer period to see earlier work.</p>`);
-      const max = Math.max(...days.map((d) => d.i + d.o), 1);
       const stepModels = this.insights.by_step_model || [];
       const estimatedCost = (n) => n == null ? "—" : `≈ $${n.toFixed(2)}`;
       const cache = cacheUsage(this.data.cache);
       const share = (cache.ratio * 100).toFixed(1);
-      const table = (head, rows, label) => `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${g.runs}</td><td class="num">${tokens(g.i)}</td><td class="num">${tokens(g.c)}</td><td class="num">${tokens(g.o)}</td></tr>`).join("")}</tbody></table></div>`;
+      const table = (head, rows, label) => rows.length ? `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${g.runs}</td><td class="num">${tokens(g.i)}</td><td class="num">${tokens(g.c)}</td><td class="num">${tokens(g.o)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No runs recorded. Choose a longer period to see earlier work.</p>';
       patch(body, `
         ${this.project ? `<p><a class="pchip" style="${pc(this.project)}" href="/p/${esc(this.project)}">${pdot(this.project)}${esc(projectName(this.project))}</a></p>` : ""}
-        <dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Input</dt><dd>${tokens(cache.input)}</dd></div><div class="tone-good"><dt>Cache-hit ratio</dt><dd>${share}%</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div><div class="tone-info"><dt>Cache read</dt><dd>${tokens(cache.read)}</dd></div><div class="tone-info"><dt>Cache write</dt><dd>${tokens(cache.write)}</dd></div><div class="tone-good"><dt>Tokens saved</dt><dd>${tokens(cache.saved)}</dd></div>${cache.dollars !== null ? `<div class="tone-good"><dt>Est. saving</dt><dd>≈ $${cache.dollars.toFixed(2)}</dd></div>` : ""}</dl>
-        <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p>
-        ${allowanceSection(this.data)}
+        <details class="adv card"><summary>Token and cache totals</summary><dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Input</dt><dd>${tokens(cache.input)}</dd></div><div class="tone-good"><dt>Cache-hit ratio</dt><dd>${share}%</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div><div class="tone-info"><dt>Cache read</dt><dd>${tokens(cache.read)}</dd></div><div class="tone-info"><dt>Cache write</dt><dd>${tokens(cache.write)}</dd></div><div class="tone-good"><dt>Tokens saved</dt><dd>${tokens(cache.saved)}</dd></div>${cache.dollars !== null ? `<div class="tone-good"><dt>Est. saving</dt><dd>≈ $${cache.dollars.toFixed(2)}</dd></div>` : ""}</dl>
+        <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p></details>
+        ${disclosure("Allowance", allowanceSection(this.data))}
         ${appBuilds}${testTime}${landingTime}
         ${reviewsHtml(this.insights.reviews)}
-        ${section("By day", null, `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="bar-column">Tokens</th><th class="num">Total</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td><span class="bar" style="width:${Math.max(1, Math.round(((d.i + d.o) / max) * 100))}%"></span></td><td class="num">${tokens(d.i + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>`)}
-        ${section("By agent and model", null, table("Agent and model", models, (g) => esc(g.k)))}
-        ${section("Biggest tasks", null, table("Task", biggest, (g) => { if (g.k.startsWith("source:")) return "Source summary"; if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && g.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
+        ${disclosure("By day table", days.length ? `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="num">New tokens</th><th class="num">Runs</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayLabel(d.k))}</td><td class="num">${compact(d.i - d.c + d.o)}</td><td class="num">${d.runs}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No daily totals yet. Choose a longer period to see earlier work.</p>')}
+        ${disclosure("By agent and model", table("Agent and model", models, (g) => esc(g.k)))}
+        ${disclosure("Biggest tasks", table("Task", biggest, (g) => { if (g.k.startsWith("source:")) return "Source summary"; if (g.k.startsWith("map:")) return esc(this.data.titles?.[g.k] || "Project map (mapping)"); const p = !this.project && g.project; return `<span style="white-space:normal">${p ? `<a class="pchip" style="${pc(p)}" href="/p/${esc(p)}">${pdot(p)}${esc(projectName(p))}</a> ` : ""}<a href="/t/${esc(g.k)}">${tnum(g.k)}${esc(this.data.titles?.[g.k] || knownTasks.get(g.k)?.title || "Task")}</a></span>`; }))}
         <section class="sheet"><details class="adv" id="effort-outcomes"><summary>Effort outcomes by task</summary>
           <p class="hint">Each task counts once per step, using its first effort for that step. Accepted tasks finished without owner changes or review and check fixes. Tokens include every run, including retries and fixes.</p>
           ${this.insights.effort_outcomes?.length ? `<ul class="rows">${this.insights.effort_outcomes.map(g => `<li><div><strong>${esc(g.size)}, ${esc(g.step === "critic" ? "Plan check" : g.step)}, ${esc(g.agent)} ${esc(g.model || "default")}, ${esc(g.effort || "Agent default")}</strong><p>${outcomeText(g)}</p>${g.enough ? "" : '<p class="hint">Not enough evidence yet. Five finished tasks are needed.</p>'}</div></li>`).join("")}</ul>` : '<p class="empty">Not enough evidence yet. Finish tasks or choose a longer period to see outcomes.</p>'}

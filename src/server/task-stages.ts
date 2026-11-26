@@ -188,6 +188,11 @@ function times(task: Readonly<Task>, history: History, now: number, live: boolea
   return time;
 }
 
+export function completedStageTimes(task: Readonly<Task>, events: TaskEvent[], runs: RunReceipt[]) {
+  const time = times(task, stageHistory(task, events, runs), Date.parse(task.updated), false);
+  return codeStages.map(name => ({ name, ...(time.get(name) ?? { working_ms: 0, waiting_ms: 0 }) }));
+}
+
 type Expectations = { stages: Map<Stage, number>; checks: Map<string, number> };
 const estimateKey = (task: Readonly<Task>) => (task.kind ?? '') + ':' + task.size;
 const noExpectations = (): Expectations => ({ stages: new Map(), checks: new Map() });

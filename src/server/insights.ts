@@ -5,7 +5,8 @@ import { contextLists, contextTrialReport, contextTrialState, type ContextSample
 import { projectMapSummary } from '../core/map-usage.ts';
 import { taskCategory } from '../core/task-kinds.ts';
 import type { Category } from '../core/task-kinds.ts';
-import type { ForemanStore } from '../core/store.ts';
+import { usagePeriod, type ForemanStore } from '../core/store.ts';
+import { newTokens as tokens, usageHeadlines } from './usage-summary.ts';
 import { modelCatalog } from '../core/models.ts';
 import { providerState, usableRule } from '../worker/providers.ts';
 import { modelRule, reviewRule } from '../worker/config.ts';
@@ -13,7 +14,6 @@ import type { ModelRule, Project, RunReceipt, Task, TaskEvent, ReviewRecord, Usa
 import { ForemanError } from '../core/types.ts';
 
 export type TuningChange = { category?: Category; scope: 'small' | 'all'; step: 'plan' | 'execute' | 'review'; from: ModelRule; to: ModelRule };
-const tokens = (u: RunReceipt) => u.tokens.input - u.tokens.cached + u.tokens.output;
 export const median = (values: number[]) => {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
@@ -270,21 +270,22 @@ export async function trialEvaluation(store: ForemanStore, project: Project) {
  * fixes count as rework, retries alone do not imply that earlier code was wrong.
  * Counts overlap (a fix in a retried attempt can be both). Each token counts once.
  */
-export async function usageInsights(store: ForemanStore, filters: { project?: string; days?: string | null } = {}) {
+export async function usageInsights(store: ForemanStore, filters: { project?: string; days?: string | null; dashboard?: { from?: string; to?: string; previousFrom?: string } } = {}) {
   const days = filters.days == null || filters.days === '' ? 14 : Number(filters.days);
   if (!Number.isInteger(days) || days < 0 || days > 36500) throw new ForemanError('Choose a whole number of days from 0 to 36500. Use 0 for all time.');
   if (filters.project) await store.getProject(filters.project);
-  const until = Date.now(), localStart = new Date(until);
+  const window = filters.dashboard ? usagePeriod(filters.dashboard) : undefined;
+  const until = window?.to === undefined || window.to === Infinity ? Date.now() : window.to, localStart = new Date(until);
   localStart.setHours(0, 0, 0, 0); localStart.setDate(localStart.getDate() - days + 1);
-  const since = days ? +localStart : -Infinity;
-  const usage = await store.readUsage({ project: filters.project, ...(days ? { from: new Date(since).toISOString() } : {}), to: new Date(until).toISOString() });
+  const since = window?.from ?? (days ? +localStart : -Infinity);
+  const usage = await store.readUsage({ project: filters.project, ...(Number.isFinite(since) ? { from: new Date(since).toISOString() } : {}), to: new Date(until).toISOString() });
   const tasks = await store.listTasks(filters.project), projects = await store.listProjects();
   const byTask = new Map(tasks.map(t => [t.id, t])), names = new Map(projects.map(p => [p.id, p.name]));
   const total = usage.reduce((n, u) => n + tokens(u), 0), input = usage.reduce((n, u) => n + u.tokens.input, 0), cached = usage.reduce((n, u) => n + u.tokens.cached, 0);
-  const breakdown = (key: (u: Usage) => string, labelFor: (key: string) => string = key => key) => {
+  const breakdown = (key: (u: Usage) => string, labelFor: (key: string) => string = key => key, projectKeys = false) => {
     const groups = new Map<string, number>();
     for (const u of usage) groups.set(key(u), (groups.get(key(u)) ?? 0) + tokens(u));
-    return [...groups].map(([key, new_tokens]) => ({ label: labelFor(key), new_tokens, share: total ? new_tokens / total : 0 })).sort((a, b) => b.new_tokens - a.new_tokens || a.label.localeCompare(b.label));
+    return [...groups].map(([key, new_tokens]) => ({ ...(projectKeys ? { project: key } : {}), label: labelFor(key), new_tokens, share: total ? new_tokens / total : 0 })).sort((a, b) => b.new_tokens - a.new_tokens || a.label.localeCompare(b.label));
   };
   const flags = new Map<Usage, { fix: boolean; retry: boolean; owner: boolean }>(), gates = new Map<string, number>();
   const usageByTask = new Map<string, Usage[]>();
@@ -368,8 +369,15 @@ export async function usageInsights(store: ForemanStore, filters: { project?: st
     return { size, step, agent, model, effort, ...metrics(group) };
   });
   const fixKeys = new Set([...flags].filter(([, f]) => f.fix).map(([u]) => JSON.stringify([u.task, u.run, u.started])));
-  return { project_test_minutes: projectTestMinutes(taskHistory, since, until), test_minutes: testMinutes(taskHistory, since, until), landing_minutes: landingMinutes(taskHistory, since, until), reviews: reviewReport(taskHistory.flatMap(t => t.reviews)), stuck: reworkReport(taskHistory, since, until, days, gates), ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys), context_trials: await contextTrialReports(store, filters.project) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
+  const previousFrom = filters.dashboard?.previousFrom
+    ? usagePeriod({ from: filters.dashboard.previousFrom }).from : since;
+  const previousSince = Number.isFinite(since) && previousFrom < since ? previousFrom : since;
+  const previous = Number.isFinite(previousSince) && previousSince < since
+    ? await store.readUsage({ project: filters.project, from: new Date(previousSince).toISOString(), to: new Date(since - 1).toISOString() }) : [];
+  const headlines = filters.dashboard ? await usageHeadlines(taskHistory, usage, previous,
+    { since, until, previousSince }, reworkTokens, async id => history.get(id)?.runs ?? store.readRuns(id)) : undefined;
+  return { headlines, project_test_minutes: projectTestMinutes(taskHistory, since, until), test_minutes: testMinutes(taskHistory, since, until), landing_minutes: landingMinutes(taskHistory, since, until), reviews: reviewReport(taskHistory.flatMap(t => t.reviews)), stuck: reworkReport(taskHistory, since, until, days, gates), ...(filters.project ? { project_map: await projectMapSummary(store, filters.project, since, until, fixKeys), context_trials: await contextTrialReports(store, filters.project) } : {}), totals: { runs: usage.length, new_tokens: total, cached_share: input ? cached / input : 0 },
     by_step_model, effort_outcomes, by_size: breakdown(u => byTask.get(u.task)?.size ?? 'helper'),
-    by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id), tasks: taskTotals,
+    by_step: breakdown(u => u.step), by_model: breakdown(u => `${u.agent} ${u.model || 'default'}`), by_project: breakdown(u => u.project, id => names.get(id) ?? id, Boolean(filters.dashboard)), tasks: taskTotals,
     rework: { push_retries: taskHistory.reduce((n, { events }) => n + events.filter(e => e.type === 'landing-retry' && Date.parse(e.t) >= since && Date.parse(e.t) <= until).length, 0), fix_rounds: [...flags.values()].filter(f => f.fix).length, new_tokens: reworkTokens, share: total ? reworkTokens / total : 0, first_pass_tokens: total - reworkTokens, first_pass_share: total ? (total - reworkTokens) / total : 0 }, suggestions };
 }

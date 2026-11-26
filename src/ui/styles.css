@@ -916,6 +916,22 @@ html { overflow-anchor: none; }
   .setting-row { grid-template-columns: minmax(0, 1fr); }
 }
 
+.usage-choices { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.usage-choices button.quiet { color: var(--accent); border-color: var(--button-line); cursor: pointer; }
+.usage-choices button[aria-pressed="true"] { color: var(--ink); border-color: var(--ink); text-decoration: underline; text-underline-offset: var(--s1); }
+.usage-figures { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.usage-day-bars { display: flex; align-items: stretch; height: calc(2 * var(--s7)); padding: 0; margin: 0; list-style: none; border-bottom: 1px solid var(--line); }
+.usage-day-bars li { display: flex; align-items: end; flex: 1 1 0; min-width: 0; }
+.usage-day-bars li > [aria-hidden] { width: 90%; background: var(--chart-1); }
+.usage-day-bars .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.usage-chart-dates { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s1); }
+.stage-time-track { display: flex; }
+.stage-time-track > span { border-radius: 0; }
+.stage-time-track > [data-stage-state="wait"] { background: var(--chart-4); }
+.usage-time-legend { display: flex; flex-wrap: wrap; gap: var(--s3); padding: 0; margin: 0; list-style: none; }
+.usage-time-legend li { display: flex; align-items: center; gap: var(--s1); }
+.usage-time-legend li::before { content: ""; width: var(--s2); height: var(--s2); background: var(--chart-1); }
+.usage-time-legend li:last-child::before { background: var(--chart-4); }
 .merge-wait { background: var(--wait); border-color: var(--wait-line); color: var(--wait-ink); }
 .merge-wait p { max-width: 52rem; }
 .merge-versions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }

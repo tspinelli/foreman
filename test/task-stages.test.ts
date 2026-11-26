@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Project, RunReceipt, Task, TaskEvent } from '../src/core/types.ts';
+import type { Project, RunReceipt, Task, TaskEvent, Usage } from '../src/core/types.ts';
 import { stageHistory, stageSummary, taskStages } from '../src/server/task-stages.ts';
+import { usageHeadlines } from '../src/server/usage-summary.ts';
 
 const minute = 60_000;
 const at = (minutes: number) => new Date(minutes * minute).toISOString();
@@ -113,4 +114,31 @@ test('Ship separates post-merge tests from verification and includes configured 
     ['merge', 'passed'], ['landing-tests', 'passed'], ['push', 'passed'], ['release', 'next'],
   ]);
   assert.equal(run?.[0].duration_ms, minute);
+});
+
+
+test('usage figures share the token basis and aggregate stage working and waiting time', async () => {
+  const landed = (id: string, offset: number) => ({
+    task: { ...task, id, created: at(offset), updated: at(offset + 10), state: 'done' as const },
+    events: [move(offset + 1, 'inbox', 'running'), move(offset + 5, 'running', 'ready'),
+      move(offset + 9, 'ready', 'landing'), event(offset + 10, 'done', { from: 'landing', to: 'done', action: 'landed' })],
+  });
+  const current = landed(task.id, 10), previous = landed('trial-0002', 0);
+  const run = (id: string, offset: number, input: number): Usage => ({
+    project: task.project, task: id, run: 1, agent: 'codex', model: '', step: 'code',
+    started: at(offset + 2), ended: at(offset + 5), exit: 0, commits: [], session_id: '',
+    tokens: { input, cached: 20, output: 10 },
+  });
+  const currentRun = run(current.task.id, 10, 210);
+  const summary = await usageHeadlines([current, previous], [currentRun, run('chat:trial', 10, 60)],
+    [run(previous.task.id, 0, 110)], { since: 11 * minute, until: 25 * minute, previousSince: 0 }, 50,
+    async () => [currentRun]);
+  assert.equal(summary.new_tokens, 250);
+  assert.equal(summary.tokens_per_landed, 200);
+  assert.equal(summary.previous_tokens_per_landed, 100);
+  assert.equal(summary.change, 1);
+  assert.equal(summary.rework_share, 0.2);
+  assert.deepEqual(summary.average_time, { working_ms: 3 * minute, waiting_ms: 7 * minute });
+  assert.deepEqual(summary.stages.map(stage => [stage.name, stage.working_ms / minute, stage.waiting_ms / minute]),
+    [['Plan', 0, 1], ['Build', 3, 1], ['Verify', 0, 0], ['You', 0, 4], ['Ship', 0, 1]]);
 });

@@ -319,7 +319,14 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (action === 'go-back') return send(res, await selfUpdate.goBack());
     }
     if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));
-    if (path === '/api/insights') { if (method !== 'GET') throw new ForemanError('Use GET to read insights.', 405); return send(res, await usageInsights(store, { project: url.searchParams.get('project') || undefined, days: url.searchParams.get('days') })); }
+    if (path === '/api/insights') {
+      if (method !== 'GET') throw new ForemanError('Use GET to read insights.', 405);
+      const dashboard = url.searchParams.has('dashboard') ? {
+        from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined,
+        previousFrom: url.searchParams.get('previousFrom') || undefined,
+      } : undefined;
+      return send(res, await usageInsights(store, { project: url.searchParams.get('project') || undefined, days: url.searchParams.get('days'), dashboard }));
+    }
     if (path === '/api/context/rules-review' && method === 'POST') {
       const input = await body(req);
       if (typeof input.project !== 'string') throw new ForemanError('Choose a project for the rules review.');

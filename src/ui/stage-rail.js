@@ -1,5 +1,5 @@
 const minutes = ms => Math.round((ms || 0) / 60000);
-const duration = ms => ms < 60000 ? `${Math.round(ms / 1000)} s` : `${minutes(ms)} min`;
+export const duration = ms => ms < 60000 ? `${Math.round(ms / 1000)} s` : `${minutes(ms)} min`;
 const measured = ({ working_ms, waiting_ms }) => `${minutes(working_ms)} min working, ${minutes(waiting_ms)} min waiting`;
 const statusWords = {
   passed: "Passed", running: "Running", next: "Next", failed: "Failed",
@@ -181,4 +181,14 @@ export function taskTop(page, {
     ${taskBrief(t.request?.length > 600 ? `<details class="adv"><summary>Read the full request</summary>${request}</details>` : request,
       data.latest_events || [], t.id, { esc, clock })}
     ${details}`;
+}
+
+
+export function stageTimeBar(stage, max, esc, timeSplit) {
+  const { name, working_ms: work, waiting_ms: wait } = stage;
+  const bar = work + wait > 0 ? `<div class="ins-track stage-time-track" aria-hidden="true">
+    ${work > 0 ? `<span style="width:${100 * work / max}%"></span>` : ""}
+    ${wait > 0 ? `<span data-stage-state="wait" style="width:${100 * wait / max}%"></span>` : ""}
+    </div>` : "";
+  return `<li><div><strong>${esc(name)}</strong><span class="hint">${timeSplit(work, wait)}</span></div>${bar}</li>`;
 }

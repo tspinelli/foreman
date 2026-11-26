@@ -3,13 +3,13 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 const number = (n) => Number(n || 0).toLocaleString();
 const share = (n) => `${Math.round((n || 0) * 100)}%`;
 const one = (n) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
-const stepName = (s) => ({ code: 'Coding', plan: 'Planning', critic: 'Plan check', check: 'Checks', review: 'Review', security: 'Security review', research: 'Research', chat: 'Chat' })[s] || s;
+export const stepName = (s) => ({ code: 'Coding', plan: 'Planning', critic: 'Plan check', check: 'Checks', review: 'Review', security: 'Security review', research: 'Research', chat: 'Chat', arbiter: 'Resolve review findings', mapping: 'Project mapping' })[s] || s;
 export function outcomeText(group) {
   if (!group.tasks) return '0 finished tasks. Waiting for results.';
   return `${number(group.tasks)} finished tasks, ${share(group.accepted)} accepted, ${group.fixes.toFixed(2)} fix rounds per task, ${number(group.median_tokens)} median tokens per task`;
 }
-function bars(rows, steps = false) {
-  return `<ul class="ins-bars">${rows.map(r => `<li><div><span>${esc(steps ? stepName(r.label) : r.label)}</span><span>${share(r.share)}, ${number(r.new_tokens)} tokens</span></div><div class="ins-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, r.share * 100))}%"></span></div></li>`).join('')}</ul>`;
+function bars(rows) {
+  return `<ul class="ins-bars">${rows.map(r => `<li><div><span>${esc(r.label)}</span><span>${share(r.share)}, ${number(r.new_tokens)} tokens</span></div><div class="ins-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, r.share * 100))}%"></span></div></li>`).join('')}</ul>`;
 }
 export const suggestionKey = (s) => s.apply ? `${s.apply.project}:${s.review ? "review:" : ""}${s.apply.key}` : '';
 export function changeSentence(c) {
@@ -18,13 +18,13 @@ export function changeSentence(c) {
   const label = (rule) => rule?.agent !== before?.agent || after?.agent !== before?.agent ? `${rule?.agent === 'codex' ? 'Codex' : 'Claude'} ${rule?.model || 'default'}` : rule?.model || "agent's default";
   return `${name}${c.scope === 'small' ? ' on small tasks' : ''}: ${before === 'inherited' ? 'inherited setting' : label(before)} to ${label(after)}`;
 }
-export function suggestionHtml(s, index, state = {}, chip = '', allowDismiss = false) {
+export function suggestionHtml(s, index, state = {}, chip = '', allowDismiss = false, quietApply = false) {
   if (s.hint) return `<article class="card prose" data-tuning-card="${index}">${chip}<p class="hint">${esc(s.title)}. ${esc(s.why)}</p></article>`;
   const heading = s.review ? 'h4' : 'h3';
   return `<article class="${s.review ? 'prose' : 'card prose'}" data-tuning-card="${index}">${chip}<${heading}>${esc(s.title)}</${heading}><p>${esc(s.why)}</p>
     ${s.review ? `<details class="adv"><summary>Two example tasks</summary><ul class="rows">${s.review.examples.map(t => `<li><a href="/t/${encodeURIComponent(t.id)}">${esc(t.title)}</a></li>`).join('')}</ul></details><p class="hint">${esc(s.apply.description)}</p>` : ''}
     ${(s.apply?.changes || []).map(c => `<p>${esc(changeSentence(c))}</p>`).join('')}
-    <div class="actions">${s.apply ? (state.appliedId || s.apply.proposalId) ? `<span class="ok-line" role="status">${s.review && !s.apply.planCheck ? `Proposed. <a href="/p/${encodeURIComponent(s.project)}/context">Open Context to approve</a>.` : 'Applied.'}</span><button type="button" class="quiet" data-tuning-action="undo" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Undoing…' : 'Undo'}</button>` : `<button type="button" class="primary" data-tuning-action="apply" ${state.busy ? 'disabled' : ''}>${state.busy && state.action !== 'dismiss' ? 'Applying…' : 'Apply'}</button>${allowDismiss && !s.review ? `<button type="button" class="quiet" data-tuning-action="dismiss" ${state.busy ? 'disabled' : ''}>${state.busy && state.action === 'dismiss' ? 'Dismissing…' : 'Dismiss'}</button>` : ''}${state.undone ? '<span role="status">Undone.</span>' : ''}` : ''}${s.action?.href ? `<a href="${esc(s.action.href)}">${esc(s.action.label)}</a>` : ''}</div>
+    <div class="actions">${s.apply ? (state.appliedId || s.apply.proposalId) ? `<span class="ok-line" role="status">${s.review && !s.apply.planCheck ? `Proposed. <a href="/p/${encodeURIComponent(s.project)}/context">Open Context to approve</a>.` : 'Applied.'}</span><button type="button" class="quiet" data-tuning-action="undo" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Undoing…' : 'Undo'}</button>` : `<button type="button" class="${quietApply ? 'quiet' : 'primary'}" data-tuning-action="apply" ${state.busy ? 'disabled' : ''}>${state.busy && state.action !== 'dismiss' ? 'Applying…' : 'Apply'}</button>${allowDismiss && !s.review ? `<button type="button" class="quiet" data-tuning-action="dismiss" ${state.busy ? 'disabled' : ''}>${state.busy && state.action === 'dismiss' ? 'Dismissing…' : 'Dismiss'}</button>` : ''}${state.undone ? '<span role="status">Undone.</span>' : ''}` : ''}${s.action?.href ? `<a href="${esc(s.action.href)}">${esc(s.action.label)}</a>` : ''}</div>
     ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ''}</article>`;
 }
 export function projectMapHtml(map) {
@@ -109,12 +109,12 @@ function contextTrialsHtml(trials, project) {
     }).join('')}</details></section>`;
 }
 
-function suggestionsHtml(suggestions, options) {
+export function suggestionsHtml(suggestions, options) {
   const cards = [], reviews = new Map();
   suggestions.forEach((s, i) => {
     if (!s.apply && !(s.action?.href && s.action?.label)) return;
     const chip = options.projectChip?.(s) || '';
-    const card = suggestionHtml(s, i, options.states?.get(suggestionKey(s)), s.review ? '' : chip, options.allowDismiss);
+    const card = suggestionHtml(s, i, options.states?.get(suggestionKey(s)), s.review ? '' : chip, options.allowDismiss, options.quietApply);
     if (!s.review) { cards.push(card); return; }
     if (!reviews.has(s.project)) reviews.set(s.project, { chip, review: s.review, cards: [] });
     reviews.get(s.project).cards.push(card);
@@ -128,13 +128,16 @@ function suggestionsHtml(suggestions, options) {
 export function insightsHtml(data, options = {}) {
   if (!data) return '';
   const r = data.rework;
-  return `<section class="stack insights" aria-label="Where the tokens went"><div class="card form"><h2>Where the tokens went</h2><p>${number(data.totals.new_tokens)} new tokens over ${number(data.totals.runs)} runs. ${share(data.totals.cached_share)} of input was cached.</p></div>
-    ${data.totals.runs ? `<div class="ins-breakdowns">${[['By step', data.by_step, true], ['By model', data.by_model], ['By project', data.by_project]].map(([title, rows, steps]) => `<div class="card"><h3>${title}</h3>${bars(rows, steps)}</div>`).join('')}</div><div class="card"><h3>First pass and rework</h3>${bars([{ label: 'First pass', share: r.first_pass_share, new_tokens: r.first_pass_tokens }, { label: 'Fixes and owner changes', share: r.share, new_tokens: r.new_tokens }])}<p class="hint">Fixes follow recorded check failures. Owner changes count until the task is ready again. Retries alone do not count as rework.</p></div>` : '<p class="empty">Start a task to see its token breakdowns here.</p>'}
+  return `<section class="stack insights" aria-label="Usage details">
+    <section class="card"><details class="adv"><summary>First pass and rework</summary>
+      ${data.totals.runs ? bars([{ label: 'First pass', share: r.first_pass_share, new_tokens: r.first_pass_tokens }, { label: 'Fixes and owner changes', share: r.share, new_tokens: r.new_tokens }]) : '<p class="empty">Start a task to see its token breakdown here.</p>'}
+      <p class="hint">Fixes follow recorded check failures. Owner changes count until the task is ready again. Retries alone do not count as rework.</p>
+    </details></section>
     ${reworkHtml(data.stuck)}
     ${r.push_retries > 0 ? `<p class="hint">Pushes retried because main moved: ${number(r.push_retries)}</p>` : ''}
     ${contextTrialsHtml(data.context_trials, options.project)}
     ${projectMapHtml(data.project_map)}
-    <h2>Suggestions</h2>${suggestionsHtml(data.suggestions, options)}</section>`;
+    </section>`;
 }
 
 export function ruleText(rule) {
