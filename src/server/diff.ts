@@ -73,12 +73,14 @@ export async function mergeReviewDiff(store: ForemanStore, task: Task) {
     files.push({ name: file, conflict, proposed });
   }
   const review = task.merge_review;
-  let from = review.with && (await store.getTask(review.with).catch(() => undefined))?.title;
+  const newer = review.with && await store.getTask(review.with).catch(() => undefined);
+  const landed = newer && (await store.readEvents(newer.id)).findLast(event => event.data.action === 'landed')?.t;
+  let from = newer ? newer.title : undefined;
   if (!from && /^[a-f0-9]{7,64}$/i.test(review.incoming)) {
     try {
       const project = await store.getProject(task.project);
       from = (await run('git', ['log', '-1', '--format=%s', review.incoming, '--'], { cwd: project.repo, timeout: 5000 })).stdout.trim();
     } catch { /* A proposal can outlive its incoming commit. */ }
   }
-  return { diff, files, from };
+  return { diff, files, from, newer: { id: review.with, landed } };
 }

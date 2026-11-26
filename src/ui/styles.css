@@ -879,3 +879,11 @@ html { overflow-anchor: none; }
 @media (max-width: 32rem) {
   .setting-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+.merge-wait { background: var(--wait); border-color: var(--wait-line); color: var(--wait-ink); }
+.merge-wait p { max-width: 52rem; }
+.merge-versions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.merge-versions > section { min-width: 0; }
+.merge-proposed { border-color: var(--accent); }
+#merge-diff-host:not([data-approval-ready]) + .merge-review-actions [data-act="use-resolution"] { display: none; }
+#task:has(#merge-review) [data-act="cancel"] { color: var(--bad-ink); }

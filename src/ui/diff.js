@@ -12,7 +12,7 @@ export function commentsNote(taskId) {
 }
 export function clearComments(taskId) { comments.delete(taskId); }
 
-function textLines(before, after) {
+export function textLines(before, after) {
   const lines = (text) => text ? text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : [];
   const old = lines(before), next = lines(after);
   const rows = [];

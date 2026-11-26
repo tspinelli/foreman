@@ -77,7 +77,7 @@ export class StuckOperator {
         return;
       }
       let action = '', button = '', check = false;
-      if (task.merge_review && ['merge', 'merge-sensitive'].includes(key)) button = 'Use this resolution';
+      if (task.merge_review && ['merge', 'merge-sensitive'].includes(key)) button = 'Approve this result and land';
       else if (key === 'prepare') {
         const details = await buildDetails(this.store, id);
         check = details.source === 'check';

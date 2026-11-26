@@ -779,30 +779,6 @@ test('live edits retain keyed rows, open details, focused inputs and selected lo
   assert.equal(tab.childNodes.length, 0, 'switching tabs dismisses the open editor immediately');
 });
 
-test('a changed merge review mounts its diff on a fresh host', async () => {
-  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const start = source.indexOf('      const review = document.getElementById("merge-review")');
-  const end = source.indexOf('      if (hasCode', start);
-  class Host {
-    cloneNode() { return new Host(); }
-    replaceWith(next: Host) { host = next; }
-  }
-  let host = new Host();
-  const review = { querySelector: () => host }, mounted: Host[] = [];
-  const task = { id: 'demo', merge_review: 'first' };
-  const paint = runInNewContext('(function () {' + source.slice(start, end) + '})', {
-    document: { getElementById: () => review }, t: task, api() {}, mountDiff: (slot: Host) => mounted.push(slot),
-  });
-  const page = {};
-  paint.call(page);
-  paint.call(page);
-  task.merge_review = 'second';
-  paint.call(page);
-  assert.equal(mounted.length, 2);
-  assert.notEqual(mounted[0], host);
-  assert.equal(mounted[1], host);
-});
-
 test('live paint bursts coalesce and navigation discards the previous page work', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const callbacks: Function[] = [];

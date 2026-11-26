@@ -13,7 +13,7 @@ test('rework compares local periods and drafts one open backlog fix per recurrin
   const proposal = "Couldn't finish the task: The managed rules changed since this proposal; review a new proposal.";
   assert.deepEqual([merge, push, proposal].map(text => stuckReason(text).key), ['merge', 'push', 'proposals']);
   assert.equal(stuckReason("Couldn't merge: the latest main changed the same lines, but a file is marked sensitive for this project").key, 'merge-sensitive');
-  assert.equal(stuckReason("Couldn't merge: the latest main changed the same lines in src/integrations/jira.ts, and src/integrations/jira.ts is marked sensitive. An agent prepared a resolution in the task's copy. Review it below, then choose Use this resolution or I'll resolve it myself.").key, 'merge-sensitive');
+  assert.equal(stuckReason("Couldn't merge: the latest main changed the same lines in src/integrations/jira.ts, and src/integrations/jira.ts is marked sensitive. An agent prepared a resolution in the task's copy. Open Merge review below to choose what happens next.").key, 'merge-sensitive');
   assert.equal(stuckReason("Couldn't merge: We have moved our SSH host to ssh.bitbucket.org.").key, 'landing-git');
   const first = [event(10, 'stuck', proposal), event(20, 'stuck', push), event(20, 'retried', 'Retried the task.'), event(21, 'stuck', merge), event(21, 'stuck', merge)];
   const second = [event(20, 'stuck', push), event(21, 'stuck', push), event(21, 'done', 'Finished the task.')];

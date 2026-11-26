@@ -147,16 +147,16 @@ export function bindStageRail(root, page) {
 export function taskTop(page, {
   esc, clock, md, breadcrumb, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
   updateHint, live, statusSentence, folderPath, reviewFindings, agentNote, actionsHtml, backlogControls,
-  taskLinks, taskEditor, imagePreview, tnum,
+  taskLinks, taskEditor, imagePreview, tnum, mergeReview = "",
 }) {
-  const { data, buildDetails, conflictPanel, jira, jiraError, selectedStage } = page;
+  const { data, buildDetails, jira, jiraError, selectedStage } = page;
   const { task: t, events } = data;
   const acts = actionsHtml(t, { mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main" });
-  const stageReason = t.state === "stuck" ? buildDetails?.may_be_fixed?.reason || statusSentence(t)
+  const manualMerge = t.state === "stuck" && t.resolve_files?.length;
+  const stageReason = t.state === "stuck" ? buildDetails?.may_be_fixed?.reason || statusSentence(t).replace("Review it below, then choose Use this resolution or I'll resolve it myself", "Open Merge review below to choose what happens next")
     : t.state === "decision" ? statusSentence(t) : "";
   const stageControls = `
-      ${t.state === "stuck" && t.worktree ? folderPath(t.worktree) : ""}
-      ${t.state === "stuck" && t.resolve_files?.length ? `<div id="conflict-status"${conflictPanel ? "" : " data-loading"}>${conflictPanel || '<p class="hint">Checking the conflicted files…</p>'}</div>` : ""}
+      ${t.state === "stuck" && t.worktree && !manualMerge ? folderPath(t.worktree) : ""}
       ${activeRounds?.length ? reviewFindings(activeRounds, reviewGate, t.id, true) : ""}${agentNote(t, data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}`;
   const stageSide = `${backlogControls(t)}${actionsHtml(t, { stagePart: "side" })}
     ${["done", "cancelled"].includes(t.state) ? "" : '<button type="button" class="quiet" data-task-open="conversation">Add a note</button>'}
@@ -177,6 +177,7 @@ export function taskTop(page, {
   return `
     ${taskHeading(t, breadcrumb, { esc, clock })}
     ${stageRail(t, selectedStage, { esc, reason: stageReason, controls: stageControls, side: stageSide })}
+    ${mergeReview}
     ${taskBrief(t.request?.length > 600 ? `<details class="adv"><summary>Read the full request</summary>${request}</details>` : request,
       data.latest_events || [], t.id, { esc, clock })}
     ${details}`;

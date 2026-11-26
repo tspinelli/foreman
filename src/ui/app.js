@@ -6,7 +6,7 @@ import { fitText, imagePreview } from "./ui-helpers.js";
 import { bindStageRail, taskTop } from "./stage-rail.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
 
-let chatModule, setupModule, buildErrors, insightsModule, featuresModule;
+let chatModule, setupModule, buildErrors, insightsModule, featuresModule, mergeReviewModule;
 
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
@@ -686,10 +686,11 @@ function actionsFor(t) {
     ];
     if (t.merge_review) {
       list[0].primary = false;
-      list.unshift({ key: "use-resolution", action: "use-resolution", label: "Use this resolution", busy: "Applying…", primary: true },
+      list[1] = { ...list[1], label: "Ask for a different merge", note: "What should the merge do differently?", send: "Request a different merge" };
+      list.unshift({ key: "use-resolution", action: "use-resolution", label: "Approve this result and land", busy: "Applying…", primary: true },
         { key: "resolve-myself", action: "resolve-myself", label: "I'll resolve it myself", busy: "Saving…" });
     }
-    if (!push && /budget|time|token/i.test(t.needs_you_reason || "")) list.unshift({ key: "more-budget", action: "more-budget", label: "Give it more time", busy: "Continuing…", primary: true }), (list[1].primary = false);
+    if (!push && /budget|time|token/i.test(t.needs_you_reason || "")) list.unshift({ key: "more-budget", action: "more-budget", label: "Give it more time", busy: "Continuing…", primary: !t.merge_review }), (list[1].primary = Boolean(t.merge_review));
     if ((t.gates || []).some((g) => g.status === "failed" && (g.rounds === 2 && (t.needs_you_reason || "").startsWith(`${g.name} still fails after two fix attempts:`) || (t.needs_you_reason || "").startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || (g.detail || "").startsWith("The check itself couldn't run:") && t.needs_you_reason === g.detail || t.landing && (t.needs_you_reason || "").startsWith("The checks failed after merging newer work:")))) list.push({ key: "accept-anyway", action: "accept-anyway", label: "Accept anyway", busy: "Accepting…", ...buildBox(t) });
     if (!t.kind && t.needs_you_reason === "The agent finished without changing anything." && !t.mismatch && !t.landing && (t.gates || []).every((g) => ["passed", "skipped"].includes(g.status))) list.push({ key: "accept", action: "accept", label: (t.has_result ?? Boolean(t.result?.trim())) ? "Accept the earlier work" : "Accept as done", busy: "Accepting…", ...buildBox(t) });
     if (t.mismatch && !t.mismatch.handoff) list.push({ key: "handoff", action: "handoff", label: `Hand off to ${t.mismatch.project}`, busy: "Handing off…" });
@@ -1038,12 +1039,13 @@ async function sendAnswers(taskId) {
 function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart } = {}) {
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
   const list = actionsFor(t).filter(a => (showCancelOnly || t.needs_you) &&
-    (!stagePart || (a.key === "cancel") === (stagePart === "side")));
+    (t.merge_review && ["use-resolution", "resolve-myself", "retry-note"].includes(a.key)
+      ? stagePart === "merge" : stagePart !== "merge" && (!stagePart || (a.key === "cancel") === (stagePart === "side"))));
   if (!list.length) {
     const error = stagePart === "main" && store.errors.get(t.id);
     return error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : "";
   }
-  if (mayBeFixed) {
+  if (mayBeFixed && !t.merge_review) {
     const retry = list.find(a => a.key === "retry");
     if (retry) {
       for (const action of list) action.primary = action === retry;
@@ -1201,7 +1203,7 @@ async function act(taskId, key) {
   const draft = store.drafts.get(taskId);
   const gate = t.decision?.gate || t.gates?.find(g => g.status === "failed")?.key;
   let selection;
-  if (["review", "security"].includes(gate) && (key === "retry-note" || t.decision?.gate && a.answer)) {
+  if (["review", "security"].includes(gate) && !t.merge_review && (key === "retry-note" || t.decision?.gate && a.answer)) {
     try {
       const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId) + "?view=review");
       const round = detail.review_rounds?.[gate]?.at(-1);
@@ -2189,8 +2191,7 @@ const views = {
         ${taskTop(this, { esc, clock, md, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
           categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc),
           latestRetry, reviewGate, activeRounds, updateHint, live: LIVE.has(t.state), statusSentence, folderPath,
-          reviewFindings, agentNote, actionsHtml, backlogControls, taskLinks, taskEditor, imagePreview, tnum })}
-        ${t.state === "stuck" && t.merge_review ? `<details class="adv" id="merge-review" open><summary>Proposed resolution</summary><p class="hint">Each card shows this task's version, the newer work on main, and the proposed result. Highlights show where each part came from. Nothing is merged until you choose.</p><div id="merge-diff-host" data-diff-host></div></details>` : ""}
+          reviewFindings, agentNote, actionsHtml, backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, actionsHtml, { folderPath, conflictPanel: this.conflictPanel }) })}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Agent commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
@@ -2289,18 +2290,7 @@ const views = {
       wireTaskEditor(t, () => this.refresh());
       document.getElementById("diff-host").hidden = tab !== "changes";
       // The diff lives outside the repainted region so comments and scroll survive live updates.
-      const review = document.getElementById("merge-review");
-      const reviewKey = review && JSON.stringify([t.id, t.merge_review]);
-      if (review && (review !== this.review || this.reviewKey !== reviewKey)) {
-        let host = review.querySelector("#merge-diff-host");
-        if (review === this.review) {
-          const fresh = host.cloneNode(false);
-          host.replaceWith(fresh);
-          host = fresh;
-        }
-        mountDiff(host, { taskId: t.id + ":merge", api, url: `/api/tasks/${encodeURIComponent(t.id)}/merge-diff` });
-      }
-      this.review = review; this.reviewKey = reviewKey;
+      const review = mergeReviewModule.syncMergeReview(document.getElementById("merge-diff-host"), t, api, mountDiff);
       if ((review || this.diffView) && typeof scrollTo === "function" && scrollY !== keepY) scrollTo(0, keepY);
       const diffState = JSON.stringify([t.state, t.feature]);
       if (hasCode && tab === "changes" && !this.diffView) { this.diffView = mountDiff(document.getElementById("diff-host"), { taskId: t.id, api }); this.diffState = diffState; }
@@ -2924,6 +2914,7 @@ async function render() {
       /^(task|projectChat)$/.test(name) && (chatModule || import("./chat.js").then(module => chatModule = module)),
       /^(projectNew|projectEdit|settings|release)$/.test(name) && (setupModule || import("./setup.js").then(module => setupModule = module)),
       name === "task" && (buildErrors || import("./build-errors.js").then(module => buildErrors = module)),
+      name === "task" && (mergeReviewModule || import("./page-merge-review.js").then(module => mergeReviewModule = module)),
       /^(task|projectEdit)$/.test(name) && (insightsModule || import("./insights.js").then(module => insightsModule = module)),
       /^(project|task|release)$/.test(name) && (featuresModule || import("./features.js").then(module => featuresModule = module)),
     ]);

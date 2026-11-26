@@ -1355,7 +1355,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         hashes.push(digest(bytes));
       }
       await this.#save(ctx, current => ({ ...current, landing: { checks_pending: true, isolate: current.landing?.isolate }, merge_review: { head, incoming, index, files, hashes, with: collision } }));
-      return stop(`${sensitive} is marked sensitive. An agent prepared a resolution in the task's copy. Review it below, then choose Use this resolution or I'll resolve it myself`);
+      return stop(`${sensitive} is marked sensitive. An agent prepared a resolution in the task's copy. Open Merge review below to choose what happens next`);
     } catch (error) { why = firstLine(error); }
     if (why) {
       if (await run(['rev-parse', 'HEAD']) !== head || !await merging()) {

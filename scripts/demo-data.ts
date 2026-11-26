@@ -1,5 +1,6 @@
 import { utimes } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { dirname, join, resolve } from 'node:path';
 import { ForemanStore, atomicWrite } from '../src/core/index.ts';
 import { propose } from '../src/core/proposals.ts';
 import { renderResearch } from '../src/core/research.ts';
@@ -98,6 +99,38 @@ else {
         }
       }
     }
+    const newer = await store.createTask('field-guide', { title: 'Keep the downloaded guide during a retry', request: 'Keep the previous download available.' });
+    for (const action of paths.done) {
+      const result = await store.transition(newer.id, action);
+      if (!result.ok) throw new Error(result.error.message);
+    }
+    const review = await store.createTask('field-guide', { title: 'Show when a download can be retried', request: 'Make it clear when a guide is ready to retry.' });
+    const conflict = [
+      '<<<<<<< HEAD', 'const prompt = "Try the download again";', '||||||| base', 'const prompt = "Download failed";',
+      '=======', 'const prompt = "Your saved guide is available";', '>>>>>>> main',
+      'export { prompt };',
+      '<<<<<<< HEAD', 'const status = "Ready to retry";', '||||||| base', 'const status = "Download unavailable";',
+      '=======', 'const status = "Saved guide ready";', '>>>>>>> main', 'export { status };', '',
+    ].join('\n');
+    const proposed = [
+      'const prompt = "Open your saved guide or try the download again";', 'export { prompt };',
+      'const status = "Saved guide ready. Download can be retried.";', 'export { status };', '',
+    ].join('\n');
+    const snapshots = join(dirname(await store.taskFile(review.id)), 'merge-review');
+    const worktreeRoot = await store.path('demo-worktrees');
+    const worktree = join(worktreeRoot, review.id);
+    const settings = await store.readSettings();
+    await store.writeSettings({ ...settings, worker: { ...settings.worker, worktree_root: worktreeRoot } });
+    await atomicWrite(join(snapshots, '0.conflict'), conflict);
+    await atomicWrite(join(snapshots, '0.proposed'), proposed);
+    await atomicWrite(join(worktree, 'download.js'), conflict);
+    await store.updateTask(review.id, task => ({ ...task, state: 'stuck', needs_you: true,
+      needs_you_reason: 'Newer work on main changed the same lines. Open Merge review below to choose what happens next.',
+      worktree, landing: { checks_pending: true }, merge_review: {
+        files: ['download.js'], with: newer.id, head: '0'.repeat(40), incoming: '1'.repeat(40), index: '2'.repeat(64),
+        hashes: [createHash('sha256').update(proposed).digest('hex')],
+      },
+    }));
     for (const alternatives of [false, true]) {
       const title = alternatives ? 'Choose how to store downloaded guides' : 'Make field guides available offline';
       const task = await store.createTask('field-guide', { title, request: title, kind: 'research' });

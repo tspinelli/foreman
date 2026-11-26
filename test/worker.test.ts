@@ -406,6 +406,22 @@ test('scenario: a pending restart lets queued work start while a command runs', 
   assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 1);
 });
 
+test('scenario: a sensitive landing conflict directs the owner to Merge review', async t => {
+  const f = await fixture(t, 'Fix answer.js plan-files');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), gates: { sensitive: ['answer'] } });
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start();
+  await f.state('ready');
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
+  f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work', '-m', 'Foreman task trial-0099'); f.git('push', '-q');
+  await f.store.transition(f.task.id, 'accept');
+  const stuck = await f.state('stuck');
+  assert.equal(stuck.merge_with, 'trial-0099');
+  assert.match(stuck.needs_you_reason, /trial-0099.*marked sensitive.*Open Merge review below/);
+});
+
 for (const mode of ['worktree only', 'cached packages', 'changed packages']) test(`scenario: setup with ${mode} takes the same-project test lane only for an install`, async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 1 });
