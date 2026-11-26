@@ -248,11 +248,8 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--font-mono); }
 .rows .sub { grid-column: 1 / -1; margin-top: var(--s1); font-size: 0.9rem; color: var(--soft); }
 .rows .sub code { font-family: var(--font-mono); overflow-wrap: anywhere; }
 .rows .sub:empty { display: none; }
-#machine-card .rows li { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 #health .rows li { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
 #health .rows li > :is(button, a) { justify-self: start; }
-#provider-rows .form { gap: var(--s2); overflow-wrap: anywhere; }
-#provider-rows .sec-head label { margin-bottom: 0; }
 #chat-notifications { justify-self: start; }
 .state { --tone: var(--tone-quiet); font: 600 0.8rem/1.3 var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0.3rem 0.6rem; border-radius: 999px; background: var(--bg); color: var(--ink); border: 1px solid var(--card-line); display: inline-block; }
 .state.live { --tone: var(--tone-info); }
@@ -809,4 +806,31 @@ html { overflow-anchor: none; }
 }
 .updates-above button.quiet {
   background: var(--sheet); color: var(--accent);
+}
+
+/* Settings */
+.settings-layout { display: grid; grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr); gap: var(--s5); }
+.settings-nav { display: flex; flex-direction: column; align-items: stretch; align-self: start; gap: var(--s1); min-width: 0; }
+.settings-nav button.quiet { text-align: start; color: var(--accent); padding-inline: var(--s3); }
+.settings-nav [aria-current="page"] { background: var(--sheet); border-color: var(--line); color: var(--ink); font-weight: 600; }
+.settings-panel[hidden] { display: none; }
+.settings-panel > h2 { margin: 0; }
+.setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s3) var(--s5);
+  align-items: start; border-top: 1px solid var(--line); padding-block: var(--s3); min-width: 0; overflow-wrap: anywhere; }
+.setting-row label { margin: 0; }
+.setting-control { min-width: 0; }
+.setting-control :is(input, select, textarea) { max-width: 100%; }
+.setting-control input[type="checkbox"] { min-height: auto; }
+.setting-control .state { margin-inline-end: var(--s2); }
+.setting-feedback:has([data-save-status]:empty):has([data-undo-setting][hidden]) { display: none; }
+#machine-reading .rows li { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.settings-layout > *, #pe > *, #pe .form > * { min-width: 0; }
+:is(#pe, .settings-panel) .form .two:has(> div > .setting-row) { grid-template-columns: minmax(0, 1fr); }
+#pe :is(label, .hint, summary, .file), .settings-panel :is(summary, .hint, .file) { overflow-wrap: anywhere; }
+@media (max-width: 44rem) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  .settings-nav { flex-direction: row; flex-wrap: wrap; }
+}
+@media (max-width: 32rem) {
+  .setting-row { grid-template-columns: minmax(0, 1fr); }
 }

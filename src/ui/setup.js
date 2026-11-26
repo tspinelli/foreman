@@ -41,7 +41,11 @@ function hint(field, changed = false) {
   input.insertAdjacentElement('afterend', p);
 }
 export function mountSetup(host, { api, mountDiff, folder, project, initial, adding = false }) {
-  host.innerHTML = `<h2>${adding ? 'What Foreman found' : "Check this project's setup"}</h2><p class="hint">Foreman checks how this project is built and tested, and suggests changes. Look again re-reads the files for free; Ask an agent uses one read-only agent run. Suggestions are not saved until you save the project.</p><div class="actions"><button type="button" data-setup="look">Look again</button><button type="button" data-setup="agent">${adding ? 'Ask an agent to work out the setup' : 'Ask an agent'}</button></div><div data-setup-result aria-live="polite"></div><div class="form" data-preparation-info></div>`;
+  host.innerHTML = `<h2>${adding ? 'What Foreman found' : "Check this project's setup"}</h2><p class="hint">Foreman checks how this project is built and tested, and suggests changes. Look again re-reads the files for free; Ask an agent uses one read-only agent run. ${adding ? "Suggestions are saved when you add the project." : "Choose Use this to save an individual suggestion."}</p><div class="actions"><button type="button" data-setup="look">Look again</button><button type="button" data-setup="agent">${adding ? 'Ask an agent to work out the setup' : 'Ask an agent'}</button></div><div data-setup-result aria-live="polite"></div><div class="form" data-preparation-info></div>`;
+  const apply = (input, value) => {
+    input.value = value;
+    if (!adding) input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
   function testPickers(files) {
     for (const select of document.querySelectorAll('[data-test-picker]')) {
       select.replaceChildren(new Option('Choose a test to add…', ''));
@@ -49,7 +53,7 @@ export function mountSetup(host, { api, mountDiff, folder, project, initial, add
       select.hidden = !files?.length;
       select.onchange = () => {
         const list = document.getElementById(select.dataset.testPicker);
-        list.value = [...new Set([...list.value.split('\n').map(line => line.trim()), select.value].filter(Boolean))].join('\n');
+        apply(list, [...new Set([...list.value.split('\n').map(line => line.trim()), select.value].filter(Boolean))].join('\n'));
         select.value = '';
       };
     }
@@ -63,8 +67,8 @@ export function mountSetup(host, { api, mountDiff, folder, project, initial, add
       const detected = info.build_gate_suggestion?.command;
       const button = gate.querySelector('button');
       button.disabled = !detected;
-      button.onclick = () => { gate.querySelector('#pf-build-command').value = detected; };
-      gate.querySelector('[data-build-detection]').textContent = detected ? 'Use the detected command to fill in the field, then save.' : 'Foreman could not detect a compile command. Enter one to turn the gate on.';
+      button.onclick = () => apply(gate.querySelector('#pf-build-command'), detected);
+      gate.querySelector('[data-build-detection]').textContent = detected ? 'Use the detected command to save it as the compile command.' : 'Foreman could not detect a compile command. Enter one to turn the gate on.';
       if (info.build_gate_ms != null) gate.querySelector('[data-build-time]').textContent = `The last gate build took ${buildTime(info.build_gate_ms)}. Turn this off if it costs more than it saves.`;
     }
     const size = n => n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.round(n / 1048576) + ' MB';
@@ -110,7 +114,7 @@ export function mountSetup(host, { api, mountDiff, folder, project, initial, add
     const found = proposals.filter(f => f.value && f.id !== 'pf-release');
     out.innerHTML = `${adding ? `<ul>${found.map(f => `<li><strong>${esc(f.label)}:</strong> ${esc(f.value)} <span class="soft">${esc(f.why)}</span></li>`).join('')}</ul>` : ''}
       ${Object.keys(s.prepare?.generated_from || {}).length ? `<ul class="rows"><li><strong>Generated files</strong><span class="sub">${Object.entries(s.prepare.generated_from).map(([path, sources]) => esc(path + ' from ' + sources.join(' + '))).join('<br>')}</span><span class="hint">Foreman regenerates these when their source changes.</span></li></ul>` : ''}
-      ${changes.length ? `<p class="hint">Review each difference. Use this puts it in the form; Save keeps it.</p>${changes.map((f, i) => `<div class="form inset-top"><h3>${esc(f.label)}</h3><div data-setup-diff="${i}"></div><p class="hint">${esc(f.why)}</p><div class="actions compact"><button type="button" data-setup-use="${i}">Use this</button></div></div>`).join('')}` : !adding ? '<p>No differences found.</p>' : ''}
+      ${changes.length ? `<p class="hint">Review each difference, then choose Use this to ${adding ? "fill in the form" : "save that setting"}.</p>${changes.map((f, i) => `<div class="form inset-top"><h3>${esc(f.label)}</h3><div data-setup-diff="${i}"></div><p class="hint">${esc(f.why)}</p><div class="actions compact"><button type="button" data-setup-use="${i}">Use this</button></div></div>`).join('')}` : !adding ? '<p>No differences found.</p>' : ''}
       ${(s.questions || []).length ? `<h3>Things only you can answer</h3><ul>${s.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
       ${notes.map(n => `<p class="hint">${esc(n)}</p>`).join('')}`;
     out.querySelectorAll('[data-setup-diff]').forEach(slot => {
@@ -121,7 +125,9 @@ export function mountSetup(host, { api, mountDiff, folder, project, initial, add
       const f = changes[Number(button.dataset.setupUse)], input = document.getElementById(f.id);
       // A select may need an option for a branch suggested by a fresh inspection.
       if (input.tagName === 'SELECT' && ![...input.options].some(o => o.value === f.value)) input.add(new Option(f.value, f.value));
-      input.value = f.value; hint(f); button.disabled = true; button.textContent = 'In the form. Save to keep it.';
+      hint(f);
+      apply(input, f.value);
+      if (adding) { button.disabled = true; button.textContent = "Added to the form"; }
     });
   };
   if (initial) show({ ...initial, name: adding ? document.getElementById('pf-name').value : undefined });

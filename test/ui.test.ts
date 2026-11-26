@@ -7,6 +7,7 @@ import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
 import { fitText } from '../src/ui/ui-helpers.js';
+import { settingSaves } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
 
 test('image previews retain the original source and are labeled buttons', () => {
@@ -15,6 +16,66 @@ test('image previews retain the original source and are labeled buttons', () => 
   assert.match(html, /title="View at original size"/);
   assert.match(html, /aria-label="View Before &quot;home&quot;\.png at original size"/);
   assert.match(html, /src="\/api\/image\?file=a&amp;version=2"/);
+});
+
+test('Tasks at once saves immediately and Undo saves the previous limit', async () => {
+  const source = await readFile(new URL('../src/ui/page-settings.js', import.meta.url), 'utf8');
+  const mount = runInNewContext(source.slice(source.indexOf('function bindMachineLimits('), source.indexOf('function providerRows(')) + '\nbindMachineLimits');
+  const status = { textContent: '' };
+  const undo = { hidden: true, disabled: false, onclick: async () => {} };
+  const tasks = { value: '3', focus() {}, onchange: async () => {} };
+  const heavy = { value: '1', focus() {}, onchange: async () => {} };
+  const writes: Record<string, number>[] = [];
+  let saved = { concurrency: 3, heavy_at_once: 1 };
+  const save = settingSaves(status, undo);
+  mount((id: string) => id === 'conc' ? tasks : heavy, () => save, async (body: Record<string, number>) => {
+    writes.push(JSON.parse(JSON.stringify(body)));
+    saved = { ...saved, ...body };
+    return saved;
+  });
+
+  tasks.value = '4';
+  const saving = tasks.onchange();
+  assert.equal(status.textContent, 'Saving…');
+  await saving;
+  assert.equal(saved.concurrency, 4);
+  assert.equal(status.textContent, 'Saved');
+  assert.equal(undo.hidden, false);
+  await undo.onclick();
+  assert.deepEqual(writes, [{ concurrency: 4 }, { concurrency: 3 }]);
+  assert.equal(saved.concurrency, 3);
+  assert.equal(Number(tasks.value), 3);
+  assert.equal(Number(heavy.value), 1);
+  assert.equal(status.textContent, 'Restored');
+  assert.equal(undo.hidden, true);
+});
+
+test('Settings opens the section in the address and writes the section when selected', async () => {
+  const source = await readFile(new URL('../src/ui/page-settings.js', import.meta.url), 'utf8');
+  const setup = source.slice(source.indexOf('const sections ='), source.indexOf('const checked =')).replace('export function', 'function');
+  const mount = runInNewContext(setup + '\nmountSettingsSections', { URLSearchParams });
+  const elements = new Map();
+  const root = { querySelector(selector: string) {
+    if (!elements.has(selector)) {
+      const attributes = new Map();
+      elements.set(selector, { hidden: false, attributes, setAttribute: attributes.set.bind(attributes), removeAttribute: attributes.delete.bind(attributes) });
+    }
+    return elements.get(selector);
+  }};
+  const address = { search: '?section=mac', hash: '' };
+  const navigation = { replaceState(_state: unknown, _title: string, url: string) {
+    address.search = new URL(url, 'http://localhost').search;
+  }};
+  mount(root, address, navigation);
+  assert.equal(root.querySelector('#settings-mac').hidden, false);
+  assert.equal(root.querySelector('#settings-appearance').hidden, true);
+  root.querySelector('.settings-nav').onclick({ target: { closest: () => ({ dataset: { section: 'agents' } }) } });
+  assert.equal(address.search, '?section=agents');
+  assert.equal(root.querySelector('#settings-mac').hidden, true);
+  assert.equal(root.querySelector('#settings-agents').hidden, false);
+  assert.equal(root.querySelector('[data-section="agents"]').attributes.get('aria-current'), 'page');
+  mount(root, { search: '', hash: '#health' }, navigation);
+  assert.equal(root.querySelector('#settings-data').hidden, false);
 });
 
 test('Context switches between four flat lists and updates the waiting count and prompt skills', async () => {
@@ -139,7 +200,14 @@ test('page modules are imported by the shell and use exported helpers', async ()
   }
   const imports = [...shell.matchAll(/import\(["']\.\/([^"']+)["']\)/g)].map(match => match[1]);
   for (const file of (await readdir(ui)).filter(file => /^page-.*\.js$/.test(file))) {
-    assert.ok(imports.includes(file), `app.js must import ${file} on demand`);
+    if (file === 'page-models.js') {
+      for (const owner of ['page-settings.js', 'page-project-settings.js']) {
+        const source = await readFile(new URL(owner, ui), 'utf8');
+        assert.match(source, /import\(["']\.\/page-models\.js["']\)/, `${owner} must import ${file} on demand`);
+      }
+    } else {
+      assert.ok(imports.includes(file), `app.js must import ${file} on demand`);
+    }
     assert.ok(!shell.split("\n").some(line => line.startsWith("import ") && line.includes(file)));
     const page = await readFile(new URL(file, ui), 'utf8');
     for (const match of page.matchAll(/^import\s*\{([^}]*)\}\s*from\s*["']\.\/app\.js["']/gm)) {

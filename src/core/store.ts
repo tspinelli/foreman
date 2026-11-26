@@ -313,6 +313,7 @@ export class ForemanStore {
       if (candidate.build_gate !== undefined && !buildGatePolicy(candidate.build_gate)) throw new ForemanError('Enter a simulator compile command or turn the Build gate off.');
       if (candidate.prepare !== undefined && !preparationPolicy(candidate.prepare)) throw new ForemanError('Preparation needs package, CocoaPods and generated folders inside the project, and commands as text.');
       if (!['codex', 'claude'].includes(candidate.agent)) throw new ForemanError('Choose Claude or Codex.');
+      if (id && input.jira === null) delete candidate.jira;
       const jiraFlows = object(candidate.jira) ? [candidate.jira, ...(Array.isArray(candidate.jira.also) ? candidate.jira.also : candidate.jira.also === undefined ? [] : [null])] : [null];
       if (candidate.jira !== undefined && jiraFlows.some((flow: any) => !object(flow) || typeof flow.project !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(flow.project) || ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].some(key => flow[key] !== undefined && typeof flow[key] !== 'string'))) throw new ForemanError('Enter Jira project keys such as HELP, separated by commas.');
       if (candidate.jira !== undefined && new Set(jiraFlows.map((flow: any) => flow.project.toUpperCase())).size !== jiraFlows.length) throw new ForemanError('Each Jira project key can be listed once.');

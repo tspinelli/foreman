@@ -868,31 +868,8 @@ document.addEventListener("toggle", ({ target }) => {
   poll();
 }, true);
 const gateLogs = new Map();
-const numberOptions = (values, selected) => [...new Set([...values, selected])].map(n => `<option value="${n}" ${n === selected ? "selected" : ""}>${n}</option>`).join("");
+const numberOptions = (values, selected, suggested) => [...new Set([...values, selected, ...(suggested == null ? [] : [suggested])])].map(n => `<option value="${n}" ${n === selected ? "selected" : ""}>${n}${n === suggested ? " (suggested)" : ""}</option>`).join("");
 const testFileLimits = Array.from({ length: 16 }, (_, i) => i + 1);
-function machineSettings(report, settings) {
-  const tasks = settings.concurrency ?? 3, heavy = settings.heavy_at_once ?? 1;
-  const controls = `<label for="conc">Tasks at once</label><select class="short-field" id="conc">${numberOptions([1, 2, 3, 4, 5, 6], tasks)}</select>
-    <p class="hint">Choose how many tasks Foreman can work on together. Chat replies can still run while tasks wait.</p>
-    <label for="heavy-jobs">Heavy jobs at once</label><select class="short-field" id="heavy-jobs">${numberOptions([1, 2, 3], heavy)}</select>
-    <p class="hint">Builds, installs and checks share these slots across projects. A release has the heavy slots to itself.</p>
-    <label for="landing-batch-size">Tasks per landing batch</label><select class="short-field" id="landing-batch-size" aria-describedby="landing-batch-hint">${numberOptions(Array.from({ length: 10 }, (_, i) => i + 1), settings.landing_batch_size ?? 5)}</select>
-    <p class="hint" id="landing-batch-hint">Waiting tasks from the same project can share one round of checks. Choose 1 to land each task separately.</p>
-    <label for="test-files-at-once">Test files at once</label><select class="short-field" id="test-files-at-once">${numberOptions(testFileLimits, settings.test_files_at_once ?? 4)}</select>
-    <p class="hint">Choose how many files a supported test runner can run together in one check. Each project can set its own limit.</p>`;
-  const r = report?.reading;
-  const gib = n => (n / 1024 ** 3).toFixed(1) + " GB";
-  const list = (items, state) => items.length ? `<ul class="rows">${items.map(item => `<li>${esc(item)}</li>`).join("")}</ul>` : `<p class="hint">No jobs ${state}.</p>`;
-  return `<section class="card form"><h2>This Mac</h2>${r ? `
-    <p>${r.cores} cores, ${gib(r.memory)} memory. Load over 1, 5 and 15 minutes: ${r.load.map(n => n.toFixed(1)).join(", ")}</p>
-    <p>Swap: ${r.swapUsed != null && r.swapTotal != null ? gib(r.swapUsed) + " of " + gib(r.swapTotal) + " used" : "unavailable"}. Memory pressure: ${esc(r.pressure ?? "unavailable")}</p>
-    ${["heavy", "light"].map(key => `<details class="adv"><summary>${key === "heavy" ? "Heavy" : "Light"} work, ${report[key].running.length} running, ${report[key].waiting.length} waiting</summary>
-      <h3>Running</h3>${list(report[key].running, "running")}<h3>Waiting</h3>${list(report[key].waiting, "waiting")}</details>`).join("")}
-    <p class="hint">${report.samples ? "Suggested from this week’s measurements" : "Starting suggestion until Foreman records measurements"}: ${report.suggestion.heavy_at_once} heavy, ${report.suggestion.concurrency} tasks at once. Apply suggestion saves both values.</p>` : '<p class="empty">Mac readings are unavailable. Refresh the readings to try again.</p>'}
-    <div class="actions"><button type="button" class="quiet" id="machine-refresh">Refresh readings</button></div>
-    <form class="form" id="machine-form">${controls}<div class="actions"><button class="primary">Save limits</button>${r ? '<button type="button" id="machine-apply">Apply suggestion</button>' : ''}<span role="status" id="machine-status"></span></div></form></section>`;
-}
-
 function healthCard(health, openGroup) {
   const buttons = { secrets: "Check secret files", remote: "Check remotes", cli: "Check agent CLIs", disk: "Check disk space" };
   const hints = { secrets: "Lists secret files allowed in agent copies. Open Agent file access in Project settings to withhold one.", remote: "Checks whether each project can fetch and make a trial push to its remote.", cli: "Asks each signed-in agent for a short reply using its lightest model (Claude Haiku, Codex Luna), only when no tasks are running.", disk: "Measures free space and the space used by project copies and builds." };
@@ -2489,227 +2466,12 @@ const views = {
   },
 
   projectEdit: {
-    async load({ p }) {
-      this.p = p; document.title = "Project settings — Foreman";
-      view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Project settings</h1></div><div id="pe" class="stack"><p class="empty">Loading…</p></div>`;
-      let project; try { const data = await api(`/api/projects/${encodeURIComponent(p)}?view=settings`); project = { ...data.project, share_access: data.share_access, shared_rules_default: data.shared_rules_default }; } catch (e) { document.getElementById("pe").innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
-      document.getElementById("pe").innerHTML = `<form class="form project-form" id="pf" autocomplete="off">
-        <div class="card form"><h2>Project folder</h2><div class="prose actions flush">${folderPath(project.repo + (project.subdir ? "/" + project.subdir : ""))}<button type="button" class="quiet" data-open-folder="${esc(p)}" data-folder="project">Open in Finder</button></div><p class="hint">Open in Finder shows this folder on this Mac.</p></div>
-        <section class="card form" id="pf-setup-review"></section>
-        ${projectFields(project)}
-        <section class="card form"><h2>Project map</h2><label><input id="pf-map" type="checkbox" ${(project.project_map ?? ["ibird-react", "db"].includes(p)) ? "checked" : ""}> Keep a project map</label><div id="project-map"></div></section>
-        <div class="card save-card"><div class="actions flush"><button class="primary" id="pf-save">Save project settings</button><span class="ok-line" id="pf-ok" role="status"></span></div><p class="hint">Saves everything above. Models are saved separately below.</p><p class="inline-error" id="pf-err" role="alert" hidden></p></div></form><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section><section id="kind-models" class="card form"></section>`;
-      const mapPanel = document.getElementById("project-map"), mapUrl = `/api/projects/${encodeURIComponent(p)}/map`;
-      let enabled = document.getElementById("pf-map").checked;
-      this.mapRefresh = async () => {
-        try {
-          const state = await api(mapUrl);
-          const titles = { layout: "Layout", assets: "Assets", database: "Database", "how-to-work": "How to work here", native: "Native dependencies" };
-          const draft = state.status === "review" && state.finished ? `data-finished="${esc(state.finished)}"` : "";
-          patch(mapPanel, `<button type="button" data-map="" ${draft} ${!enabled || state.status === "running" ? "disabled" : ""}>${state.status === "running" ? "Mapping…" : "Map this project"}</button>
-            <p class="hint">${!enabled ? "Tick Keep a project map and save to turn mapping on."
-              : state.status === "running" ? "Mapping is running in the background. You can leave this page. Come back here to review the map when it finishes."
-              : state.status === "review" ? "Open each section below to read it, then choose Use this map so agents can use it."
-              : "Map this project has an agent describe the project's layout, assets, database and how to work in it. It runs in the background, so you can leave this page and come back."}</p>
-            ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}
-            ${Object.entries(state.notes || {}).map(([key, note]) => `<p>${esc(titles[key])}${note.refreshed ? `, ${esc(when(note.refreshed))}, <code>${esc(note.commit.slice(0, 9))}</code>` : ""}${note.error ? ` <span class="inline-error">${esc(note.error)}</span>` : ""}</p>`).join("")}
-            ${Object.entries(state.drafts || {}).map(([key, body]) => `<details class="adv" id="map-draft-${esc(key)}"><summary>${esc(titles[key])}</summary><div class="prose">${md(body)}</div></details>`).join("")}
-            ${state.status === "review" && enabled ? `<button type="button" class="primary" data-map="/approve" ${draft}>Use this map</button>` : ""}`);
-        } catch (e) { patch(mapPanel, `<p class="inline-error" role="alert">${esc(e.message)} Reload the page to try again.</p>`); }
-      };
-      mapPanel.onclick = async e => {
-        const button = e.target.closest("button[data-map]"); if (!button) return;
-        button.disabled = true;
-        try { await api(mapUrl + button.dataset.map, { method: "POST", body: { draft_finished: button.dataset.finished } }); await this.mapRefresh(); }
-        catch (err) { button.disabled = false; mapPanel.append(err.message); }
-      };
-      void this.mapRefresh();
-      setupModule.mountSetup(document.getElementById("pf-setup-review"), { api, mountDiff, folder: project.repo + (project.subdir ? "/" + project.subdir : ""), project: p });
-      if (["#pf-setup-review", "#project-map"].includes(location.hash)) document.getElementById(location.hash.slice(1)).scrollIntoView();
-      this.tuningRefresh = null; void mountProjectTuning(project).then((refresh) => { if (this.p === p) this.tuningRefresh = refresh; });
-      paintJiraOptions(p, project.jira); paintJiraPicker(p); wireRuleHelp(p); await paintProjectConnections(p);
-      document.getElementById("pf").addEventListener("submit", async (e) => {
-        e.preventDefault(); const btn = document.getElementById("pf-save"), err = document.getElementById("pf-err"), ok = document.getElementById("pf-ok"); btn.disabled = true; btn.textContent = "Saving…"; err.hidden = true; ok.textContent = "";
-        try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { ...readProjectFields(project.prepare), project_map: document.getElementById("pf-map").checked } }); enabled = document.getElementById("pf-map").checked; await this.mapRefresh(); await loadOverview(); ok.textContent = "Saved"; }
-        catch (ex) { err.textContent = ex.message; err.hidden = false; }
-        btn.disabled = false; btn.textContent = "Save project settings";
-      });
-    },
-    async refresh() { await paintProjectConnections(this.p); await this.mapRefresh?.(); await this.tuningRefresh?.(); }, paint() {},
+    async load(params) { this.refreshSettings = null; const { projectSettings } = await import("./page-project-settings.js"); if (current === this) await projectSettings.load.call(this, params); },
+    async refresh() { await this.refreshSettings?.(); }, paint() {},
   },
-
   settings: {
-    async load() {
-      document.title = "Settings — Foreman";
-      view.innerHTML = `<div class="page-head"><h1>Settings</h1></div>
-        <section class="card form"><h2>Appearance</h2><div>${themeControl()}<p class="hint">System follows your Mac’s theme. Changes save immediately.</p></div></section>
-        ${replySettings()}
-        <div id="set" class="stack"><p class="empty">Loading…</p></div><section id="kind-models" class="card form"></section>`;
-      await this.fetch();
-      if (current !== this) return;
-      const host = document.getElementById("kind-models");
-      const { mountKindModels } = await import("./page-models.js");
-      if (!host.isConnected) return;
-      this.refreshKinds = await mountKindModels(host);
-      if (["#health", "#providers"].includes(location.hash)) document.getElementById(location.hash.slice(1))?.scrollIntoView();
-    },
-    async fetch() {
-      // Model lists come from the providers when Foreman can read them; the built-in list is the fallback.
-      try { const m = await api("/api/models"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; } catch {}
-      try { [this.data, this.providerInfo, this.machine] = await Promise.all([api("/api/settings"), api("/api/providers"), api("/api/machine").catch(() => null)]); this.error = null; } catch (e) { this.error = e.message; }
-      this.paint();
-    },
-    async refresh() {},
-    paint() {
-      const el = document.getElementById("set"); if (!el) return;
-      if (this.error) { patch(el, `<p class="inline-error" role="alert">${esc(this.error)}</p>`); return; }
-      const d = this.data, mr = d.model_rules || {};
-      patch(el, `
-        <section><form class="card form" id="morning-summary"><h2>Morning summary</h2>
-          <div><label for="morning-time">Local time</label><select id="morning-time" class="short-field">${timeOptions(d.morning_summary ?? "08:00")}</select><p class="hint">Finished tasks, decisions waiting for you, stuck tasks, builds cut and tokens used go to each paired project's Telegram chat. Uses this Mac's local time. Choose Off to stop it. Jira and Telegram are set up per project, in Project settings.</p></div>
-          <div class="actions"><button class="primary" id="morning-save">Save time</button><button type="button" id="morning-send">Send it now</button><span id="morning-ok" role="status"></span></div><p class="inline-error" id="morning-err" role="alert" hidden></p></form></section>
-        <div id="machine-card">${machineSettings(this.machine, d)}</div>
-        <section class="card form" id="providers"><h2>AI providers</h2>
-          <p class="hint">Choose which providers Foreman can use for new steps.</p>
-          <p class="hint" id="provider-limit-hint">At the limit, Foreman switches providers for eligible steps. Leave a field blank to turn its limit off.</p>
-          <div id="provider-rows">${providerRows(this.providerInfo, d.ceilings)}</div>
-          ${this.models ? `<p class="hint">Model lists checked ${esc(when(this.models.checked))}${this.models.stale ? " (couldn't reach a CLI; showing the last list)" : ""}. <button type="button" class="quiet" id="models-refresh">Check for new models</button></p>` : ""}
-          ${cliUpdatesCard(d.cli_updates, el.querySelector("#cli-updates")?.open)}
-        </section>
-        <section><form class="card form" id="work"><h2>How work runs</h2>
-          <p class="hint">These are the defaults for every project. A project's own settings override them.</p>
-          <div><label for="terminal-app">Terminal app</label><select id="terminal-app" aria-describedby="terminal-app-hint">${(d.terminal_apps ?? ["Terminal"]).map(app => `<option ${app === d.terminal_app ? "selected" : ""}>${esc(app)}</option>`).join("")}</select><p class="hint" id="terminal-app-hint">Open in Terminal on a task page opens this app in the task's folder. Pick the one installed on this Mac.</p></div>
-          ${MODEL_STEPS.map((step) => modelRuleFields(step, step, mr[step])).join("")}
-          <div id="global-routing">${routingRows(this.providerInfo)}</div>
-          <details class="adv" id="map-draft-limits"><summary>When a map draft is out of date</summary><div class="form">
-            <label>Commits behind the base<select id="map-stale-commits">${numberOptions([20, 50, 100, 200], d.map_stale_commits ?? 50)}</select></label>
-            <label>Days behind the base<select id="map-stale-days">${numberOptions([7, 14, 30], d.map_stale_days ?? 14)}</select></label>
-            <p class="hint">If the base has moved beyond either limit since the draft’s source commit, the project page offers Refresh and review. Save work settings to apply these limits.</p>
-          </div></details>
-          <details class="adv" id="global-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`small-${step}`, step, d.model_rules_small?.[step], mr[step])).join("")}</div></details>
-          <details class="adv"><summary>When a task keeps failing</summary><div class="form">
-            <label><input id="retry-on" type="checkbox" ${d.escalation?.off ? "" : "checked"}> Raise coding effort or switch models on retry</label>
-            <p class="hint">After a fix fails its check again, or you retry a task stuck twice for the same reason, Foreman moves up one setting. Turn this off to keep using the project's coding rule.</p>
-            ${["codex", "claude"].map(agent => `<label>Strongest retry model for ${esc(agent)}<select id="retry-limit-${agent}"><option value="">Default (${esc(d.default_escalation_ceiling?.[agent] || "")})</option>${d.escalation?.ceiling?.[agent] && !d.retry_models?.[agent]?.includes(d.escalation.ceiling[agent]) ? `<option selected disabled value="${esc(d.escalation.ceiling[agent])}">Saved limit unavailable — choose another</option>` : ""}${(this.models?.agents?.[agent] || []).filter(m => d.retry_models?.[agent]?.includes(m.id)).map(m => `<option value="${esc(m.id)}" ${m.id === d.escalation?.ceiling?.[agent] ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>`).join("")}
-            <p class="hint">Choose the highest model each agent may use on retry. Save work settings to update the list below.</p>
-            <h3>Default coding ladder</h3><p class="hint">These settings use the global coding rule for a medium task. Project rules and task effort can change the starting point. With agent-default effort, the first increase requests high effort.</p>
-            ${d.coding_ladder?.length ? `<ol>${d.coding_ladder.map(r => `<li>${esc(modelLabel(r))}, ${esc(r.effort)} effort</li>`).join("")}</ol>` : '<p class="empty">No retry settings are available. Check for new models and choose a reported coding model.</p>'}
-          </div></details>
-          ${(d.model_warnings || []).map((w) => `<p class="inline-error">${esc(w)}</p>`).join("")}
-          <div class="actions"><button class="primary" id="work-save">Save work settings</button><span class="ok-line" id="work-ok" role="status"></span></div><p class="inline-error" id="work-err" role="alert" hidden></p></form></section>
-        <section class="card form"><h2>Foreman updates</h2><div class="actions flush"><label><input type="checkbox" id="self-update-auto" ${d.self_update_auto !== false ? "checked" : ""}> Update Foreman automatically after its tasks land (saves immediately)</label><button type="button" data-self-update="check">Check for updates now</button></div></section>
-        ${selfUpdateCard(d.self_update)}
-        ${healthCard(d.health)}
-        <section class="card form"><h2>Start when you log in</h2><div class="form">${d.login_item
-          ? `<p>${d.login_item.active ? "<strong>On.</strong> Foreman starts by itself when you log in to this Mac." : d.login_item.installed ? "Set up, but not running under the login item yet." : "<strong>Off.</strong> Foreman only runs while you start it yourself."}</p>
-             <div class="actions flush"><button class="${d.login_item.active ? "" : "primary"}" id="login-toggle" data-on="${d.login_item.active ? "0" : "1"}">${d.login_item.active ? "Turn off" : "Turn on"}</button></div>
-             <p class="hint">${d.login_item.active ? "Turning it off stops Foreman; start it again from Terminal with npm start." : "Foreman restarts once to hand itself over. It takes a few seconds and this page reconnects by itself."}</p>`
-          : `<p class="soft">Not available in this version of Foreman.</p>`}<p class="inline-error" id="login-err" role="alert" hidden></p></div></section>`);
-      const machine = document.getElementById("machine-card");
-      bind(machine, "click", async event => {
-        if (event.target.id === "machine-refresh") {
-          this.machine = await api("/api/machine").catch(() => null);
-          machine.innerHTML = machineSettings(this.machine, { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value), landing_batch_size: Number(machine.querySelector("#landing-batch-size").value), test_files_at_once: Number(machine.querySelector("#test-files-at-once").value) });
-        }
-        if (event.target.id === "machine-apply") {
-          machine.querySelector("#conc").value = this.machine.suggestion.concurrency;
-          machine.querySelector("#heavy-jobs").value = this.machine.suggestion.heavy_at_once;
-          machine.querySelector("form").requestSubmit();
-        }
-      });
-      bind(machine, "submit", async event => {
-        event.preventDefault();
-        const status = machine.querySelector("#machine-status");
-        try {
-          const limits = { concurrency: Number(machine.querySelector("#conc").value), heavy_at_once: Number(machine.querySelector("#heavy-jobs").value), landing_batch_size: Number(machine.querySelector("#landing-batch-size").value), test_files_at_once: Number(machine.querySelector("#test-files-at-once").value) };
-          await api("/api/settings", { method: "PUT", body: limits });
-          Object.assign(this.data, limits);
-          status.textContent = "Limits saved.";
-        } catch (error) { status.textContent = error.message + " Try saving again."; }
-      });
-      const providerSection = document.getElementById("provider-rows");
-      let changingProvider = false;
-      const changeProvider = async (event) => {
-        const control = event.target.closest("[data-provider-toggle], [data-provider-ceiling], [data-provider-test]");
-        if (!control || changingProvider) return;
-        const toggle = control.hasAttribute("data-provider-toggle");
-        const ceiling = control.hasAttribute("data-provider-ceiling");
-        const saving = toggle || ceiling;
-        if ((event.type === "change") !== saving) return;
-        const action = toggle ? "toggle" : ceiling ? "ceiling" : "test";
-        const agent = control.getAttribute("data-provider-" + action);
-        const status = providerSection.querySelector(`[data-provider-status="${agent}"]`);
-        if (ceiling && !control.validity.valid) {
-          status.textContent = "Enter a whole percentage from 1 to 100, or leave it blank.";
-          return;
-        }
-        const previous = !control.checked;
-        changingProvider = true;
-        const enabledControls = [...providerSection.querySelectorAll("button:enabled,input:enabled")];
-        enabledControls.forEach(input => { input.disabled = true; });
-        status.textContent = saving ? "Saving…" : "Testing…";
-        try {
-          if (toggle) await api("/api/settings", { method: "PUT", body: { providers: { [agent]: { off: !control.checked } } } });
-          else if (ceiling) {
-            const saved = await api("/api/settings", { method: "PUT", body: { ceilings: { [agent]: control.value === "" ? null : control.valueAsNumber } } });
-            this.data.ceilings = saved.ceilings;
-          } else await api("/api/providers/test", { method: "POST", body: { agent } });
-          const [providerInfo, health] = await Promise.all([api("/api/providers"), api("/api/health")]);
-          if (!providerSection.isConnected) return;
-          this.providerInfo = providerInfo;
-          this.data.health = health;
-          document.getElementById("health").outerHTML = healthCard(health);
-          providerSection.innerHTML = providerRows(this.providerInfo, this.data.ceilings);
-          document.getElementById("global-routing").innerHTML = routingRows(this.providerInfo);
-          if (!ceiling || document.activeElement === document.body) providerSection.querySelector(`[data-provider-${action}="${agent}"]`)?.focus();
-          if (saving) providerSection.querySelector(`[data-provider-status="${agent}"]`).textContent = "Saved";
-        } catch (error) {
-          if (toggle) control.checked = previous;
-          status.textContent = error.message;
-        } finally {
-          changingProvider = false;
-          enabledControls.forEach(input => { input.disabled = false; });
-        }
-      };
-      bind(providerSection, "change", changeProvider);
-      bind(providerSection, "click", changeProvider);
-      bind(document.getElementById("self-update-auto"), "change", async e => {
-        try { await api("/api/settings", { method: "PUT", body: { self_update_auto: e.target.checked } }); }
-        catch (error) { e.target.checked = !e.target.checked; alert(error.message); }
-      });
-      for (const step of MODEL_STEPS) {
-        wireModelRule(step, step);
-        wireModelRule(`small-${step}`, step, () => readModelRule(step));
-        const update = () => refreshModelInheritance(`small-${step}`, step, readModelRule(step));
-        bind(document.getElementById(`mr-${step}-a`), "change", update, "inheritance");
-        bind(document.getElementById(`mr-${step}-slot`), "change", update, "inheritance");
-      }
-      bind(document.getElementById("models-refresh"), "click", async (e) => { e.target.textContent = "Checking…"; try { const m = await api("/api/models?refresh=1"); this.models = m; for (const a of ["claude", "codex"]) if (m.agents?.[a]?.some((model) => model.id)) MODELS[a] = m.agents[a]; this.data = await api("/api/settings"); await this.refreshKinds?.(); } catch {} this.paint(); });
-      const fail = (id, e) => { const er = document.getElementById(id); er.textContent = e.message; er.hidden = false; };
-      const busy = (b, t) => { b.disabled = true; b.textContent = t; };
-      bind(document.getElementById("morning-summary"), "submit", async (e) => {
-        e.preventDefault(); const b = document.getElementById("morning-save"); busy(b, "Saving…"); document.getElementById("morning-err").hidden = true;
-        try { const data = await api("/api/settings", { method: "PUT", body: { morning_summary: document.getElementById("morning-time").value } }); this.data.morning_summary = data.morning_summary; document.getElementById("morning-ok").textContent = "Saved"; }
-        catch (ex) { fail("morning-err", ex); } finally { b.disabled = false; b.textContent = "Save time"; }
-      });
-      bind(document.getElementById("morning-send"), "click", async (e) => {
-        const b = e.target; busy(b, "Sending…"); document.getElementById("morning-err").hidden = true;
-        try { const data = await api("/api/summary/send", { method: "POST" }); document.getElementById("morning-ok").textContent = `${data.sent} message${data.sent === 1 ? "" : "s"} sent.${data.failed ? ` ${data.failed} could not be sent.` : data.sent ? "" : " Nothing new to send to paired projects."}`; }
-        catch (ex) { fail("morning-err", ex); } finally { b.disabled = false; b.textContent = "Send it now"; }
-      });
-      bind(document.getElementById("login-toggle"), "click", async (e) => {
-        const on = e.target.dataset.on === "1"; busy(e.target, on ? "Turning on…" : "Turning off…");
-        try { await api("/api/settings/login-item", { method: "POST", body: { enabled: on } }); setTimeout(() => this.fetch(), 4000); }
-        catch (ex) { fail("login-err", ex); e.target.disabled = false; e.target.textContent = on ? "Turn on" : "Turn off"; }
-      });
-      bind(document.getElementById("work"), "submit", async (e) => {
-        e.preventDefault(); const b = document.getElementById("work-save"); busy(b, "Saving…");
-        const pick = (prefix = "") => Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(prefix + step)]));
-        try { this.data = await api("/api/settings", { method: "PUT", body: { map_stale_commits: Number(document.getElementById("map-stale-commits").value), map_stale_days: Number(document.getElementById("map-stale-days").value), terminal_app: document.getElementById("terminal-app").value, escalation: { off: !document.getElementById("retry-on").checked, ceiling: Object.fromEntries(["codex", "claude"].map(agent => [agent, document.getElementById("retry-limit-" + agent).value])) }, model_rules: pick(), model_rules_small: pick("small-") } }); api("/api/models/seen", { method: "POST" }).catch(() => {}); [this.data, this.providerInfo] = await Promise.all([api("/api/settings"), api("/api/providers")]); this.paint(); document.getElementById("work-ok").textContent = "Saved"; await this.refreshKinds?.(); }
-        catch (ex) { fail("work-err", ex); b.disabled = false; b.textContent = "Save work settings"; }
-      });
-      paintTheme();
-    },
+    async load() { this.fetch = this.unmount = null; const { settings } = await import("./page-settings.js"); if (current === this) await settings.load.call(this); },
+    async refresh() {}, paint() {},
   },
 
   projectChat: {
@@ -2908,25 +2670,9 @@ const modelStepName = (step) => ({ research: "Research", plan: "Planning", execu
 const modelLabel = (rule) => `${rule?.agent === "codex" ? "Codex" : "Claude"} ${rule?.model || "default"}`;
 function modelPicker(step, agent, model, prefix = step, inherit = "") {
   const list = MODELS[agent] || [], cur = list.find((m) => m.id === model);
-  return `<select id="mr-${prefix}-m" ${step === "research" && model === "__inherit" ? "disabled" : ""}>${inherit ? `<option value="__inherit" ${model === "__inherit" ? "selected" : ""}>${esc(inherit)}</option>` : ""}${!cur && model !== "__inherit" ? `<option value="${esc(model)}" selected>${esc(model)} (not in the current list)</option>` : ""}${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${(RECOMMENDED[step] || RECOMMENDED.plan)[agent] === m.id ? " (recommended)" : ""}${m.isNew ? " (new)" : ""}</option>`).join("")}</select>
+  return `<select id="mr-${prefix}-m" ${step === "research" && model === "__inherit" ? "disabled" : ""}>${inherit ? `<option value="__inherit" ${model === "__inherit" ? "selected" : ""}>${esc(inherit)}</option>` : ""}${!cur && model !== "__inherit" ? `<option value="${esc(model)}" selected>${esc(model)} (not in the current list)</option>` : ""}${list.map((m) => `<option value="${esc(m.id)}" ${m.id === model ? "selected" : ""}>${esc(m.name)}${(RECOMMENDED[step] || RECOMMENDED.plan)[agent] === m.id ? " (suggested)" : ""}${m.isNew ? " (new)" : ""}</option>`).join("")}</select>
     ${cur?.about ? `<p class="hint">${esc(cur.about)}</p>` : ""}`;
 }
-function providerRows(info, ceilings) {
-  const rows = Object.entries(info.providers);
-  return `<ul class="rows">${rows.map(([agent, row]) => {
-    const name = agent === "codex" ? "Codex" : "Claude";
-    const last = row.on && rows.filter(([, r]) => r.on).length === 1;
-    const info = [row.installed === false ? "CLI missing" : row.version && "CLI " + row.version,
-      row.signed_in === true ? "Signed in" : row.signed_in === false ? "Signed out" : "",
-      row.model_count + " listed models", row.allowance?.percent != null && row.allowance.percent + "% of allowance used"].filter(Boolean);
-    return `<li><div class="form"><div class="sec-head"><h3>${name}</h3><label><input type="checkbox" aria-label="I have this provider, ${name}" data-provider-toggle="${agent}" ${row.on ? "checked" : ""} ${last ? "disabled" : ""}> Use ${name}</label></div>
-      ${last ? '<p class="hint">Keep one provider on. Turn on the other provider first to switch.</p>' : ""}
-      <p class="hint">${esc(row.why)} ${esc(info.join(", "))}</p>
-      <div class="actions flush"><label>Stop using ${name} above (%) <input id="ceiling-${agent}" data-provider-ceiling="${agent}" type="number" class="short-field" min="1" max="100" step="1" value="${esc(ceilings?.[agent] ?? "")}" aria-describedby="provider-limit-hint"></label><button type="button" class="quiet" data-provider-test="${agent}" aria-label="Test ${name} now">Test now</button></div>
-      <p class="hint" role="status" data-provider-status="${agent}">${row.last_test ? esc(when(row.last_test.at) + ", " + row.last_test.message) : "No test yet."}</p></div></li>`;
-  }).join("")}</ul>`;
-}
-
 function routingRows(info) {
   if (!info?.routes?.length) return "";
   const label = { plan: "Planning", code: "Coding", review: "Review", security: "Security review", critic: "Plan check", research: "Research" };
@@ -2976,8 +2722,17 @@ function wireModelRule(prefix, step, inherited, inheritLabel = "Same as above") 
     const model = e.target.value;
     if (model === "__inherit") agent.value = "__inherit";
     else if (agent.value === "__inherit") agent.value = fallback().agent;
+    const focused = e.target === document.activeElement;
     slot.innerHTML = modelPicker(step, agent.value === "__inherit" ? fallback().agent : agent.value, model, prefix, label());
+    if (focused) slot.querySelector("select").focus();
   });
+}
+function setModelFields(prefix, step, rule, inherited, inheritLabel = "Same as above") {
+  const agent = document.getElementById(`mr-${prefix}-a`);
+  agent.value = rule?.agent ?? "__inherit";
+  const label = inherited ? (step === "research" ? inheritLabel : `${inheritLabel} (currently ${modelLabel(inherited)})`) : "";
+  document.getElementById(`mr-${prefix}-slot`).innerHTML = modelPicker(step, rule?.agent || inherited?.agent || "claude", rule?.model ?? "__inherit", prefix, label);
+  document.getElementById(`mr-${prefix}-e`).value = rule?.effort || "";
 }
 function refreshModelInheritance(prefix, step, inherited, inheritLabel = "Same as above") {
   const agent = document.getElementById(`mr-${prefix}-a`), slot = document.getElementById(`mr-${prefix}-slot`);
@@ -2986,97 +2741,14 @@ function refreshModelInheritance(prefix, step, inherited, inheritLabel = "Same a
   if (agent.value === "__inherit") slot.innerHTML = modelPicker(step, inherited.agent, "__inherit", prefix, label);
   else slot.querySelector('option[value="__inherit"]').textContent = label;
 }
-async function mountProjectTuning(project) {
-  const p = project.id, host = document.getElementById("project-tuning");
-  const routingUrl = "/api/providers?project=" + encodeURIComponent(p);
-  let data, providerInfo, error = "", saving = false, saved = "", draft;
-  try {
-    const catalog = await api("/api/models").catch(() => null);
-    for (const agent of ["claude", "codex"]) if (catalog?.agents?.[agent]?.some(model => model.id)) MODELS[agent] = catalog.agents[agent];
-    [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl)]);
-  } catch (e) { host.innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
-  if (!host.isConnected) return;
-  const { mountKindModels } = await import("./page-models.js");
-  if (!host.isConnected) return;
-  const refreshKinds = await mountKindModels(document.getElementById("kind-models"), p, data, state => {
-    data = state;
-    paint();
-  });
-  const globalRule = (step) => data.global?.general?.[step] || data.current.general[step];
-  const overrides = () => data.overrides || { general: project.model_rules || {}, small: project.model_rules_small || {} };
-  const smallFallback = (step) => readModelRule(`pg-${step}`) || data.global?.small?.[step] || globalRule(step);
-  function paint() {
-    if (!host.isConnected) return;
-    void refreshKinds?.(data);
-    const trialStep = host.querySelector("#trial-step")?.value || "plan";
-    const trialEffort = host.querySelector("#trial-effort")?.value || "low";
-    const own = draft || overrides();
-    patch(host, `<form class="card form" id="project-models"><h2>Models for this project</h2><p class="hint">These choices override the global ones in Settings for this project only. They are saved on their own with Save models and apply to runs that start afterwards.</p>
-      ${MODEL_STEPS.map((step) => modelRuleFields(`pg-${step}`, step, own.general[step], globalRule(step), "Same as global")).join("")}
-      ${routingRows(providerInfo)}
-      <details class="adv" id="project-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`ps-${step}`, step, own.small[step], own.general[step] || data.global?.small?.[step] || globalRule(step))).join("")}</div></details>
-      <div class="actions"><button class="primary" id="project-models-save" ${saving ? "disabled" : ""}>${saving ? "Saving…" : "Save models"}</button><span role="status" class="ok-line">${esc(saved)}</span></div></form>
-      ${data.trial?.category ? "" : `<section class="card form"><h3>Effort trial for small tasks</h3><p class="hint">Choose one step and effort for new small tasks. Planning trials apply when a task is already sized small before its first plan, such as a small follow-up created from research or a small option chosen from a plan. Foreman checks hourly and stops the trial if acceptance falls or fix rounds rise beyond the allowed margin.</p>
-      ${data.trial ? `<strong>${esc(data.trial.step)}, ${esc(data.trial.effort)} effort</strong>
-        <ul class="rows"><li>Trial: ${insightsModule.outcomeText(data.trial.evaluation.trial)}</li><li>Normal: ${insightsModule.outcomeText(data.trial.evaluation.normal)}</li></ul>
-        <p class="hint">Normal counts comparable small tasks whose first run for this step used the regular setting during the trial.</p>
-        <p class="hint">${data.trial.evaluation.verdict === "not-enough" ? "Not enough evidence yet (needs 5 finished tasks each); the current setting stays." : data.trial.evaluation.verdict === "worse" ? "Quality fell outside the margin. Foreman will stop this trial at its next check." : "Quality is within the margin. Keep this effort to use it for small tasks."} Stop trial returns new runs to the normal setting.</p>
-        <div class="actions"><button type="button" data-trial="stop">Stop trial</button>${data.trial.evaluation.verdict === "ok" ? '<button type="button" data-trial="keep">Keep this effort</button>' : ""}</div>` :
-        `<label for="trial-step">Step to try</label><select id="trial-step"><option value="plan">Planning</option><option value="code">Coding</option><option value="review">Review</option></select>
-        <label for="trial-effort">Effort to try</label><select id="trial-effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select><button type="button" data-trial="start">Start trial</button>`}</section>`}
-      ${error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : ""}`);
-    for (const step of MODEL_STEPS) {
-      wireModelRule(`pg-${step}`, step, () => globalRule(step), "Same as global");
-      wireModelRule(`ps-${step}`, step, () => smallFallback(step));
-      const update = () => refreshModelInheritance(`ps-${step}`, step, smallFallback(step));
-      bind(document.getElementById(`mr-pg-${step}-a`), "change", update, "inheritance");
-      bind(document.getElementById(`mr-pg-${step}-slot`), "change", update, "inheritance");
-    }
-    bind(document.getElementById("project-models"), "change", () => {
-      draft = { general: Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`pg-${step}`)])), small: Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`ps-${step}`)])) }; saved = "";
-    });
-    bind(document.getElementById("project-models"), "submit", async (e) => {
-      e.preventDefault(); const general = Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`pg-${step}`)])), small = Object.fromEntries(MODEL_STEPS.map((step) => [step, readModelRule(`ps-${step}`)]));
-      draft = { general, small }; saving = true; saved = ""; error = ""; paint();
-      try { await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body: { model_rules: general, model_rules_small: small } }); [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl)]); draft = null; saved = "Saved"; }
-      catch (e) { error = e.message; }
-      finally { saving = false; paint(); }
-    });
-    if (!data.trial) {
-      host.querySelector("#trial-step").value = trialStep;
-      host.querySelector("#trial-effort").value = trialEffort;
-    }
-    host.querySelectorAll("[data-trial]").forEach(button => bind(button, "click", async () => {
-      button.disabled = true; error = "";
-      const action = button.dataset.trial;
-      try {
-        data = await api(`/api/projects/${encodeURIComponent(p)}/tuning/trial`, { method: "POST", body: { action, step: host.querySelector("#trial-step")?.value, effort: host.querySelector("#trial-effort")?.value } });
-        if (draft && action === "keep") {
-          const step = data.history.at(-1).trial.step;
-          const name = step === "code" ? "execute" : step;
-          draft.small[name] = overrides().small[name];
-        }
-      } catch (e) { error = e.message; }
-      paint();
-    }));
-
-  }
-  paint();
-  return async () => {
-    try { data = await api(`/api/projects/${encodeURIComponent(p)}/tuning`); }
-    catch (e) { error = e.message; }
-    paint();
-  };
-}
-
 function projectFields(pr, branches) {
   const base = branches?.length
     ? `<select id="pf-base">${branches.map((b) => `<option ${b === pr.base ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>`
     : `<input id="pf-base" class="path" type="text" value="${esc(pr.base || "")}" placeholder="The repository's main branch">`;
   return `<section class="card form"><h2>Project</h2>
-    ${pr.id ? `<div><label>Colour</label><div class="swatches" role="radiogroup" aria-label="Project colour">${PROJECT_COLORS.map((c) => `<label title="${c}"><input type="radio" name="pf-color" value="${c}" ${pcOf(pr.id) === c ? "checked" : ""}><span style="--pc:var(--pc-${c})"></span><span class="sr">${c}</span></label>`).join("")}</div><p class="hint">Marks this project's tasks and pages across Foreman.</p></div>` : ""}
+    ${pr.id ? `<div class="setting-row"><div><strong id="pf-color-label">Project colour</strong><p class="hint" id="pf-color-help">Marks this project’s name and tasks.</p></div><div class="setting-control"><div class="swatches" role="radiogroup" aria-labelledby="pf-color-label" aria-describedby="pf-color-help">${PROJECT_COLORS.map((c) => `<label title="${c}"><input type="radio" name="pf-color" value="${c}" ${pcOf(pr.id) === c ? "checked" : ""}><span style="--pc:var(--pc-${c})"></span><span class="sr">${c}</span></label>`).join("")}</div></div></div>` : ""}
     ${store.overview.self_update?.self_project === pr.id ? "<p>This is the Foreman you are using</p>" : ""}
-    <div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required></div><div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
+    <div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required><p class="hint">This name appears on the board.</p></div><div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
     <div><label><input type="checkbox" id="pf-keep-local" ${pr.keep_local_base !== false ? "checked" : ""}> Keep my local ${esc(pr.base || "base branch")} up to date</label><p class="hint">After Foreman pushes, it fast-forwards this branch in your own folder. It never merges, resets or switches branches, and leaves the branch alone if you have changes.</p></div>
     <details class="adv" data-build-gate><summary>Compile the app</summary><div class="form">
       <label><input type="checkbox" id="pf-build-enabled" aria-describedby="pf-build-hint" ${pr.build_gate?.enabled ? "checked" : ""}> Compile the app when a task changes native files</label>
@@ -3087,22 +2759,22 @@ function projectFields(pr, branches) {
     </div></details>
     <div><label><input type="checkbox" id="pf-plan-critic" aria-describedby="pf-plan-critic-hint" ${pr.plan_critic !== false ? "checked" : ""}> Check plans before approval</label><p class="hint" id="pf-plan-critic-hint">Foreman checks the plan for contradictions and missing pieces before approval. It uses another provider when available, then another model, then the same model in a fresh session. Turn off to save usage.</p></div>
     </section><section class="card form"><h2>Research</h2>
-    <label><input type="checkbox" id="pf-research-web" ${pr.research_web !== false ? "checked" : ""}> Research may use the web</label>
+    <label><input type="checkbox" id="pf-research-web" ${pr.research_web !== false ? "checked" : ""}> Research may use the web</label><p class="hint">Allow research agents to consult online sources.</p>
     ${modelRuleFields("research", "research", pr.model_rules?.research, pr.model_rules?.plan || store.overview.settings?.model_rules?.plan || { agent: pr.agent || "claude", model: "" }, "Same as planning")}
-    <div class="two"><div><label for="pf-research-minutes">Research time limit (minutes)</label><input type="number" min="1" id="pf-research-minutes" value="${pr.research_budget?.minutes ?? 45}"></div><div><label for="pf-research-tokens">Research token limit</label><input type="number" min="1" id="pf-research-tokens" value="${pr.research_budget?.tokens ?? 2000000}"></div></div>
+    <div class="two"><div><label for="pf-research-minutes">Research time limit (minutes)</label><input type="number" min="1" id="pf-research-minutes" value="${pr.research_budget?.minutes ?? 45}"><p class="hint">Limit the time available for a research run.</p></div><div><label for="pf-research-tokens">Research token limit</label><input type="number" min="1" id="pf-research-tokens" value="${pr.research_budget?.tokens ?? 2000000}"><p class="hint">Limit token use in a research run.</p></div></div>
     </section><details class="adv" id="pf-adv"><summary>Advanced: setup, checks and try-it commands</summary><div class="form">
     <section class="card form"><h2>Getting a copy ready</h2><p class="hint">What Foreman does to each fresh copy of the code before any work.</p>
     <div><label for="pf-setup">Get it ready</label><input id="pf-setup" class="path" type="text" value="${esc(pr.setup || "")}" placeholder="npm ci"><p class="hint">Runs once in each fresh copy, before any work. Usually the install command.</p></div>
     <div><label for="pf-packages">Package folders</label><input id="pf-packages" class="path" value="${esc(pr.prepare?.packages?.join(", ") ?? "")}" placeholder="Detect automatically"><p class="hint">Folders with their own lockfile, separated by commas. Use . for the project root. Empty detects them.</p></div>
-    <div><label for="pf-pods">CocoaPods folders</label><input id="pf-pods" class="path" value="${esc(pr.prepare?.pods?.join(", ") ?? "")}" placeholder="Detect automatically"></div>
-    <div><label for="pf-generated">Generated native folders</label><input id="pf-generated" class="path" value="${esc(pr.prepare?.generated?.join(", ") ?? "")}" placeholder="Detect automatically"></div>
-    <div class="two"><div><label for="pf-install">Dependency install command</label><input id="pf-install" class="path" value="${esc(pr.prepare?.install_command || "")}" placeholder="Detect from each lockfile"></div><div><label for="pf-pod-command">CocoaPods command</label><input id="pf-pod-command" class="path" value="${esc(pr.prepare?.pod_command || "")}" placeholder="pod install"></div></div>
+    <div><label for="pf-pods">CocoaPods folders</label><input id="pf-pods" class="path" value="${esc(pr.prepare?.pods?.join(", ") ?? "")}" placeholder="Detect automatically"><p class="hint">Folders containing Podfiles, separated by commas.</p></div>
+    <div><label for="pf-generated">Generated native folders</label><input id="pf-generated" class="path" value="${esc(pr.prepare?.generated?.join(", ") ?? "")}" placeholder="Detect automatically"><p class="hint">Generated native output folders, separated by commas.</p></div>
+    <div class="two"><div><label for="pf-install">Dependency install command</label><input id="pf-install" class="path" value="${esc(pr.prepare?.install_command || "")}" placeholder="Detect from each lockfile"><p class="hint">Override how Foreman installs dependencies.</p></div><div><label for="pf-pod-command">CocoaPods command</label><input id="pf-pod-command" class="path" value="${esc(pr.prepare?.pod_command || "")}" placeholder="pod install"><p class="hint">Override how Foreman installs CocoaPods.</p></div></div>
     <div><label for="pf-build-dir">Build folder inside this project's Foreman cache</label><input id="pf-build-dir" class="path" value="${esc(pr.prepare?.build_dir || "")}" placeholder="Use this project's cache folder"><p class="hint">A relative folder inside Foreman's cache. Full commands can use FOREMAN_BUILD_DIR for incremental builds. Direct xcodebuild commands receive -derivedDataPath automatically.</p></div>
     <div><label for="pf-share">Local files each task needs</label><textarea id="pf-share" class="code" rows="3" placeholder=".env&#10;assets/db">${esc((pr.share || []).join("\n"))}</textarea><p class="hint">Files and folders git ignores that the app needs to run, one per line. Foreman copies them from your checkout into each task's copy. It never changes your originals.</p></div>
     <label for="pf-protected">Other files to protect</label><textarea id="pf-protected" class="code" rows="2"></textarea><p class="hint">Enter a path relative to the project folder on each line to protect a file with an ordinary name.</p>
-    <details class="adv"><summary>Agent file access</summary><p class="hint">Clear a box to withhold a shared file from the agent’s task copy. Foreman restores shared files for preparation, checks, Try it and release. If Git contains a protected file, agents can still edit the copy, but Git history is restricted. Save new shared paths to see them here.</p>${pr.share_access?.length ? `<ul class="rows">${pr.share_access.map(({path, readable}) => `<li><label><input type="checkbox" data-agent-path="${esc(path)}" ${readable ? "checked" : ""}> Allow agents to read ${esc(path)}</label></li>`).join("")}</ul>` : `<p class="empty">${pr.share_access === null ? "Could not list files. Check the repository and shared paths." : "No shared or protected files listed."}</p>`}</details>
+    <details class="adv"><summary>Agent file access</summary><p class="hint">Clear a box to withhold a shared file from the agent’s task copy. Foreman restores shared files for preparation, checks, Try it and release. If Git contains a protected file, agents can still edit the copy, but Git history is restricted. Reload after adding shared paths to see them here.</p>${pr.share_access?.length ? `<ul class="rows">${pr.share_access.map(({path, readable}) => `<li><label><input type="checkbox" data-agent-path="${esc(path)}" ${readable ? "checked" : ""}> Allow agents to read ${esc(path)}</label></li>`).join("")}</ul>` : `<p class="empty">${pr.share_access === null ? "Could not list files. Check the repository and shared paths." : "No shared or protected files listed."}</p>`}</details>
     </section><section class="card form"><h2>Checks</h2><p class="hint">A task cannot be marked ready until these pass.</p>
-    <div class="two"><div><label for="pf-g-types">Type check</label><input id="pf-g-types" class="path" type="text" value="${esc(pr.gates?.types || "")}" placeholder="npx tsc --noEmit"></div><div><label for="pf-g-lint">Lint</label><input id="pf-g-lint" class="path" type="text" value="${esc(pr.gates?.lint || "")}" placeholder="npx eslint {files}"></div></div>
+    <div class="two"><div><label for="pf-g-types">Type check</label><input id="pf-g-types" class="path" type="text" value="${esc(pr.gates?.types || "")}" placeholder="npx tsc --noEmit"><p class="hint">Run this command to check types before landing.</p></div><div><label for="pf-g-lint">Lint</label><input id="pf-g-lint" class="path" type="text" value="${esc(pr.gates?.lint || "")}" placeholder="npx eslint {files}"><p class="hint">Run this linter before landing.</p></div></div>
     <div><label for="pf-g-tests">Related tests</label><input id="pf-g-tests" class="path" type="text" value="${esc(pr.gates?.tests || "")}" placeholder="npx jest --findRelatedTests {files} --passWithNoTests"><p class="hint">Include {files} to let Foreman select test files from the changes.</p></div>
     <details class="adv"><summary>Full suite and test files</summary><div class="form">
       <div><label for="pf-g-tests_full">Full test suite</label><input id="pf-g-tests_full" class="path" type="text" value="${esc(pr.gates?.tests_full || "")}" placeholder="npm test"><p class="hint">Runs overnight when the board is idle and before release. Leave empty to derive the command from Related tests.</p><label><input type="checkbox" id="pf-g-tests-full-at-landing" ${pr.gates?.tests_full_at_landing ? "checked" : ""}> Run the full suite at landing</label><p class="hint">Enable this to check every test before landing. Leave it off to check the files affected by newer work.</p></div>
@@ -3126,17 +2798,17 @@ function projectFields(pr, branches) {
     <div><label for="pf-exports">Things to make for a release</label><textarea id="pf-exports" class="code" rows="2" placeholder="a simulator build | just sim-package | dist/sim/app.zip">${esc((pr.exports || []).map((x) => [x.name, x.command, x.file].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button on the Release page: name | command | the file it produces (a path inside the project). If the command prints the file's path as its last line, Foreman uses that.</p></div>
     </section></div></details>
     <section class="card form"><h2>Agents</h2>
-    <div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select></div>
-    <div><label for="pf-shared-mode">Shared rules file</label><select id="pf-shared-mode"><option value="auto" ${pr.shared_rules === undefined ? "selected" : ""}>Use the detected workspace file</option><option value="file" ${pr.shared_rules ? "selected" : ""}>Choose a file</option><option value="off" ${pr.shared_rules === "" ? "selected" : ""}>Turn shared rules off</option></select><input id="pf-shared-rules" class="path" type="text" aria-label="Shared rules file path" value="${esc(pr.shared_rules || "")}" placeholder="Absolute path, for example /Users/you/Development/Workspace/AGENTS.md"><p class="hint">${pr.shared_rules_default ? `Detected default: ${esc(pr.shared_rules_default)}.` : "The default is AGENTS.md in the folder above the project repository, when present."} Choose a file to use the path above. Agents read it before project rules.</p></div>
-    <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea>
+    <div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select><p class="hint">Use this agent when the project has no more specific coding rule.</p></div>
+    <div><label for="pf-shared-mode">Shared rules file</label><select id="pf-shared-mode"><option value="auto" ${pr.shared_rules === undefined ? "selected" : ""}>Use the detected workspace file</option><option value="file" ${pr.shared_rules ? "selected" : ""}>Choose a file</option><option value="off" ${pr.shared_rules === "" ? "selected" : ""}>Turn shared rules off</option></select></div><div><label for="pf-shared-rules">Shared rules file path</label><input id="pf-shared-rules" class="path" type="text" aria-label="Shared rules file path" value="${esc(pr.shared_rules || "")}" placeholder="Absolute path, for example /Users/you/Development/Workspace/AGENTS.md"><p class="hint">${pr.shared_rules_default ? `Detected default: ${esc(pr.shared_rules_default)}.` : "The default is AGENTS.md in the folder above the project repository, when present."} Choose a file to use the path above. Agents read it before project rules.</p></div>
+    <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea><p class="hint">Agents get these instructions when they work on the project.</p>
       ${pr.id ? `<div class="rule-help"><label for="pf-rule-ask">Get help writing a rule</label>
         <div class="field-row"><input id="pf-rule-ask" type="text" placeholder="Say it in your own words, e.g. leave the assets folder alone except the database"><button type="button" id="pf-rule-go">Draft a rule</button></div>
-        <p class="hint">An agent looks at the project (read only) and writes the rule. It may ask you a question first. Nothing is kept until you add the rule and save these settings.</p>
+        <p class="hint">An agent looks at the project (read only) and writes the rule. It may ask you a question first. Review the draft, then choose Add to rules to save it.</p>
         <div id="pf-rule-out"></div></div>` : ""}</div>
     </section>${pr.id ? '<section class="card form"><h2>Jira connection</h2><div id="pf-jira-connection"></div></section>' : ''}
     ${pr.id ? "" : '<p class="hint">After adding this project, connect Jira in Project settings.</p>'}
     <section class="card form" id="pf-jira-tickets" hidden><h2>Jira tickets</h2><p class="hint">Link this project to Jira and choose what Foreman changes on a ticket.</p>
-    <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below; save after adding a key to set them.</p><div id="pf-jira-pick"></div></div>
+    <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below; After adding a key, choose when to update its tickets.</p><div id="pf-jira-pick"></div></div>
     <div id="pf-jira-opts"></div>
     </section>${pr.id ? '<section class="card form"><h2>Telegram</h2><p class="hint">Choose a bot and pair this project with a chat.</p><div id="pf-tg-connection"></div></section>' : ''}`;
 }
@@ -3177,7 +2849,7 @@ function wireRuleHelp(p) {
         out.innerHTML = `<label for="pf-rule-draft">Draft rule</label><textarea id="pf-rule-draft" rows="4">${esc(r.rule)}</textarea>
           <div class="actions"><button type="button" class="primary" id="pf-rule-add">Add to rules</button><button type="button" class="quiet" id="pf-rule-drop">Discard</button></div>
           <p class="hint">Want it different? Edit it here, or say what to change in the box above and press Draft a rule again.</p>`;
-        document.getElementById("pf-rule-add").onclick = () => { rules.value = [rules.value.trim(), document.getElementById("pf-rule-draft").value.trim()].filter(Boolean).join("\n\n"); out.innerHTML = `<p class="ok-line">Added. Save project settings to keep it.</p>`; said = []; };
+        document.getElementById("pf-rule-add").onclick = () => { rules.value = [rules.value.trim(), document.getElementById("pf-rule-draft").value.trim()].filter(Boolean).join("\n\n"); out.innerHTML = ""; rules.dispatchEvent(new Event("change", { bubbles: true })); said = []; };
         document.getElementById("pf-rule-drop").onclick = () => { out.innerHTML = ""; said = []; };
       }
     } catch (e) { said.pop(); out.innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; }
@@ -3268,14 +2940,14 @@ async function paintJiraPicker(p) {
   const chosen = () => box.value.toUpperCase().split(/[\s,]+/).filter(Boolean);
   const draw = () => { const on = chosen(); el.innerHTML = `<p class="hint">Or pick from your Jira projects:</p>${list.map((j) => `<label class="pick"><input type="checkbox" value="${esc(j.key)}" ${on.includes(j.key.toUpperCase()) ? "checked" : ""}> <strong>${esc(j.key)}</strong> ${esc(j.name)}</label>`).join("")}`; };
   draw();
-  el.onchange = (e) => { const k = e.target.value.toUpperCase(), on = chosen().filter((x) => x !== k); if (e.target.checked) on.push(k); box.value = on.join(", "); };
+  el.onchange = (e) => { const k = e.target.value.toUpperCase(), on = chosen().filter((x) => x !== k); if (e.target.checked) on.push(k); box.value = on.join(", "); box.dispatchEvent(new Event("change", { bubbles: true })); };
   box.oninput = draw;
 }
 const jiraKeys = (jira) => (jira?.project ? [jira.project, ...(jira.also || []).map((f) => f.project)] : []);
 let savedJiraFlows = {}; // what is stored, so a key whose choices could not be shown keeps them on save
 async function paintJiraOptions(p, jira) {
-  const el = document.getElementById("pf-jira-opts"); if (!el || !jira?.project) return;
-  const all = [jira, ...(jira.also || [])];
+  const el = document.getElementById("pf-jira-opts"); if (!el) return;
+  const all = jira?.project ? [jira, ...(jira.also || [])] : [];
   savedJiraFlows = Object.fromEntries(all.map((f) => [f.project.toUpperCase(), { start_status: f.start_status, done_status: f.done_status, done_assignee: f.done_assignee, done_assignee_name: f.done_assignee_name }]));
   el.innerHTML = all.map((f) => `<section class="form workflow"><h3>${esc(f.project)} tickets</h3><div class="form" id="pf-jira-opts-${esc(f.project.toUpperCase())}"><p class="hint">Loading the choices for ${esc(f.project)}…</p></div></section>`).join("");
   await Promise.all(all.map((f) => paintJiraFlow(p, f)));
@@ -3284,7 +2956,7 @@ async function paintJiraFlow(p, jira) {
   const K = jira.project.toUpperCase(), el = document.getElementById("pf-jira-opts-" + K); if (!el) return;
   try {
     const o = await api(`/api/projects/${encodeURIComponent(p)}/jira/options?key=${encodeURIComponent(jira.project)}`);
-    const sel = (id, label, hint, items, cur, none) => `<div><label for="${id}">${label}</label><select id="${id}"><option value="">${none}</option>${items.map((i) => `<option value="${esc(i.value)}" ${i.value === cur ? "selected" : ""}>${esc(i.name)}</option>`).join("")}</select><p class="hint">${hint}</p></div>`;
+    const sel = (id, label, hint, items, cur, none) => `<div><label for="${id}">${label}</label><select id="${id}"><option value="">${none}</option>${cur && !items.some(item => item.value === cur) ? `<option value="${esc(cur)}" selected>${esc(jira.done_assignee === cur && jira.done_assignee_name || cur)} (saved)</option>` : ""}${items.map((i) => `<option value="${esc(i.value)}" ${i.value === cur ? "selected" : ""}>${esc(i.name)}</option>`).join("")}</select><p class="hint">${hint}</p></div>`;
     const st = o.statuses.map((x) => ({ value: x.name, name: x.name })), people = o.assignees.map((x) => ({ value: x.accountId, name: x.name }));
     el.innerHTML = `<div class="two">${sel("pf-jstart-" + K, "When work starts, move the ticket to", "Leave unset to not touch the ticket at the start.", st, jira.start_status, "Leave it alone")}
       ${sel("pf-jdone-" + K, "When you accept, move the ticket to", "Applied after the merge and push succeed, or when the release is cut if this project has a release command.", st, jira.done_status, "Leave it alone")}</div>
@@ -3362,7 +3034,7 @@ async function render() {
       /^(task|projectEdit)$/.test(name) && (insightsModule || import("./insights.js").then(module => insightsModule = module)),
       /^(project|task|release)$/.test(name) && (featuresModule || import("./features.js").then(module => featuresModule = module)),
     ]);
-    if (current === page) { await page.load(params); seenOpenChats(); paintTheme(); }
+    if (current === page) { await page.load(params); seenOpenChats(); }
   }
   catch (error) {
     if (current === page && !uiStale()) view.innerHTML = `<p class="empty" role="alert">${esc(error.message)} Reload the page to try again.</p>`;
@@ -3387,13 +3059,9 @@ function updateNav() {
 // ---------- theme ----------
 function theme() { try { return localStorage.getItem("foreman-theme") || "system"; } catch { return "system"; } }
 function setTheme(t) {
-  try { t === "system" ? localStorage.removeItem("foreman-theme") : localStorage.setItem("foreman-theme", t); } catch {}
+  t === "system" ? localStorage.removeItem("foreman-theme") : localStorage.setItem("foreman-theme", t);
   if (t === "system") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
-  paintTheme();
 }
-function paintTheme() { const t = theme(); document.querySelectorAll("[data-theme-set]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeSet === t))); }
-document.addEventListener("click", (e) => { const b = e.target.closest("[data-theme-set]"); if (b) setTheme(b.dataset.themeSet); });
-const themeControl = () => `<div class="theme" role="group" aria-label="Theme"><button type="button" data-theme-set="system">System</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button></div>`;
 
 // Reply attention stays in this browser, independently of agent progress.
 function readChatStorage(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch { return fallback; } }
@@ -3480,18 +3148,10 @@ function notificationStatus() {
   if (Notification.permission === "denied") return { label: "Blocked", tone: " bad", hint: "Allow notifications for this site in your browser settings." };
   return { label: "Notifications off", tone: " wait", hint: "Turn on notifications to see replies while Foreman is in the background.", canRequest: true };
 }
-function replySettings() {
-  const { label, tone, hint, canRequest } = notificationStatus();
-  return `<section class="card form"><div class="sec-head"><h2>Reply alerts</h2><span class="state${tone}" id="chat-notification-status" role="status">${label}</span></div>
-    <label><input type="checkbox" id="chat-alerts" ${alertsOn() ? "checked" : ""}> Show reply pop-ups and allowed system notifications (saves immediately)</label>
-    <button type="button" id="chat-notifications" ${canRequest ? "" : "hidden"}>Turn on notifications</button>
-    <p class="hint" id="chat-notification-hint" ${hint ? "" : "hidden"}>${hint}</p></section>`;
+function setReplyAlerts(on) {
+  localStorage.setItem("foreman-chat-alerts", on ? "on" : "off");
+  if (!on) for (const key of [...replyToasts.keys()]) dismissToast(key);
 }
-document.addEventListener("change", (e) => {
-  if (e.target.id !== "chat-alerts") return;
-  try { localStorage.setItem("foreman-chat-alerts", e.target.checked ? "on" : "off"); } catch {}
-  if (!e.target.checked) for (const key of [...replyToasts.keys()]) dismissToast(key);
-});
 document.addEventListener("click", async (e) => {
   if (!e.target.closest("#chat-notifications") || !("Notification" in window)) return;
   try { await Notification.requestPermission(); } catch {}
@@ -3693,4 +3353,4 @@ async function start() {
 }
 void start();
 
-export { view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, showKnowledge, when, md, go };
+export { view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, MODEL_STEPS, modelLabel, modelRuleFields, readModelRule, wireModelRule, setModelFields, refreshModelInheritance, routingRows, numberOptions, testFileLimits, timeOptions, projectFields, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, showKnowledge, go };

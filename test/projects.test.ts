@@ -40,6 +40,9 @@ test('repo inspection, unique projects, partial updates and redacted settings', 
   const created = await json('/api/projects', 'POST', input);
   assert.equal(created.status, 201); assert.equal(created.data.project.id, 'my-app');
   assert.equal((await json('/api/projects', 'POST', input)).data.project.id, 'my-app-2');
+  const cleared = await json('/api/projects/my-app-2', 'PUT', { jira: null });
+  assert.equal(cleared.status, 200);
+  assert.equal((await store.getProject('my-app-2')).jira, undefined);
   assert.equal((await json('/api/settings', 'PUT', { folders: [{ name: ' Work ', projects: ['my-app', 'missing'] }, { name: 'Other', projects: ['my-app'] }] })).status, 200);
   assert.deepEqual((await json('/api/overview')).data.folders, [{ name: 'Work', projects: ['my-app'] }, { name: 'Other', projects: [] }]);
   await json('/api/settings', 'PUT', { folders: [{ name: 'Clients', projects: ['my-app'] }] });
