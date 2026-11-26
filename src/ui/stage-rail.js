@@ -1,6 +1,17 @@
-const minutes = ms => Math.round((ms || 0) / 60000);
-export const duration = ms => ms < 60000 ? `${Math.round(ms / 1000)} s` : `${minutes(ms)} min`;
-const measured = ({ working_ms, waiting_ms }) => `${minutes(working_ms)} min working, ${minutes(waiting_ms)} min waiting`;
+import { taskFeatureName, taskFeatureStatus } from "./features.js";
+
+export function duration(ms = 0) {
+  const minutes = Math.round(ms / 60000);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+  const days = Math.floor(hours / 24);
+  return `${days} ${days === 1 ? "day" : "days"}${hours % 24 ? ` ${hours % 24} h` : ""}`;
+}
+const measured = ({ working_ms, waiting_ms }) => `${duration(working_ms)} working, ${duration(waiting_ms)} waiting`;
+const stageLabel = stage => stage.waiting_reason ? stage.label
+  : stage.label.replace(/(^Done in |, )(\d+) min( left)?$/, (_, prefix, minutes, suffix = "") =>
+    prefix + duration(Number(minutes) * 60000) + suffix);
 const statusWords = {
   passed: "Passed", running: "Running", next: "Next", failed: "Failed",
   "not needed": "Not needed", "not set": "Not set", yours: "Yours",
@@ -14,10 +25,11 @@ const stageKeys = {
   skipped: "idle", "not started": "idle",
 };
 
-function taskHeading(task, breadcrumb, { esc, clock }) {
+function taskHeading(task, breadcrumb, { esc, clock, featureName }) {
   const { id, title, lane, started_at, stage_time } = task;
   return `<header class="page-head task-heading">${breadcrumb}<h1>${esc(title)}</h1>
     <div class="task-meta soft"><button type="button" class="quiet task-id" data-copy-id="${esc(id)}" aria-label="Copy task number ${esc(id)}" aria-live="polite">${esc(id)}</button>
+      ${featureName ? `<span>${esc(featureName)}</span>` : ""}
       <span>${lane === "fast" ? "Quick change" : "Full process"}</span>
       ${started_at ? `<span>Started <time datetime="${esc(started_at)}">${esc(clock(started_at))}</time></span>` : "<span>Work has not started</span>"}
       <span>${measured(stage_time || {})} so far</span>
@@ -34,7 +46,8 @@ function stageTime(stage) {
 }
 
 function stageLine(stage, status) {
-  const label = stage.label.toLowerCase() === `${stage.name} ${status}`.toLowerCase() ? status : stage.label;
+  const formatted = stageLabel(stage);
+  const label = formatted.toLowerCase() === `${stage.name} ${status}`.toLowerCase() ? status : formatted;
   const line = label.toLowerCase().startsWith(status.toLowerCase()) ? label : `${status}. ${label}`;
   const left = stage.expected_ms - (stage.working_ms || 0);
   return stage.state === "in progress" && !stage.waiting_reason && left > 0 && !/\bleft\b/.test(label)
@@ -45,6 +58,7 @@ function checkTime(check) {
   const elapsed = check.duration_ms == null ? "" : duration(check.duration_ms);
   const estimate = check.remaining_ms != null ? `about ${duration(check.remaining_ms)} left`
     : check.expected_ms != null && ["next", "running"].includes(check.status) ? `usually ${duration(check.expected_ms)}` : "";
+  if (elapsed && check.status === "yours") return `waiting ${elapsed}`;
   if (elapsed && estimate) return `${elapsed} so far, ${estimate}`;
   return elapsed || (estimate ? estimate[0].toUpperCase() + estimate.slice(1) : "");
 }
@@ -77,7 +91,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         const selected = stage.name === active;
         const holder = stage.holder === "you" ? "you" : stage.holder === "foreman" ? "Foreman"
           : [stage.holder?.agent, stage.holder?.model].filter(Boolean).join(", ") || "Foreman";
-        const explanation = present(stage) && reason ? reason : stage.label;
+        const explanation = present(stage) && reason ? reason : stageLabel(stage);
         const step = {
           key: "step", name: stage.name === "You" ? "Review the result" : stage.name,
           status: failed(stage) ? "failed" : ({
@@ -160,13 +174,14 @@ export function taskTop(page, {
       ${activeRounds?.length ? reviewFindings(activeRounds, reviewGate, t.id, true) : ""}${agentNote(t, data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}`;
   const stageSide = `${backlogControls(t)}${actionsHtml(t, { stagePart: "side" })}
     ${["done", "cancelled"].includes(t.state) ? "" : '<button type="button" class="quiet" data-task-open="conversation">Add a note</button>'}
+    ${featureControls}
     ${live ? '<button type="button" class="quiet" data-task-open="console-detail">Watch the agent</button>' : ""}`;
   const details = `<details class="adv card stack" id="task-details"><summary>Details</summary>
       ${t.from_research ? `<p>From research <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(data.research_title || "Research")}</a></p>` : ""}
       ${t.jira_key ? `<p class="soft" aria-live="polite">${esc(t.jira_key)}${jira ? ", in Jira: " + esc(jira.status) : jiraError ? "" : ", checking Jira…"}</p>` : ""}
       ${t.lane_exit ? `<p class="hint">Left the quick lane: ${esc(t.lane_exit)}.</p>` : ""}
       ${t.screenshots_missing ? `<p class="hint">${esc(t.screenshots_missing)} Attach before.png and after.png or choose to approve without them.</p>` : ""}
-      ${categoryControls}${trialBadge}${featureControls}
+      ${categoryControls}${trialBadge}
       ${latestRetry ? `<p class="hint">${esc(latestRetry.text)}</p>` : ""}
       ${t.jira_key ? jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
       ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && jira?.done_status && jira.status !== jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(jira.done_status)}”, but Jira now shows “${esc(jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
@@ -175,7 +190,8 @@ export function taskTop(page, {
     </details>`;
   const request = `<div class="prose">${md(t.request) || '<p class="empty">No details were given.</p>'}</div>`;
   return `
-    ${taskHeading(t, breadcrumb, { esc, clock })}
+    ${taskHeading(t, breadcrumb, { esc, clock, featureName: taskFeatureName(data) })}
+    ${taskFeatureStatus(t, page.featureMove, esc)}
     ${stageRail(t, selectedStage, { esc, reason: stageReason, controls: stageControls, side: stageSide })}
     ${mergeReview}
     ${taskBrief(t.request?.length > 600 ? `<details class="adv"><summary>Read the full request</summary>${request}</details>` : request,

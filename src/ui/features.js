@@ -116,14 +116,21 @@ export function featureFinishHint(t, md) {
   return `<details class="adv"><summary>Stories in this feature</summary><div class="prose">${md(t.request)}</div></details><p class="hint">Open Changes to review the complete feature diff before you accept.</p>`;
 }
 
+export function taskFeatureName({ task, task_features = [] }) {
+  return task.feature && (task_features.find(feature => feature.branch === task.feature)?.name || task.feature);
+}
+
+export function taskFeatureStatus(task, move, esc) {
+  const message = move && move.id === task.id && move.branch === (task.feature || "") ? `Moved to ${esc(move.name)}` : "";
+  return `<p class="hint" role="status">${message}</p>`;
+}
+
 export function taskFeatureControls({ task, task_features = [], can_move_to_feature }, esc) {
-  const current = task_features.find(feature => feature.branch === task.feature);
   const destinations = task_features.filter(feature => feature.open && feature.branch !== task.feature);
   if (task.feature) destinations.unshift({ name: "Project base", branch: "" });
-  const membership = task.feature ? `<p class="hint">Feature ${esc(current?.name || task.feature)}${current ? ` (${esc(task.feature)})` : ""}.</p>` : "";
-  if (!can_move_to_feature || !destinations.length) return membership;
-  return `${membership}<details class="adv card" id="task-feature">
-    <summary>Move to feature</summary>
+  if (!can_move_to_feature || !destinations.length) return "";
+  return `<details class="adv card" id="task-feature">
+    <summary>${task.feature ? "Move to another feature" : "Add to a feature"}</summary>
     <form class="stack" id="task-feature-move">
       <div><label for="task-feature-destination">Destination branch</label>
       <select id="task-feature-destination" name="feature" aria-describedby="task-feature-hint">
@@ -143,9 +150,10 @@ export function bindTaskFeature(root, bind, api, id, refresh) {
     if (!button || button.disabled) return;
     button.disabled = true;
     try {
-      const feature = form.elements.namedItem("feature").value;
-      await api(`/api/tasks/${encodeURIComponent(id)}`, { method: "PUT", body: { feature } });
-      await refresh();
+      const destination = form.elements.namedItem("feature").selectedOptions[0];
+      const { value: branch, label: name } = destination;
+      await api(`/api/tasks/${encodeURIComponent(id)}`, { method: "PUT", body: { feature: branch } });
+      await refresh({ id, branch, name });
     } catch (error) {
       form.querySelector('[role="alert"]').textContent = error.message;
     } finally {

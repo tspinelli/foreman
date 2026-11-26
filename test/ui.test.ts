@@ -6,10 +6,10 @@ import { taskSummary } from '../src/server/task-summary.ts';
 import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 import { suggestionList } from '../src/ui/suggested-tasks.js';
-import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
+import { taskFeatureControls, bindTaskFeature, taskFeatureName, taskFeatureStatus } from '../src/ui/features.js';
 import { backlogHtml, bindBacklog } from '../src/ui/backlog-rows.js';
 import { fitText } from '../src/ui/ui-helpers.js';
-import { stageRail, stageTimeBar } from '../src/ui/stage-rail.js';
+import { duration, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
@@ -74,6 +74,40 @@ test('Usage loads demo totals through the router and switches the token breakdow
   assert.equal(focused, true);
 });
 
+test('task durations use minutes, hours and days', () => {
+  const minute = 60000;
+  assert.deepEqual([0, 4, 59, 60, 200, 1440, 5370].map(minutes => duration(minutes * minute)),
+    ['0 min', '4 min', '59 min', '1 h', '3 h 20 min', '1 day', '3 days 17 h']);
+});
+
+test('the task top card places the feature picker beside the other side actions', () => {
+  const empty = () => '';
+  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string }) => {
+    const data = {
+      task: {
+        id: 'trial-0001', state: 'plan-ready', current_stage: 'Plan', feature,
+        stages: [{ name: 'Plan', state: 'waiting on you', label: 'Waiting for plan approval', waiting_ms: 5370 * 60000 }],
+      },
+      can_move_to_feature: true, task_features: [{ name: 'Offline reading', branch: 'feature/offline', open: true }],
+    };
+    return taskTop({ data, featureMove }, {
+      esc: String, clock: String, md: empty, breadcrumb: '', categoryControls: '', trialBadge: '',
+      featureControls: taskFeatureControls(data, String), latestRetry: null, reviewGate: null, activeRounds: [],
+      updateHint: '', live: false, statusSentence: empty, folderPath: empty, reviewFindings: empty, agentNote: empty,
+      actionsHtml: empty, backlogControls: () => '<button>Move to backlog</button>',
+      taskLinks: empty, taskEditor: empty, imagePreview: empty, tnum: empty,
+    });
+  };
+  const html = render();
+  assert.match(html, /data-check-status="yours">Yours<\/span>\s*<span>Plan<\/span>\s*<span class="hint">waiting 3 days 17 h<\/span>/);
+  assert.match(html, /<div class="stage-side">(?:(?!<\/div>)[\s\S])*Move to backlog[\s\S]*?Add a note[\s\S]*?<summary>Add to a feature<\/summary>/);
+  assert.match(html, /<option value="feature\/offline">Offline reading<\/option>/);
+  const moved = render('feature/offline', { id: 'trial-0001', branch: 'feature/offline', name: 'Offline reading' });
+  assert.match(moved, /trial-0001<\/button>\s*<span>Offline reading<\/span>/);
+  assert.match(moved, /role="status">Moved to Offline reading<\/p>/);
+  assert.match(moved, /<summary>Move to another feature<\/summary>/);
+});
+
 test('task rail shows running checks, owner actions, stuck reasons and skipped quick plans', () => {
   const rail = (state: string, current_stage: string, selected: string | null, overrides: Record<string, object> = {}, options = {}) => stageRail({
     state, current_stage,
@@ -90,7 +124,7 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
   assert.equal((running.match(/data-task-stage=/g) || []).length, 5);
   assert.match(running, /data-task-stage="Build"[^>]*aria-current="step"[^>]*title="In progress\. About 2 min left\. 0 min working, 0 min waiting\."[^>]*>[\s\S]*?<span class="stage-label">In progress\. About 2 min left<\/span>/);
   assert.match(running, /data-task-stage="Verify"[\s\S]*?aria-pressed="true"/);
-  assert.match(running, /data-check-status="running">Running[\s\S]*?Tests[\s\S]*?30 s so far, about 1 min left/);
+  assert.match(running, /data-check-status="running">Running[\s\S]*?Tests[\s\S]*?1 min so far, about 1 min left/);
 
   const ready = rail('ready', 'You', null, {
     You: { state: 'waiting on you', holder: 'you', label: 'Waiting for your review.' },
@@ -961,7 +995,7 @@ test('research page uses task styling, live history and usage without note metad
   const start = source.indexOf('    paint() {', source.indexOf('export const task'));
   const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
-    bind() {}, api() {}, suggestionList, featuresModule: { taskFeatureControls, bindTaskFeature }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+    bind() {}, api() {}, suggestionList, featuresModule: { taskFeatureControls, bindTaskFeature, taskFeatureName, taskFeatureStatus }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,

@@ -867,6 +867,8 @@ html { overflow-anchor: none; }
 .stage-side, .stage-side .actions { display: flex; flex-wrap: wrap; align-items: start; gap: var(--s1) var(--s2); }
 .stage-side .actions { margin-top: 0; }
 .stage-side button { text-align: start; }
+.stage-side > #task-feature, .stage-side > .hint { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+#task-feature select { max-width: 100%; }
 .stage-side button[data-act="cancel"] { color: var(--bad-ink); }
 @media (min-width: 48rem) {
   .stage-detail:has(.stage-side) { grid-template-columns: minmax(0, 1fr) minmax(0, 13rem); }
