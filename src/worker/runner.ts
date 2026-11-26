@@ -3,7 +3,7 @@ import { markBuildPid, type BuildRelease } from './build-queue.ts';
 import { admitLight, trackLight, type LightKind } from './machine.ts';
 import { hasProtectedGitFiles, readableSecretFiles } from '../core/shared.ts';
 import type { Project } from '../core/types.ts';
-import { secretPatterns as privatePaths } from '../core/secrets.ts';
+import { looksSecret, secretPatterns as privatePaths } from '../core/secrets.ts';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -12,6 +12,8 @@ import { lstat, realpath } from 'node:fs/promises';
 import { finished } from 'node:stream/promises';
 import { basename, relative, resolve, isAbsolute } from 'node:path';
 import { claudeReading } from './allowance.ts';
+import { gitHistoryRetryPrompt, restrictedHistoryPrompt } from './prompts.ts';
+import { isManaged } from './managed-paths.ts';
 import type { Agent, Effort, AgentUsage, RunReceipt } from '../core/index.ts';
 
 type Tokens = RunReceipt['tokens'];
@@ -227,6 +229,19 @@ export async function runProcess(command: string, args: string[], options: {
 let activeRuns = 0;
 export const agentRunsActive = () => activeRuns > 0;
 export const cliAdmission: { check?: (agent: Agent) => Promise<void> } = {};
+export function blockedGitRead(what: string, why: string) {
+  return /(?:\.git\/objects|\bgit (?:history|status|log|diff|show)\b|\bGit object directory\b|\bbad object HEAD\b)/i.test(what + ' ' + why);
+}
+
+async function changedFilesPrompt(root: string, withheld: string[], signal: AbortSignal) {
+  const status = await promisify(execFile)('git', ['--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'],
+    { cwd: root, signal, timeout: 2000, env: subscriptionEnvironment() }).catch(() => undefined);
+  if (!status) return '';
+  const files = status.stdout.split('\0').filter(Boolean).map(entry => entry.slice(3))
+    .filter(path => !looksSecret(path) && !isManaged(path) && !withheld.some(name => path === name || path.startsWith(name + '/')));
+  return '\nPending changes Foreman found, relative to the task copy root (up to 30 paths): ' + JSON.stringify(files.slice(0, 30));
+}
+
 export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
   const kind = options.lightKind ?? 'agent';
   const admissionSignal = options.interrupt ? AbortSignal.any([options.signal, options.interrupt]) : options.signal;
@@ -242,6 +257,7 @@ async function executeAgent(options: {
   agent: Agent; model: string; requestedEffort?: Effort; readonly: boolean; web?: boolean; research?: boolean; project?: Project; withheld?: string[]; readDirectories?: string[]; executable?: Executable; cwd: string;
   lightKind?: LightKind; label?: string; admitWaitMs?: number; onAdmitted?: () => void; slot?: BuildRelease; onWait?: (reason: string) => Promise<void>; background?: boolean;
   prompt: string; transcript: string; signal: AbortSignal;
+  gitHistoryRetry?: boolean; onRestrictedPrompt?: (prompt: string) => Promise<void>;
   onEvent: (parser: EventParser, activity?: Activity) => void;
   onSpawn?: (pid: number) => Promise<void>;
   gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
@@ -261,6 +277,17 @@ async function executeAgent(options: {
   // Exclude plugin-provided build/simulator MCP tools from Foreman's Codex runs.
   const patterns = [...privatePaths, ...(options.withheld ?? []).flatMap(path => [path, path + '/**'])];
   const restrictHistory = !options.readonly && options.project && await hasProtectedGitFiles(options.project, options.worktree).catch(() => true);
+  let prompt = options.prompt;
+  if (restrictHistory) {
+    prompt += '\n\n' + restrictedHistoryPrompt;
+    if (options.gitHistoryRetry) prompt += '\n' + gitHistoryRetryPrompt;
+    const root = options.worktree;
+    if (root) {
+      const withheld = (options.withheld ?? []).map(path => relative(root, resolve(options.cwd, path)));
+      prompt += await changedFilesPrompt(root, withheld, options.signal);
+    }
+    await options.onRestrictedPrompt?.(prompt);
+  }
   if (restrictHistory) patterns.push('.git/objects', '.git/objects/**');
   const denyRead = patterns.map(pattern => `/**/${pattern}`);
   if (restrictHistory && options.gitDir) denyRead.push(resolve(options.gitDir, 'objects'));
@@ -325,7 +352,7 @@ async function executeAgent(options: {
   let result;
   try {
     result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
-      cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: options.prompt, onSpawn: options.onSpawn,
+      cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: prompt, onSpawn: options.onSpawn,
       stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });

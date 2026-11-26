@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
-import { runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
+import { blockedGitRead, runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { stageCommand } from './stage-command.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
 import { modelCatalog } from '../core/models.ts';
@@ -1548,7 +1548,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security' || step === 'arbiter') throw new Recheck(); previous = error.receipt; }
     }
   }
-  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false, dependencyRetry = false): Promise<any> {
+  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false, dependencyRetry = false, gitRetry?: { snapshot: string }): Promise<any> {
     let task = await this.#task(ctx);
     project = storyProject(await this.store.getProject(project.id), task);
     const settings = await this.store.readSettings();
@@ -1677,6 +1677,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     let before = '';
     let rerun = false;
     let initialSnapshot = '';
+    let restrictedHistory = false, retryGitRead = false;
     let chatImages: string | undefined;
     try {
       if (task.worktree && step !== 'research') {
@@ -1687,7 +1688,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         }
       }
       if (task.worktree) before = await git(task.worktree, ['rev-parse', 'HEAD'], ctx.controller.signal);
-      if (step === 'code' && !instructionsOnly) initialSnapshot = await snapshot(task, ctx.controller.signal);
+      if (step === 'code' && !instructionsOnly) initialSnapshot = gitRetry?.snapshot ?? await snapshot(task, ctx.controller.signal);
       if (independence !== 'fresh-session' && continuation?.message.attachments?.length) {
         chatImages = await mkdtemp(join(task.worktree ?? cwd, '.foreman-chat-'));
         const images = [];
@@ -1704,6 +1705,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       outcome = await runAvailableAgent(this.store, settings, { lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
         onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true); },
         onAdmitted: () => { resumeBudget(ctx); ctx.admitWaitMs = undefined; },
+        gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
         ...rule, project, withheld: withheldPaths(project), requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_started = new Date().toISOString(); receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
@@ -1728,14 +1730,19 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         }
         throw new Steered(receipt);
       }
+      const answer = lastJson(outcome.parser.final);
+      const explicitLimit = sandboxLimit(answer);
+      if (restrictedHistory && !gitRetry && !outcome.exit && !outcome.parser.pause && !outcome.parser.error && explicitLimit && blockedGitRead(answer.sandbox_blocked.what, answer.sandbox_blocked.why)) {
+        retryGitRead = true;
+        throw new SandboxBlocked(explicitLimit);
+      }
       if (continuation && !outcome.parser.pause && !outcome.exit && !outcome.parser.error) {
         const reply = outcome.parser.firstText || outcome.parser.final;
         await this.store.saveChat('task', ctx.id, { id: randomUUID(), t: new Date().toISOString(), role: 'agent', text: reply, state: 'answered', run: receipt.run, reply_to: continuation.message.id });
         await this.store.saveChat('task', ctx.id, { ...continuation.message, state: 'answered', run: receipt.run, waiting_reason: undefined });
       }
-      const answer = lastJson(outcome.parser.final);
       if (!outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
-        const limit = sandboxLimit(answer) || sandboxReport(answer ? answer.decision?.report : outcome.parser.final);
+        const limit = explicitLimit || sandboxReport(answer ? answer.decision?.report : outcome.parser.final);
         if (limit) throw new SandboxBlocked(limit);
         const summaryLimit = sandboxReport(answer?.summary);
         const beforeEdits = step === 'fix' ? task.worker?.pending_fix?.before : initialSnapshot;
@@ -1782,7 +1789,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
     } catch (error) {
       if (turnInterrupt.signal.aborted && !ctx.controller.signal.aborted) throw new Steered(receipt);
-      if (!(error instanceof MissingProvider)) throw error;
+      if (!(error instanceof MissingProvider) && !retryGitRead) throw error;
     } finally {
       if (chatImages) await rm(chatImages, { recursive: true, force: true });
       if (task.worktree && step !== 'research') {
@@ -1799,7 +1806,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#save(ctx, task => task).catch(() => {});
     }
     await this.#task(ctx);
-    if (rerun) return this.#agentTurn(ctx, project, step, cwd, originalExtra, undefined, instructionsOnly, optional, retried, true);
+    if (retryGitRead || rerun) return this.#agentTurn(ctx, project, step, cwd, originalExtra, retryGitRead ? continuation : undefined, instructionsOnly, optional, retried, dependencyRetry || rerun, retryGitRead ? { snapshot: initialSnapshot } : gitRetry);
     const failure = outcome?.parser.pause;
     if (failure) {
       const since = Date.now();
@@ -1812,7 +1819,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const retry = usableRule(current, project, configuredStep, task.size, rule, state, Date.now(), optional ? 0 : this.#authGraceMs);
       if (!('use' in retry)) return this.#waitForProvider(ctx, rule.agent, state, retry, optional);
       if (!optional && failure?.kind === 'limit') return this.#pause(ctx, rule.agent, failure);
-      if (!retried) return this.#agentTurn(ctx, project, step, cwd, originalExtra, continuation, instructionsOnly, optional, true, dependencyRetry);
+      if (!retried) return this.#agentTurn(ctx, project, step, cwd, originalExtra, continuation, instructionsOnly, optional, true, dependencyRetry, gitRetry);
       if (optional) throw new Error(state[rule.agent].why);
       return this.#pause(ctx, rule.agent, { kind: failure?.kind ?? 'limit', until: Date.now() + 1000 }, state[rule.agent].why);
     }

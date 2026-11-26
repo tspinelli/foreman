@@ -53,6 +53,23 @@ for (const request of ['sandbox-blocked-plan', 'sandbox-blocked-code', 'sandbox-
   assert.ok(!(await f.store.readEvents(task.id)).some(event => event.type === 'decision-needed'));
 });
 
+for (const stillBlocked of [false, true]) test('scenario: db-0012 retries a restricted Git read once — ' + (stillBlocked ? 'still blocked' : 'continues'), async t => {
+  const f = await fixture(t, 'restricted-git-retry' + (stillBlocked ? ' still-blocked' : ''), true);
+  await f.store.writeProject({ ...await f.store.getProject('trial'), share_agents: { '.gitignore': false } });
+  await f.start();
+  const task = await f.state(stillBlocked ? 'stuck' : 'ready');
+  const runs = (await f.store.readRuns(task.id)).filter(run => run.step === 'code');
+  assert.equal(runs.length, 2);
+  for (const run of runs) {
+    const { prompt } = await f.store.readRunFiles(task.id, run.run);
+    assert.match(prompt, /git status, git log, git diff and git show will fail here/);
+    assert.match(prompt, /Read and edit the files directly\. Foreman records and commits your changes/);
+    assert.equal(prompt.includes('Foreman is retrying because the previous attempt reported a blocked Git read.'), run === runs[1]);
+  }
+  if (stillBlocked) assert.match(task.needs_you_reason, /sandbox stopped it: .*git status/);
+  else assert.equal(await readFile(join(task.worktree, 'answer.js'), 'utf8'), 'export const answer = 42;\n');
+});
+
 test('scenario: a product decision about location permission reaches Decide', async t => {
   const f = await fixture(t, 'nearby-birds-decision', true);
   await f.start();

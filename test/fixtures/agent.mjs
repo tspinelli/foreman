@@ -29,6 +29,17 @@ if (prompt.includes('The owner says:') && prompt.includes('verify-continuation-i
 if (request.includes('sandbox-blocked-' + step)) {
   done({ sandbox_blocked: { what: 'read git history', why: 'the sandbox denies access to .git/objects' } }); process.exit(0);
 }
+if (step === 'code' && request.includes('restricted-git-retry')) {
+  if (!args.some(arg => arg.includes('.git/objects') && arg.includes('deny'))) throw new Error('Git history must stay restricted.');
+  if (!prompt.includes('Foreman is retrying because the previous attempt reported a blocked Git read.') || request.includes('still-blocked')) {
+    if (!request.includes('still-blocked')) writeFileSync('answer.js', 'export const answer = 42;\n');
+    done({ sandbox_blocked: { what: 'inspect the working tree with git status --short', why: 'fatal: bad object HEAD' } });
+  } else {
+    if (!prompt.includes('paths): ["answer.js"]') || readFileSync('answer.js', 'utf8') !== 'export const answer = 42;\n') throw new Error('The retry lost the pending edit.');
+    done({ summary: 'Fixed the answer.', how_to_test: 'Open the answer screen.', learned: [] });
+  }
+  process.exit(0);
+}
 if (step === 'code' && request.includes('sandbox-summary')) {
   done({ summary: 'I cannot read .git/objects in the sandbox. Owner choices: (1) Retry elsewhere. (2) Import patches.', how_to_test: '', learned: [] }); process.exit(0);
 }
