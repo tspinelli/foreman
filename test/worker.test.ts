@@ -354,6 +354,10 @@ test('scenario: foreman-0209 a blocking question waits for the owner', async t =
   assert.equal(waiting.needs_you, true);
   assert.match(waiting.decision.report, /needs your decision/);
   assert.equal(waiting.options?.length ?? 0, 0);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  const after = await f.store.getTask(f.task.id);
+  assert.equal(after.state, 'decision');
+  assert.equal(after.worker!.spent_ms, waiting.worker!.spent_ms);
 });
 
 for (const action of ['stop-here', 'finish-unlanded'] as const) test('scenario: db-0008 ' + (action === 'stop-here' ? 'stop here on a code decision with changes goes to checks' : 'a task finished without landing can go back to checks'), async t => {

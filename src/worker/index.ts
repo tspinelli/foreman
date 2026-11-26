@@ -17,7 +17,7 @@ import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { NightlySuite } from './suite-check.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { FinishedProposals, WorkerPass } from './worker-pass.ts';
-import { budgetReason, resumeBudget } from './task-budget.ts';
+import { BudgetStop, budgetReason, checkpointTime, releaseTaskSlotWait, timeChat, timeProcess } from './task-budget.ts';
 import { prepareProposal, recheckQueuedProposals } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
@@ -95,7 +95,6 @@ export function validatePlan(value: any) {
 }
 
 class Steered extends Error { receipt: RunReceipt; constructor(receipt: RunReceipt) { super('Owner steering'); this.receipt = receipt; } }
-class BudgetStop extends Error {}
 class Paused extends Error {}
 class NeedsDecision extends Error {
   decision: NonNullable<Task['decision']>;
@@ -150,8 +149,8 @@ function projectMismatch(value: any): Task['mismatch'] {
 }
 const mismatchReason = (mismatch: NonNullable<Task['mismatch']>) => `Wrong project: this work belongs in ${mismatch.project}. ${mismatch.reason} Hand it off to that project; nothing was implemented here.`;
 export interface Context {
-  id: string; epoch: string; controller: AbortController; started: number;
-  spent: number; tokens: number; lastSave: number; building?: number; // Start of an admission wait, shared by capacity and budget accounting.
+  id: string; epoch: string; controller: AbortController; running?: { since: number; check: boolean };
+  spent: number; tokens: number; lastSave: number; building?: number; // Start of an admission wait for task capacity.
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
 }
 type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
@@ -612,7 +611,6 @@ export class Worker {
     const transcript = await this.store.writeChatRun(scope, id, receipt, prompt);
     this.store.changes.emit('change', { path: transcript, activity: { id, text: 'Thinking about your message.' } });
     const turn = new AbortController();
-    const timeout = setTimeout(() => turn.abort(new Error('The chat turn ran out of its time budget.')), (task?.budget ?? settings.budget).minutes * 60000);
     let writes = Promise.resolve();
     let outcome: Awaited<ReturnType<typeof runAgent>>;
     let createdChatDir = false;
@@ -638,6 +636,7 @@ export class Worker {
       const gitDir = readCurrent ? undefined : resolve(root, await git(root, ['rev-parse', '--git-common-dir'], signal));
       await status('Answering now.');
       outcome = await runAvailableAgent(this.store, settings, { ...rule, lightKind: 'chat', label: 'chat for ' + id, project, withheld: withheldPaths(project), cwd, readDirectories: [projectDir, ...extraRead], worktree: await realpath(root), readonly: Boolean(task) || readCurrent, gitDir, sessionId: (relevant?.agent === rule.agent && relevant.session_id) || (session?.agent === rule.agent ? session.session_id : undefined), historyPrompt: prompt, prompt, transcript, executable: settings.worker?.executables?.[rule.agent], signal: AbortSignal.any([signal, turn.signal]),
+        onRunning: timeChat(turn, (task?.budget ?? settings.budget).minutes),
         onSpawn: async pid => { receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeChatRun(scope, id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.session_id = parser.sessionId; receipt.tokens = { ...parser.tokens };
@@ -648,7 +647,7 @@ export class Worker {
       });
       receipt.exit = outcome.exit;
     } finally {
-      clearTimeout(timeout); await writes.catch(() => {});
+      await writes.catch(() => {});
       receipt.ended = new Date().toISOString(); receipt.exit ??= -1;
       if (createdChatDir) await rm(join(root, '.foreman-chat'), { recursive: true, force: true });
       await this.store.writeChatRun(scope, id, receipt, undefined, true);
@@ -720,7 +719,7 @@ export class Worker {
     return this.store.updateTask(ctx.id, task => {
       if (task.worker?.epoch !== ctx.epoch) throw new Interrupted('The owner changed the task.');
       const next = update(task);
-      next.worker = { ...next.worker!, spent_ms: ctx.spent + (ctx.building ?? Date.now()) - ctx.started, tokens: ctx.tokens };
+      next.worker = { ...next.worker!, spent_ms: checkpointTime(ctx), tokens: ctx.tokens };
       return next;
     });
   }
@@ -798,7 +797,7 @@ export class Worker {
       await this.store.updateTask(task.id, latest => ({ ...latest, overlap_ran: [...new Set([...(latest.overlap_ran ?? []), ...parallel])] }));
       await this.#event(task.id, 'overlap-parallel', 'Started alongside ' + parallel.join(', ') + ' with shared files.');
     }
-    const ctx: Context = { id: task.id, admitWaitMs, epoch: checkpoint.epoch, controller: new AbortController(), started: Date.now(), spent: checkpoint.spent_ms, tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
+    const ctx: Context = { id: task.id, admitWaitMs, epoch: checkpoint.epoch, controller: new AbortController(), spent: checkpoint.spent_ms, tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
     this.#active.set(task.id, ctx);
     ctx.promise = this.#flow(ctx).catch(async error => {
       if (error instanceof Paused || error instanceof Interrupted) return;
@@ -1264,7 +1263,7 @@ export class Worker {
         try {
           await this.store.activity(ctx.id, `Waiting to land behind ${previous.holder}`, true);
           await Promise.race([previous.tail, aborted(ctx.controller.signal, promise)]);
-        } finally { resumeBudget(ctx); }
+        } finally { releaseTaskSlotWait(ctx); }
       }
       ctx.controller.signal.throwIfAborted();
       return resolve;
@@ -1361,7 +1360,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     return true;
   }
   async #shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false) {
-    await this.#task(ctx);
     let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string } | undefined;
     const task = await this.#task(ctx), project = await this.store.getProject(task.project);
     const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
@@ -1395,7 +1393,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         tests: testSlotInfo, capacity: native || isolate ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
         onWait: reason => this.store.activity(ctx.id, landingCheckWait(origin, task.landing?.checks_pending) ?? reason, true),
       });
-      resumeBudget(ctx);
+      releaseTaskSlotWait(ctx);
       if (gateBuild) {
         checkRelease();
         signal.throwIfAborted();
@@ -1428,7 +1426,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
       const testOutput = serialTestOutput(release, output, Boolean(testSlotInfo && testSlotInfo.cores > 1));
       result = await observeCheck(() => stageCommand(this.store, ctx.id, command, {
-        cwd, signal, slot: release, stdout: testOutput.write, stderr: output,
+        cwd, signal, slot: release, stdout: testOutput.write, stderr: output, onRunning: timeProcess(ctx, task, () => this.#closed && ctx.controller.signal.aborted),
         env: { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
         onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); },
       }, origin, tests?.command === command ? tests : undefined));
@@ -1453,7 +1451,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       } finally {
         try { await release?.(); }
         finally {
-          resumeBudget(ctx);
+          releaseTaskSlotWait(ctx);
           await writes.finally(() => file?.close());
           await this.#save(ctx, task => { delete task.worker!.process; return task; }).catch(() => {});
         }
@@ -1696,7 +1694,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const kind = continuation ? 'chat' : step === 'plan' ? 'plan' : ['review', 'security', 'critic', 'arbiter'].includes(step) ? 'review' : 'agent';
       outcome = await runAvailableAgent(this.store, settings, { lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
         onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true); },
-        onAdmitted: () => { resumeBudget(ctx); ctx.admitWaitMs = undefined; },
+        onAdmitted: () => { releaseTaskSlotWait(ctx); ctx.admitWaitMs = undefined; }, onRunning: timeProcess(ctx, task),
         gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
         ...rule, project, withheld: withheldPaths(project), requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_started = new Date().toISOString(); receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
@@ -1787,7 +1785,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (task.worktree && step !== 'research') {
         try { await rm(await safePath(task.worktree, '.foreman', 'context'), { recursive: true, force: true }); } catch {}
       }
-      resumeBudget(ctx);
+      releaseTaskSlotWait(ctx);
       if (ctx.turnInterrupt === turnInterrupt) { delete ctx.turnInterrupt; delete ctx.chatId; }
       await activityWrites.catch(() => {});
       receipt.ended = new Date().toISOString(); receipt.exit ??= -1;
@@ -1849,7 +1847,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         return { ...result, detail: text };
       }
       return { ...result, detail: '' };
-    } finally { resumeBudget(ctx); }
+    } finally { releaseTaskSlotWait(ctx); }
   }
   async #confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun): Promise<{ confirmed: string[]; flaky: string[]; learned?: string[]; cannotRun?: boolean; output?: string }> {
     const parallel = parallelFiles(tests);
@@ -1969,16 +1967,16 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   }
   async #prepareTaskCopy(ctx: Context, project: Project, task: Task, origin?: CheckOrigin) {
     await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
-    const budgetAlreadyPaused = ctx.building !== undefined;
+    const alreadyWaitingForSlot = ctx.building !== undefined;
     const waitMessage = landingCheckWait(origin, task.landing?.checks_pending);
     await prepareCopy(this.store, project, task.worktree!, {
       kind: origin, base: task.base, podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id,
       log: text => this.#event(ctx.id, 'setup-started', text),
       onWait: waitMessage ? () => this.store.activity(ctx.id, waitMessage, true) : undefined,
       onSlotWait: waiting => {
-        if (budgetAlreadyPaused) return;
+        if (alreadyWaitingForSlot) return;
         if (waiting) ctx.building = Date.now();
-        else resumeBudget(ctx);
+        else releaseTaskSlotWait(ctx);
       },
     });
   }
@@ -2223,7 +2221,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
           try {
             await this.store.activity(ctx.id, 'Waiting for the Mac: a release is running.', true);
             while (this.releasing?.()) await sleep(2000, undefined, { signal: ctx.controller.signal });
-          } finally { resumeBudget(ctx); }
+          } finally { releaseTaskSlotWait(ctx); }
         };
         const path = join(dirname(await this.store.taskFile(ctx.id)), 'runs', log);
         let result;

@@ -186,6 +186,7 @@ export async function runProcess(command: string, args: string[], options: {
   cwd: string; signal: AbortSignal; background?: boolean; slot?: BuildRelease; input?: string; env?: NodeJS.ProcessEnv;
   stdout?: (chunk: string) => void; stderr?: (chunk: string) => void;
   onSpawn?: (pid: number) => Promise<void>;
+  onRunning?: () => () => void;
 }): Promise<{ exit: number; output: string }> {
   if (options.signal.aborted) throw options.signal.reason;
   const git = command === 'git' ? trackLight('git', 'Git in ' + basename(options.cwd)) : undefined;
@@ -199,6 +200,8 @@ export async function runProcess(command: string, args: string[], options: {
     const child = spawn(invocation.command, invocation.args, { cwd: options.cwd, env: marker ? { ...(options.env ?? subscriptionEnvironment()), FOREMAN_COMMAND_ID: marker } : options.env ?? subscriptionEnvironment(), detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let output = ''; let spawnError: Error | undefined;
     let metadata = Promise.resolve();
+    let closed = false;
+    let finishRunning: (() => void) | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       if (!child.pid) return;
@@ -209,9 +212,11 @@ export async function runProcess(command: string, args: string[], options: {
     options.signal.addEventListener('abort', stop, { once: true });
     if (options.signal.aborted) stop();
     child.once('spawn', () => {
+      if (!options.slot) finishRunning = options.onRunning?.();
       metadata = (async () => {
         if (options.slot) await markBuildPid(child.pid!, marker, options.slot);
         await options.onSpawn?.(child.pid!);
+        if (options.slot && !closed && !options.signal.aborted) finishRunning = options.onRunning?.();
         if (options.slot || options.onSpawn) child.stdin.end(input);
       })();
       metadata.catch(error => { spawnError = error; child.stdin.destroy(); stop(); });
@@ -221,7 +226,7 @@ export async function runProcess(command: string, args: string[], options: {
     child.stderr.on('data', chunk => { output = (output + chunk).slice(-65536); options.stderr?.(chunk); });
     child.on('error', error => { spawnError = error; });
     child.stdin.on('error', () => {}); if (!options.onSpawn && !options.slot) child.stdin.end(input);
-    child.on('close', code => { void metadata.catch(() => {}).then(() => { options.signal.removeEventListener('abort', stop); if (child.pid && !processGroupAlive(child.pid)) clearTimeout(killTimer); if (spawnError) reject(spawnError); else resolve({ exit: code ?? 1, output }); }); });
+    child.on('close', code => { closed = true; finishRunning?.(); void metadata.catch(() => {}).then(() => { options.signal.removeEventListener('abort', stop); if (child.pid && !processGroupAlive(child.pid)) clearTimeout(killTimer); if (spawnError) reject(spawnError); else resolve({ exit: code ?? 1, output }); }); });
   }).finally(() => { activeCommands--; git?.untrack(); });
 }
 
@@ -260,6 +265,7 @@ async function executeAgent(options: {
   gitHistoryRetry?: boolean; onRestrictedPrompt?: (prompt: string) => Promise<void>;
   onEvent: (parser: EventParser, activity?: Activity) => void;
   onSpawn?: (pid: number) => Promise<void>;
+  onRunning?: () => () => void;
   gitDir?: string; sessionId?: string; historyPrompt?: string; interrupt?: AbortSignal; worktree?: string;
 }): Promise<{ parser: EventParser; exit: number }> {
   const research = options.research || options.readonly;
@@ -352,7 +358,7 @@ async function executeAgent(options: {
   let result;
   try {
     result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
-      cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: prompt, onSpawn: options.onSpawn,
+      cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: prompt, onSpawn: options.onSpawn, onRunning: options.onRunning,
       stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },
     });

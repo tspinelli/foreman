@@ -385,10 +385,62 @@ test('scenario: checks waiting for the test lane leave task slots and time budge
     await new Promise(resolve => setTimeout(resolve, 1250));
     const stillWaiting = await f.store.getTask(f.task.id);
     assert.equal(stillWaiting.state, 'checking');
-    assert.ok(stillWaiting.worker!.spent_ms < limit);
+    assert.equal(stillWaiting.worker!.spent_ms, worker!.spent_ms);
     await f.store.updateTask(f.task.id, task => ({ ...task, budget }));
   } finally { await release(); }
   for (const id of ids) await until(async () => (await f.store.getTask(id)).state === 'ready');
+});
+
+test('scenario: waiting for the Mac after check admission spends no task time', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const idle = { cores: 8, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
+  const { promise: reading, resolve: releaseReading } = Promise.withResolvers<typeof idle>();
+  let checking = false, waiting = false;
+  const activity = f.store.activity.bind(f.store);
+  t.mock.method(f.store, 'activity', async (...args: Parameters<typeof activity>) => {
+    await activity(...args);
+    if (args[1] === 'Running the check.') checking = true;
+  });
+  setMachineReader(() => {
+    if (!checking || waiting) return idle;
+    waiting = true;
+    return reading;
+  });
+  t.after(() => setMachineReader());
+  try {
+    await f.start();
+    await until(async () => waiting);
+    const before = await f.store.getTask(f.task.id);
+    await f.store.updateTask(f.task.id, task => ({ ...task, budget: { ...task.budget, minutes: (before.worker!.spent_ms + 1000) / 60000 } }));
+    await new Promise(resolve => setTimeout(resolve, 1250));
+    const after = await f.store.getTask(f.task.id);
+    assert.equal(after.state, 'checking');
+    assert.equal(after.worker!.spent_ms, before.worker!.spent_ms);
+    await f.store.updateTask(f.task.id, task => ({ ...task, budget: before.budget }));
+  } finally { releaseReading(idle); }
+  await f.state('ready');
+});
+
+test('scenario: restarting discards a running check and charges the replay once', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const marker = join(f.root, 'check-started'), finish = join(f.root, 'finish-check');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [
+    `echo started >> '${marker}'; until test -f '${finish}'; do sleep 0.05; done; sleep 0.2`,
+  ] });
+  const worker = await f.start();
+  await until(async () => existsSync(marker));
+  const before = (await f.store.getTask(f.task.id)).worker!.spent_ms;
+  await new Promise(resolve => setTimeout(resolve, 1250));
+  await worker.stop();
+  assert.equal((await f.store.getTask(f.task.id)).worker!.spent_ms, before);
+
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await f.start();
+  await until(async () => (await readFile(marker, 'utf8')) === 'started\nstarted\n');
+  assert.equal((await f.store.getTask(f.task.id)).worker!.spent_ms, before);
+  await writeFile(finish, '');
+  const ready = await f.state('ready');
+  assert.ok(ready.worker!.spent_ms >= before + 200);
 });
 
 test('project check suites wait for one another when enabled', async t => {

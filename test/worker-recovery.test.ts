@@ -79,6 +79,7 @@ for (const kind of ['time', 'token']) test(`${kind} budget stops the process and
   await f.store.updateTask(f.task.id, task => ({ ...task, budget: { minutes: kind === 'time' ? 0.015 : 5, tokens: kind === 'token' ? 50 : 100000 } }));
   await f.start(); const task = await f.state('stuck'); assert.match(task.needs_you_reason, new RegExp(`Ran out of its ${kind} budget`));
   const runs = await f.store.readRuns(task.id); assert.equal(runs.length, 1); assert.ok(runs[0].ended);
+  assert.ok(runs[0].process_started);
   await f.store.transition(task.id, 'more-budget', 'try now');
   await f.state('ready'); assert.equal((await f.store.readRuns(task.id)).length, 2);
 });
@@ -136,6 +137,11 @@ test('two allowance ceilings park the task until the first reset', async t => {
   await f.store.noteAllowance('codex', { percent: 95, checked, resets_at: firstReset + 600000, source: 'probe' });
   await f.start();
   const pause = await until(async () => (await f.store.getTask(f.task.id)).worker?.pause);
+  const before = await f.store.getTask(f.task.id);
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  const after = await f.store.getTask(f.task.id);
+  assert.equal(after.worker!.spent_ms, before.worker!.spent_ms);
+  assert.equal(after.worker!.spent_ms, 0);
   assert.equal(pause.until, firstReset);
   assert.match(pause.reason, /Both Codex and Claude/);
   assert.equal((await f.store.readRuns(f.task.id)).length, 0);
