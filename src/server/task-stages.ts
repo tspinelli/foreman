@@ -29,7 +29,7 @@ function stageAt(task: Readonly<Task>, state: string, previous?: Stage): Stage {
 
 type Slot = { stage: Stage; from: number; until: number };
 type Attempt = { from: number; until?: number; total?: number; completed?: number; progressAt?: number };
-type GateAttempt = Attempt & { key: string; landing: boolean; status?: CheckStatus; test?: Attempt };
+type GateAttempt = Attempt & { key: string; landing: boolean; status?: CheckStatus; waited?: boolean; test?: Attempt };
 type Interval = Attempt;
 type History = ReturnType<typeof stageHistory>;
 
@@ -75,6 +75,7 @@ export function stageHistory(task: Readonly<Task>, events: TaskEvent[], runs: Ru
       ended = terminal(state) ? at : undefined;
     }
     if (event.type === 'activity' || event.type === 'setup-started' && event.text === 'Getting the project ready.') activity = event;
+    if (activeGate && event.type === 'activity' && /^waiting\b/i.test(event.text)) activeGate.waited = true;
     if (event.type === 'landing-merge') merged = true;
     if (event.type === 'landing-resolved') {
       merged = true;
@@ -146,7 +147,7 @@ export function stageHistory(task: Readonly<Task>, events: TaskEvent[], runs: Ru
   // Older command checks have gate boundaries but no process timestamps.
   const commandList = [...commands.values()];
   for (const gate of gateHistory) {
-    if (!gate.until || !['passed', 'failed'].includes(gate.status ?? '') || ['review', 'security'].includes(gate.key)) continue;
+    if (gate.waited || !gate.until || !['passed', 'failed'].includes(gate.status ?? '') || ['review', 'security'].includes(gate.key)) continue;
     if (!commandList.some(command => command.from >= gate.from && command.from <= gate.until!)) work.push(gate);
   }
   return { slots, current: { stage, from }, visited, ended, work, runs, gates, landing, activity, pushed, merged, batched, batchTests,
@@ -196,23 +197,24 @@ export function completedStageTimes(task: Readonly<Task>, events: TaskEvent[], r
 type Expectations = { stages: Map<Stage, number>; checks: Map<string, number> };
 const estimateKey = (task: Readonly<Task>) => (task.kind ?? '') + ':' + task.size;
 const noExpectations = (): Expectations => ({ stages: new Map(), checks: new Map() });
-function estimates(samples: { task: Readonly<Task>; history: History }[]): Expectations {
+export function estimates(samples: { task: Readonly<Task>; history: History }[]): Expectations {
   const result = noExpectations();
   const median = (values: number[]) => {
     if (values.length < 5) return;
     values.sort((a, b) => a - b);
     return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
   };
-  const observed = samples.map(({ task, history }) => ({ time: times(task, history, 0, false), gates: history.gates }));
+  const observed = samples.map(({ task, history }) => ({ time: times(task, history, 0, false), gates: history.gates, work: history.work }));
   for (const stage of [...codeStages, ...researchStages]) {
     const ms = median(observed.flatMap(({ time }) => time.get(stage)?.working_ms ? [time.get(stage)!.working_ms] : []));
     if (ms !== undefined) result.stages.set(stage, ms);
   }
   for (const key of new Set(observed.flatMap(({ gates }) => [...gates.keys()]))) {
-    const ms = median(observed.flatMap(({ gates }) => {
+    const ms = median(observed.flatMap(({ gates, work }) => {
       const attempt = gates.get(key);
-      return attempt?.status === 'passed' && attempt.until && attempt.until > attempt.from
-        ? [(attempt.until - attempt.from)] : [];
+      if (!attempt?.until || (attempt.status !== 'passed' && attempt.status !== 'failed')) return [];
+      const duration = working(work, attempt.from, attempt.until, false);
+      return duration > 0 ? [duration] : [];
     }));
     if (ms !== undefined) result.checks.set(key, ms);
   }
@@ -223,9 +225,10 @@ function checkTiming(attempt: GateAttempt | undefined, expected_ms: number | und
   const test = attempt?.test;
   const running = test && test.until === undefined && attempt?.until === undefined;
   const completed = test?.completed ?? 0;
-  const remaining_ms = running && test.total
-    ? completed && test.progressAt ? Math.max(0, (test.progressAt - test.from) * test.total / completed - (now - test.from))
-      : expected_ms === undefined ? undefined : Math.max(0, expected_ms - (now - test.from))
+  const remaining_ms = running && test.total && expected_ms !== undefined
+    ? Math.max(0, Math.min(expected_ms, completed && test.progressAt
+      ? (test.progressAt - test.from) * test.total / completed - (now - test.from)
+      : expected_ms - (now - test.from)))
     : undefined;
   return {
     duration_ms: attempt ? Math.max(0, (attempt.until ?? now) - attempt.from) : undefined,
@@ -314,6 +317,8 @@ function waitingReason(task: Readonly<Task>, state: StageState) {
 }
 
 function queueReason(task: Readonly<Task>, ahead: number | undefined, live: boolean) {
+  if (task.state === 'checking' && ahead !== undefined) return ahead
+    ? `Waiting its turn: ${ahead} ${ahead === 1 ? 'job' : 'jobs'} ahead` : 'Waiting its turn';
   if (ahead) return task.state === 'landing' && !live ? 'Waiting for other tasks to land first.' : 'Waiting for the Mac to finish earlier work.';
   if (task.state === 'queued' && !live) return 'Waiting to start.';
 }
@@ -370,7 +375,8 @@ export function taskStages(task: Readonly<Task>, project: Project, history: Hist
     const activity = history.activity;
     const activityReason = state === 'in progress' && activity && /^(?:waiting|paused)\b/i.test(activity.text) &&
       !history.runs.some(run => run.process_started && run.process_started >= activity.t) ? oneLine(activity.text) : undefined;
-    const reason = name === current ? waitingReason(task, state) ?? activityReason ?? queueReason(task, queueAhead, live) ?? releaseReason : undefined;
+    const queued = queueReason(task, queueAhead, live);
+    const reason = name === current ? waitingReason(task, state) ?? (name === 'Verify' ? queued ?? activityReason : activityReason ?? queued) ?? releaseReason : undefined;
     const run = history.runs.findLast(run => {
       const at = timestamp(run.process_started ?? run.started);
       return (name === current && at >= history.current.from || history.slots.some(slot => slot.stage === name && at >= slot.from && at < slot.until))
@@ -378,7 +384,7 @@ export function taskStages(task: Readonly<Task>, project: Project, history: Hist
     });
     const holder = state === 'waiting on you' || name === 'You' ? 'you'
       : run && !reason ? { agent: run.agent, model: run.model } : 'foreman';
-    const label = stageLabel(name, state, reason, history.quick, working_ms, check ? check.name + (left !== undefined ? ', ' + minutes(left) + ' min left' : '')
+    const label = stageLabel(name, state, reason, history.quick, working_ms, check ? check.name + (left && left > 0 ? ', ' + (left < 60000 ? 'less than a minute' : minutes(left) + ' min') + ' left' : '')
       : name === 'Build' && activity?.text.startsWith('Getting the project ready') ? 'Getting the project ready' : undefined);
     return { name, state, label, holder, working_ms, waiting_ms, waiting_reason: reason,
       queue_ahead: name === current && (reason || queueAhead) ? queueAhead : undefined,

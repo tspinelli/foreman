@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Project, RunReceipt, Task, TaskEvent, Usage } from '../src/core/types.ts';
-import { stageHistory, stageSummary, taskStages } from '../src/server/task-stages.ts';
+import { estimates, stageHistory, stageSummary, taskStages } from '../src/server/task-stages.ts';
 import { usageHeadlines } from '../src/server/usage-summary.ts';
 
 const minute = 60_000;
@@ -83,8 +83,21 @@ test('Verify lists configured checks in order and reports test progress and fix 
     event(3, 'stage-command-start', { command: 'tests', total: 4 }),
     event(5, 'stage-test-progress', { command: 'tests', completed: 2 }),
   ];
-  const read = (config: Project, task: Task) => taskStages(task, config, stageHistory(task, events, []), { now: 6 * minute, live: true }).stages[2];
-  const open = read(project, row);
+  const read = (config: Project, task: Task, expected?: ReturnType<typeof estimates>) =>
+    taskStages(task, config, stageHistory(task, events, []), { now: 6 * minute, live: true, expected }).stages[2];
+  const finished: Task = { ...task, state: 'done', updated: at(35) };
+  const past = (result: 'check-passed' | 'check-failed') => ({ task: finished, history: stageHistory(finished, [
+    move(1, 'running', 'checking'), event(1, 'gate-started', { gate: 'tests' }),
+    event(2, 'activity', {}, 'Waiting for the Mac: another check is running.'),
+    event(31, 'stage-command-start', { command: 'tests' }), event(34, 'stage-command-end', { command: 'tests' }),
+    event(34, result, { gate: 'tests' }), move(35, 'checking', 'done'),
+  ], []) });
+  const samples = [past('check-failed'), ...Array.from({ length: 4 }, () => past('check-passed'))];
+  const expected = estimates(samples);
+  assert.equal(expected.stages.get('Verify'), 3 * minute);
+  assert.equal(expected.checks.get('tests'), 3 * minute);
+  assert.equal(read(project, row, estimates(samples.slice(1))).label, 'Tests');
+  const open = read(project, row, expected);
   assert.deepEqual(open.checks?.map(({ key, status }) => [key, status]), [
     ['types', 'passed'], ['tests', 'running'], ['build', 'not set'], ['review', 'next'], ['security', 'not needed'],
   ]);
@@ -92,8 +105,24 @@ test('Verify lists configured checks in order and reports test progress and fix 
   assert.equal(open.label, 'Tests, 1 min left');
   const tests = open.checks?.find(item => item.key === 'tests');
   assert.deepEqual(tests && 'files_total' in tests ? [tests.files_done, tests.files_total] : [], [2, 4]);
+  const capped = read(project, row, { ...expected, checks: new Map([['tests', 30_000]]) });
+  assert.equal(capped.label, 'Tests, less than a minute left');
+  const cappedTests = capped.checks?.find(item => item.key === 'tests');
+  assert.equal(cappedTests && 'remaining_ms' in cappedTests && cappedTests.remaining_ms, 30_000);
   const withBuild = read({ ...project, build_gate: { enabled: true, command: 'build' } }, { ...row, gates: undefined });
   assert.equal(withBuild.checks?.find(item => item.key === 'build')?.status, 'next');
+});
+
+test('Verify says when a check is waiting for its turn in the lane', () => {
+  const row: Task = { ...task, state: 'checking', gates: [{ key: 'tests', name: 'Tests', status: 'running', why: '', detail: '', rounds: 0 }] };
+  const events = [move(1, 'running', 'checking'), event(1, 'gate-started', { gate: 'tests' }),
+    event(2, 'activity', {}, 'Waiting for the Mac: another check is running.')];
+  for (const [ahead, label] of [[0, 'Waiting its turn'], [2, 'Waiting its turn: 2 jobs ahead']] as const) {
+    const { stages } = taskStages(row, project, stageHistory(row, events, []), { queueAhead: ahead, live: true, now: 10 * minute });
+    assert.equal(stages[2].label, label);
+    assert.equal(stages[2].waiting_reason, label);
+    assert.equal(stageSummary(row, true, ahead).stages[2].label, label);
+  }
 });
 
 test('Ship separates post-merge tests from verification and includes configured release builds', () => {
