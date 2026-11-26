@@ -210,8 +210,35 @@ test('Usage separates test gates and landings before and after the speed change'
     before: { gate: { runs: 1, median: 6 }, landing: { runs: 1, median: 3 } },
     after: { gate: { runs: 1, median: 1 }, landing: { runs: 1, median: 2 } },
   });
-  const data = [{ task: { project: 'trial' }, events: [...before.events, ...after.events.map(e => ({ ...e, data: { ...e.data, narrow_tests: true } }))] }];
-  assert.deepEqual(projectTestMinutes(data, 0, Infinity), [{ project: 'trial', before: 9, after: 3 }]);
+});
+
+test('Usage averages test runtime, wait and completed checks per task and test mode', () => {
+  const event = (minute: number, type: string, data = {}) =>
+    ({ t: new Date(minute * 60000).toISOString(), type, text: '', data });
+  const check = (minute: number, narrow_tests: boolean, wait: number, runtime: number) => {
+    const gate = { gate: 'tests', narrow_tests };
+    const command = { command: 'test', origin: 'landing-check' };
+    return [
+      event(minute, 'gate-started', gate),
+      event(minute, 'stage-command-start', { command: 'setup', origin: 'prepare' }),
+      event(minute + wait, 'stage-command-end', { command: 'setup', origin: 'prepare' }),
+      event(minute + wait, 'stage-command-start', command),
+      event(minute + wait + runtime, 'stage-command-end', command),
+      event(minute + wait + runtime + 3, 'check-passed', gate),
+    ];
+  };
+  const data = [
+    { task: { project: 'trial' }, events: [...check(0, false, 4, 6), ...check(15, true, 8, 2), ...check(30, true, 2, 2)] },
+    { task: { project: 'trial' }, events: [...check(0, true, 0, 2), ...check(50, false, 10, 10)] },
+    { task: { project: 'legacy' }, events: [event(0, 'gate-started', { gate: 'tests' }), event(5, 'check-failed', { gate: 'tests' })] },
+    { task: { project: 'fallback' }, events: check(0, true, 0, 2).map(e =>
+      e.type === 'check-passed' ? { ...e, text: 'Tests passed: Ran 5 of 5 test files.' } : e) },
+  ];
+  assert.deepEqual(projectTestMinutes(data, 0, 45 * 60000), [
+    { project: 'trial', full: { running: 6, waiting: 4, runs: 1 }, related: { running: 3, waiting: 5, runs: 1.5 } },
+    { project: 'legacy', full: { running: null, waiting: null, runs: 1 }, related: null },
+    { project: 'fallback', full: { running: 2, waiting: 0, runs: 1 }, related: null },
+  ]);
 });
 
 test('recognized test commands are set up at project creation and migrated once at startup', async t => {
