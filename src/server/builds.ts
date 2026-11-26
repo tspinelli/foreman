@@ -136,7 +136,7 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
     const gate = task.gates?.find(gate => gate.key === 'build' && gate.status === 'failed');
     if (gate && task.needs_you_reason.startsWith("Foreman's check failed at Build:")) {
       const signal = AbortSignal.timeout(20 * 60000);
-      const release = await acquireBuildSlot(id, signal, undefined, { kind: 'task-check', label: 'Build gate repair for ' + id, capacity: 1 });
+      const release = await acquireBuildSlot(id, signal, undefined, { kind: 'task-check', label: 'Build gate repair for ' + id, capacity: 1, checkScope: store.root, rejectOnRestart: true });
       try {
         await beforeAutomaticRepair?.();
         const snapshot = await syncBuildCopy(store, project, task, signal);

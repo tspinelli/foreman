@@ -1,7 +1,9 @@
 import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { acquireBuildSlot, enterSerialTestPhase, heavyLane, queueBuild } from '../src/worker/build-queue.ts';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { acquireBuildSlot, checkAdmission, runningChecks, enterSerialTestPhase, heavyLane, queueBuild } from '../src/worker/build-queue.ts';
 import { observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
 
 const idle: Reading = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
@@ -74,6 +76,68 @@ test('an owner Try it jumps queued checks, which keep their arrival order', asyn
     const done = await slot.ready;
     assert.deepEqual(heavyLane().running, [label]);
     await done();
+  }
+  assert.deepEqual(heavyLane(), { running: [], waiting: [] });
+});
+
+test('a pending restart holds new checks while the running check finishes', async t => {
+  const scope = 'draining test board', signal = AbortSignal.timeout(5000);
+  setMachineReader(() => idle); t.after(() => setMachineReader());
+  const first = await acquireBuildSlot('running', signal, undefined, { checkScope: scope });
+  t.after(first);
+  checkAdmission.set(scope, () => true);
+  t.after(() => { checkAdmission.delete(scope); });
+  const paused = Promise.withResolvers<void>();
+  const second = queueBuild('waiting', signal, undefined, {
+    checkScope: scope, onWait: reason => { if (reason.includes('restart')) paused.resolve(); },
+  });
+  void second.ready.catch(paused.reject);
+  assert.equal(runningChecks(scope), true);
+  await first();
+  await paused.promise;
+  assert.equal(runningChecks(scope), false);
+  checkAdmission.delete(scope);
+  await (await second.ready)();
+});
+
+for (const crash of [false, true]) test(`check order survives a ${crash ? 'crash' : 'graceful restart'}`, async t => {
+  setMachineReader(() => idle); t.after(() => setMachineReader());
+  const scope = 'recovery test board', stopping = new AbortController();
+  const signal = AbortSignal.timeout(5000);
+  const initialSignal = AbortSignal.any([signal, stopping.signal]);
+  const opts = { checkScope: scope, recovery: 'same task epoch', preserveOnAbort: () => !crash };
+  const running = await acquireBuildSlot('interrupted', initialSignal, undefined, opts);
+  t.after(running);
+  async function enqueue(id: string, abort: AbortSignal) {
+    const waiting = Promise.withResolvers<string>();
+    const slot = queueBuild(id, abort, undefined, { ...opts, onWait: waiting.resolve });
+    void slot.ready.catch(waiting.reject);
+    await waiting.promise;
+    return slot;
+  }
+  const first = await enqueue('first waiter', initialSignal);
+  const second = await enqueue('second waiter', initialSignal);
+
+  // Simulate the persisted queue immediately after a hard exit, without
+  // spawning a server. The old queue owner can no longer be signalled.
+  const file = join(process.env.FOREMAN_BUILD_LOCK_DIR!, 'state.json');
+  const beforeCrash = crash ? JSON.parse(await readFile(file, 'utf8')) : undefined;
+  stopping.abort();
+  await Promise.allSettled([first.ready, second.ready]);
+  await running();
+  if (beforeCrash) {
+    for (const job of [...beforeCrash.holders, ...beforeCrash.pending]) job.owner = 2147483647;
+    await writeFile(file, JSON.stringify(beforeCrash));
+  }
+
+  // Recovery can encounter tasks in the opposite order to the old lane.
+  const last = await enqueue('second waiter', signal);
+  const middle = await enqueue('first waiter', signal);
+  const head = queueBuild('interrupted', signal, undefined, opts);
+  for (const [slot, id] of [[head, 'interrupted'], [middle, 'first waiter'], [last, 'second waiter']] as const) {
+    const release = await slot.ready;
+    assert.deepEqual(heavyLane().running, ['a build for ' + id]);
+    await release();
   }
   assert.deepEqual(heavyLane(), { running: [], waiting: [] });
 });

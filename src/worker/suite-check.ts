@@ -86,7 +86,7 @@ export class NightlySuite {
           signal.throwIfAborted();
           if (detail) await reportSuiteFailure(store, project, commit, detail, 'Nightly', signal);
           await atomicWrite(receipt, day);
-        });
+        }, undefined, 'wait');
       } catch (error) {
         if (signal.aborted) return;
         await atomicWrite(receipt, day);

@@ -1,3 +1,4 @@
+import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
 import { createFeature, listFeatures, featureAction } from './features.ts';
 import { taskSummary } from './task-summary.ts';
 import { isStageTelemetry, TaskStages } from './task-stages.ts';
@@ -184,6 +185,8 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   };
   const restartBlocked = () => trying.alive ? 'Wait until Try it finishes before restarting.'
     : releases.alive ? 'Wait until the release or make finishes before restarting.' : undefined;
+  const holdsChecks = () => selfUpdate.holdsChecks();
+  const restartWork = () => runningChecks(store.root) ? 'check' : undefined;
   const restartBusy = () => agentRunsActive() || commandsActive();
   Object.assign(selfUpdate.options, { exit: (reexec?: boolean) => { changingLoginItem = true; updateExit?.(reexec); }, idle: async urgent => {
     if (cliReserved || cliMaintenance || changingLoginItem || activeRequests || restartBlocked() || !urgent && restartBusy()) return false;
@@ -196,7 +199,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     ui = next;
     uiVersions.set(ui.version, ui.files);
     stream.uiUpdated(ui.version);
-  }, releasing: () => releases.alive, restartBlocked, restartBusy, resume: resumeAfterRestartCheck });
+  }, releasing: () => releases.alive, restartBlocked, restartBusy, restartWork, resume: resumeAfterRestartCheck });
   async function readOverview() {
     const records = store.listTaskSummaries(undefined, task => task);
     const [waiting, overview, notices, providers, tasks] = await Promise.all([
@@ -978,7 +981,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('listening', () => { if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
-  server.on('close', () => { stages.stop(); health.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => { if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
+  server.on('close', () => { if (checkAdmission.get(store.root) === holdsChecks && !holdsChecks()) checkAdmission.delete(store.root); stages.stop(); health.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

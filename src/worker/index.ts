@@ -267,10 +267,10 @@ export class Worker {
     await this.#pump();
   }
   async stop(): Promise<void> {
-    this.#closed = true; await this.#improvements.stop(); clearInterval(this.#timer); this.store.changes.off('change', this.#changed); this.store.changes.off('chat-stop', this.#stopChat); this.store.changes.off('chat-ended', this.#chatEnded);
+    this.#closed = true; clearInterval(this.#timer); this.store.changes.off('change', this.#changed); this.store.changes.off('chat-stop', this.#stopChat); this.store.changes.off('chat-ended', this.#chatEnded);
     this.store.changes.off('proposal', this.#finishedProposals.changed);
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
-    while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
+    await this.#improvements.stop(); while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
     for (const waiting of this.#taskWaits.values()) waiting.untrack();
     this.#taskWaits.clear();
@@ -1388,7 +1388,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     try {
       ctx.building ??= Date.now();
       release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
-        kind: origin, clearBy, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
+        kind: origin, clearBy, checkScope: this.store.root, recovery: ctx.epoch, preserveOnAbort: () => this.#closed, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
         project: native ? undefined : project.id,
         tests: testSlotInfo, capacity: native || isolate ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
         onWait: reason => this.store.activity(ctx.id, landingCheckWait(origin, task.landing?.checks_pending) ?? reason, true),

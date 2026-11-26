@@ -115,6 +115,7 @@ export const home = {
         ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
         ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
         ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t, { review: this.ticketReviews?.get(t.id) })).join("")}${waiting.length ? `<ul class="rows">${waiting.map(item => waitingRow(item, false)).join("")}</ul>` : ""}</section>` : ""}
+        ${o.self_update?.restart_notice && !o.self_update.dismissed ? `<p class="hint" role="status">${esc(o.self_update.restart_notice)}</p>` : ""}
         ${!updateNeedsRecovery && ["available", "restart-pending", "applied"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
         ${this.summaryCard()}
         ${section("Working now", o.running.length || null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t, { move: true })).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`)}

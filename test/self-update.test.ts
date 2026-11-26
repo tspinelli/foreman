@@ -87,12 +87,36 @@ test('scenario: a five-minute fallback interrupts busy work, and a release holds
   assert.equal(f.exits(), 1);
 
   const g = await fixture(t); g.release(); await g.change('src/server/example.ts'); await g.updater.check('landed');
+  assert.equal(g.updater.holdsChecks(), false);
   await assert.rejects(g.updater.restartNow(), /release or make/);
   t.mock.timers.tick(30 * 60000); await g.updater.maybeRestart();
   assert.equal(g.exits(), 0);
   g.finishRelease(); await g.updater.maybeRestart();
   assert.equal(g.exits(), 1);
 });
+for (const expires of [false, true]) test(`scenario: a restart waits for a running check until ${expires ? 'the 15-minute deadline' : 'it finishes'}`, async t => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  let running = true;
+  f.updater.options.restartWork = () => running ? 'check' : undefined;
+  await f.change('src/server/example.ts');
+  await f.updater.check('landed');
+  await f.updater.restartNow();
+  t.mock.timers.tick(15 * 60000 - 1);
+  await f.updater.maybeRestart();
+  assert.equal(f.exits(), 0);
+  assert.equal(f.updater.holdsChecks(), true);
+  assert.match(f.updater.view().message!, /waiting for the running/);
+  if (expires) {
+    t.mock.timers.tick(1);
+    assert.equal(f.updater.holdsChecks(), false);
+  } else running = false;
+  await f.updater.maybeRestart();
+  assert.equal(f.exits(), 1);
+  if (expires) assert.match(f.updater.view().restart_notice!, /15 minutes.*check/);
+  else assert.equal(f.updater.view().restart_notice, undefined);
+});
+
 test('scenario: Restart now interrupts busy work inside the landing window', async t => {
   const f = await fixture(t);
   f.busy(); await f.change('src/server/example.ts'); await f.updater.check('landed');
@@ -128,6 +152,7 @@ test('scenario: two landings share a restart, and Try it holds it even past the 
   assert.equal(f.exits(), 0);
   assert.equal(worker.live().paused, false);
   tryRunning = true;
+  assert.equal(f.updater.holdsChecks(), false);
   await assert.rejects(f.updater.restartNow(), /Try it/);
   t.mock.timers.tick(4 * 60000);
   await f.updater.maybeRestart();

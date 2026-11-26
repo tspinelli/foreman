@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { ForemanError } from '../core/types.ts';
 import { processGroupAlive, processIdentity } from './runner.ts';
 import { ownsCommand, stopCommand } from './command.ts';
 import { MachineStillBusy, maxMachineWait, waitForMachine, weight, type HeavyKind } from './machine.ts';
@@ -13,6 +14,7 @@ export interface BuildOptions {
   tests?: TestSlot;
   kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
   preparing?: string;
+  checkScope?: string; recovery?: string; preserveOnAbort?: () => boolean; rejectOnRestart?: boolean;
   onWait?: (reason: string, holder?: string) => unknown;
   maxWaitMs?: number; pollMs?: number; clearBy?: number;
 }
@@ -21,18 +23,20 @@ interface Marker { token: string; owner: number; owner_identity?: string }
 interface Job extends Marker {
   tests?: TestSlot;
   id: string; kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
+  checkScope?: string; recovery?: string; parked?: boolean; recoverUntil?: number; interrupted?: boolean;
   order?: number; build_pid?: number; build_identity?: string;
 }
 interface State { holders: Job[]; pending: Job[] }
 interface Admission {
-  granted?: Job; orphan?: Job; ahead?: { job: Job; queued: boolean };
+  granted?: Job; paused?: boolean; orphan?: Job; ahead?: { job: Job; queued: boolean };
 }
 const root = () => process.env.FOREMAN_BUILD_LOCK_DIR || join(tmpdir(), `foreman-native-build-${process.getuid?.() ?? 'user'}`);
 const file = (dir: string, token: string) => join(dir, `owner-${token}.json`);
 const active = new Map<string, { base: string; job: Job; releasing: boolean }>();
 const kind = (job: Job) => job.kind ?? 'task-check';
 const label = (job: Job) => job.label ?? `a build for ${job.id}`;
-const byPriority = (a: Job, b: Job) => weight(kind(a)).priority - weight(kind(b)).priority || (a.order ?? 0) - (b.order ?? 0) || a.token.localeCompare(b.token);
+const priority = (job: Job) => job.interrupted ? 0.75 : weight(kind(job)).priority;
+const byPriority = (a: Job, b: Job) => priority(a) - priority(b) || (a.order ?? 0) - (b.order ?? 0) || a.token.localeCompare(b.token);
 const live = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error: any) { return error.code === 'EPERM'; } };
 let identity: Promise<string | undefined> | undefined;
 const ownIdentity = () => identity ??= processIdentity(process.pid);
@@ -99,10 +103,26 @@ function update<T>(base: string, change: (state: State) => T, signal?: AbortSign
 
 // Probe process identity and command ownership outside the mutex. Only act if
 // both owner and child still match when we next hold it.
+export const checkAdmission = new Map<string, () => boolean>();
+const checksHeld = (job: Job) => job.checkScope !== undefined && checkAdmission.get(job.checkScope)?.();
+const canLead = (job: Job, entry: Job) => (!job.parked || entry.checkScope === job.checkScope && (job.recoverUntil ?? Infinity) > Date.now())
+  && (!checksHeld(job) || checksHeld(entry));
+export function runningChecks(scope: string) {
+  return snapshot(root()).holders.some(job => job.owner === process.pid && job.checkScope === scope);
+}
+
+const sameCheck = (a: Job, b: Job) => a.checkScope === b.checkScope && a.id === b.id && a.recovery === b.recovery;
+function parkCheck(state: State, job: Job, interrupted: boolean) {
+  if (!job.recovery || state.pending.some(other => other.parked && sameCheck(other, job))) return;
+  state.pending.push({ ...job, token: randomUUID(), parked: true, recoverUntil: undefined,
+    interrupted: interrupted || job.interrupted, build_pid: undefined, build_identity: undefined });
+}
+
 async function abandoned({ holders, pending }: State, recoveringPid?: number) {
   const dead = new Map<string, Job>(), stoppable = new Set<string>();
   const owners = new Map<string, Promise<boolean>>();
   await Promise.all([...holders, ...pending].map(async job => {
+    if (job.parked) return;
     const key = `${job.owner}/${job.owner_identity ?? ''}`;
     if (!owners.has(key)) owners.set(key, alive(job));
     if (await owners.get(key)) return;
@@ -133,9 +153,9 @@ export function queuedBuildsAhead(ids: Set<string>) {
   try {
     const pending = snapshot(root()).pending.sort(byPriority);
     for (const [index, job] of pending.entries()) {
-      if (job.owner !== process.pid || !ids.has(job.id) || counts.has(job.id)) continue;
+      if (job.parked || job.owner !== process.pid || !ids.has(job.id) || counts.has(job.id)) continue;
       counts.set(job.id, pending.slice(0, index).filter(other =>
-        !independentSetupAndCheck(job, other) && !independentSetupAndCheck(other, job)).length);
+        canLead(other, job) && !independentSetupAndCheck(job, other) && !independentSetupAndCheck(other, job)).length);
     }
   } catch { /* A queue snapshot is optional for display. */ }
   return counts;
@@ -148,7 +168,7 @@ function blocker(entry: Job, running: Job[], waiting: Job[]) {
   const held = (job: Job) => job.token !== entry.token && kind(job) !== 'release' && running.some(other =>
     (job.resource && job.resource !== entry.resource && other.resource === job.resource)
     || (job.tests?.scope !== entry.tests?.scope && testIsolationConflict(job.tests, other.tests)));
-  const first = waiting.filter(competes).filter(job => !held(job)).sort(byPriority)[0];
+  const first = waiting.filter(job => competes(job) && canLead(job, entry) && !held(job)).sort(byPriority)[0];
   if (first && first.token !== entry.token) return { job: first, queued: true };
   running = running.filter(competes);
   if (!running.length) return;
@@ -159,14 +179,17 @@ function blocker(entry: Job, running: Job[], waiting: Job[]) {
     || testIsolationConflict(entry.tests, job.tests));
   if (conflict) return { job: conflict, queued: false };
 }
-function releaseHandle(base: string, job: Job): BuildRelease {
+function releaseHandle(base: string, job: Job, preserve: () => boolean): BuildRelease {
   const holder = { base, job, releasing: false };
   active.set(job.token, holder);
   async function release() {
     const { build_pid, build_identity } = holder.job;
     if (build_pid && processGroupAlive(build_pid) && build_identity && await ownsCommand(build_pid, build_identity)) await stopCommand(build_pid).catch(() => {});
     while (build_pid && processGroupAlive(build_pid)) await sleep(100);
-    await update(base, state => { state.holders = state.holders.filter(other => other.token !== job.token); });
+    await update(base, state => {
+      state.holders = state.holders.filter(other => other.token !== job.token);
+      if (preserve()) parkCheck(state, job, true);
+    });
     active.delete(job.token);
   }
   let completion: Promise<void> | undefined;
@@ -180,20 +203,44 @@ function releaseHandle(base: string, job: Job): BuildRelease {
 }
 async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: BuildOptions, notify: (id: string | undefined, reason: string) => Promise<void>): Promise<BuildRelease> {
   job.owner_identity = await ownIdentity();
+  const preserve = () => signal.aborted && Boolean(opts.preserveOnAbort?.());
+  const recover = (state: State, dead: Awaited<ReturnType<typeof abandoned>>) => {
+    const expired = (other: Job) => other.recoverUntil !== undefined && other.recoverUntil <= Date.now();
+    const lost = state.pending.filter(other => dead.matches(other));
+    state.pending = state.pending.filter(other => !dead.matches(other) && !expired(other));
+    for (const other of lost) parkCheck(state, other, false);
+    for (const other of state.holders.filter(other => dead.matches(other))) {
+      parkCheck(state, other, true);
+      delete other.recovery;
+    }
+  };
+  const previous = await abandoned(snapshot(base), job.build_pid);
   await update(base, state => {
-    job.order = state.pending.reduce((latest, other) => Math.max(latest, other.order ?? 0), 0) + 1;
+    recover(state, previous);
+    // An absent check can block only its own board, and only for a bounded
+    // time once that board starts asking for slots again.
+    for (const other of state.pending) {
+      if (other.parked && other.checkScope === job.checkScope) other.recoverUntil ??= Date.now() + 15 * 60000;
+    }
+    const saved = job.recovery && state.pending.find(other => other.parked && sameCheck(other, job));
+    job.order = saved ? saved.order : state.pending.reduce((latest, other) => Math.max(latest, other.order ?? 0), 0) + 1;
+    if (saved) {
+      job.interrupted = saved.interrupted;
+      state.pending = state.pending.filter(other => other !== saved);
+    }
     state.pending.push(job);
   }, signal);
   let checked = false, deadline: number | undefined;
   try {
     for (;;) {
+      if (checksHeld(job) && opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
       const observed = snapshot(base);
       const dead = await abandoned(observed, job.build_pid);
       // A blocked waiter can poll the atomic snapshot without contending for
       // the mutex. Grant, adoption and orphan cleanup always recheck under it.
       const blocked = !dead.any && blocker(job, observed.holders, observed.pending);
       const step: Admission = blocked ? { ahead: blocked } : await update(base, state => {
-        state.pending = state.pending.filter(other => !dead.matches(other));
+        recover(state, dead);
         state.holders = state.holders.filter(other => !dead.matches(other) || Boolean(other.build_pid && processGroupAlive(other.build_pid)));
         const adopted = job.build_pid && state.holders.find(other => other.build_pid === job.build_pid && dead.matches(other));
         if (adopted) {
@@ -213,11 +260,18 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         const ahead = blocker(job, state.holders, state.pending);
         if (ahead) return { ahead };
         if (!checked && !job.build_pid) return {};
+        if (checksHeld(job)) return { paused: true };
         state.pending = state.pending.filter(other => other.token !== job.token);
         state.holders.push(job);
         return { granted: job };
       }, signal);
-      if (step.granted) return releaseHandle(base, step.granted);
+      if (step.granted) return releaseHandle(base, step.granted, preserve);
+      if (step.paused) {
+        if (opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
+        await notify(undefined, 'Waiting for Foreman to restart before running this check.');
+        await sleep(100, undefined, { signal });
+        continue;
+      }
       if (step.orphan) {
         const orphan = step.orphan;
         try { if (await ownsCommand(orphan.build_pid, orphan.build_identity)) await stopCommand(orphan.build_pid!); }
@@ -245,7 +299,10 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
       }
     }
   } catch (error) {
-    await update(base, state => { state.pending = state.pending.filter(other => other.token !== job.token); });
+    await update(base, state => {
+      state.pending = state.pending.filter(other => other.token !== job.token);
+      if (preserve()) parkCheck(state, job, false);
+    });
     throw error;
   }
 }
@@ -258,7 +315,7 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: numb
   // A second manager can attach to this exact existing group in this process.
   const existing = recoveringPid && [...active.values()].find(holder => holder.base === base && holder.job.build_pid === recoveringPid);
   if (existing) return { waitingFor: undefined, waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
-  const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests,
+  const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests, checkScope: opts.checkScope, recovery: opts.recovery,
     capacity: Number.isFinite(opts.capacity) ? Math.max(1, Math.floor(opts.capacity!)) : 1, order: Number.MAX_SAFE_INTEGER, build_pid: recoveringPid };
   const { holders, pending } = snapshot(base);
   const ahead = blocker(job, holders, [...pending, job]);
@@ -304,7 +361,7 @@ export async function acquireBuildSlot(id: string, signal: AbortSignal, onWait?:
 export function buildBlockerKind(opts: BuildOptions, holder?: string) {
   const { holders, pending } = snapshot(root());
   const running = holders.filter(job => live(job.owner) || (job.build_pid && processGroupAlive(job.build_pid)));
-  const waiting = pending.filter(job => live(job.owner));
+  const waiting = pending.filter(job => !job.parked && live(job.owner));
   const entry: Job = { id: '', token: '', owner: process.pid, kind: opts.kind, resource: opts.resource,
     project: opts.project, capacity: opts.capacity ?? 1, order: Number.MAX_SAFE_INTEGER };
   const job = holder === undefined ? blocker(entry, running, [...waiting, entry])?.job
@@ -315,6 +372,6 @@ export function buildBlockerKind(opts: BuildOptions, holder?: string) {
 export function heavyLane() {
   const { holders, pending } = snapshot(root());
   return { running: holders.filter(job => live(job.owner) || (job.build_pid && processGroupAlive(job.build_pid))).map(label),
-    waiting: pending.filter(job => live(job.owner)).sort(byPriority).map(label) };
+    waiting: pending.filter(job => !job.parked && live(job.owner)).sort(byPriority).map(label) };
 }
 export function buildSlotBusy() { const lane = heavyLane(); return Boolean(lane.running.length || lane.waiting.length); }
