@@ -1,0 +1,164 @@
+import { execFile } from 'node:child_process';
+import { appendFile, statfs } from 'node:fs/promises';
+import { cpus, totalmem } from 'node:os';
+import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
+import type { ForemanStore } from '../core/store.ts';
+
+type Usage = { jobs: number; server: number; other: number; total: number };
+type Pressure = 'normal' | 'warn' | 'critical';
+type Reading = {
+  at: number;
+  logicalCores: number;
+  cores: Usage;
+  memory: Usage;
+  pressure: Pressure;
+  freeDiskBytes: number;
+  ownerActive: boolean;
+  allowed: { cores: number; memoryBytes: number };
+};
+
+const day = 24 * 60 * 60 * 1000;
+const diskRetention = day + 60 * 60 * 1000;
+const historyFile = 'machine-readings.jsonl';
+type Store = Pick<ForemanStore, 'path' | 'root'>;
+type State = {
+  at?: number;
+  pending?: Promise<Reading>;
+  latest?: Reading;
+  cpu?: ReturnType<typeof cpuTicks>;
+  history?: Reading[];
+  oldestOnDisk?: number;
+};
+const states = new WeakMap<Store, State>();
+
+function command(path: string, args: string[], probePids: Set<number>) {
+  return new Promise<string>((resolve, reject) => {
+    const child = execFile(path, args, { timeout: 1500, env: { LC_ALL: 'C' } }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(stdout);
+    });
+    if (child.pid !== undefined) probePids.add(child.pid);
+  });
+}
+
+function cpuTicks() {
+  const cores = cpus();
+  return cores.reduce((sum, { times }) => ({
+    count: sum.count,
+    idle: sum.idle + times.idle,
+    total: sum.total + times.idle + times.user + times.sys + times.nice + times.irq,
+  }), { count: cores.length, idle: 0, total: 0 });
+}
+
+function split(total: number, jobs: number, server: number): Usage {
+  server = Math.min(total, server);
+  jobs = Math.min(total - server, jobs);
+  return { jobs, server, other: total - server - jobs, total };
+}
+
+function processUsage(output: string, server: number, probePids: Set<number>) {
+  const children = new Map<number, number[]>();
+  const rows = new Map<number, { cores: number; bytes: number }>();
+  for (const line of output.split('\n')) {
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s*$/);
+    if (!match) continue;
+    const [, pid, parent, cpu, rss] = match.map(Number);
+    if (probePids.has(pid)) continue;
+    rows.set(pid, { cores: cpu / 100, bytes: rss * 1024 });
+    const siblings = children.get(parent) ?? [];
+    siblings.push(pid);
+    children.set(parent, siblings);
+  }
+  const own = rows.get(server);
+  if (!own) throw new Error('Machine readings could not find the Foreman process.');
+  const queue = [...children.get(server) ?? []];
+  const jobs = { cores: 0, bytes: 0 };
+  for (const pid of queue) {
+    const row = rows.get(pid)!;
+    jobs.cores += row.cores;
+    jobs.bytes += row.bytes;
+    for (const child of children.get(pid) ?? []) queue.push(child);
+  }
+  return { own, jobs };
+}
+
+/**
+ * Samples one server and shares its latest reading across callers.
+ * Both allowed values are total limits for all Foreman jobs, including running jobs.
+ * All memory values are bytes.
+ */
+export async function readMachineReading(store: Store, jobsRunning: boolean, probes = {
+  command, cpuTicks, totalmem, pid: process.pid, now: Date.now,
+  freeDisk: async (path: string) => {
+    const { bavail, bsize } = await statfs(path);
+    return bavail * bsize;
+  },
+}): Promise<Reading> {
+  const state = states.get(store) ?? {};
+  states.set(store, state);
+  const at = probes.now();
+  if (state.pending) return state.pending;
+  if (state.at !== undefined && at - state.at < (jobsRunning ? 5000 : 30000)) {
+    if (state.latest) return state.latest;
+    throw new Error('Machine readings are temporarily unavailable.');
+  }
+  state.at = at;
+  state.pending = (async () => {
+    const probePids = new Set<number>();
+    const [ps, vm, pressureText, hid, freeDiskBytes] = await Promise.all([
+      probes.command('/bin/ps', ['-axo', 'pid=,ppid=,pcpu=,rss='], probePids),
+      probes.command('/usr/bin/vm_stat', [], probePids),
+      probes.command('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level', 'kern.memorystatus_level'], probePids),
+      probes.command('/usr/sbin/ioreg', ['-r', '-d', '1', '-c', 'IOHIDSystem'], probePids).catch(() => ''),
+      probes.freeDisk(store.root),
+    ]);
+    const ticks = probes.cpuTicks();
+    const previous = state.cpu ?? { total: 0, idle: 0 };
+    const elapsed = ticks.total - previous.total;
+    const busy = elapsed > 0 ? 1 - (ticks.idle - previous.idle) / elapsed : 0;
+    const { own, jobs } = processUsage(ps, probes.pid, probePids);
+    const logicalCores = ticks.count;
+    const cores = split(logicalCores * Math.max(0, Math.min(1, busy)), jobs.cores, own.cores);
+
+    const pageSize = Number(vm.match(/page size of (\d+) bytes/)?.[1]);
+    const pages = (label: string) => Number(vm.match(new RegExp('^' + label + ':\\s+(\\d+)', 'm'))?.[1]);
+    // Match the PhysMem used total in Apple's top. The job and server splits estimate resident memory from ps.
+    const used = pageSize * (pages('Pages active') + pages('Pages inactive') + pages('Pages wired down') + pages('Pages occupied by compressor'));
+    if (!Number.isFinite(used)) throw new Error('Machine readings could not parse physical memory.');
+    const memory = split(used, jobs.bytes, own.bytes);
+    const [level, availablePercent] = pressureText.trim().split(/\s+/).map(Number);
+    const pressure = level === 1 ? 'normal' : level === 2 ? 'warn' : 'critical';
+    const idleTimes = [...hid.matchAll(/"HIDIdleTime"\s*=\s*(\d+)/g)];
+    const ownerActive = !idleTimes.length || idleTimes.some(match => Number(match[1]) < 300e9);
+    // Reserve at least 25% of RAM as a buffer. A snapshot cannot predict future pressure.
+    const memoryHeadroom = pressure === 'normal' && availablePercent <= 100
+      ? Math.max(0, Math.floor(probes.totalmem() * (availablePercent - 25) / 100)) : 0;
+    const coresForJobs = Math.max(0, logicalCores * (ownerActive ? 0.5 : 0.9) - cores.other - cores.server);
+    const reading: Reading = {
+      at, logicalCores, cores, memory, pressure, freeDiskBytes, ownerActive,
+      allowed: { cores: memoryHeadroom > 0 ? coresForJobs : 0, memoryBytes: memory.jobs + memoryHeadroom },
+    };
+
+    const path = await store.path('cache', historyFile);
+    const cutoff = at - day;
+    if (!state.history) {
+      const contents = await textFile(path, '');
+      state.history = jsonLines<Reading>(contents.slice(0, contents.lastIndexOf('\n') + 1));
+    }
+    const history = state.history;
+    const firstCurrent = history.findIndex(row => row.at >= cutoff);
+    const expired = firstCurrent === -1 ? history.length : firstCurrent;
+    const line = JSON.stringify(reading) + '\n';
+    if (state.oldestOnDisk === undefined || at - state.oldestOnDisk >= diskRetention) {
+      await atomicWrite(path, history.slice(expired).map(row => JSON.stringify(row) + '\n').join('') + line);
+      state.oldestOnDisk = history[expired]?.at ?? at;
+    } else await appendFile(path, line);
+    if (expired) history.splice(0, expired);
+    history.push(reading);
+    state.cpu = ticks;
+    state.latest = reading;
+    return reading;
+  })();
+  try { return await state.pending; }
+  finally { state.pending = undefined; }
+}

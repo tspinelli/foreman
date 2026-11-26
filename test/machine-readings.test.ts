@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { readMachineReading } from '../src/worker/machine-readings.ts';
+
+test('machine readings split usage, reserve capacity and retain recent samples at the job cadence', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-machine-readings-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = { root, path: async (...parts: string[]) => join(root, ...parts) };
+  const file = await store.path('cache', 'machine-readings.jsonl');
+  await mkdir(join(root, 'cache'));
+  await writeFile(file, '{"at":1}\n{"at":');
+
+  let at = 100_000_000;
+  let hidIdle = 299_999_999_999;
+  let pressure = '1\n80\n';
+  let commands = 0;
+  const probes = {
+    pid: 10,
+    now: () => at,
+    cpuTicks: () => ({ count: 8, total: at * 8, idle: at * 6 }),
+    totalmem: () => 1_000_000_000,
+    freeDisk: async (path: string) => { assert.equal(path, root); return 123_456; },
+    command: async (path: string, _args: string[], probePids: Set<number>) => {
+      commands++;
+      switch (path) {
+        case '/bin/ps':
+          probePids.add(50);
+          return '30 20 15.0 64\n10 1 10.0 100\n20 10 35.0 256\n40 1 50.0 400\n50 10 10.0 300\n';
+        case '/usr/bin/vm_stat':
+          return 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages active: 20.\nPages inactive: 10.\nPages wired down: 5.\nPages occupied by compressor: 4.\n';
+        case '/usr/sbin/sysctl': return pressure;
+        case '/usr/sbin/ioreg': return `"HIDIdleTime" = ${hidIdle}`;
+        default: throw new Error(path);
+      }
+    },
+  };
+
+  const [active, concurrent] = await Promise.all([
+    readMachineReading(store, false, probes), readMachineReading(store, false, probes),
+  ]);
+  assert.equal(active, concurrent);
+  assert.equal(active.logicalCores, 8);
+  assert.deepEqual(active.cores, { jobs: 0.5, server: 0.1, other: 1.4, total: 2 });
+  assert.deepEqual(active.memory, { jobs: 327680, server: 102400, other: 208896, total: 638976 });
+  assert.equal(active.freeDiskBytes, 123_456);
+  assert.equal(active.pressure, 'normal');
+  assert.equal(active.ownerActive, true);
+  assert.equal(active.allowed.cores, 2.5);
+  assert.equal(active.allowed.memoryBytes, active.memory.jobs + 550_000_000);
+  at += 29_999;
+  assert.equal(await readMachineReading(store, false, probes), active);
+  assert.equal(commands, 4);
+
+  at++;
+  hidIdle = 300_000_000_000;
+  const away = await readMachineReading(store, false, probes);
+  assert.equal(away.ownerActive, false);
+  assert.ok(Math.abs(away.allowed.cores - 5.7) < 1e-9);
+  at += 4999;
+  assert.equal(await readMachineReading(store, true, probes), away);
+  at++;
+  pressure = '1\n24\n';
+  assert.deepEqual((await readMachineReading(store, true, probes)).allowed, { cores: 0, memoryBytes: active.memory.jobs });
+  for (const [level, expected] of [[2, 'warn'], [4, 'critical']] as const) {
+    at += 5000;
+    pressure = `${level}\n80\n`;
+    const busy = await readMachineReading(store, true, probes);
+    assert.equal(busy.pressure, expected);
+    assert.deepEqual(busy.allowed, { cores: 0, memoryBytes: busy.memory.jobs });
+  }
+  const rows = (await readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(row => row.pressure), ['normal', 'normal', 'normal', 'warn', 'critical']);
+
+  at = active.at + 24 * 60 * 60 * 1000 + 60_000;
+  const recent = await readMachineReading(store, true, probes);
+  assert.equal((await readFile(file, 'utf8')).split('\n')[0], JSON.stringify(active));
+  at = active.at + 25 * 60 * 60 * 1000;
+  const compacted = await readMachineReading(store, true, probes);
+  assert.equal(await readFile(file, 'utf8'), [recent, compacted].map(row => JSON.stringify(row) + '\n').join(''));
+});

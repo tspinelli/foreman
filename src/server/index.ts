@@ -10,6 +10,7 @@ import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from './app.ts';
+import { readMachineReading } from '../worker/machine-readings.ts';
 import { TryManager } from '../worker/try.ts';
 import { Worker } from '../worker/index.ts';
 
@@ -46,8 +47,9 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     }); }, 100); };
     selfUpdate = new SelfUpdate(store, { exit, reexec: typeof process.execve === 'function', launchd: async () => { try { return (await new LoginItem().inspect()).own; } catch { return false; } } });
     const server = createServer(store, { jira, telegram, trying, worker, workerEnabled: process.env.FOREMAN_WORKER !== 'off', selfUpdate, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
+    let readingsTimer: ReturnType<typeof setInterval> | undefined;
     let stopping: Promise<void> | undefined;
-    const stop = () => stopping ??= (async () => { selfUpdate?.stop(); server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); })();
+    const stop = () => stopping ??= (async () => { clearInterval(readingsTimer); selfUpdate?.stop(); server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); })();
     shutdown = stop;
     server.on('error', () => { console.error('Foreman could not listen on its local port.'); void stop(); process.exitCode = 1; });
     process.once('SIGINT', () => { void stop(); }); process.once('SIGTERM', () => { void stop(); });
@@ -55,6 +57,15 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     if (!stopping) { jira.start(); telegram.start(); }
     if (!stopping) await selfUpdate.start();
     if (process.env.FOREMAN_WORKER !== 'off' && !stopping && selfUpdate.view().state !== 'restarting') await worker.start();
+    if (!stopping && process.platform === 'darwin') {
+      const sample = () => {
+        const live = worker!.live();
+        const running = Boolean(live.active.length || live.chats.length || live.improvements || trying?.alive || worker!.releasing?.());
+        void readMachineReading(store!, running).catch(() => {});
+      };
+      readingsTimer = setInterval(sample, 1000).unref();
+      sample();
+    }
     if (!stopping) console.log(`Foreman is ready at http://127.0.0.1:${port}`);
   } catch { if (shutdown) await shutdown(); else { await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); } console.error('Foreman could not start with this data folder and local port.'); try { const saved = JSON.parse(await readFile(resolve(process.env.FOREMAN_DATA || './data', 'self-update.json'), 'utf8')); if (/^[a-f0-9]{40}$/.test(saved.previous)) console.error(`To go back, create a recovery branch in the Foreman folder: git switch -c foreman-previous ${saved.previous}`); } catch {} process.exitCode = 1; }
 }
