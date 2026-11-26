@@ -206,13 +206,62 @@ export async function finishBatchLanding(host: LandingHost, project: Project, ta
 export interface Check { gate: string; sorted?: string; command: string; exit: number; output: string }
 
 interface TaskLandingHost extends Pick<LandingHost, 'store' | 'task' | 'event'> {
-  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-check', newFiles?: string[], options?: { strict: boolean }): Promise<Check[]>;
+  checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-check', newFiles?: string[], options?: { strict: boolean; testBase?: string }): Promise<Check[]>;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
   move(ctx: Context, action: 'stuck' | 'ready' | 'landed', note?: string): Promise<Task>;
   resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[]): Promise<boolean>;
   reviewText(root: string, file: string): Promise<Buffer>;
   featureUpdates: FeatureUpdates;
   isControlError(error: unknown): boolean;
+}
+
+export type MergeHost = Pick<TaskLandingHost, 'store' | 'save' | 'move' | 'event' | 'reviewText' | 'resolveConflict'>;
+
+export async function resumeMerge(host: MergeHost, ctx: Context, task: Task, base: string): Promise<Task | undefined> {
+  const signal = ctx.controller.signal, isolate = task.landing?.isolate;
+  const run = (args: string[]) => git(task.worktree!, args, signal);
+  const stop = (reason: string) => host.move(ctx, 'stuck', reason);
+  const review = task.merge_review;
+  if (review?.approved) {
+    const matches = await (async () => {
+      if (await run(['rev-parse', 'HEAD']) !== review.head || await run(['rev-parse', 'MERGE_HEAD']) !== review.incoming || digest(await run(['ls-files', '-s', '-z'])) !== review.index) return false;
+      for (const [i, file] of review.files.entries()) if (digest(await host.reviewText(task.worktree!, file)) !== review.hashes[i]) return false;
+      return true;
+    })().catch(() => false);
+    let stagedMatches = matches;
+    if (matches) {
+      const dir = join(dirname(await host.store.taskFile(task.id)), 'merge-review');
+      await run(['--literal-pathspecs', 'add', '--', ...review.files]);
+      for (const [i, file] of review.files.entries()) {
+        const snapshot = await safePath(dir, i + '.proposed');
+        const expected = await run(['hash-object', '--path=' + file, '--', snapshot]);
+        const entry = await run(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', file]);
+        const mode = (await lstat(snapshot)).mode & 0o100 ? '100755' : '100644';
+        if (entry !== `${mode} ${expected} 0\t${file}\0` || digest(await readFile(snapshot)) !== review.hashes[i]) stagedMatches = false;
+      }
+    }
+    if (!stagedMatches) {
+      await host.save(ctx, current => ({ ...current, merge_review: { ...review, approved: false } }));
+      await stop("The proposed resolution changed after you reviewed it. Press Try again for a new proposal, or choose I'll resolve it myself."); return undefined;
+    }
+    if (await run(['ls-files', '-u'])) throw new Error('Unmerged files remain after staging the approved resolution');
+    task = await host.save(ctx, current => ({ ...current, merge_review: undefined }));
+    await host.event(ctx.id, 'landing-resolved', `Staged the approved resolution for ${review.files.join(', ')}.`);
+  } else if (review || task.landing?.review_head) {
+    const head = review?.head ?? task.landing!.review_head!;
+    if (await run(['rev-parse', 'HEAD']) !== head) throw new Error('The task branch moved during review. Restore the reviewed task commit before retrying');
+    if (await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) await run(['merge', '--abort']);
+    task = await host.save(ctx, current => ({ ...current, merge_review: undefined, landing: { checks_pending: true, isolate } }));
+  }
+  const conflicts = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
+  if (conflicts) {
+    await git(task.worktree!, ['merge', '--abort'], signal);
+    await host.event(ctx.id, 'landing-merge', `Starting the merge again from the latest ${base}.`);
+  }
+  let merging = false;
+  try { await git(task.worktree!, ['rev-parse', '--verify', 'MERGE_HEAD'], signal); merging = true; } catch {}
+  if (merging) await git(task.worktree!, ['commit', '--no-edit'], signal);
+  return task;
 }
 
 export async function landTask(host: TaskLandingHost, ctx: Context, project: Project, task: Task): Promise<void> {
@@ -250,46 +299,9 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
     if (remote) {
       await host.event(ctx.id, 'landing-merge', `Merging with the latest ${base}.`);
       const run = (args: string[]) => git(task.worktree!, args, signal);
-      const review = task.merge_review;
-      if (review?.approved) {
-        const matches = await (async () => {
-          if (await run(['rev-parse', 'HEAD']) !== review.head || await run(['rev-parse', 'MERGE_HEAD']) !== review.incoming || digest(await run(['ls-files', '-s', '-z'])) !== review.index) return false;
-          for (const [i, file] of review.files.entries()) if (digest(await host.reviewText(task.worktree!, file)) !== review.hashes[i]) return false;
-          return true;
-        })().catch(() => false);
-        let stagedMatches = matches;
-        if (matches) {
-          const dir = join(dirname(await host.store.taskFile(task.id)), 'merge-review');
-          await run(['--literal-pathspecs', 'add', '--', ...review.files]);
-          for (const [i, file] of review.files.entries()) {
-            const snapshot = await safePath(dir, i + '.proposed');
-            const expected = await run(['hash-object', '--path=' + file, '--', snapshot]);
-            const entry = await run(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', file]);
-            const mode = (await lstat(snapshot)).mode & 0o100 ? '100755' : '100644';
-            if (entry !== `${mode} ${expected} 0\t${file}\0` || digest(await readFile(snapshot)) !== review.hashes[i]) stagedMatches = false;
-          }
-        }
-        if (!stagedMatches) {
-          await host.save(ctx, current => ({ ...current, merge_review: { ...review, approved: false } }));
-          await stop("The proposed resolution changed after you reviewed it. Press Try again for a new proposal, or choose I'll resolve it myself."); return;
-        }
-        if (await run(['ls-files', '-u'])) throw new Error('Unmerged files remain after staging the approved resolution');
-        task = await host.save(ctx, current => ({ ...current, merge_review: undefined }));
-        await host.event(ctx.id, 'landing-resolved', `Staged the approved resolution for ${review.files.join(', ')}.`);
-      } else if (review || task.landing?.review_head) {
-        const head = review?.head ?? task.landing!.review_head!;
-        if (await run(['rev-parse', 'HEAD']) !== head) throw new Error('The task branch moved during review. Restore the reviewed task commit before retrying');
-        if (await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) await run(['merge', '--abort']);
-        task = await host.save(ctx, current => ({ ...current, merge_review: undefined, landing: { checks_pending: true, isolate } }));
-      }
-      const conflicts = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
-      if (conflicts) {
-        await git(task.worktree!, ['merge', '--abort'], signal);
-        await host.event(ctx.id, 'landing-merge', `Starting the merge again from the latest ${base}.`);
-      }
-      let merging = false;
-      try { await git(task.worktree!, ['rev-parse', '--verify', 'MERGE_HEAD'], signal); merging = true; } catch {}
-      if (merging) await git(task.worktree!, ['commit', '--no-edit'], signal);
+      const resumed = await resumeMerge(host, ctx, task, base);
+      if (!resumed) return;
+      task = resumed;
       const target = syncing ? feature.branch : base;
       if (feature && target === (syncing ? base : feature.branch)) throw new Error('The feature and base must be different branches');
       if (syncing) {
@@ -344,7 +356,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
             ? (await run(['diff', '--name-only', '--no-renames', '-z', since, fetched]))
               .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file))
             : undefined;
-          const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', files, { strict: Boolean(feature) || isolate });
+          const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', files, { strict: Boolean(feature) || isolate, testBase: since });
           const failed = checks.find(check => check.exit);
           if (failed) { await checkStopped(failed, fetched); return; }
           task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate } }));

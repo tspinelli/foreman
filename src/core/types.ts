@@ -212,6 +212,7 @@ export interface Task {
   undone?: { by: string; commit: string };
   landed_commit?: string;
   jira_pending?: { build: string; reason: string };
+  check_merge?: boolean;
   build?: string; landing_queued_at?: string; landing?: { review_head?: string; checks_pending: boolean; failed_check?: { gate: string; failure: string; extra: string; base: string } };
   worker?: WorkerCheckpoint;
 }

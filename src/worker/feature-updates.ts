@@ -58,11 +58,6 @@ export function taskBase(project: Project, task: Task, signal: AbortSignal) {
   return task.feature ? featureHead(project.repo, task.feature, signal) : baseHead(project.repo, signal, project.base);
 }
 
-export async function resolveTaskBase(project: Project, task: Task, signal: AbortSignal) {
-  return task.feature ? { name: task.feature, commit: await featureHead(project.repo, task.feature, signal) }
-    : await resolveBase(project.repo, signal, project.base, true);
-}
-
 export function taskForkPoint(project: Project, task: Task, signal: AbortSignal) {
   return forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
 }

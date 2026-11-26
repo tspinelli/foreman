@@ -295,8 +295,8 @@ for (const moved of [false, true]) test(`scenario: accepted work reaches landing
   try {
     await until(async () => existsSync(started));
     if (moved) {
-      await writeFile(join(f.repo, 'newer.txt'), 'Newer work\n');
-      f.git('add', 'newer.txt'); f.git('commit', '-qm', 'Advance main'); f.git('push', '-q');
+      await writeFile(join(f.repo, 'smoke.test.js'), 'export {};\n');
+      f.git('add', 'smoke.test.js'); f.git('commit', '-qm', 'Advance main'); f.git('push', '-q');
     }
     assert.ok((await f.store.transition(ready.id, 'accept')).ok);
     if (moved) {
@@ -313,7 +313,7 @@ for (const moved of [false, true]) test(`scenario: accepted work reaches landing
   assert.match(f.git('ls-remote', 'origin', 'refs/heads/main'), new RegExp('^' + done.landed_commit));
   const events = await f.store.readEvents(done.id);
   assert.equal(events.filter(e => e.type === 'gate-started' && e.data.gate === 'tests').length, moved ? 2 : 1);
-  if (moved) assert.match(done.gates.find((gate: Gate) => gate.key === 'tests').landing_tests, /Ran 2 of 3 test files/);
+  if (moved) assert.match(done.gates.find((gate: Gate) => gate.key === 'tests').landing_tests, /Ran 1 of 3 test files/);
 });
 
 test('a passed test named after a failure does not make a real failure look like a check that could not run', async () => {
