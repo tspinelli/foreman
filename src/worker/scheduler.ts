@@ -1,0 +1,65 @@
+export type SchedulerBudget = { cores: number; memory: number };
+
+export type SchedulerJob = SchedulerBudget & {
+  id: string;
+  exclusive?: string;
+  rank: 0 | 1 | 2 | 3 | 4 | 5;
+  queuedAt: number;
+  front?: boolean;
+};
+
+export type SchedulerDecision =
+  | { id: string; start: true }
+  | { id: string; start: false; reason: string };
+
+const rankNames = ['Try it or release job', 'landing job', 'check', 'coding job', 'planning job', 'background job'];
+
+// Memory is in GB. Timestamps and the starvation threshold are in milliseconds.
+export function scheduleJobs(
+  budget: SchedulerBudget,
+  running: readonly SchedulerJob[],
+  waiting: readonly SchedulerJob[],
+  now: number,
+  starvationMs = 3 * 60 * 1000,
+): SchedulerDecision[] {
+  let { cores, memory } = budget;
+  const held = new Map<string, string>();
+  for (const job of running) {
+    cores -= job.cores;
+    memory -= job.memory;
+    if (job.exclusive !== undefined) held.set(job.exclusive, job.id);
+  }
+
+  const ordered = [...waiting].sort((a, b) =>
+    Number(b.front === true) - Number(a.front === true) ||
+    a.rank - b.rank || a.queuedAt - b.queuedAt);
+  const reservations: SchedulerJob[] = [];
+
+  return ordered.map(job => {
+    const holder = job.exclusive === undefined ? undefined : held.get(job.exclusive);
+    let reason: string | undefined;
+    if (job.cores > cores) reason = `needs ${job.cores} cores, ${cores} free`;
+    else if (job.memory > memory) reason = `needs ${job.memory} GB of memory, ${memory} GB free`;
+    else if (holder !== undefined) reason = `${job.exclusive} is in use by ${holder}`;
+
+    if (reason !== undefined) {
+      if (now - job.queuedAt > starvationMs && job.cores <= budget.cores && job.memory <= budget.memory) {
+        reservations.push(job);
+      }
+      return { id: job.id, start: false, reason };
+    }
+
+    for (const ahead of reservations) {
+      const resource = cores - job.cores < Math.min(cores, ahead.cores) ? 'cores'
+        : memory - job.memory < Math.min(memory, ahead.memory) ? 'memory' : undefined;
+      if (resource !== undefined) {
+        return { id: job.id, start: false, reason: `saving ${resource} for a ${rankNames[ahead.rank]} (${ahead.id})` };
+      }
+    }
+
+    cores -= job.cores;
+    memory -= job.memory;
+    if (job.exclusive !== undefined) held.set(job.exclusive, job.id);
+    return { id: job.id, start: true };
+  });
+}

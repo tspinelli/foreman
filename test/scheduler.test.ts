@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { scheduleJobs, type SchedulerJob } from '../src/worker/scheduler.ts';
+
+const budget = { cores: 8, memory: 16 };
+const job = (id: string, fields: Partial<SchedulerJob> = {}): SchedulerJob =>
+  ({ id, cores: 1, memory: 1, rank: 3, queuedAt: 0, ...fields });
+
+test('scheduler orders by front, rank and queue time without mutating inputs', () => {
+  const waiting = Object.freeze([
+    job('new coding', { queuedAt: 2 }), job('old coding'), job('landing', { rank: 1 }),
+    job('front', { rank: 5, front: true }), job('release', { rank: 0 }),
+    job('check', { rank: 2 }), job('plan', { rank: 4 }), job('background', { rank: 5 }),
+  ].map(entry => Object.freeze(entry)));
+  const expected = ['front', 'release', 'landing', 'check', 'old coding', 'new coding', 'plan', 'background']
+    .map(id => ({ id, start: true }));
+  assert.deepEqual(scheduleJobs(budget, [], waiting, 3), expected);
+  assert.deepEqual(scheduleJobs(budget, [], waiting, 3), expected);
+});
+
+test('scheduler skips jobs blocked by cores, memory or an exclusive and starts jobs that fit', () => {
+  const running = [job('ibird-0050', { cores: 3, memory: 10, exclusive: 'the iPad simulator' })];
+  const waiting = [
+    job('cores', { cores: 8 }), job('memory', { memory: 7 }),
+    job('simulator', { exclusive: 'the iPad simulator' }),
+    job('fits', { cores: 4, memory: 5, exclusive: 'native build folder' }),
+    job('same folder', { exclusive: 'native build folder' }),
+    job('last core', { cores: 1, memory: 1 }),
+  ];
+  assert.deepEqual(scheduleJobs(budget, running, waiting, 0), [
+    { id: 'cores', start: false, reason: 'needs 8 cores, 5 free' },
+    { id: 'memory', start: false, reason: 'needs 7 GB of memory, 6 GB free' },
+    { id: 'simulator', start: false, reason: 'the iPad simulator is in use by ibird-0050' },
+    { id: 'fits', start: true },
+    { id: 'same folder', start: false, reason: 'native build folder is in use by fits' },
+    { id: 'last core', start: true },
+  ]);
+});
+
+test('scheduler protects cores after the threshold and allows work outside the reservation', () => {
+  const release = job('release', { rank: 0, cores: 5, exclusive: 'branch' });
+  const running = [job('holder', { exclusive: 'branch' })];
+  const waiting = [
+    release, job('same rank', { rank: 0, cores: 3 }), job('spare cores', { cores: 2 }),
+    job('would take reserved cores'), job('zero cores', { cores: 0 }),
+  ];
+  assert.equal(scheduleJobs(budget, running, waiting, 180_000)[3].start, true);
+  assert.deepEqual(scheduleJobs(budget, running, waiting, 180_001), [
+    { id: 'release', start: false, reason: 'branch is in use by holder' },
+    { id: 'same rank', start: false, reason: 'saving cores for a Try it or release job (release)' },
+    { id: 'spare cores', start: true },
+    { id: 'would take reserved cores', start: false, reason: 'saving cores for a Try it or release job (release)' },
+    { id: 'zero cores', start: true },
+  ]);
+  assert.equal(scheduleJobs(budget, [], waiting, 180_002)[0].start, true);
+
+  const big = job('big', { rank: 1, cores: 8 });
+  const tooBig = job('too big', { rank: 0, memory: 17 });
+  const small = job('small');
+  assert.equal(scheduleJobs(budget, running, [tooBig, small], 2, 1)[1].start, true);
+  assert.equal(scheduleJobs(budget, running, [big, small], 2, 1)[1].start, false);
+  assert.equal(scheduleJobs(budget, running, [big, { ...small, front: true }], 2, 1)[0].start, true);
+  assert.equal(scheduleJobs(budget, running, [small, { ...big, rank: 5, front: true }], 2, 1)[1].start, false);
+});
+
+test('scheduler lets an older large job start during a stream of same-rank arrivals', () => {
+  const large = job('large', { cores: 8 });
+  let running = [job('initial')];
+
+  for (let now = 1; now <= 4; now++) {
+    const next = job(`arrival ${now}`, { queuedAt: now });
+    const decisions = scheduleJobs(budget, running, [next, large], now, 2);
+    assert.deepEqual(decisions.map(decision => decision.start), [now === 4, now <= 2]);
+    // Each arrival overlaps the previous job, which exits after this decision.
+    running = decisions[1].start ? [next] : [];
+  }
+});
+
+test('scheduler saves memory for a long-waiting job even when it has enough cores', () => {
+  const large = job('large', { rank: 0, memory: 16 });
+  const running = [job('holder', { memory: 2 })];
+  const next = job('background', { rank: 5, memory: 2 });
+  assert.equal(scheduleJobs(budget, running, [large, next], 2, 2)[1].start, true);
+  assert.deepEqual(scheduleJobs(budget, running, [large, next], 3, 2), [
+    { id: 'large', start: false, reason: 'needs 16 GB of memory, 14 GB free' },
+    { id: 'background', start: false, reason: 'saving memory for a Try it or release job (large)' },
+  ]);
+  assert.equal(scheduleJobs(budget, [], [large, next], 4, 2)[0].start, true);
+});
+
+test('scheduler respects capacity and starts every eligible job across seeded simulated workloads', () => {
+  let seed = 260;
+  const random = (limit: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor(seed / 2 ** 32 * limit);
+  };
+
+  for (let mix = 0; mix < 2000; mix++) {
+    const jobs = Array.from({ length: 12 }, (_, index) => ({
+      ...job(String(index), {
+        cores: 1 + random(budget.cores), memory: 1 + random(budget.memory),
+        rank: random(6) as SchedulerJob['rank'], queuedAt: random(12),
+        front: random(10) === 0, exclusive: [undefined, 'simulator', 'branch'][random(3)],
+      }),
+      duration: 1 + random(5),
+    }));
+    let running: { entry: typeof jobs[number]; ends: number }[] = [];
+    const started = new Set<string>();
+    // After the last arrival, even serial execution can drain this workload within 60 ticks.
+    for (let now = 0; now <= 72 && started.size < jobs.length; now++) {
+      running = running.filter(run => run.ends > now);
+      const waiting = jobs.filter(entry => entry.queuedAt <= now && !started.has(entry.id));
+      const decisions = scheduleJobs(budget, running.map(run => run.entry), waiting, now, 3);
+      const byId = new Map(decisions.map(decision => [decision.id, decision]));
+      assert.equal(decisions.length, waiting.length);
+      const skipped: SchedulerJob[] = [];
+      for (const entry of waiting.sort((a, b) =>
+        Number(b.front === true) - Number(a.front === true) || a.rank - b.rank || a.queuedAt - b.queuedAt)) {
+        const freeCores = budget.cores - running.reduce((sum, run) => sum + run.entry.cores, 0);
+        const freeMemory = budget.memory - running.reduce((sum, run) => sum + run.entry.memory, 0);
+        const fits = entry.cores <= freeCores && entry.memory <= freeMemory &&
+          (entry.exclusive === undefined || running.every(run => run.entry.exclusive !== entry.exclusive));
+        const protectedCores = Math.max(0, ...skipped.map(ahead => ahead.cores));
+        const protectedMemory = Math.max(0, ...skipped.map(ahead => ahead.memory));
+        const canStart = fits && entry.cores <= freeCores - Math.min(protectedCores, freeCores) &&
+          entry.memory <= freeMemory - Math.min(protectedMemory, freeMemory);
+        assert.equal(byId.get(entry.id)?.start, canStart, `mix ${mix}, tick ${now}, job ${entry.id}`);
+        if (canStart) {
+          running.push({ entry, ends: now + entry.duration });
+          started.add(entry.id);
+        } else if (!fits && now - entry.queuedAt > 3) {
+          skipped.push(entry);
+        }
+      }
+    }
+    assert.equal(started.size, jobs.length, `mix ${mix} should drain`);
+  }
+});
