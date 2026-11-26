@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { availableParallelism } from 'node:os';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, join, relative, matchesGlob } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,13 @@ import type { ForemanStore, Project } from '../core/index.ts';
 import { git } from './git.ts';
 import { quoteCommand } from './build-errors.ts';
 import { fullSuite, gateScope } from './config.ts';
+import { overloaded, readMachine } from './machine.ts';
+import { enterSerialTestPhase, type BuildOptions, type BuildRelease } from './build-queue.ts';
+
+const serialMarker = '# Foreman serial test group';
+function serialCommand(command: string) {
+  return "(printf '%s\\n' " + quoteCommand(serialMarker) + '; ' + command + ')';
+}
 
 const documentFile = (file: string) => /\.(?:md|mdx|rst|adoc)$/i.test(file);
 const extensions = ['.ts', '.js', '.mts', '.mjs', '.cts', '.cjs', '.tsx', '.jsx'];
@@ -100,7 +108,7 @@ async function importMap(store: ForemanStore, project: Project, cwd: string, fil
   return map;
 }
 
-export async function selectTests(store: ForemanStore, project: Project, cwd: string, changed: string[], signal: AbortSignal, paths?: string[], base = 'HEAD', suite?: string[]): Promise<Selection> {
+export async function selectTests(store: ForemanStore, project: Project, cwd: string, changed: string[], signal: AbortSignal, paths?: string[], base = 'HEAD', suite?: string[], alone: string[] = []): Promise<Selection> {
   cwd = await realpath(cwd);
   paths ??= await inventory(cwd, signal);
   if (changed.every(documentFile)) return { files: [], skipped: (suite ?? paths.filter(testFile)).length, full: false, reason: 'Only documentation changed.', unresolved: [] };
@@ -108,20 +116,22 @@ export async function selectTests(store: ForemanStore, project: Project, cwd: st
     const map = await importMap(store, project, cwd, paths, changed, signal);
     const always = project.gates?.tests_always ?? [];
     const tests = [...new Set([...map.tests, ...always.filter(file => paths.includes(file))])];
-    return await selectMapped({ ...map, tests: suite ?? tests }, changed, always, cwd, base, signal);
+    return await selectMapped({ ...map, tests: suite ?? tests }, changed, always, cwd, base, signal, alone);
   } catch {
     signal.throwIfAborted();
     const tests = suite ?? paths.filter(testFile);
-    const files = smokeFiles(tests, project.gates?.tests_always ?? []);
+    const files = smokeFiles(tests, project.gates?.tests_always ?? [], {}, alone);
     return { full: false, reason: 'The import map could not be read. Running smoke tests.', files, skipped: tests.length - files.length, unresolved: [] };
   }
 }
 
-function smokeFiles(tests: string[], always: string[], sizes: Record<string, number> = {}) {
+function smokeFiles(tests: string[], always: string[], sizes: Record<string, number>, alone: string[]) {
   const configured = always.filter(file => tests.includes(file));
   if (configured.length) return configured;
-  const named = tests.filter(file => /(?:^|[./_-])smoke(?:[./_-]|$)/i.test(file));
-  return (named.length ? named : [...tests].sort((a, b) => (sizes[a] ?? Infinity) - (sizes[b] ?? Infinity))).slice(0, 2);
+  const parallel = tests.filter(file => !alone.includes(file));
+  const candidates = parallel.length ? parallel : tests;
+  const named = candidates.filter(file => /(?:^|[./_-])smoke(?:[./_-]|$)/i.test(file));
+  return (named.length ? named : [...candidates].sort((a, b) => (sizes[a] ?? Infinity) - (sizes[b] ?? Infinity))).slice(0, 2);
 }
 
 function reverseImports(map: TestMap, modulesOnly: boolean) {
@@ -213,10 +223,10 @@ function changedExports(source: string, hunks: string[], side: '+' | '-') {
   return { names, unmatched: changed.size > 0 };
 }
 
-async function selectMapped(map: TestMap, changed: string[], always: string[], cwd: string, base: string, signal: AbortSignal): Promise<Selection> {
+async function selectMapped(map: TestMap, changed: string[], always: string[], cwd: string, base: string, signal: AbortSignal, alone: string[]): Promise<Selection> {
   const selected = new Set<string>(), scripts = new Set<string>(), reasons = new Set<string>(), unresolved = new Set<string>();
   const files = changed.filter(file => !documentFile(file));
-  const smoke = () => smokeFiles(map.tests, always, map.sizes).forEach(test => selected.add(test));
+  const smoke = () => smokeFiles(map.tests, always, map.sizes ?? {}, alone).forEach(test => selected.add(test));
   const dependents = reverseImports(map, false), moduleDependents = reverseImports(map, true);
   const matchedNames = new Set<string>();
   const paired = files.filter(file => map.tests.includes(file));
@@ -314,11 +324,36 @@ async function selectMapped(map: TestMap, changed: string[], always: string[], c
 }
 
 export async function testConcurrency(store: ForemanStore, project: Project) {
-  return project.gates?.test_files_at_once ?? (await store.readSettings()).test_files_at_once ?? 4;
+  const [settings, machine] = await Promise.all([store.readSettings(), readMachine()]);
+  const configured = project.gates?.test_files_at_once ?? settings.test_files_at_once;
+  const limit = configured ?? Math.max(1, Math.min(16, machine.cores - 2));
+  return overloaded(machine) ? Math.max(1, Math.floor(limit / 2)) : limit;
 }
 export interface TestRun {
   command: string; full: boolean; files: string[]; skipped: number; reason?: string;
   native?: boolean; runnerSelected?: boolean; nativeTemplate?: string; folder?: string; node?: { template: string; alone: string[]; concurrency: number; retryFile?: (file: string) => string };
+}
+export function testSlot(run: TestRun | undefined, command: string, project: Project): BuildOptions['tests'] {
+  if (!run?.node || !run.files.length || project.checks_one_at_a_time) return;
+  const { alone, concurrency } = run.node;
+  // Baselines and reruns can select a subset. Reserve the configured concurrency and retain the original isolation scope.
+  const cores = run.full || command !== run.command ? concurrency : Math.max(1, Math.min(concurrency, run.files.filter(file => !alone.includes(file)).length));
+  return { cores, budget: availableParallelism() - 1, scope: project.repo, isolated: run.files.some(file => alone.includes(file)) };
+}
+export function serialTestOutput(slot: BuildRelease, output: (chunk: string) => void, enabled: boolean) {
+  let tail = '', pending: Promise<void> | undefined;
+  return {
+    write(chunk: string) {
+      output(chunk);
+      if (!enabled || pending) return;
+      const text = tail + chunk;
+      if (text.includes('\n' + serialMarker + '\n') || text.startsWith(serialMarker + '\n')) {
+        // If the queue cannot record the phase change, the check keeps its original slot.
+        pending = enterSerialTestPhase(slot).catch(() => {});
+      } else tail = text.slice(-serialMarker.length - 2);
+    },
+    settled: () => pending,
+  };
 }
 export function parallelFiles(run?: TestRun) {
   if (!run?.node || run.node.concurrency <= 1) return [];
@@ -333,10 +368,19 @@ function expand(template: string, files: string[]) {
 }
 export function nodeCommand(node: NonNullable<TestRun['node']>, files: string[], serial = false) {
   const group = (batch: string[], n: number) => expand(node.template.replace(/--test\b/, '--test ' + (node.template.includes('--test-reporter') ? '' : '--test-reporter=tap ') + '--test-concurrency=' + n), batch);
-  if (serial || node.concurrency === 1) return group(files, 1);
+  if (serial || node.concurrency === 1) return serialCommand(group(files, 1));
   const parallel = files.filter(file => !node.alone.includes(file)), alone = files.filter(file => node.alone.includes(file));
-  if (!parallel.length || !alone.length) return group(files, parallel.length ? node.concurrency : 1);
-  return '(' + group(parallel, node.concurrency) + '); first=$?; (' + group(alone, 1) + '); last=$?; test "$first" -eq 0 && test "$last" -eq 0';
+  if (!parallel.length) return serialCommand(group(files, 1));
+  if (!alone.length) return group(files, node.concurrency);
+  return '(' + group(parallel, node.concurrency) + '); first=$?; ' + serialCommand(group(alone, 1)) + '; last=$?; test "$first" -eq 0 && test "$last" -eq 0';
+}
+async function testsThatRunAlone(store: ForemanStore, project: Project, cwd: string, tests: string[], signal: AbortSignal) {
+  const list = 'test/fixtures/run-alone.json';
+  const tracked = await git(cwd, ['ls-files', '-z', '--', list], signal);
+  const defaults = tracked ? JSON.parse(await textFile(await safePath(cwd, list), '[]')) : [];
+  if (!fileList(defaults)) throw new Error('The tracked run-alone list must contain project-relative test paths.');
+  const learned = (await store.getProject(project.id)).gates?.tests_alone ?? [];
+  return [...new Set([...defaults, ...learned])].filter(file => tests.includes(file));
 }
 export async function planTests(store: ForemanStore, project: Project, cwd: string, changed: string[], signal: AbortSignal, landing = false, base = 'HEAD'): Promise<TestRun | undefined> {
   const full = fullSuite(project);
@@ -389,24 +433,20 @@ export async function planTests(store: ForemanStore, project: Project, cwd: stri
         reason: 'The runner selected tests from changed files using its own import resolution.' };
     }
   }
+  const nodeTemplate = template.replace(/\s+--test-concurrency(?:=|\s+)\d+\b/g, '');
+  const node = /^(?:[\w./-]*\/)?node\s+--test(?:\s+--[\w-]+(?:=[\w./@-]+)?)*\s+\{files\}$/.test(gateScope(nodeTemplate)?.tool ?? nodeTemplate) ? {
+    template: nodeTemplate, alone: await testsThatRunAlone(store, project, cwd, tests, signal), concurrency,
+  } : undefined;
   const selection = forceFull || native && inputs.length
     ? { full: true, files: tests, skipped: 0, reason: forceFull ? 'Full-suite checks are enabled at landing.' : 'Changed paths are outside the related-test command folder.' }
-    : await selectTests(store, project, cwd, changed, signal, paths, base, tests);
+    : await selectTests(store, project, cwd, changed, signal, paths, base, tests, node?.alone);
   const scripts = 'scripts' in selection ? (selection.scripts as string[] ?? []) : [];
   const syntax = scripts.map(file => 'node --check ' + quoteCommand('./' + file)).join(' && ');
   if (!selection.full && !selection.files.length) return { ...selection, command: syntax };
   const runFull = selection.full || selection.files.some(file => !tests.includes(file));
   const result = runFull ? { ...selection, full: true, skipped: 0, files: tests, reason: selection.reason || 'A selected test is outside the configured full suite or command folder.', command: native ? withWorkers(full) : full }
     : { ...selection, command: [syntax, expand(explicitTemplate, selection.files)].filter(Boolean).join(' && ') };
-  const nodeTemplate = template.replace(/\s+--test-concurrency(?:=|\s+)\d+\b/g, '');
-  if (!/^(?:[\w./-]*\/)?node\s+--test(?:\s+--[\w-]+(?:=[\w./@-]+)?)*\s+\{files\}$/.test(gateScope(nodeTemplate)?.tool ?? nodeTemplate)) return { ...result, native, nativeTemplate: explicitTemplate, folder: scope?.dir };
-
-  const list = 'test/fixtures/run-alone.json';
-  const tracked = await git(cwd, ['ls-files', '-z', '--', list], signal);
-  const defaults = tracked ? JSON.parse(await textFile(await safePath(cwd, list), '[]')) : [];
-  if (!fileList(defaults)) throw new Error('The tracked run-alone list must contain project-relative test paths.');
-  const learned = (await store.getProject(project.id)).gates?.tests_alone ?? [];
-  const node = { template: nodeTemplate, alone: [...new Set([...defaults, ...learned])], concurrency };
+  if (!node) return { ...result, native, nativeTemplate: explicitTemplate, folder: scope?.dir };
   if (!runFull) return { ...result, node, command: [syntax, nodeCommand(node, result.files)].filter(Boolean).join(' && ') };
   if (simple) {
     const concurrency = node.alone.length && (!patterns.length || patterns.some(pattern => paths.some(file => file.startsWith(join(folder, pattern) + '/')))) ? 1 : node.concurrency;
@@ -421,7 +461,7 @@ export async function planTests(store: ForemanStore, project: Project, cwd: stri
   }
   if (/^(?:\S*\/)?node --test$/.test(fullTool)) {
     const concurrency = node.alone.length ? 1 : node.concurrency;
-    return { ...result, node: { ...node, concurrency }, command: full + ' --test-reporter=tap --test-concurrency=' + concurrency };
+    return { ...result, node: { ...node, concurrency }, command: concurrency === 1 ? serialCommand(full + ' --test-reporter=tap --test-concurrency=1') : full + ' --test-reporter=tap --test-concurrency=' + concurrency };
   }
   return result;
 }
@@ -450,13 +490,20 @@ export function baselineCommand(run: TestRun, files: string[], template: string)
   return files.length ? run.node ? nodeCommand(run.node, files) : expand(run.nativeTemplate ?? template, files) : undefined;
 }
 export function testDetails(run: TestRun, output: string) {
-  const lines = stripVTControlCharacters(output).split('\n');
+  const clean = stripVTControlCharacters(output);
+  const lines = clean.split('\n');
   const listed = lines.filter(line => line.startsWith('Foreman test file: ')).map(line => join(run.folder ?? '.', line.slice('Foreman test file: '.length)));
   const ran = run.full && listed.length ? listed : run.runnerSelected ? run.files.filter(file => lines.some(line =>
     /^\s*(?:PASS|FAIL|[✓✔❯×])\s/.test(line) && line.includes(relative(run.folder ?? '.', file)))) : run.files;
   const skipped = run.runnerSelected ? run.files.length - ran.length : run.skipped;
+  const serialDurations = ('\n' + clean).split('\n' + serialMarker + '\n').slice(1)
+    .flatMap(group => {
+      const ms = /^# duration_ms (\d+(?:\.\d+)?)$/m.exec(group)?.[1];
+      return ms === undefined ? [] : [Number(ms)];
+    });
+  const serialTime = serialDurations.length ? ' Serial tests took ' + (serialDurations.reduce((sum, ms) => sum + ms, 0) / 1000).toFixed(1) + ' s.' : '';
   return { tests_ran: ran, tests_skipped: skipped, tests_reason: run.reason,
-    detail: 'Ran ' + ran.length + ' of ' + (ran.length + skipped) + ' test files. ' + (run.reason ?? 'The runner selected tests related to the changed files.') };
+    detail: 'Ran ' + ran.length + ' of ' + (ran.length + skipped) + ' test files.' + serialTime + ' ' + (run.reason ?? 'The runner selected tests related to the changed files.') };
 }
 export async function cleanTree(cwd: string, signal: AbortSignal) {
   if (await git(cwd, ['status', '--porcelain', '--untracked-files=all'], signal)) return;

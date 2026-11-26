@@ -1,7 +1,7 @@
 import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { acquireBuildSlot, heavyLane, queueBuild } from '../src/worker/build-queue.ts';
+import { acquireBuildSlot, enterSerialTestPhase, heavyLane, queueBuild } from '../src/worker/build-queue.ts';
 import { observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
 
 const idle: Reading = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
@@ -135,4 +135,38 @@ test('a check waiting for its own project does not hold back a setup that uses s
   await running();
   const next = await second.ready; t.after(next);
   assert.deepEqual(heavyLane().running, ['check b']);
+});
+
+test('a serial test tail frees cores for an independent test check', async t => {
+  setMachineReader(() => idle); t.after(() => setMachineReader());
+  const signal = AbortSignal.timeout(30000);
+  const suite = (scope: string, cores: number, isolated = false) => ({ tests: { scope, cores, isolated, budget: 7 } });
+  const first = await acquireBuildSlot('first', signal, undefined, suite('first', 5, true));
+  t.after(first);
+  const second = queueBuild('second', signal, undefined, suite('second', 6));
+  assert.equal(await second.waiting, 'first');
+  await enterSerialTestPhase(first);
+  const releaseSecond = await second.ready; t.after(releaseSecond);
+  assert.equal(heavyLane().running.length, 2);
+  await releaseSecond();
+  const sameProject = queueBuild('same-project', signal, undefined, suite('first', 1));
+  assert.equal(await sameProject.waiting, 'first');
+  await first();
+  await (await sameProject.ready)();
+});
+
+test('parallel Node checks can share configured capacity while isolated suites keep their scope', async t => {
+  setMachineReader(() => idle); t.after(() => setMachineReader());
+  const signal = AbortSignal.timeout(30000);
+  const suite = (scope: string, isolated = false) => ({ capacity: 2, tests: { scope, cores: 4, isolated, budget: 7 } });
+  const first = await acquireBuildSlot('first', signal, undefined, suite('project'));
+  t.after(first);
+  const second = await acquireBuildSlot('second', signal, undefined, suite('project'));
+  t.after(second);
+  assert.deepEqual(heavyLane().running, ['a build for first', 'a build for second']);
+  await second();
+  const isolated = queueBuild('isolated', signal, undefined, suite('project', true));
+  assert.equal(isolated.waitingFor, 'first');
+  await first();
+  await (await isolated.ready)();
 });

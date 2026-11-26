@@ -1,0 +1,267 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { writeFile, readFile, rm, chmod } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import type { Gate } from '../src/core/types.ts';
+import { stuckReason } from '../src/core/stuck-reasons.ts';
+import { transition } from '../src/core/transitions.ts';
+import { mergeReviewDiff } from '../src/server/diff.ts';
+import { pushProblem } from '../src/worker/build-errors.ts';
+import { problemLines } from '../src/worker/index.ts';
+import { buildDetails } from '../src/server/builds.ts';
+import { fixture, until } from './worker-fixture.ts';
+
+test('landing merges newer work, checks and pushes to a bare remote without changing the owner checkout', async t => {
+  const f = await fixture(t);
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: `${process.execPath} --test answer.test.js` } });
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); const ready = await f.state('ready');
+  await writeFile(join(f.repo, 'newer.txt'), 'Newer work.\n'); f.git('add', '.'); f.git('commit', '-qm', 'Newer work'); f.git('push', '-q');
+  const ownerHead = f.git('rev-parse', 'HEAD');
+  await writeFile(join(f.repo, 'answer.js'), 'Uncommitted owner work.\n');
+  const accepted = await f.store.transition(f.task.id, 'accept', undefined, undefined, { build: '104' });
+  assert.ok(accepted.ok); if (accepted.ok) assert.equal(accepted.task.state, 'landing');
+  await f.state('done');
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:answer.js'], { encoding: 'utf8' }).trim(), 'export const answer = 42;');
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:newer.txt'], { encoding: 'utf8' }).trim(), 'Newer work.');
+  assert.equal(f.git('rev-parse', 'HEAD'), ownerHead); assert.equal(await readFile(join(f.repo, 'answer.js'), 'utf8'), 'Uncommitted owner work.\n');
+  assert.equal((await f.store.getTask(f.task.id)).build, '104'); assert.equal((await f.store.getProject('trial')).last_build, '104');
+  const events = await f.store.readEvents(f.task.id);
+  assert.equal(events.filter(e => e.type === 'check-passed').length, 2);
+  assert.ok(events.some(e => e.text === 'Merging with the latest main.')); assert.ok(events.some(e => e.text === 'Pushed to main.'));
+  assert.ok(f.git('branch', '--list', ready.branch));
+});
+
+for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as const) test(`scenario: landing batch ${mode}`, async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git'), runs = join(f.root, 'check-runs');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  if (mode === 'known baseline failure') {
+    await writeFile(join(f.repo, 'broken.txt'), 'Already failing on main\n');
+    f.git('add', 'broken.txt'); f.git('commit', '-qm', 'Existing failure'); f.git('push', '-q');
+  }
+  const base = f.git('rev-parse', 'HEAD');
+  const report = `require('node:fs').appendFileSync(${JSON.stringify(runs)}, 'check\\n'); if (require('node:fs').existsSync('broken.txt')) { console.error('FAIL broken example'); process.exitCode = 1; }`;
+  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', checks: [`${process.execPath} -e '${report.replaceAll("'", "'\\''")}'`] });
+  const tasks = [f.task, await f.store.createTask('trial', { title: 'Second change', request: 'merge-markers-left' }), await f.store.createTask('trial', { title: 'Third change', request: 'Add an independent file' })];
+  for (const [i, task] of tasks.entries()) {
+    const branch = task.id, worktree = join(f.root, 'worktrees', 'trial', branch);
+    f.git('worktree', 'add', '-qb', branch, worktree, base);
+    const file = i === 1 && mode === 'fails' ? 'broken.txt' : i < 2 && mode === 'conflicts' ? 'answer.js' : `change-${i}.txt`;
+    await writeFile(join(worktree, file), `Change ${i}\n`);
+    f.git('-C', worktree, 'add', file); f.git('-C', worktree, 'commit', '-qm', task.title);
+    await f.store.updateTask(task.id, current => ({ ...current, state: 'ready', base, branch, worktree }));
+    assert.ok((await f.store.transition(task.id, 'accept')).ok);
+  }
+  await f.start();
+  const finished = await until(async () => {
+    const current = await Promise.all(tasks.map(task => f.store.getTask(task.id)));
+    return current.every(task => task.state === 'done' || task.state === 'stuck') && current;
+  });
+  const landed = mode === 'fails' || mode === 'conflicts' ? [tasks[0], tasks[2]] : tasks;
+  const commits = execFileSync('git', ['--git-dir', remote, 'log', '--reverse', '--format=%B', `${base}..main`], { encoding: 'utf8' });
+  assert.deepEqual([...commits.matchAll(/^Foreman task (.+)$/gm)].map(match => match[1]), landed.map(task => task.id));
+  assert.equal((await readFile(runs, 'utf8')).trim().split('\n').length, mode === 'fails' ? 8 : mode === 'known baseline failure' ? 2 : 1);
+  for (const task of landed) {
+    const current = finished.find((item: typeof f.task) => item.id === task.id);
+    assert.equal(current.state, 'done');
+    assert.match(execFileSync('git', ['--git-dir', remote, 'show', '-s', '--format=%B', current.landed_commit], { encoding: 'utf8' }), new RegExp(`Foreman task ${task.id}`));
+    const event = (await f.store.readEvents(task.id)).find(item => item.data.action === 'landed');
+    if (mode === 'fails') assert.equal(event?.data.batch, undefined);
+    else assert.deepEqual(event?.data.batch, landed.map(task => task.id));
+  }
+  if (mode === 'fails') assert.match(finished[1].needs_you_reason, /broken example/);
+  if (mode === 'conflicts') assert.match(finished[1].needs_you_reason, /answer\.js/);
+});
+
+test('pushProblem distinguishes a moved remote ref from a hook refusal', () => {
+  const detail = "remote: error: cannot lock ref 'refs/heads/main': is at abc but expected def";
+  const race = pushProblem(`${detail}\n! [remote rejected] HEAD -> main (failed to update ref)`);
+  assert.equal(race.moved, true);
+  assert.equal(race.line, detail);
+  assert.match(race.meaning, /Someone else pushed first/);
+
+  const hook = pushProblem(`${detail}\n! [remote rejected] HEAD -> main (pre-receive hook declined)`);
+  assert.equal(hook.moved, false);
+  assert.match(hook.meaning, /remote's rules refused/);
+});
+
+test('landing retries when another commit reaches the remote during checks', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); await f.state('ready');
+  f.git('commit', '--allow-empty', '-qm', 'Trigger landing checks'); f.git('push', '-q');
+  await writeFile(join(f.repo, 'other.txt'), 'Other work');
+  f.git('add', 'other.txt'); f.git('commit', '-qm', 'Concurrent work');
+  // The first landing check advances the remote. Subsequent pushes are already up to date.
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [`git -C "${f.repo}" push -q origin main`] });
+  await f.store.transition(f.task.id, 'accept'); await f.state('done');
+  const retries = (await f.store.readEvents(f.task.id)).filter(event => event.type === 'landing-retry');
+  assert.deepEqual(retries.map(event => event.data.attempt), [1]);
+  const show = (file: string) => execFileSync('git', ['--git-dir', remote, 'show', 'main:' + file], { encoding: 'utf8' }).trim();
+  assert.equal(show('other.txt'), 'Other work');
+  assert.equal(show('answer.js'), 'export const answer = 42;');
+});
+
+test('scenario: retrying an unchanged merge stop warns once and then stays quiet', async t => {
+  const f = await fixture(t, 'Fix answer.js merge-markers-left');
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); await f.state('ready');
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
+  f.git('commit', '-qam', 'Conflicting newer work'); f.git('push', '-q');
+  await f.store.transition(f.task.id, 'accept'); await f.state('stuck');
+  await f.store.transition(f.task.id, 'retry'); const circle = await f.state('stuck');
+  assert.match(circle.circling_warning, /^Foreman is going in circles on this task/);
+  assert.equal(circle.needs_you, true);
+  await f.store.transition(f.task.id, 'retry');
+  const quiet = await f.state('stuck');
+  assert.equal(quiet.circling_warning, circle.circling_warning);
+  assert.equal(quiet.needs_you_reason, circle.needs_you_reason);
+  assert.equal(quiet.needs_you, false);
+  const stops = (await f.store.readEvents(f.task.id)).filter(event => event.type === 'stuck');
+  assert.equal(stops.filter(event => event.data.ask?.circling).length, 1);
+  assert.equal(stops.at(-1)?.data.ask?.quiet, true);
+  // The warning lives beside the stop, so reason counts and retry escalation still see the real reason.
+  assert.ok(stops.every(event => event.text === circle.needs_you_reason && stuckReason(event.text).key !== 'other:foreman is going in circles on this task'));
+});
+
+test('scenario: a confirmed landing regression gets a sorted fix on retry and waits for Accept before pushing', async t => {
+  const f = await fixture(t, 'Fix answer.js merge-markers-left preserve-latest-export'); const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); const ready = await f.state('ready');
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\nexport const latest = true;\n'); f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work'); f.git('push', '-q');
+  const upstream = f.git('rev-parse', 'main');
+  await f.store.transition(f.task.id, 'accept'); const stuck = await f.state('stuck');
+  assert.equal(stuck.needs_you, true); assert.equal(stuck.needs_you_reason, "Couldn't merge: the latest main changed the same lines in answer.js, and the agent could not resolve it: conflict markers remain in answer.js.");
+  const runs = (await f.store.readRuns(f.task.id)).length;
+  await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 42;\n');
+  execFileSync('git', ['-C', ready.worktree, 'add', 'answer.js']);
+  const project = await f.store.getProject('trial');
+  await f.store.writeProject({ ...project, checks: ["grep -q 'export const latest = true' answer.js || { echo 'The merged check failed'; exit 1; }"] });
+  await f.store.transition(f.task.id, 'retry');
+  assert.equal((await f.state('stuck')).needs_you_reason, 'The checks failed after merging newer work: The merged check failed.');
+  const stop = (await f.store.readEvents(f.task.id)).findLast(e => e.type === 'stuck')!;
+  assert.equal(stop.data.gate, 'check-0');
+  assert.equal(stop.data.failure, 'The merged check failed');
+  const hook = join(remote, 'hooks', 'pre-receive');
+  await writeFile(hook, '#!/bin/sh\necho "Remote refused this push" >&2\nexit 1\n'); await chmod(hook, 0o755);
+  assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
+  const repaired = await f.state('ready');
+  assert.ok(repaired.gates.some((g: Gate) => g.key === 'check-0' && g.status === 'passed'));
+  const repairs = (await f.store.readRuns(f.task.id)).slice(runs);
+  assert.deepEqual(repairs.map(run => run.fix_gate), ['check-0']);
+  const prompt = (await f.store.readRunFiles(f.task.id, repairs[0].run)).prompt;
+  assert.match(prompt, /\(a\) Expected changes[\s\S]*\(b\) Possible bugs[\s\S]*The merged check failed[\s\S]*\(c\) Unrelated/);
+  assert.equal(f.git('--git-dir', remote, 'rev-parse', 'main'), upstream);
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  assert.match((await f.state('stuck')).needs_you_reason, /^The push was rejected: [^\n]*Remote refused this push[^\n]+\.$/);
+  assert.ok(!(await f.store.readEvents(f.task.id)).some(event => event.type === 'landing-retry'));
+  assert.equal((await buildDetails(f.store, f.task.id)).source, 'none');
+  assert.match(await readFile(join(dirname(await f.store.taskFile(f.task.id)), 'landing.log'), 'utf8'), /Remote refused this push/);
+  await rm(hook);
+  await f.store.transition(f.task.id, 'retry'); await f.state('done');
+  assert.equal((await f.store.readRuns(f.task.id)).length, runs + 1);
+  assert.equal(f.git('--git-dir', remote, 'show', 'main:answer.js'), 'export const answer = 42;\nexport const latest = true;');
+});
+
+test('scenario: resolving a merge by hand keeps the names for staging and retry', async t => {
+  const { task, root } = await fixture(t);
+  const review = { files: ['a.js'], head: 'head', incoming: 'incoming', index: 'index', hashes: ['hash'] };
+  const result = transition({ ...task, state: 'stuck', landing: { checks_pending: true }, merge_review: review, worktree: root }, 'resolve-myself');
+  assert.ok(result.ok);
+  assert.match(result.task.needs_you_reason, /1\. Open.*\n2\. Fix.*a\.js.*\n3\. Press Mark resolved and try again/);
+  assert.doesNotMatch(result.task.needs_you_reason, /under Result|Working folder:/);
+  assert.deepEqual(result.task.resolve_files, ['a.js']);
+  const retry = transition(result.task, 'retry');
+  assert.ok(retry.ok);
+  assert.equal(retry.task.state, 'landing');
+  assert.equal(retry.task.resolve_files, undefined);
+});
+
+for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive']) test(`landing conflict: ${scenario}`, async t => {
+  const f = await fixture(t, `Fix answer.js${scenario === 'sensitive' ? ' plan-files' : ''}${scenario === 'markers left' ? ' merge-markers-left' : ''}`);
+  if (scenario === 'sensitive') await f.store.writeProject({ ...await f.store.getProject('trial'), gates: { sensitive: ['answer'] } });
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); const ready = await f.state('ready');
+  const runs = (await f.store.readRuns(f.task.id)).length;
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
+  f.git('add', '.'); f.git('commit', '-qm', 'Conflicting newer work', '-m', 'Foreman task trial-0099'); f.git('push', '-q');
+  const base = f.git('rev-parse', 'HEAD');
+  if (scenario === 'already stuck') {
+    execFileSync('git', ['-C', ready.worktree, 'fetch', 'origin', 'main']);
+    assert.throws(() => execFileSync('git', ['-C', ready.worktree, 'merge', 'FETCH_HEAD']));
+    await f.store.updateTask(f.task.id, task => ({ ...task, state: 'stuck', landing: { checks_pending: true }, needs_you_reason: "Couldn't merge: it conflicts with newer work in answer.js." }));
+    await f.store.transition(f.task.id, 'retry');
+  } else await f.store.transition(f.task.id, 'accept');
+  if (scenario === 'sensitive') {
+    const stuck = await f.state('stuck');
+    assert.equal(stuck.merge_with, 'trial-0099');
+    assert.match(stuck.needs_you_reason, /trial-0099.*marked sensitive/);
+    assert.match((await mergeReviewDiff(f.store, stuck)).diff, /[ +]export const answer = 42/);
+    assert.equal(f.git('rev-parse', 'origin/main'), base);
+    assert.ok(execFileSync('git', ['-C', stuck.worktree, 'ls-files', '-u']).length);
+    await writeFile(join(stuck.worktree, 'answer.js'), 'export const answer = 9;\n');
+    await f.store.transition(f.task.id, 'use-resolution');
+    assert.match((await f.state('stuck')).needs_you_reason, /changed after you reviewed/);
+    assert.equal(f.git('rev-parse', 'origin/main'), base);
+    await f.store.transition(f.task.id, 'retry');
+    assert.ok((await f.state('stuck')).merge_review);
+    await f.store.transition(f.task.id, 'use-resolution');
+  }
+  if (scenario === 'markers left') {
+    assert.match((await f.state('stuck')).needs_you_reason, /conflict markers remain in answer.js/);
+    assert.equal((await f.store.readRuns(f.task.id)).length, runs + 1);
+    await f.store.transition(f.task.id, 'retry');
+    assert.match((await f.state('stuck')).needs_you_reason, /conflict markers remain in answer.js/);
+    assert.equal((await f.store.readRuns(f.task.id)).length, runs + 2);
+    await f.store.transition(f.task.id, 'retry', 'resolve-now');
+  }
+  await f.state('done');
+  assert.equal((await f.store.readRuns(f.task.id)).length, runs + (scenario === 'markers left' ? 3 : scenario === 'sensitive' ? 2 : 1));
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:answer.js'], { encoding: 'utf8' }).trim(), 'export const answer = 42;');
+  execFileSync('git', ['--git-dir', remote, 'merge-base', '--is-ancestor', base, 'main']);
+  const events = await f.store.readEvents(f.task.id);
+  if (scenario === 'sensitive') {
+    assert.ok(events.some(event => event.type === 'plan-files'));
+    const lessons = (await readFile(await f.store.path('projects', 'trial', 'lessons.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(lessons.find(lesson => lesson.kind === 'plan-files')?.missed, ['answer.js']);
+  }
+  const resolved = events.findIndex(event => event.type === 'landing-resolved' && event.text.includes('answer.js'));
+  assert.ok(resolved >= 0);
+  assert.ok(events.slice(resolved + 1).some(event => event.type === 'check-passed'));
+});
+
+test('landing compares failing tests without counting a new passing Node test', () => {
+  const base = problemLines('✖ existing failure (10ms)\nℹ fail 1', []);
+  const current = problemLines('✔ new test (2ms)\n✖ existing failure (12ms)\nℹ fail 1', []);
+  assert.deepEqual(current, ['FAIL existing failure']);
+  assert.deepEqual(current.filter(line => !base.includes(line)), []);
+});
+
+test('landing ignores a failure present only on base', () => {
+  const base = problemLines('✖ old failure', []);
+  const current = problemLines('✔ old failure', []);
+  assert.deepEqual(current.filter(line => !base.includes(line)), []);
+});
+
+test('landing reports the name of a genuinely new failure', () => {
+  const base = problemLines('✖ existing failure', []);
+  const current = problemLines('✔ passing test\n✖ existing failure\n✖ broken thing\nassertion details\n✖ broken thing', []);
+  assert.deepEqual(current.filter(line => !base.includes(line)), ['FAIL broken thing']);
+});
+
+test('landing drops common runner pass and neutral lines', () => {
+  assert.deepEqual(problemLines('ok a test\nok 1 - test\nPASS\nPASS suite\n✓ test\n√ test\n▶ suite\nℹ tests 1\npath::test PASSED\ntest name ... ok\n--- PASS: test\n=== RUN test', []), []);
+});

@@ -227,7 +227,7 @@ export class ForemanStore {
 
   #workLimits(settings: Settings): Settings {
     const { limits, ...rest } = settings;
-    return { ...rest, concurrency: settings.concurrency ?? limits?.max_parallel ?? 3, heavy_at_once: settings.heavy_at_once ?? 1, test_files_at_once: settings.test_files_at_once ?? 4 };
+    return { ...rest, concurrency: settings.concurrency ?? limits?.max_parallel ?? 3, heavy_at_once: settings.heavy_at_once ?? 1 };
   }
   async readSettings(): Promise<Settings> { const value = json<Settings>(await textFile(await this.path('foreman.json')), 'settings'); settingsFile(value, await modelCatalog(this, true)); return this.#workLimits(value); }
   async writeSettings(settings: Settings): Promise<Settings> {

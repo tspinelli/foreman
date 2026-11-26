@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { transition } from '../src/core/transitions.ts';
+import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
+import { createFeature, featureAction } from '../src/server/features.ts';
+import { fixture, until } from './worker-fixture.ts';
+
+test('scenario: move a ready story to a feature and land both stories with the base untouched', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const remote = join(f.root, 'feature-origin.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  const base = f.git('rev-parse', 'HEAD');
+  const project = { ...await f.store.getProject('trial'), base: 'main' };
+  await f.store.writeProject(project);
+  const feature = (await createFeature(f.store, project, 'Background Assets')).branch;
+  const second = await f.store.createTask('trial', { title: 'Add a second story', request: 'feature-second-story', feature, backlog: true });
+  await assert.rejects(f.store.createTask('trial', { title: 'Base task', request: 'Wait for the story', after: [second.id] }), /same branch/);
+
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.base, base);
+  assert.equal(ready.feature, undefined);
+  const moved = await f.store.editTask(ready.id, { feature });
+  assert.equal(moved.feature, feature);
+  assert.equal(moved.state, 'ready');
+  assert.equal(moved.base, ready.base);
+  assert.equal(moved.worktree, ready.worktree);
+  assert.equal(moved.result, ready.result);
+  assert.ok((await f.store.transition(ready.id, 'accept', undefined, undefined, { build: '999' })).ok);
+  const first = await f.state('done');
+  assert.ok(first.landed_commit);
+  assert.equal(first.build, undefined);
+  await assert.rejects(f.store.editTask(first.id, { feature: '' }), /before landing begins/);
+  assert.equal((await f.store.getProject('trial')).last_build, project.last_build);
+
+  await f.store.updateTask(second.id, task => ({
+    ...task, state: 'queued', backlog: false, size: 'small', plan_version: PLAN_VERSION, plan: 'Add a feature file.'
+  }));
+  const next = await until(async () => {
+    const latest = await f.store.getTask(second.id);
+    return ['ready', 'stuck'].includes(latest.state) && latest;
+  });
+  assert.equal(next.state, 'ready', next.needs_you_reason);
+  assert.equal(next.base, first.landed_commit);
+  assert.ok((await f.store.transition(second.id, 'accept')).ok);
+  const done = await until(async () => {
+    const latest = await f.store.getTask(second.id);
+    return ['done', 'stuck'].includes(latest.state) && latest;
+  });
+  assert.equal(done.state, 'done', done.needs_you_reason);
+  const ref = (name: string) => execFileSync('git', ['--git-dir', remote, 'rev-parse', name], { encoding: 'utf8' }).trim();
+  assert.equal(ref('main'), base);
+  assert.equal(ref(feature), done.landed_commit);
+  assert.equal(ref(feature + '^'), first.landed_commit);
+  assert.equal(ref(feature + '^^'), base);
+  assert.equal(f.git('rev-parse', 'HEAD'), base);
+  assert.equal(f.git('branch', '--show-current'), 'main');
+});
+
+test('scenario: a feature move preserves a plan and refuses running work or a missing starting commit', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'feature-origin.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  const project = await f.store.getProject('trial');
+  const feature = (await createFeature(f.store, project, 'Background Assets')).branch;
+  const copy = await f.store.createTask(project.id, { title: 'Copy existing work', request: 'Use the existing changes', from_branch: 'existing-work', backlog: true });
+  await assert.rejects(f.store.editTask(copy.id, { feature }), /Choose a task that does not copy another branch/);
+  const id = f.task.id;
+  const startingCommit = f.git('rev-parse', 'HEAD');
+  await f.store.updateTask(id, task => ({ ...task, state: 'running', base: startingCommit }));
+  await assert.rejects(f.store.editTask(id, { feature }), /Wait for this step to finish/);
+  await f.store.updateTask(id, task => ({ ...task, state: 'plan-ready', plan: 'Keep this plan.' }));
+  const dependent = await f.store.createTask(project.id, { title: 'Wait for the answer', request: 'Use the answer', after: [id] });
+  await assert.rejects(f.store.editTask(id, { feature }), new RegExp('Starts after on ' + dependent.id));
+  await f.store.editTask(dependent.id, { after: [] });
+  assert.equal((await f.store.editTask(id, { feature })).plan, 'Keep this plan.');
+  assert.equal((await f.store.editTask(id, { feature: '' })).feature, undefined);
+
+  f.git('commit', '--allow-empty', '-qm', 'New starting commit');
+  const base = f.git('rev-parse', 'HEAD');
+  await f.store.updateTask(id, task => ({ ...task, base }));
+  await assert.rejects(f.store.editTask(id, { feature }), /starting commit is not in feature\/background-assets.*up to date first/);
+  assert.equal((await f.store.getTask(id)).feature, undefined);
+});
+
+test('scenario: a feature merges newer base work, checks it and finishes as one commit', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const remote = join(f.root, 'feature-origin.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote);
+  f.git('push', '-q', '-u', 'origin', 'main');
+  const project = { ...await f.store.getProject('trial'), base: 'main', keep_local_base: false };
+  await f.store.writeProject(project);
+  const branch = (await createFeature(f.store, project, 'Background Assets')).branch;
+  await f.store.editTask(f.task.id, { feature: branch });
+  await f.start();
+  const ready = await f.state('ready');
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const story = await f.state('done');
+
+  await writeFile(join(f.repo, 'base.txt'), 'New base work.\n');
+  f.git('add', 'base.txt'); f.git('commit', '-qm', 'New base work'); f.git('push', '-q', 'origin', 'main');
+  const base = f.git('rev-parse', 'HEAD');
+  const update = await until(async () => (await f.store.listTasks('trial')).find(task =>
+    task.feature_work?.action === 'sync' && ['done', 'stuck'].includes(task.state)));
+  assert.equal(update.state, 'done', update.needs_you_reason);
+  assert.ok((await f.store.readEvents(update.id)).some(event => event.type === 'check-passed'));
+  assert.equal(f.git('rev-list', '--parents', '-1', update.landed_commit), [update.landed_commit, story.landed_commit, base].join(' '));
+
+  const { task: review } = await featureAction(f.store, project, branch, 'finish');
+  assert.ok(review);
+  const reviewed = await until(async () => {
+    const task = await f.store.getTask(review.id);
+    return ['ready', 'stuck'].includes(task.state) && task;
+  });
+  assert.equal(reviewed.state, 'ready', reviewed.needs_you_reason);
+  assert.equal(reviewed.feature_work.reviewed_base, base);
+  f.git('fetch', '-q', 'origin', 'main');
+  assert.equal(f.git('rev-parse', 'origin/main'), base);
+  assert.ok((await f.store.transition(review.id, 'accept')).ok);
+  const finished = await until(async () => {
+    const task = await f.store.getTask(review.id);
+    return ['done', 'stuck'].includes(task.state) && task;
+  });
+  assert.equal(finished.state, 'done', finished.needs_you_reason);
+  f.git('fetch', '-q', 'origin', 'main', branch);
+  assert.equal(f.git('rev-parse', 'origin/main'), finished.landed_commit);
+  assert.equal(f.git('rev-list', '--parents', '-1', 'origin/main'), finished.landed_commit + ' ' + base);
+  assert.match(f.git('show', '-s', '--format=%B', 'origin/main'), new RegExp(story.id + ' ' + story.title));
+  assert.equal(f.git('rev-parse', 'origin/' + branch), update.landed_commit);
+  assert.equal(f.git('rev-parse', 'HEAD'), base);
+});

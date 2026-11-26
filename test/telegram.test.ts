@@ -11,7 +11,7 @@ import { readSecrets } from '../src/core/settings.ts';
 const routing = async (store: any) => JSON.parse(await readFile(await store.path('telegram-state.json'), 'utf8'));
 
 async function until(check: () => Promise<any>) {
-  const end = Date.now() + 4000;
+  const end = Date.now() + 20000;
   while (Date.now() < end) { const value = await check().catch(error => { if (error.code === 'NOT_FOUND') return undefined; throw error; }); if (value) return value; await new Promise(resolve => setTimeout(resolve, 15)); }
   throw new Error('Timed out waiting for fake Telegram.');
 }

@@ -21,7 +21,7 @@ export function problemLines(output: string, roots: string[]): string[] {
     .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|sec(?:onds?)?|minutes?)\b/gi, '').replace(/\(\s*\)/g, '')
     .replace(/^\s*not ok \d+\s*-?\s*/, 'FAIL ')
     .replace(/^\s*[×✖❯]\s*/, 'FAIL ').replace(/\s+/g, ' ').trim())
-    .filter(line => line && !/(?: PASSED|^test .* \.\.\. ok)$/.test(line) && !/^(?:[✔✓√▶]|PASS(?: |$)|--- PASS|=== RUN|at |ℹ |TAP version |ok(?:\s|$)|1\.\.\d+|Found \d+ errors?|Test (?:Suites|Files):?|Tests\s|Tests:|Snapshots:|Time:|Duration|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration)|\d+ (?:failed|passed|errors?|warnings?|problems?)\b|FAIL (?:failing tests:|\d+ problems?)|npm (?:ERR!|error) (?:code|path|command|A complete log))/i.test(line));
+    .filter(line => line && !/(?: PASSED|^test .* \.\.\. ok)$/.test(line) && !/^(?:[✔✓√▶]|PASS(?: |$)|--- PASS|=== RUN|at |ℹ |TAP version |ok(?:\s|$)|1\.\.\d+|Found \d+ errors?|Test (?:Suites|Files):?|Tests\s|Tests:|Snapshots:|Time:|Duration|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration|Foreman serial test group)|\d+ (?:failed|passed|errors?|warnings?|problems?)\b|FAIL (?:failing tests:|\d+ problems?)|npm (?:ERR!|error) (?:code|path|command|A complete log))/i.test(line));
   const failures = lines.filter(line => testFailure.test(line));
   // Unknown runners still keep diagnostic continuation lines, including assertion diffs.
   return [...new Set(failures.length ? failures : lines)];

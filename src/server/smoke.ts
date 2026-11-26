@@ -7,11 +7,24 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ForemanStore } from '../core/index.ts';
 import { tryPort } from '../core/repositories.ts';
+import { overloaded, readMachine } from '../worker/machine.ts';
 import { subscriptionEnvironment } from '../worker/runner.ts';
 
 type Options = { code: string; data: string; project?: string; task?: string; signal?: AbortSignal };
-export async function smokeTest({ code, data, project, task, signal }: Options) {
-  const limit = AbortSignal.any([AbortSignal.timeout(45000), ...(signal ? [signal] : [])]);
+class SmokeTimeout extends Error {}
+export async function smokeTest(options: Options) {
+  try { await smokeAttempt(options); }
+  catch (error) {
+    if (!(error instanceof SmokeTimeout)) throw error;
+    options.signal?.throwIfAborted();
+    const machine = await readMachine(true);
+    if (!overloaded(machine) && machine.load[0] < machine.cores) throw error;
+    await smokeAttempt(options);
+  }
+}
+async function smokeAttempt({ code, data, project, task, signal }: Options) {
+  const deadline = AbortSignal.timeout(45000);
+  const limit = signal ? AbortSignal.any([deadline, signal]) : deadline;
   const copy = await mkdtemp(join(tmpdir(), 'foreman-smoke-data-'));
   const excluded = new Set(['secrets.json', 'logs', '.git', 'telegram-state.json', 'cache', 'self-update-npm-cache', 'transcript.jsonl']);
   let child: ReturnType<typeof spawn> | undefined, closed: Promise<void> | undefined;
@@ -51,7 +64,12 @@ export async function smokeTest({ code, data, project, task, signal }: Options) 
     for (;;) {
       try { await get('/api/overview', startup); break; }
       catch (error) {
-        if (startup.aborted) throw new Error(stderr.trim() || 'Foreman did not answer /api/overview in time.');
+        if (startup.aborted) {
+          signal?.throwIfAborted();
+          const message = stderr.trim() || 'Foreman did not answer /api/overview in time.';
+          if (stopped.signal.aborted) throw new Error(message);
+          throw new SmokeTimeout(message);
+        }
         if (!(error instanceof TypeError)) throw error;
         await delay(100);
       }
@@ -67,6 +85,11 @@ export async function smokeTest({ code, data, project, task, signal }: Options) 
       }
     }
     running.throwIfAborted();
+  } catch (error) {
+    if (deadline.aborted && (error === deadline.reason || error instanceof Error && error.cause === deadline.reason)) {
+      throw new SmokeTimeout('The Foreman smoke check exceeded 45 seconds.');
+    }
+    throw error;
   } finally {
     try {
       if (child?.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch (error: any) { if (error.code !== 'ESRCH') throw error; }

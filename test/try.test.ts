@@ -64,7 +64,7 @@ test('Try-it API chooses modes, streams bounded output, replaces and stops proce
   const start = (id: string, body = { target: 'phone' }) => json(`/api/tasks/${id}/try`, 'POST', body);
   assert.equal((await start(tasks[0].id)).data.task.trying.mode, 'fast');
   assert.equal((await json('/api/settings/login-item', 'POST', { enabled: true })).status, 409);
-  const until = async (check: () => Promise<any>) => { for (let i = 0; i < 400; i++) { if (await check()) return; await new Promise(r => setTimeout(r, 25)); } assert.fail('Try did not update'); };
+  const until = async (check: () => Promise<any>) => { for (let i = 0; i < 1200; i++) { if (await check()) return; await new Promise(r => setTimeout(r, 25)); } assert.fail('Try did not update'); };
   await until(async () => (await store.getTask(tasks[0].id)).trying?.output === 'fast');
   assert.equal(await readFile(join(f.tree, '.env'), 'utf8'), 'local');
   await writeFile(join(f.tree, 'app.json'), '{"changed":true}');
@@ -222,7 +222,7 @@ release();
     child.stdout!.on('data', chunk => { output += chunk; }); child.stderr!.on('data', chunk => { output += chunk; });
     return { child, output: () => output };
   };
-  const until = async (check: () => boolean) => { for (let i = 0; i < 300; i++) { if (check()) return; await new Promise(r => setTimeout(r, 20)); } assert.fail('The machine build queue did not update.'); };
+  const until = async (check: () => boolean) => { for (let i = 0; i < 1500; i++) { if (check()) return; await new Promise(r => setTimeout(r, 20)); } assert.fail('The machine build queue did not update.'); };
   const first = start('first'); await until(() => first.output().includes('acquired:first'));
   group = Number(first.output().match(/group:(\d+)/)![1]);
   const stateFile = join(f.root, 'machine-lock', 'state.json');

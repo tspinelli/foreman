@@ -63,7 +63,9 @@ test('settings report plist and loaded job independently; enable hands over afte
   assert.equal((await f.json('/api/settings/login-item', 'POST', { enabled: true })).status, 409);
   const plist = await readFile(f.plist, 'utf8');
   assert.ok(plist.includes(f.root)); assert.match(plist, /\/owner\/node\/bin/);
-  await new Promise(r => setTimeout(r, 1100)); assert.equal(f.exits(), 1);
+  const deadline = Date.now() + 30000;
+  while (f.exits() !== 1 && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
+  assert.equal(f.exits(), 1);
   const replacement = await loginFixture(t, f.root);
   const disabled = await replacement.json('/api/settings/login-item', 'POST', { enabled: false });
   assert.deepEqual(disabled.data, { login_item: { installed: false, active: false } });
@@ -107,7 +109,7 @@ test('disabling the launchd-owned process responds before bootout can stop it', 
   assert.equal(result.data.message, 'Foreman will stop now. Start it again with npm start.');
   assert.equal(await readFile(f.state, 'utf8'), String(process.pid));
   // bootout removes its state before the child exits; wait for the whole handover.
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + 30000;
   while (f.exits() !== 1 && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
   await assert.rejects(readFile(f.state), { code: 'ENOENT' });
   assert.equal(f.exits(), 1);

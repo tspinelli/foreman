@@ -7,7 +7,10 @@ import { processGroupAlive, processIdentity } from './runner.ts';
 import { ownsCommand, stopCommand } from './command.ts';
 import { MachineStillBusy, maxMachineWait, waitForMachine, weight, type HeavyKind } from './machine.ts';
 
+type TestSlot = { cores: number; budget: number; scope: string; isolated: boolean };
+
 export interface BuildOptions {
+  tests?: TestSlot;
   kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
   preparing?: string;
   onWait?: (reason: string, holder?: string) => unknown;
@@ -16,6 +19,7 @@ export interface BuildOptions {
 export type BuildRelease = (() => Promise<void>) & { token: string };
 interface Marker { token: string; owner: number; owner_identity?: string }
 interface Job extends Marker {
+  tests?: TestSlot;
   id: string; kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
   order?: number; build_pid?: number; build_identity?: string;
 }
@@ -115,6 +119,14 @@ function independentSetupAndCheck(setup: Job, check: Job) {
   return kind(setup) === 'prepare' && setup.project && check.project && setup.project !== check.project
     && isCheck(check);
 }
+function testIsolationConflict(a?: TestSlot, b?: TestSlot) {
+  return a && b && a.scope === b.scope && (a.isolated || b.isolated);
+}
+function shareTestSlots(a?: TestSlot, b?: TestSlot) {
+  return a && b && (a.cores === 1 || b.cores === 1) && a.cores + b.cores <= Math.min(a.budget, b.budget)
+    && !testIsolationConflict(a, b);
+}
+
 export function queuedBuildsAhead(ids: Set<string>) {
   const counts = new Map<string, number>();
   if (!ids.size) return counts;
@@ -133,15 +145,18 @@ function blocker(entry: Job, running: Job[], waiting: Job[]) {
   const competes = (job: Job) => !independentSetupAndCheck(entry, job) && !independentSetupAndCheck(job, entry);
   // A waiter that is only held up by its own resource (another check of the same project is running)
   // must not hold back later jobs that use something else, or setups starve behind alternating checks.
-  const held = (job: Job) => job.token !== entry.token && Boolean(job.resource) && job.resource !== entry.resource
-    && kind(job) !== 'release' && running.some(other => other.resource === job.resource);
+  const held = (job: Job) => job.token !== entry.token && kind(job) !== 'release' && running.some(other =>
+    (job.resource && job.resource !== entry.resource && other.resource === job.resource)
+    || (job.tests?.scope !== entry.tests?.scope && testIsolationConflict(job.tests, other.tests)));
   const first = waiting.filter(competes).filter(job => !held(job)).sort(byPriority)[0];
   if (first && first.token !== entry.token) return { job: first, queued: true };
   running = running.filter(competes);
   if (!running.length) return;
   const limit = Math.min(entry.capacity!, ...running.map(job => job.capacity ?? 1));
-  if (running.length >= limit || kind(entry) === 'release' || weight(kind(entry)).background) return { job: running[0], queued: false };
-  const conflict = running.find(job => kind(job) === 'release' || (entry.resource && entry.resource === job.resource));
+  const sharing = running.length === 1 && shareTestSlots(entry.tests, running[0].tests);
+  if ((!sharing && running.length >= limit) || kind(entry) === 'release' || weight(kind(entry)).background) return { job: running[0], queued: false };
+  const conflict = running.find(job => kind(job) === 'release' || (entry.resource && entry.resource === job.resource)
+    || testIsolationConflict(entry.tests, job.tests));
   if (conflict) return { job: conflict, queued: false };
 }
 function releaseHandle(base: string, job: Job): BuildRelease {
@@ -243,7 +258,7 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: numb
   // A second manager can attach to this exact existing group in this process.
   const existing = recoveringPid && [...active.values()].find(holder => holder.base === base && holder.job.build_pid === recoveringPid);
   if (existing) return { waitingFor: undefined, waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
-  const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project,
+  const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests,
     capacity: Number.isFinite(opts.capacity) ? Math.max(1, Math.floor(opts.capacity!)) : 1, order: Number.MAX_SAFE_INTEGER, build_pid: recoveringPid };
   const { holders, pending } = snapshot(base);
   const ahead = blocker(job, holders, [...pending, job]);
@@ -268,6 +283,16 @@ export async function markBuildPid(pid: number, identity?: string, release?: Bui
     const job = state.holders.find(other => other.token === holder.job.token);
     if (!job || holder.releasing) throw new Error('The build command needs its own machine slot.');
     job.build_pid = pid; job.build_identity = identity;
+    holder.job = job;
+  });
+}
+export async function enterSerialTestPhase(release: BuildRelease) {
+  const holder = active.get(release.token);
+  if (!holder?.job.tests || holder.job.tests.cores === 1) return;
+  await update(holder.base, state => {
+    const job = state.holders.find(other => other.token === release.token);
+    if (!job?.tests) return;
+    job.tests.cores = 1;
     holder.job = job;
   });
 }

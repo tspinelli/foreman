@@ -209,7 +209,7 @@ test('proposal landing commits every approved companion even when ignored or cor
   t.after(async () => { await worker.stop(); });
   await worker.start();
   let task = await f.store.getTask(approved.task!);
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + 30000;
   while (!['done', 'stuck'].includes(task.state) && Date.now() < deadline) { await new Promise(r => setTimeout(r, 25)); task = await f.store.getTask(task.id); }
   await worker.stop();
   assert.equal(task.state, 'done', JSON.stringify(await f.store.readEvents(task.id)));

@@ -1,0 +1,268 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFile, readFile, readdir } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import type { Gate } from '../src/core/types.ts';
+import { stuckReason } from '../src/core/stuck-reasons.ts';
+import { transition } from '../src/core/transitions.ts';
+import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
+import { requiredGates, gateCommand } from '../src/worker/config.ts';
+import { fixture, until } from './worker-fixture.ts';
+
+test('a repeated stuck retry keeps the coding rule without a reported model catalog', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  for (const type of ['stuck', 'retried', 'stuck', 'retried']) await f.store.appendEvent(f.task.id, {
+    type, t: new Date().toISOString(), text: type === 'stuck' ? 'The agent finished without changing anything.' : 'Try again.',
+    data: type === 'retried' ? { from: 'stuck', to: 'queued' } : {},
+  });
+  await f.start();
+  await f.state('ready');
+  const code = (await f.store.readRuns(f.task.id)).find(r => r.step === 'code');
+  assert.ok(code);
+  assert.equal(code.escalation, undefined);
+  assert.ok((await f.store.readEvents(f.task.id)).some(e => e.type === 'escalation-limit'));
+});
+
+test('a review fix that changes nothing stops with the fixer explanation', async t => {
+  const f = await fixture(t, 'review-needed blocking-review unchanged-fix');
+  await f.start();
+  const stuck = await f.state('stuck');
+  assert.match(stuck.needs_you_reason, /fix attempt changed nothing/);
+  assert.equal(stuck.agent_note, 'Stopped: the change needs approval for @scope/pkg 1.2.3.');
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code']);
+  assert.equal(stuckReason(stuck.needs_you_reason).key, 'fix-no-change');
+  const review = stuck.gates!.find(g => g.key === 'review')!;
+  assert.equal(review.status, 'failed');
+  assert.ok(stuck.result.includes(`${review.name}: failed.`));
+  const accepted = await f.store.transition(stuck.id, 'accept-anyway');
+  assert.ok(accepted.ok);
+  assert.equal(accepted.task.state, 'landing');
+  assert.equal(accepted.task.gates!.find(g => g.key === review.key)!.status, 'overridden');
+});
+
+test('retry reuses an unchanged failure until the owner marks the finding wrong', async t => {
+  const f = await fixture(t, 'review-needed blocking-review unchanged-fix');
+  await f.start();
+  const stuck = await f.state('stuck');
+  const [original] = await f.store.readReviews(stuck.id);
+  const gate = stuck.gates.find((g: Gate) => g.key === 'review');
+  assert.equal(gate.commit, original.commit);
+  assert.equal(gate.content_hash, original.content_hash);
+  assert.ok((await f.store.transition(stuck.id, 'retry')).ok);
+  await f.state('stuck');
+  const records = await f.store.readReviews(stuck.id);
+  assert.equal(records.at(-1)?.reused_from, original.id);
+  assert.equal((await f.store.readRuns(stuck.id)).filter(r => r.step === 'review').length, 1);
+  await f.store.updateReview(stuck.id, original.id, record => {
+    record.findings[0].correction = { kind: 'wrong', at: new Date().toISOString(), by: 'owner' };
+  });
+  assert.ok((await f.store.transition(stuck.id, 'retry')).ok);
+  await f.state('ready');
+  const fresh = (await f.store.readReviews(stuck.id)).at(-1)!;
+  assert.equal(fresh.result, 'passed');
+  assert.equal(fresh.reused_from, undefined);
+  assert.equal(fresh.content_hash, original.content_hash);
+  assert.equal((await f.store.readRuns(stuck.id)).filter(r => r.step === 'review').length, 2);
+});
+
+test('blocking review gets a fix, worker checks, and a second review', async t => {
+  const f = await fixture(t, 'review-needed blocking-review'); await f.start(); await f.state('ready');
+  assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code', 'review']);
+  const [failed, passed] = await f.store.readReviews(f.task.id);
+  assert.equal(passed.previous_id, failed.id);
+  assert.notEqual(passed.commit, failed.commit);
+  const prompt = (await f.store.readRunFiles(f.task.id, 5)).prompt;
+  assert.ok(prompt.includes(failed.findings[0].text));
+  assert.match(prompt, /What changed since then[\s\S]*\+.*Reviewed edge case/);
+  assert.equal((await f.store.readEvents(f.task.id)).filter(e => e.type === 'check-passed').length, 2);
+  // A new untracked binary is committed before rechecking a previously passed gate.
+  await writeFile(join((await f.store.getTask(f.task.id)).worktree!, 'new.bin'), Buffer.from([0, 255]));
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'checking', needs_you: false }));
+  const changed = await f.state('ready');
+  const latest = (await f.store.readReviews(f.task.id)).at(-1)!;
+  assert.equal(latest.reused_from, undefined);
+  assert.notEqual(latest.content_hash, passed.content_hash);
+  assert.equal(changed.gates.find((g: Gate) => g.key === 'review').commit, latest.commit);
+});
+
+test('scenario: imported task work stops the gate before a reviewer runs', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  f.git('switch', '-qc', 'foreman/other-task');
+  await writeFile(join(f.repo, 'other.txt'), 'Another task');
+  f.git('add', 'other.txt'); f.git('commit', '-qm', 'Other task work');
+  f.git('branch', 'foreman/' + f.task.id); f.git('switch', '-q', 'main');
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));
+  await f.start();
+  const task = await f.state('stuck');
+  assert.equal(stuckReason(task.needs_you_reason).key, 'absorbed-work');
+  assert.equal((await f.store.readReviews(task.id)).length, 0);
+  const runs = await f.store.readRuns(task.id);
+  assert.ok(!runs.some(r => r.step === 'review' || r.step === 'security'));
+  f.git('merge', '--ff-only', 'foreman/other-task');
+  assert.ok((await f.store.transition(task.id, 'retry')).ok);
+  await f.state('ready');
+  assert.equal((await f.store.readRuns(task.id)).filter(r => r.step === 'code').length, runs.filter(r => r.step === 'code').length);
+});
+
+test('scenario: an observed Try it replay is saved as an owner check at Ready', async t => {
+  const f = await fixture(t, 'review-needed owner-only-rule');
+  await f.start();
+  const task = await f.state('ready');
+  const step = 'Needs a device check: Watch the Try it replay.';
+  assert.equal(task.check_steps.filter((text: string) => text === step).length, 1);
+  assert.ok(task.result.includes(step));
+  const review = (await f.store.readReviews(task.id)).at(-1)!;
+  assert.equal(review.result, 'passed');
+  assert.ok(review.notes.includes(step));
+});
+
+async function arbitrationFixture(t: any, request: string, security = false) {
+  const f = await fixture(t, request, true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: security ? ['review', 'security'] : ['review'] }));
+  const settings = await f.store.readSettings();
+  await f.store.writeSettings({ ...settings, escalation: { off: true }, model_rules: {
+    plan: { agent: 'claude', model: 'sonnet' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' },
+  } });
+  return f;
+}
+
+test('scenario: review and security each get one read-only arbiter and a scoped fix', async t => {
+  const f = await arbitrationFixture(t, 'arbiter-scoped', true);
+  await f.start();
+  const ready = await f.state('ready');
+  const reviews = await f.store.readReviews(ready.id);
+  const runs = await f.store.readRuns(ready.id);
+  assert.equal(runs.filter(r => r.step === 'arbiter').length, 2);
+  for (const key of ['review', 'security']) {
+    const entry = ready.arbitration[key];
+    const original = reviews.find(r => r.id === entry.review_id)!;
+    assert.equal(entry.phase, 'accepted');
+    assert.equal(entry.distinct, true);
+    assert.deepEqual([entry.agent, entry.model], ['claude', 'sonnet']);
+    assert.deepEqual([original.agent, original.model], ['claude', 'opus']);
+    assert.ok(runs.some(r => r.step === 'code' && r.agent === 'codex' && r.model === 'gpt-6.1-sol'));
+    assert.equal(original.findings[2].correction?.by, 'arbiter');
+    assert.equal(reviews.find(r => r.id === entry.scoped_review_id)?.result, 'passed');
+    const children = (await f.store.listTasks()).filter(t => t.backlog && t.title === key + ' polish' && t.links?.includes(ready.id));
+    assert.equal(children.length, 1);
+    assert.equal(entry.created[original.findings[1].id], children[0].id);
+  }
+});
+
+for (const accept of [true, false]) test('scenario: a failed scoped round offers one decision — ' + (accept ? 'accept with follow-ups' : 'extra fix'), async t => {
+  const f = await arbitrationFixture(t, 'arbiter-fails');
+  await f.start();
+  const task = await f.state('decision');
+  assert.equal(task.decision.headline, "The review still fails after the arbiter's scoped round");
+  for (const section of ['Must fix now', 'Deferred', 'Foreman or plan problems', 'Ruled wrong', 'Still open']) assert.ok(task.decision.report.includes(section));
+  assert.match(task.decision.report, /Already handled by the base/);
+  assert.match(task.decision.report, /\[trial-\d{4}\]\(\/t\/trial-\d{4}\)/);
+  const before = await f.store.readReviews(task.id);
+  const choice = task.decision.choices[accept ? 1 : 0];
+  assert.ok((await f.store.transition(task.id, 'choose', choice.label + ' — ' + choice.effect)).ok);
+  const finished = await f.state(accept ? 'ready' : 'stuck');
+  const after = await f.store.readReviews(task.id);
+  if (accept) {
+    assert.equal(after.length, before.length);
+    assert.equal(after.at(-1)?.findings[0].correction?.kind, 'accepted');
+    assert.equal((await f.store.listTasks()).filter(t => t.links?.includes(task.id) && t.backlog).length, 2);
+  } else {
+    assert.equal(stuckReason(finished.needs_you_reason).key, 'arbiter-final');
+    assert.ok(finished.result.includes('Still open'));
+  }
+  assert.equal((await f.store.readRuns(task.id)).filter(r => r.step === 'arbiter').length, 1);
+  assert.equal((await f.store.readEvents(task.id)).filter(e => e.type === 'decision-needed').length, 1);
+});
+
+test('scenario: a restart resumes saved rulings and reuses a linked follow-up', async t => {
+  const f = await arbitrationFixture(t, 'arbiter-scoped');
+  const worker = await f.start();
+  let stopping: Promise<void> | undefined;
+  f.store.changes.on('change', (change: { event?: { type: string } }) => {
+    if (change.event?.type === 'arbiter' && !stopping) stopping = worker.stop();
+  });
+  await until(() => Promise.resolve(!!stopping));
+  await stopping;
+  const task = await f.store.getTask(f.task.id);
+  const entry = task.arbitration!.review!;
+  assert.equal(entry.phase, 'ruled');
+  const ruling = entry.rulings.find(r => r.kind === 'follow-up')!;
+  // Recreate a stop between writing the child and recording its ID in the parent.
+  const child = await f.store.createTask(task.project, { title: ruling.title!, backlog: true, links: [task.id],
+    request: ruling.request + '\n\nFollow-up from [' + task.id + '](/t/' + task.id + '): ' + ruling.text });
+  await f.start();
+  const ready = await f.state('ready');
+  assert.equal(ready.arbitration.review.created[ruling.id], child.id);
+  assert.equal((await f.store.listTasks()).filter(t => t.links?.includes(task.id)).length, 1);
+  assert.equal((await f.store.readRuns(task.id)).filter(r => r.step === 'arbiter').length, 1);
+});
+
+test('two equally sized failed review rounds ask for a decision with every finding', async t => {
+  const f = await fixture(t, 'review-needed blocking-review stalled-review');
+  await f.start();
+  const task = await f.state('decision');
+  assert.equal(task.decision.gate, 'review');
+  assert.equal(task.decision.choices.length, 4);
+  const events = (await f.store.readEvents(task.id)).filter(e => e.type === 'gate-finished' && e.data.gate === 'review');
+  assert.deepEqual(events.map(e => Array.isArray(e.data.findings) && e.data.findings.length), [2, 2]);
+  assert.deepEqual(events.map(e => Array.isArray(e.data.notes) && e.data.notes.length), [1, 2]);
+  assert.match(task.decision.report, /What Try it would show/);
+  assert.ok(transition(task, 'accept-anyway').ok);
+  assert.equal(transition({ ...task, decision: { ...task.decision, gate: undefined } }, 'accept-anyway').ok, false);
+});
+
+test('Claude sign-in pause keeps planning state while queued Codex work finishes', async t => {
+  const f = await fixture(t, 'auth-plan');
+  const second = await f.store.createTask('trial', { title: 'Independent answer', request: 'Fix answer.js' });
+  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
+  await f.start();
+  await until(async () => (await f.store.getTask(second.id)).state === 'ready');
+  const paused = await f.store.getTask(f.task.id);
+  assert.equal(paused.state, 'planning'); assert.equal(paused.worker?.pause?.kind, 'auth');
+  assert.equal((await f.store.readRuns(f.task.id)).length, 1);
+});
+
+test('project policy requires cheap gates, medium review and sensitive security without matching author', () => {
+  const project: any = { checks: ['echo legacy'], gates: { types: 'tsc', lint: 'eslint {files}', tests: 'jest {files}' } };
+  const task: any = { size: 'small', steps: ['code', 'check'] };
+  const keys = (files: string[]) => requiredGates(project, task, files).map(g => g.key);
+  assert.deepEqual(gateCommand({ checks: ['npx tsc --noEmit'] } as any, { key: 'check-0' } as any, []), { command: 'npx tsc --noEmit' });
+  assert.match(gateCommand(project, { key: 'lint' } as any, []).reason!, /No changed files/);
+  assert.equal(gateCommand(project, { key: 'lint' } as any, ['-option.js']).command, "eslint './-option.js'");
+  const lint = (command: string, files: string[]) => gateCommand({ ...project, gates: { lint: command } }, { key: 'lint' } as any, files);
+  const mixed = ['client/view.js', 'client/view.swift', 'server/api.js'];
+  assert.equal(lint('cd client && eslint {files}', mixed).command, "cd client && eslint 'view.js'");
+  assert.match(lint('cd client && eslint {files}', mixed.slice(1)).reason!, /No changed files/);
+  assert.equal(lint('swiftlint lint {files}', mixed).command, "swiftlint lint 'client/view.swift'");
+  assert.deepEqual(keys(['src/author.ts']), ['types', 'lint', 'tests', 'check-0']);
+  assert.deepEqual(requiredGates(project, { ...task, size: 'medium' }, ['src/author.ts']).map(g => g.key), ['types', 'lint', 'tests', 'check-0', 'review']);
+  for (const path of ['src/AuthService.ts', 'src/login/index.ts', 'package-lock.json', 'App.entitlements', 'src/CloudKitSync.swift', 'src/CloudKit.swift']) {
+    assert.deepEqual(keys([path]), ['types', 'lint', 'tests', 'check-0', 'review', 'security'], path);
+  }
+  assert.deepEqual(requiredGates(project, { ...task, requested_gates: ['security'] }, []).map(g => g.key), ['types', 'lint', 'tests', 'check-0', 'security']);
+});
+
+
+test('a small sensitive change runs ordered command gates, full logs and isolated security', async t => {
+  const f = await fixture(t, 'sensitive-order long-review', true);
+  const project = await f.store.getProject('trial');
+  await f.store.writeProject({ ...project, checks: [], gates: {
+    types: `${process.execPath} -e "process.stdout.write('x'.repeat(70000))"`,
+    lint: `${process.execPath} -e "process.stdout.write(JSON.stringify(process.argv.slice(1)))" -- {files}`,
+    tests: `${process.execPath} --test answer.test.js`,
+  } });
+  await f.start(); const ready = await f.state('ready');
+  assert.deepEqual(ready.gates!.map(g => [g.key, g.status]), [['types', 'passed'], ['lint', 'passed'], ['tests', 'passed'], ['review', 'passed'], ['security', 'passed']]);
+  assert.ok(ready.gates!.find(g => g.key === 'review')!.detail.length > 140);
+  for (const line of ready.result.split('Gates:\n')[1].split('\n')) assert.ok(line.split(/: \w+\. /)[1].length <= 140);
+  const runDir = join(dirname(await f.store.taskFile(ready.id)), 'runs');
+  assert.equal((await readFile(join(runDir, ready.gates![0].log!), 'utf8')).length, 70000);
+  assert.deepEqual(JSON.parse(await readFile(join(runDir, ready.gates![1].log!), 'utf8')), ['answer.js', "auth's $(touch injected).js"]);
+  assert.ok(!(await readdir(ready.worktree!)).includes('injected'));
+  const runs = await f.store.readRuns(ready.id);
+  assert.deepEqual(runs.map(r => r.step), ['code', 'review', 'security']);
+  assert.ok(runs.slice(1).every(r => r.agent !== ready.agent));
+  const security = (await f.store.readRunFiles(ready.id, runs.at(-1)!.run)).prompt;
+  assert.match(security, /security problems only/); assert.doesNotMatch(security, /Corrected the answer|ES modules/);
+  assert.deepEqual((await f.store.readEvents(ready.id)).filter(e => e.type === 'gate-started').map(e => e.data.gate), ['types', 'lint', 'tests', 'review', 'security']);
+});

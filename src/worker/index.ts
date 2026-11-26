@@ -41,7 +41,7 @@ import { runAgent, runProcess, subscriptionEnvironment, processIdentity, process
 import { stageCommand } from './stage-command.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
 import { modelCatalog } from '../core/models.ts';
-import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, nodeCommand, testDetails, failedTestFiles, type TestRun } from './related-tests.ts';
+import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, nodeCommand, testDetails, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
 import { cannotRun, fullSuitePassed, problemLines, retryLegacyCheck, sortedFix, testFailure, unknownBaseline } from './checks.ts';
 export { cannotRun, expectedMinutes, overlapHold, problemLines };
 import { sortFailures, updateCommands, expectedByPlan, uiFile } from './snapshots.ts';
@@ -1372,10 +1372,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#task(ctx);
     let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string } | undefined;
     const task = await this.#task(ctx), project = await this.store.getProject(task.project);
-    const node = tests?.node;
-    const native = gateBuild || !node && buildCommand(command, project);
-    // A batch uses the scheduler's heavy allowance inside one command.
-    const exclusive = isolate || node && tests && (tests.files.length > 1 && node.concurrency > 1 || tests.files.some(file => node.alone.includes(file)));
+    const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
+    const testSlotInfo = !isolate && !native ? testSlot(tests, command, project) : undefined;
     const taskRoot = native && task.worktree ? await realpath(task.worktree) : undefined;
     const taskRelative = taskRoot ? relative(taskRoot, await realpath(cwd)) : undefined;
     const useBuildCopy = taskRelative !== undefined && taskRelative !== '..' && !taskRelative.startsWith('..' + sep) && !isAbsolute(taskRelative);
@@ -1402,7 +1400,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
         kind: origin, clearBy, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
         project: native ? undefined : project.id,
-        capacity: gateBuild || exclusive ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
+        tests: testSlotInfo, capacity: native || isolate ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
         onWait: reason => this.store.activity(ctx.id, landingCheckWait(origin, task.landing?.checks_pending) ?? reason, true),
       });
       resumeBudget(ctx);
@@ -1436,12 +1434,13 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         }
         if (!command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
       }
+      const testOutput = serialTestOutput(release, output, Boolean(testSlotInfo && testSlotInfo.cores > 1));
       result = await observeCheck(() => stageCommand(this.store, ctx.id, command, {
-        cwd, signal, slot: release, stdout: output, stderr: output,
+        cwd, signal, slot: release, stdout: testOutput.write, stderr: output,
         env: { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
         onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); },
       }, origin, tests?.command === command ? tests : undefined));
-      if (gateBuild) checkRelease();
+      await testOutput.settled(); if (gateBuild) checkRelease();
       signal.throwIfAborted();
       if (!gateBuild && buildStarted && result.exit === 0) await saveBuild(this.store, project, 'configured check', Date.now() - buildStarted, clean);
     } catch (error) {

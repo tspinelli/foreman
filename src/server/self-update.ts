@@ -109,16 +109,15 @@ export class SelfUpdate {
     return this.view();
   }); }
   async #smoke(state: Update, lockChanged: boolean) {
-    const signal = AbortSignal.timeout(45000);
     const folder = await mkdtemp(join(tmpdir(), 'foreman-smoke-code-'));
     const code = join(folder, 'candidate');
     let added = false;
     try {
       await this.#git(['worktree', 'add', '--detach', code, state.current]);
       added = true;
-      if (lockChanged) await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: code, signal, env: { ...subscriptionEnvironment(), npm_config_cache: await this.store.path('self-update-npm-cache'), npm_config_update_notifier: 'false' } });
+      if (lockChanged) await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: code, signal: AbortSignal.timeout(45000), env: { ...subscriptionEnvironment(), npm_config_cache: await this.store.path('self-update-npm-cache'), npm_config_update_notifier: 'false' } });
       else await symlink(join(this.root, 'node_modules'), join(code, 'node_modules'), 'dir');
-      await (this.options.smoke ?? smokeTest)({ code, data: this.store.root, project: state.project, task: state.tasks[0]?.id, signal });
+      await (this.options.smoke ?? smokeTest)({ code, data: this.store.root, project: state.project, task: state.tasks[0]?.id });
     } finally {
       try { if (added) await this.#git(['worktree', 'remove', '--force', code]); }
       finally { await rm(folder, { recursive: true, force: true }); await this.#git(['worktree', 'prune']); }

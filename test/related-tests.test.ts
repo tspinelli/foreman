@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixture } from './context-fixture.ts';
 import { projectTestMinutes, testMinutes } from '../src/server/insights.ts';
-import { failedTestFiles, planTests, selectTests } from '../src/worker/related-tests.ts';
+import { baselineCommand, failedTestFiles, nodeCommand, planTests, selectTests, testConcurrency, testDetails, testSlot } from '../src/worker/related-tests.ts';
+import { setMachineReader } from '../src/worker/machine.ts';
 import { NightlySuite } from '../src/worker/suite-check.ts';
 
 test('related selection follows transitive imports through cycles and invalidates the map after a dirty edit', async t => {
@@ -257,4 +258,48 @@ test('recognized test commands are set up at project creation and migrated once 
   assert.deepEqual((await store.getProject('trial')).gates, legacy.gates);
   const created = await store.saveProject({ name: 'New project', repo: project.repo, base: project.base, gates: legacy.gates });
   assert.deepEqual(created.gates, migrated.gates);
+});
+
+test('automatic Node test concurrency leaves two cores free and falls under pressure', async t => {
+  const { store, repo, git } = await fixture(t);
+  const project = await store.writeProject({ ...await store.getProject('trial'), gates: { tests: 'node --test {files}' } });
+  let load = 0;
+  setMachineReader(() => ({ cores: 10, memory: 16 * 1024 ** 3, load: [load, 0, 0] }));
+  t.after(() => setMachineReader());
+  assert.equal(await testConcurrency(store, project), 8);
+  await store.writeSettings({ ...await store.readSettings(), test_files_at_once: 6 });
+  assert.equal(await testConcurrency(store, project), 6);
+  load = 16;
+  assert.equal(await testConcurrency(store, project), 3);
+
+  await mkdir(join(repo, 'test/fixtures'), { recursive: true });
+  await writeFile(join(repo, 'test/fixtures/run-alone.json'), '["b.test.ts"]');
+  await writeFile(join(repo, 'a.test.ts'), '// Regular test');
+  await writeFile(join(repo, 'b.test.ts'), '');
+  git('add', '.'); git('commit', '-qm', 'Serial smoke-test fixture');
+  assert.deepEqual((await planTests(store, project, repo, ['base.txt'], t.signal))?.files, ['a.test.ts']);
+  assert.deepEqual((await planTests(store, project, repo, ['b.test.ts'], t.signal))?.files, ['b.test.ts']);
+
+  const files = ['a.test.ts', 'b.test.ts'], node = { template: 'node --test {files}', concurrency: 3, alone: ['b.test.ts'] };
+  const command = nodeCommand(node, files);
+  assert.match(command, /--test-concurrency=3 .*a\.test\.ts.*# Foreman serial test group.*--test-concurrency=1 .*b\.test\.ts/);
+  const run = { command, full: false, files, skipped: 1, node };
+  assert.match(testDetails(run, '# duration_ms 4000\n# Foreman serial test group\n# duration_ms 2000\n').detail,
+    /^Ran 2 of 3 test files\. Serial tests took 2\.0 s\./);
+});
+
+test('Node baseline and failed-file commands retain run-alone protection', async t => {
+  const { store } = await fixture(t);
+  const project = await store.getProject('trial');
+  const files = ['a.test.ts', 'b.test.ts', 'c.test.ts'];
+  const node = { template: 'node --test {files}', concurrency: 3, alone: ['b.test.ts'] };
+  const run = { command: nodeCommand(node, files), files, node, full: false, skipped: 0 };
+  for (const selection of [['b.test.ts'], ['a.test.ts', 'b.test.ts']]) {
+    const command = baselineCommand(run, selection, node.template)!;
+    assert.notEqual(command, run.command);
+    const slot = testSlot(run, command, project);
+    assert.equal(slot?.scope, project.repo);
+    assert.equal(slot?.isolated, true);
+    assert.equal(slot?.cores, node.concurrency);
+  }
 });

@@ -168,8 +168,8 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
       settings.heavy_at_once = input.heavy_at_once;
     }
     if (input.test_files_at_once !== undefined) {
-      if (!testFileConcurrency(input.test_files_at_once)) throw new ForemanError('Choose between 1 and 16 test files at once.');
-      settings.test_files_at_once = input.test_files_at_once;
+      if (input.test_files_at_once !== null && !testFileConcurrency(input.test_files_at_once)) throw new ForemanError('Choose Automatic or between 1 and 16 test files at once.');
+      settings.test_files_at_once = input.test_files_at_once ?? undefined;
     }
     if (input.escalation !== undefined) {
       const value = input.escalation;

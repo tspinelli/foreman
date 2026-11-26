@@ -67,14 +67,13 @@ function folderPath(path, { terminal = true } = {}) {
 }
 
 async function api(path, options) {
-  let res;
-  try {
-    res = await fetch(path, options && { method: options.method, headers: { "content-type": "application/json" }, body: JSON.stringify(options.body ?? {}) });
-  } catch {
-    throw new Error("Foreman isn't answering. Check that it is running on this Mac.");
-  }
+  const settingsRequest = path === "/api/settings";
+  const body = settingsRequest && options?.body?.test_files_at_once === 0 ? { ...options.body, test_files_at_once: null } : options?.body;
+  const res = await fetch(path, options && { method: options.method, headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) })
+    .catch(() => { throw new Error("Foreman isn't answering. Check that it is running on this Mac."); });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || "That didn't work. Try again."), { status: res.status, checks: data.checks });
+  if (settingsRequest) data.test_files_at_once ??= 0;
   return data;
 }
 
@@ -872,7 +871,8 @@ document.addEventListener("toggle", ({ target }) => {
   poll();
 }, true);
 const gateLogs = new Map();
-const numberOptions = (values, selected, suggested) => [...new Set([...values, selected, ...(suggested == null ? [] : [suggested])])].map(n => `<option value="${n}" ${n === selected ? "selected" : ""}>${n}${n === suggested ? " (suggested)" : ""}</option>`).join("");
+// Zero represents Automatic for test files.
+const numberOptions = (values, selected, suggested) => [...new Set([...(values === testFileLimits ? [0, ...values] : values), selected, ...(suggested == null ? [] : [suggested])])].map(n => `<option value="${n}" ${n === selected ? "selected" : ""}>${n === 0 && values === testFileLimits ? "Automatic" : n}${n === suggested ? " (suggested)" : ""}</option>`).join("");
 const testFileLimits = Array.from({ length: 16 }, (_, i) => i + 1);
 function healthCard(health, openGroup) {
   const buttons = { secrets: "Check secret files", remote: "Check remotes", cli: "Check agent CLIs", disk: "Check disk space" };

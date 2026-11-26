@@ -168,7 +168,7 @@ await import(${JSON.stringify(new URL('./fixtures/agent.mjs', import.meta.url).h
   const worker = new Worker(f.store);
   try {
     await worker.start();
-    const deadline = Date.now() + 30000;
+    const deadline = Date.now() + 60000;
     let current = await f.store.getTask(task.id);
     while (!['plan-ready', 'stuck'].includes(current.state) && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 25));

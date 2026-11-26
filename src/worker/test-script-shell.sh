@@ -10,7 +10,10 @@ alone=$FOREMAN_TEST_ALONE
 only=$FOREMAN_TEST_FILE
 unset FOREMAN_TEST_SCRIPT FOREMAN_TEST_PATTERNS FOREMAN_TEST_CONCURRENCY FOREMAN_TEST_ALONE FOREMAN_TEST_FILE npm_config_script_shell
 if [ -n "$only" ]; then exec node --test --test-reporter=tap --test-concurrency=1 -- "$only"; fi
-if [ -z "$patterns" ]; then exec node --test --test-reporter=tap --test-concurrency="$allowance"; fi
+if [ -z "$patterns" ]; then
+  if [ "$allowance" -eq 1 ]; then printf '%s\n' '# Foreman serial test group'; fi
+  exec node --test --test-reporter=tap --test-concurrency="$allowance"
+fi
 
 run_group() {
   group=$1
@@ -28,6 +31,7 @@ ${path#./}
   if [ "$#" -eq 0 ]; then return 0; fi
   printf 'Foreman test file: %s\n' "$@"
   if [ "$group" = alone ]; then concurrency=1; else concurrency=$allowance; fi
+  if [ "$concurrency" -eq 1 ]; then printf '%s\n' '# Foreman serial test group'; fi
   node --test --test-reporter=tap --test-concurrency="$concurrency" -- "$@"
 }
 # Word splitting and glob expansion match the original plain script operands.
