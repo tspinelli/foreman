@@ -8,6 +8,7 @@ import type { Gate } from '../src/core/types.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { readMachine, setMachineReader } from '../src/worker/machine.ts';
+import { recordTestUpdates, testVerdicts } from '../src/worker/test-updates.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
 
 for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manual justify-skip', 'manual uncommitted justify-skip', 'fix-round fix-skip justify-skip', 'fix-round fix-skip justify-skip omit-reason']) {
@@ -69,6 +70,71 @@ for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manu
     else if (manual) assert.ok(events.some(e => e.type === 'retry-checks'));
   });
 }
+
+for (const verdict of ['omit', 'agree', 'reject']) test('scenario: one follow-up for an omitted test verdict — ' + verdict, async t => {
+  const f = await fixture(t, 'fix-round fix-skip justify-skip unchanged-fix verdict-' + verdict, true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, plan: 'Make the service optional. verdict-' + verdict }));
+  await f.start();
+  const task = await f.state(verdict === 'reject' ? 'stuck' : 'ready');
+  const review = (await f.store.readReviews(task.id)).at(-1)!;
+  assert.equal(review.result, verdict === 'reject' ? 'failed' : 'passed');
+  const runs = (await f.store.readRuns(task.id)).filter(run => run.step === 'review');
+  assert.equal(runs.length, 2);
+  assert.deepEqual(runs.map(run => [run.agent, run.model]), Array(2).fill([review.agent, review.model]));
+  assert.ok(review.notes.some(note => note.startsWith('U2 agreed:')));
+  if (verdict === 'reject') assert.ok(review.findings.some(finding => /U1 skips required/.test(finding.text)));
+  else assert.ok(review.notes.some(note => note.startsWith(verdict === 'agree' ? 'U1 agreed:' : 'No reviewer verdict for U1')));
+});
+
+test('scenario: first code step can edit an existing test without a test update reason', async t => {
+  const f = await fixture(t, 'edit-existing-test', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, lane: 'fast' }));
+  await f.start();
+  const task = await f.state('ready');
+  assert.match(await readFile(join(task.worktree, 'answer.test.js'), 'utf8'), /answer, 6 \* 7/);
+  assert.equal(task.test_updates?.length ?? 0, 0);
+  assert.equal(task.lane, 'fast');
+});
+
+test('test update flags exclude unchanged moves and pre-fix edits but include inline loop tests across fix turns', async t => {
+  const f = await fixture(t);
+  const original = await readFile(join(f.repo, 'answer.test.js'), 'utf8');
+  const fork = f.git('rev-parse', 'HEAD');
+  await writeFile(join(f.repo, 'base.test.js'), "test('base', () => assert.equal(1, 1));\n");
+  f.git('add', '.'); f.git('commit', '-qm', 'Base changes brought into the copy');
+  await writeFile(join(f.repo, 'owner.test.js'), "test('owner', () => assert.equal(2, 2));\n");
+  f.git('add', '.'); f.git('commit', '-qm', 'Owner edits');
+  const loop = "for (const answer of [42]) test('loop case', () => assert.equal(answer, 42));\n";
+  await writeFile(join(f.repo, 'loop.test.js'), original + loop);
+  f.git('add', '.'); f.git('commit', '-qm', 'Existing loop test');
+  const before = f.git('rev-parse', 'HEAD');
+  await writeFile(join(f.repo, 'loop.test.js'), original + loop.replace('answer, 42', 'answer, 6 * 7'));
+  f.git('add', '.'); f.git('commit', '-qm', 'Save partial fix before resuming');
+  f.git('mv', 'answer.test.js', 'moved.test.js');
+  await writeFile(join(f.repo, 'moved.test.js'), original + "test('new coverage', () => assert.equal(3, 3));\n");
+  await writeFile(join(f.repo, 'agent.test.js'), "test('agent coverage', () => assert.equal(4, 4));\n");
+  f.git('add', '.'); f.git('commit', '-qm', 'Agent moves test and adds coverage');
+  const test_updates = ['base', 'owner', 'answer'].map(name => ({
+    file: name === 'answer' ? 'moved.test.js' : name + '.test.js', test: name, reason: 'matches plan',
+  }));
+  test_updates.push({ file: 'agent.test.js', test: 'agent coverage', reason: 'matches plan' });
+  const updates = await recordTestUpdates({ ...f.task, worktree: f.repo }, await f.store.getProject('trial'), before, fork,
+    { summary: '', how_to_test: '', learned: [], check_steps: [], watch_for: [], test_updates }, false, new AbortController().signal);
+  assert.deepEqual(updates, [
+    { key: 'U1', file: 'loop.test.js', test: 'loop case', reason: '' },
+    { key: 'U2', ...test_updates.at(-1) },
+  ]);
+});
+
+test('an earlier verdict carries forward until the test text changes', () => {
+  const approve = (note: string) => note.startsWith('U1 agreed:') ? ['U1'] : [];
+  const first = testVerdicts({ U1: 'before' }, {}, ['U1 agreed: the plan changes the expected result.'], [], approve);
+  assert.deepEqual(testVerdicts({ U1: 'before' }, first, [], [], approve), first);
+  assert.deepEqual(testVerdicts({ U1: 'after' }, first, [], [], approve), { U1: { version: 'after' } });
+  const rejected = testVerdicts({ U1: 'before' }, {}, [], ['U1 skips required coverage.'], approve);
+  assert.equal(rejected.U1.blocking, 'U1 skips required coverage.');
+  assert.deepEqual(testVerdicts({ U1: 'before' }, rejected, [], [], approve), { U1: { version: 'before' } });
+});
 
 for (const regression of [false, true]) test(`command gates compare findings with installed baseline dependencies (${regression ? 'new error' : 'same errors'})`, async t => {
   const f = await fixture(t, 'Fix answer.js', true, 'test -f .env || exit 1; mkdir -p node_modules .fake-cache; echo installed > node_modules/marker; echo prepared > .fake-cache/marker');

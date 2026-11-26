@@ -7,10 +7,21 @@ test('all six historical reviews preserve the complete findings', async () => {
   const lines = await readFile(new URL('./fixtures/foreman-0161-review-events.jsonl', import.meta.url), 'utf8');
   const rounds = reviewRounds(lines.trim().split('\n').map(line => JSON.parse(line)), 'review');
   assert.deepEqual(rounds.map(r => r.findings.length), [3, 3, 1, 2, 1, 5]);
-  assert.ok(stalled(rounds));
+  assert.equal(stalled(rounds), false);
   assert.ok(rounds[5].findings.every(f => f.file && f.priority));
   assert.match(rounds[5].findings[1].text, /the unsaved choice disappears/);
   assert.equal(formatFindings([...rounds[5].findings, ...rounds[3].findings]).split('\n').length, 7);
+});
+
+test('only repeated real findings count toward a stalled review', () => {
+  const round = (...blocking: string[]) => ({
+    type: 'gate-finished', t: '', text: '',
+    data: { gate: 'review', findings: normalizeReview({ blocking, notes: [] }).blocking },
+  });
+  const missing = 'The reviewer must agree with U3: moved test';
+  assert.equal(stalled(reviewRounds([round(missing), round(missing)], 'review')), false);
+  assert.equal(stalled(reviewRounds([round('First defect'), round('Different defect')], 'review')), false);
+  assert.equal(stalled(reviewRounds([round('First defect', missing), round('First defect')], 'review')), true);
 });
 
 test('fix checks distinguish changed lines, previous findings, priority and owner scope', () => {

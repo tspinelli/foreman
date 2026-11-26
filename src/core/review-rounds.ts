@@ -85,10 +85,12 @@ export function classify(items: ReviewFinding[], previous: ReviewFinding[], chan
   }
   return { blocking, notes };
 }
+export const missingTestVerdict = (text: string) => /^The reviewer must agree with [US]\d+:/.test(text);
 export function reviewRounds(events: TaskEvent[], gate: string) {
   let previous: ReviewFinding[] = [];
   return events.filter(e => e.type === 'gate-finished' && e.data.gate === gate && !e.data.reused).map((event, index) => {
-    const findings = Array.isArray(event.data.findings) ? event.data.findings as ReviewFinding[] : parseFindings(event.text);
+    const findings = (Array.isArray(event.data.findings) ? event.data.findings as ReviewFinding[] : parseFindings(event.text))
+      .filter(f => !missingTestVerdict(f.text));
     const notes = Array.isArray(event.data.notes) ? event.data.notes as ReviewFinding[] : [];
     const fixedFindings = previous.filter(p => !findings.some(f => p.id === f.id));
     const repeatedIds = findings.filter(f => previous.some(p => p.id === f.id)).map(f => f.id);
@@ -98,7 +100,8 @@ export function reviewRounds(events: TaskEvent[], gate: string) {
 }
 export type Round = ReturnType<typeof reviewRounds>[number];
 export function stalled(rounds: Round[]) {
-  return rounds.length >= 2 && !!rounds.at(-1)!.findings.length && rounds.at(-1)!.findings.length >= rounds.at(-2)!.findings.length;
+  const previous = rounds.at(-2), latest = rounds.at(-1);
+  return !!previous?.findings.length && latest!.repeated === previous.findings.length;
 }
 export function suggestSplit(round?: Round) {
   return !!round && round.findings.length >= 5 && new Set(round.findings.map(f => f.file?.split(':')[0]).filter(Boolean)).size >= 3;

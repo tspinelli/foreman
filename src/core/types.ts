@@ -61,6 +61,7 @@ export interface Finding {
   correction?: { kind: 'wrong' | 'accepted'; at: string; by: 'owner' | 'arbiter' };
 }
 export interface ReviewRecord {
+  test_verdicts?: Record<string, { version: string; note?: string; blocking?: string }>;
   classified?: ReturnType<typeof import('./review-rounds.ts').classify>;
   independence?: Independence;
   id: string; step: 'review' | 'security'; gate: string; round: number; at: string;
