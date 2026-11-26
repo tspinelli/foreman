@@ -1,10 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile, readFile, stat } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, stat, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fixture, skill } from './context-fixture.ts';
 import { createServer } from '../src/server/app.ts';
 import { memoryAgent, httpFetch } from './http-fixture.ts';
+
+test('Context can keep an active note during its last seven days', async t => {
+  const f = await fixture(t);
+  const file = 'offline.md';
+  await f.store.writeNote('trial', file, '# Offline reading\n');
+  const edited = new Date(Date.now() - 26 * 86400000);
+  await utimes(await f.store.path('projects', 'trial', 'notes', file), edited, edited);
+  const server = createServer(f.store, { models: { claude: '/usr/bin/false', codex: '/usr/bin/false' } });
+  const transport = memoryAgent(server), fetch = httpFetch(transport);
+  t.after(() => { transport.destroy(); server.closeAllConnections(); server.close(); });
+  const url = 'http://127.0.0.1:4319/api/projects/trial/context';
+  const activity = async () => (await (await fetch(url)).json() as any).note_activity.find(note => note.file === file);
+  const act = (action: string) => fetch(url + '/retired-note', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file, action }) });
+  assert.deepEqual(await activity(), { file, count: 0, last: null, retired: false, retiring_soon: true });
+  assert.equal((await act('delete')).status, 409);
+  assert.equal((await act('keep')).status, 200);
+  assert.deepEqual(await activity(), { file, count: 0, last: null, retired: false, retiring_soon: false });
+  assert.equal((await act('keep')).status, 409);
+});
 
 test('skill opens come from tool reads, are unique per receipt, and backfill is cached', async t => {
   const usage = await import('../src/core/skill-usage.ts');

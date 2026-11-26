@@ -1,6 +1,7 @@
 import { utimes } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ForemanStore, atomicWrite } from '../src/core/index.ts';
+import { propose } from '../src/core/proposals.ts';
 import type { Action, State } from '../src/core/index.ts';
 
 const destination = process.argv[2];
@@ -11,7 +12,13 @@ else {
     if ((await store.listTasks()).length) throw new Error('Use a data folder without tasks so existing work stays safe.');
     await store.writeProject({ id: 'field-guide', name: 'Field Guide', repo: '/private/tmp/foreman-demo-field-guide',
       subdir: '', setup: 'npm ci --ignore-scripts', checks: ['npm test'], agent: 'claude',
-      rules: 'Keep the guide useful on slow connections. Use descriptive headings and accessible links.' });
+      rules: 'Keep the guide useful on slow connections. Use descriptive headings and accessible links.',
+      disabled_skills: ['check-offline-reading'] });
+    const skill = '---\nname: check-offline-reading\ndescription: Checks saved pages when offline reading changes.\n---\n## Goal\nKeep downloaded pages readable.\n\n## Steps\nOpen a saved guide in airplane mode.\n\n## Verify\nThe saved pages and headings are still visible.\n\n## Gotchas\nStart with a completed download.\n';
+    await atomicWrite(await store.path('skills', 'check-offline-reading', 'SKILL.md'), skill);
+    await propose(store, 'field-guide', { kind: 'skill-update', name: 'check-offline-reading',
+      title: 'Check the return from offline reading', why: 'The guide should stay readable when a connection comes back.',
+      after: skill.replace('The saved pages and headings are still visible.', 'The saved pages and headings are still visible. Turn the connection back on and check that the page stays open.') });
     await atomicWrite(await store.path('features', 'field-guide.json'), JSON.stringify([
       { name: 'Background Assets', branch: 'feature/background-assets', start: '0'.repeat(40), state: 'open' },
     ]));
@@ -21,9 +28,12 @@ else {
     await store.writeNote('field-guide', oldNote, '# Download controls\n\nThe retry button keeps the last complete download available.\n');
     const oldDate = new Date(Date.now() - 31 * 86400000);
     await utimes(await store.path('projects', 'field-guide', 'notes', oldNote), oldDate, oldDate);
-    const upcoming = 'topic-offline.md', upcomingDate = new Date(Date.now() - 26 * 86400000);
+    await store.writeNote('field-guide', 'map-reading.md', '# Reading range maps\n\nKeep the legend with its map when downloading pages.\n');
+    const nearingRetirement = new Date(Date.now() - 26 * 86400000);
+    await utimes(await store.path('projects', 'field-guide', 'notes', 'map-reading.md'), nearingRetirement, nearingRetirement);
+    const upcoming = 'topic-offline.md';
     await store.writeNote('field-guide', upcoming, '# Offline troubleshooting\n\nCheck how much space is available before downloading again.\n');
-    await utimes(await store.path('projects', 'field-guide', 'notes', upcoming), upcomingDate, upcomingDate);
+    await utimes(await store.path('projects', 'field-guide', 'notes', upcoming), nearingRetirement, nearingRetirement);
     const examples = [
       ['Keep tapped species headings visible', 'When I tap Description, scroll that heading to the top without moving the tab bar.'],
       ['Remember the last bird comparison', 'Restore the two selected species when I return from a detail page.'],

@@ -9,7 +9,7 @@ import { git } from './repositories.ts';
 import { listProposals } from './proposals.ts';
 import { baseFile, baseFiles } from './context-files.ts';
 import { repositoryRules, sharedProjects, importsAgents, ruleLines, rulesReviewPath } from './rules.ts';
-import { noteSettings, noteUsage, retiredNote } from './note-usage.ts';
+import { noteRetiringSoon, noteSettings, noteUsage, retiredNote } from './note-usage.ts';
 import { taskNote } from './topic-notes.ts';
 import { searchKnowledge } from './knowledge.ts';
 import { skillUsage } from './skill-usage.ts';
@@ -321,10 +321,12 @@ export async function projectContext(store: ForemanStore, id: string) {
   const shared_rules = shared ? { path: shared.path, content: shared.content, lines: ruleLines(shared.content), projects: (await sharedProjects(await store.listProjects(), shared.path)).map(({ id, name }) => ({ id, name })) } : null;
   const rules_review = shared ? JSON.parse(await textFile(await rulesReviewPath(store, shared.path), 'null')) : null;
   const [noteHistory, notePrefs, allNotes] = await Promise.all([noteUsage(store, id), noteSettings(store, id), store.listNotes(id)]);
+  const now = Date.now();
   const note_activity = allNotes.map(n => {
-    const opened = noteHistory.opened.get(n.file);
-    return { file: n.file, count: opened?.count ?? 0, last: opened?.last ?? null,
-      retired: (!noteHistory.pending || Object.hasOwn(notePrefs.pins, n.file)) && retiredNote(n.updated, opened?.last ?? null, notePrefs.pins[n.file]) };
+    const opened = noteHistory.opened.get(n.file), last = opened?.last ?? null, pin = notePrefs.pins[n.file];
+    return { file: n.file, count: opened?.count ?? 0, last,
+      retired: (!noteHistory.pending || Object.hasOwn(notePrefs.pins, n.file)) && retiredNote(n.updated, last, pin, now),
+      retiring_soon: !noteHistory.pending && noteRetiringSoon(n.updated, last, pin, now) };
   });
   return { note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
     can_fold_notes: !notePrefs.folded && allNotes.some(n => taskNote(n.file)), receives, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents, skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };

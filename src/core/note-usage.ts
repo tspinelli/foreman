@@ -24,6 +24,12 @@ export function retiredNote(updated: string, last: string | null, pin?: Pin, now
   return Boolean(pin && 'folded' in pin) || retirementDate(updated, last, pin) <= now;
 }
 
+export function noteRetiringSoon(updated: string, last: string | null, pin?: Pin, now = Date.now()) {
+  if (pin && 'folded' in pin) return false;
+  const at = retirementDate(updated, last, pin);
+  return at > now && at <= now + 7 * day;
+}
+
 export async function noteUsage(store: ForemanStore, project: string, backfill = true) {
   const path = await store.path('projects', project, 'note-usage.json');
   const cache: Record<string, Evidence | null> = JSON.parse(await textFile(path, '{}'));
@@ -79,10 +85,15 @@ export async function changeRetiredNote(store: ForemanStore, project: string, fi
   return withLock(path, async () => {
     const note = await store.readNote(project, file);
     const prefs = await noteSettings(store, project);
-    if (action === 'restore' || action === 'delete') {
+    if (action !== 'retire') {
       const history = await noteUsage(store, project);
-      if (!retiredNote(note.updated, history.opened.get(file)?.last ?? null, prefs.pins[file]) ||
-        history.pending && !(prefs.pins[file] && 'folded' in prefs.pins[file])) {
+      const last = history.opened.get(file)?.last ?? null, pin = prefs.pins[file], now = Date.now();
+      const retired = (!history.pending || Boolean(pin && 'folded' in pin)) && retiredNote(note.updated, last, pin, now);
+      if (action === 'keep') {
+        if (!retired && (history.pending || !noteRetiringSoon(note.updated, last, pin, now))) {
+          throw new ForemanError('This note is no longer due to retire soon. Refresh Context to see its current status.', 409);
+        }
+      } else if (!retired) {
         throw new ForemanError('This note is no longer retired. Refresh Context to see its current status.', 409);
       }
     }

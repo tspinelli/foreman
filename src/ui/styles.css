@@ -311,7 +311,7 @@ button:is([data-act="cancel"], [data-cancel], [data-context-action="cancel-edit"
 .prose code { font: 500 0.84em/1.4 var(--font-mono); background: var(--code-bg); color: var(--code-ink); border: 1px solid var(--code-line);
   padding: 0.1em 0.4em; border-radius: var(--r-sm); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .prose code.file { color: var(--ink); font-weight: 600; }
-.prose pre { background: var(--code-bg); border: 1px solid var(--code-line); padding: var(--s3) var(--s4); overflow-x: auto; border-radius: var(--r-md); margin: 0; }
+.prose pre, .context-file { background: var(--code-bg); border: 1px solid var(--code-line); padding: var(--s3) var(--s4); overflow-x: auto; border-radius: var(--r-md); margin: 0; }
 .rule-help { margin-top: var(--s3); padding: var(--s3) var(--s4); border: 1px dashed var(--code-line); border-radius: var(--r-md); }
 label.pick { display: block; font-weight: 400; margin: 0.15rem 0; cursor: pointer; }
 label.attach { cursor: pointer; color: var(--accent); }
@@ -320,6 +320,32 @@ label.attach { cursor: pointer; color: var(--accent); }
 .files .chip button.quiet { flex: none; min-width: var(--s5); min-height: var(--s5); }
 .prose pre.log { max-height: 24rem; overflow: auto; }
 /* Context files stay readable without making the whole page a transcript. */
+#context-body { overflow-wrap: anywhere; }
+#context-notice:empty { margin: 0; }
+.context-panel :is(p, .sub) { max-width: 52rem; }
+.context-tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--button-line); text-decoration: underline; text-underline-offset: var(--s1); }
+.context-tabs button.context-waiting { color: var(--wait-ink); background: var(--wait); border-color: var(--wait-line); }
+.context-rows > li { gap: var(--s1) var(--s4); }
+.context-rows > li .sub { margin: 0; }
+.context-row-detail { grid-column: 1 / -1; }
+.context-row-detail[open] > :not(summary) { margin-top: var(--s2); }
+.context-row-detail :is(ul, ol):not([class]) > li { display: list-item; padding: 0; border: 0; }
+.context-row-action { grid-column: 2; grid-row: 1; justify-self: end; align-self: start; }
+.actions.context-row-action { margin: 0; }
+button.quiet.context-delete { color: var(--bad-ink); }
+.context-switch { display: inline-flex; align-items: center; gap: var(--s2); }
+.context-switch::before {
+  content: ""; width: var(--s6); height: var(--s4); border: 1px solid currentColor; border-radius: var(--r-md);
+  background: radial-gradient(circle at var(--s2) center, currentColor var(--s1), transparent var(--s1));
+}
+.context-switch[aria-checked="true"]::before {
+  color: var(--good);
+  background: radial-gradient(circle at calc(100% - var(--s2)) center, currentColor var(--s1), transparent var(--s1)), var(--accent-soft);
+}
+.context-switch[aria-disabled="true"] { cursor: progress; }
+@media (max-width: 36rem) {
+  .context-row-action { grid-column: 1; grid-row: auto; justify-self: start; }
+}
 #context-body .context-file { max-height: 60vh; overflow: auto; }
 #context-body .context-file.expanded { max-height: none; }
 #context-body .context-file code { white-space: pre-wrap; overflow-wrap: anywhere; }

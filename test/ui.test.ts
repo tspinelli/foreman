@@ -7,6 +7,7 @@ import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
 import { fitText } from '../src/ui/ui-helpers.js';
+import { contextNotes } from '../src/ui/context-notes.js';
 
 test('image previews retain the original source and are labeled buttons', () => {
   const html = imagePreview('/api/image?file=a&version=2', 'Before "home".png');
@@ -14,6 +15,91 @@ test('image previews retain the original source and are labeled buttons', () => 
   assert.match(html, /title="View at original size"/);
   assert.match(html, /aria-label="View Before &quot;home&quot;\.png at original size"/);
   assert.match(html, /src="\/api\/image\?file=a&amp;version=2"/);
+});
+
+test('Context switches between four flat lists and updates the waiting count and prompt skills', async () => {
+  const source = await readFile(new URL('../src/ui/page-context.js', import.meta.url), 'utf8');
+  const receives = ['Project rules', 'Shared rules', 'Notes index', 'Map index', 'Skills index'].map(label => ({
+    label, path: label, bytes: 40, lines: 1,
+  }));
+  const data = {
+    rules: { managed: '', whole: '', path: 'AGENTS.md', whole_lines: 0 }, receives, scorecard: [],
+    note_activity: [{ file: 'offline.md', count: 2, retiring_soon: true }],
+    note_metrics: {
+      before: { runs: 4, chars_per_prompt: 160, opened_runs: 1, tokens_per_day: 40 },
+      after: { runs: 4, chars_per_prompt: 80, opened_runs: 2, tokens_per_day: 20 },
+    },
+    skills: [{ name: 'offline-reading', enabled: false, problems: [], scope: 'project', used: 0, recent_runs: 2 }],
+  };
+  const status = { next_automatic: { due: true }, last_finished: '2026-11-25T12:00:00Z' };
+  const proposal = { id: 'a1', title: 'Check downloads', why: 'Keep the last copy.', path: 'AGENTS.md', before: 'Before', after: 'After', status: 'open', kind: 'rules-file' };
+  let proposals = [proposal], html = '', focused = '';
+  const renderedDiff: { options?: { after: string } } = {};
+  const handlers = new Map<string, Function>();
+  const body = {
+    addEventListener: (name: string, handler: Function) => handlers.set(name, handler),
+    querySelectorAll: () => [],
+  };
+  const details = { open: true, dataset: { proposalChange: proposal.id }, querySelector: () => ({ hasChildNodes: () => false }) };
+  const context = runInNewContext(source.slice(source.indexOf('const tabs')).replace('export const context', 'const context') + '\ncurrent = context; context;', {
+    contextNotes, clearTimeout, view: {}, esc: (s: unknown) => String(s ?? ''), projectName: String, trail: () => '',
+    document: { getElementById: (id: string) => id === 'context-body' ? body : id === 'proposal-diff-a1' ? details : id.startsWith('context-tab-') ? { focus: () => { focused = id; } } : null },
+    patch: (_: unknown, markup: string) => { html = markup; },
+    mountDiff: (_: unknown, options: { after: string }) => { renderedDiff.options = options; },
+    api: async (path: string, init?: { body: { enabled: boolean } }) => {
+      if (path.endsWith('/context')) return data;
+      if (path.endsWith('/improve')) return status;
+      if (path.endsWith('/proposals')) return { proposals };
+      if (path.endsWith('/evaluate')) return { evaluation: null };
+      if (path === '/api/proposals/a1/approve') { proposals = []; return { proposal }; }
+      assert.equal(path, '/api/projects/trial/skills/offline-reading/enabled');
+      data.skills[0].enabled = init!.body.enabled;
+    },
+  });
+  const active = (id: string) => {
+    assert.equal([...html.matchAll(/role="tabpanel"[^>]*>/g)].filter(([tag]) => !tag.includes(' hidden')).length, 1);
+    assert.match(html, new RegExp('id="context-panel-' + id + '"[^>]*tabindex="0">'));
+    assert.match(html, new RegExp('id="context-tab-' + id + '"[^>]*aria-selected="true"[^>]*tabindex="0"'));
+    return html.split('id="context-panel-' + id + '"')[1].split(/<div class="context-panel|<section class="card/)[0];
+  };
+  const button = {};
+  const tabTarget = (id: string) => ({ closest: () => ({ dataset: { contextTab: id } }) });
+  await context.load({ p: 'trial' });
+  assert.match(html, /class="context-waiting">Waiting for you \(1\)/);
+  assert.match(active('waiting'), /Check downloads[\s\S]*Keep the last copy[\s\S]*<summary[^>]*>View change<\/summary>[\s\S]*>Approve<.*class="quiet"[^>]*>Reject</);
+  assert.equal(renderedDiff.options, undefined);
+  await handlers.get('toggle')!({ target: details });
+  assert.equal(renderedDiff.options?.after, 'After');
+  await context.act('approve', 'a1', false, button);
+  assert.equal(details.open, false);
+  assert.match(active('waiting'), /Nothing is waiting for you/);
+  assert.match(html, /tabindex="0">Waiting for you \(0\)/);
+
+  handlers.get('keydown')!({ target: tabTarget('waiting'), key: 'ArrowRight', preventDefault() {} });
+  assert.equal(focused, 'context-tab-rules');
+  for (const label of ['Project rules', 'Shared rules', 'Notes list', 'Map list', 'Skills list', 'Hand-off files blocked']) assert.ok(active('rules').includes(label));
+  assert.match(active('rules'), /About 10 tokens/);
+  assert.match(active('rules'), /No skills are enabled/);
+
+  handlers.get('click')!({ target: tabTarget('notes') });
+  assert.match(active('notes'), /<p class="hint">The notes list averaged 80 characters per prompt and about 20 tokens per day\. Agents opened a note in 50% of runs \(2 of 4\)\.<\/p>\s*<ul class="rows flat context-rows">/);
+  assert.match(active('notes'), /offline\.md[\s\S]*data-context-action="keep-note"[\s\S]*Opened in 2 runs/);
+  handlers.get('keydown')!({ target: tabTarget('notes'), key: 'End', preventDefault() {} });
+  assert.match(active('skills'), /role="switch" aria-checked="false"[^>]*>Off</);
+  await context.act('enabled', 'offline-reading', true, button);
+  assert.match(active('skills'), /role="switch" aria-checked="true"[^>]*>On</);
+  context.selectTab('rules');
+  assert.match(active('rules'), /Enabled skills: offline-reading/);
+  assert.match(html, /<h2 id="context-review-title">Review this project<\/h2>[\s\S]*Last review finished[\s\S]*next automatic review is due now[\s\S]*<\/section>$/);
+
+  Object.assign(data, { receives: [], note_activity: [], skills: [] });
+  data.note_metrics.after.runs = 0;
+  for (const [id, empty] of [['rules', 'Prompt costs are unavailable'], ['notes', 'No active notes'], ['skills', 'No skills found']]) {
+    context.selectTab(id);
+    assert.ok(active(id).includes(empty));
+  }
+  context.selectTab('notes');
+  assert.match(active('notes'), /<p class="hint">Waiting for measured runs\.<\/p>\s*<p class="empty">No active notes/);
 });
 
 test('project settings show Jira tickets only when Jira is connected', async () => {
