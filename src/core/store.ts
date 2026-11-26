@@ -23,7 +23,8 @@ import { stripVTControlCharacters } from 'node:util';
 import { resolve, join, relative, isAbsolute, dirname, basename, extname } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { atomicWrite, withLock, safePath, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
+import { WatchedReads } from './watched-reads.ts';
+import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
@@ -56,6 +57,12 @@ export class ForemanStore {
   #polling = false;
   #fileStats = new Map<string, string>();
   #parsed = new Map<string, { stamp: string; value: Promise<unknown> }>();
+  #watchedPaths = new WatchedPaths();
+  #projectDirectories = new WatchedReads<string[]>();
+  #taskDirectories = new WatchedReads<{ paths: Set<string>; byId: Map<string, string> }>();
+  #taskRecords = new WatchedReads<Task>();
+  #fullTasks = new WatchedReads<Task>();
+  #pendingChats = new WatchedReads<ChatMessage[]>();
   #lastActivity = new Map<string, string>();
   constructor(root: string) { this.root = resolve(root); }
 
@@ -93,6 +100,53 @@ export class ForemanStore {
     });
   }
   async path(...parts: string[]): Promise<string> { return safePath(this.root, ...parts); }
+  #readPath(...parts: string[]): Promise<string> {
+    return this.#watcher ? this.#watchedPaths.path(this.root, ...parts) : this.path(...parts);
+  }
+  #watchedRead<T>(cache: WatchedReads<T>, key: string, load: () => Promise<T>): Promise<T> {
+    return this.#watcher ? cache.read(key, load) : load();
+  }
+  #invalidateReads(path: string, external: boolean): void {
+    if (!this.#watcher) return;
+    const [area, project, section, folder, file] = relative(this.root, path).split('/');
+    if (external) this.#watchedPaths.invalidate(path, this.root);
+    if (!area || area === 'projects' && (!project || !section)) {
+      this.#projectDirectories.clear();
+      this.#taskDirectories.invalidate(path);
+      this.#taskRecords.invalidate(path);
+      this.#fullTasks.invalidate(path);
+      this.#pendingChats.invalidate(path);
+      return;
+    }
+    if (area !== 'projects') return;
+    const projectDir = join(this.root, 'projects', project);
+    if (section === 'project.md' && !external) this.#projectDirectories.clear();
+    if (section === 'chat.jsonl') this.#pendingChats.delete(projectDir);
+    if (section !== 'tasks') return;
+    const parent = join(projectDir, 'tasks');
+    if (!folder) {
+      this.#taskDirectories.delete(parent);
+      this.#taskRecords.invalidate(parent);
+      this.#fullTasks.invalidate(parent);
+      this.#pendingChats.invalidate(parent);
+      return;
+    }
+    const dir = join(parent, folder);
+    if (!file || !this.#taskDirectories.peek(parent)?.paths.has(dir)) {
+      this.#taskDirectories.delete(parent);
+    }
+    if (!file || file === 'task.md') this.#taskRecords.delete(dir);
+    if (!file || file === 'task.md' || file === 'attachments') this.#fullTasks.delete(dir);
+    if (!file || file === 'chat.jsonl') this.#pendingChats.delete(dir);
+  }
+  #clearWatchedReads(): void {
+    this.#watchedPaths.clear();
+    this.#projectDirectories.clear();
+    this.#taskDirectories.clear();
+    this.#taskRecords.clear();
+    this.#fullTasks.clear();
+    this.#pendingChats.clear();
+  }
   async #parsedFile<T>(path: string, parse: (source: string) => T, fallback?: string): Promise<T> {
     const info = await lstat(path).catch(error => { if (!missing(error)) throw error; });
     if (info?.isSymbolicLink()) throw new ForemanError('Symbolic links are not allowed inside the data folder.');
@@ -112,7 +166,10 @@ export class ForemanStore {
     await this.#write(await this.path('models.json'), content);
   }
   #notify(path: string, extra: Partial<Change> = {}) {
-    if (!extra.activity) this.#parsed.delete(path);
+    if (!extra.activity) {
+      this.#parsed.delete(path);
+      if (!extra.external) this.#invalidateReads(path, false);
+    }
     // A watcher rename can name a parent directory instead of the file.
     if (extra.external && !extname(path)) {
       for (const key of this.#parsed.keys()) if (path === this.root || key.startsWith(path + '/')) this.#parsed.delete(key);
@@ -127,7 +184,8 @@ export class ForemanStore {
     if (this.#watcher || this.#pollTimer) return;
     try { this.#watcher = watch(this.root, { recursive: true }, (_event, name) => {
       const file = name?.toString() ?? '';
-      if (file.startsWith('.git/') || file === '.git' || file.startsWith('cache/') || file === 'cache' || file.endsWith('.tmp')) return;
+      if (file.startsWith('.git/') || file === '.git' || file.startsWith('cache/') || file === 'cache' || /(?:^|\/)\.[a-f0-9-]{36}\.tmp$/.test(file)) return;
+      this.#invalidateReads(join(this.root, file), true);
       clearTimeout(this.#watchTimers.get(file));
       this.#watchTimers.set(file, setTimeout(() => { this.#watchTimers.delete(file); this.#notify(join(this.root, file), { external: true }); }, 35));
     });
@@ -136,6 +194,7 @@ export class ForemanStore {
   }
   #startPolling(): void {
     this.#watcher?.close(); this.#watcher = undefined;
+    this.#clearWatchedReads();
     if (this.#pollTimer) return;
     this.changes.emit('warning', 'The file watcher is unavailable; checking the data folder for edits instead.');
     const scan = async () => {
@@ -164,7 +223,7 @@ export class ForemanStore {
     this.#pollTimer = setInterval(() => { void scan(); }, 250); this.#pollTimer.unref();
     void scan();
   }
-  close(): void { this.#watcher?.close(); this.#watcher = undefined; clearInterval(this.#pollTimer); this.#pollTimer = undefined; for (const timer of this.#watchTimers.values()) clearTimeout(timer); this.#watchTimers.clear(); }
+  close(): void { this.#watcher?.close(); this.#watcher = undefined; clearInterval(this.#pollTimer); this.#pollTimer = undefined; for (const timer of this.#watchTimers.values()) clearTimeout(timer); this.#watchTimers.clear(); this.#clearWatchedReads(); }
 
   #workLimits(settings: Settings): Settings {
     const { limits, ...rest } = settings;
@@ -184,8 +243,10 @@ export class ForemanStore {
     });
   }
   async #projectIds(): Promise<string[]> {
-    const dir = await this.path('projects');
-    return (await entries(dir)).filter(entry => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)).map(entry => entry.name).sort();
+    return this.#watchedRead(this.#projectDirectories, join(this.root, 'projects'), async () => {
+      const dir = await this.#readPath('projects');
+      return (await entries(dir)).filter(entry => entry.isDirectory() && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.name)).map(entry => entry.name).sort();
+    });
   }
   async listProjects(): Promise<Project[]> {
     const ids = await this.#projectIds();
@@ -277,24 +338,45 @@ export class ForemanStore {
       candidate.id = id; return this.writeProject(candidate);
     });
   }
-  async #taskDir(id: string): Promise<string> {
-    if (!/^[a-z0-9]+-\d{4}$/.test(id)) throw new ForemanError('That task could not be found.', 404, 'NOT_FOUND');
-    for (const project of await this.#projectIds()) {
-      const parent = await this.path('projects', project, 'tasks');
-      const entry = (await entries(parent)).find(entry => entry.isDirectory() && (entry.name === id || entry.name.startsWith(id + '-')));
-      if (entry) return this.path('projects', project, 'tasks', entry.name);
+  #taskDirs(project: string) {
+    const parent = join(this.root, 'projects', project, 'tasks');
+    return this.#watchedRead(this.#taskDirectories, parent, async () => {
+      const dir = await this.#readPath('projects', project, 'tasks');
+      const paths = new Set<string>(), byId = new Map<string, string>();
+      for (const entry of await entries(dir)) {
+        const id = entry.isDirectory() && entry.name.match(/^([a-z0-9]+-\d{4})(?:-|$)/)?.[1];
+        if (!id) continue;
+        const path = join(dir, entry.name);
+        paths.add(path);
+        if (!byId.has(id)) byId.set(id, path);
+      }
+      return { paths, byId };
+    });
+  }
+  async #findTaskDir(id: string): Promise<string> {
+    if (/^[a-z0-9]+-\d{4}$/.test(id)) for (const project of await this.#projectIds()) {
+      const dir = (await this.#taskDirs(project)).byId.get(id);
+      if (dir) return dir;
     }
     throw new ForemanError('That task could not be found.', 404, 'NOT_FOUND');
   }
-  async taskFile(id: string): Promise<string> { return safePath(this.root, relative(this.root, await this.#taskDir(id)), 'task.md'); }
-  async #insideTask(id: string, ...parts: string[]): Promise<string> { return this.path(relative(this.root, await this.#taskDir(id)), ...parts); }
-  async #readTask(dir: string): Promise<Task> {
-    const task = structuredClone(await this.#taskRecord(await this.path(relative(this.root, dir), 'task.md')));
-    const attachmentDir = await this.path(relative(this.root, dir), 'attachments');
-    task.attachments = (await entries(attachmentDir)).filter(entry => entry.isFile() && !entry.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name)).map(entry => ({ name: entry.name, url: `/api/tasks/${task.id}/attachments/${encodeURIComponent(entry.name)}` }));
-    return task;
+  async taskFile(id: string): Promise<string> { return this.path(relative(this.root, await this.#findTaskDir(id)), 'task.md'); }
+  async #insideTask(id: string, ...parts: string[]): Promise<string> { return this.path(relative(this.root, await this.#findTaskDir(id)), ...parts); }
+  #readTask = (dir: string): Promise<Task> => this.#watchedRead(this.#fullTasks, dir, async () => {
+    const task = await this.#readTaskRecord(dir);
+    const attachmentDir = await this.#readPath(relative(this.root, dir), 'attachments');
+    return { ...task, attachments: await this.#listAttachments(attachmentDir, task.id) };
+  });
+  async #listAttachments(dir: string, id: string) {
+    return (await entries(dir)).filter(entry => entry.isFile() && !entry.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name)).map(entry => ({ name: entry.name, url: `/api/tasks/${id}/attachments/${encodeURIComponent(entry.name)}` }));
   }
-  async getTask(id: string): Promise<Task> { return this.#readTask(await this.#taskDir(id)); }
+  async getTask(id: string): Promise<Task> {
+    // Direct reads also serve mutations. Resolve the current on-disk record before updating it.
+    const dir = await this.#findTaskDir(id);
+    const task = await this.#taskRecord(await this.path(relative(this.root, dir), 'task.md'));
+    const attachmentDir = await this.path(relative(this.root, dir), 'attachments');
+    return structuredClone({ ...task, attachments: await this.#listAttachments(attachmentDir, task.id) });
+  }
   async getTaskSummary<T>(id: string, projectTask: (task: Readonly<Task>) => T): Promise<T> {
     return structuredClone(projectTask(await this.#taskRecord(await this.taskFile(id))));
   }
@@ -307,8 +389,7 @@ export class ForemanStore {
     });
   }
   async listTasks(project?: string): Promise<Task[]> {
-    return this.#listTaskRecords(project ? [await this.getProject(project)] : await this.listProjects(),
-      dir => this.#readTask(dir));
+    return structuredClone(await this.#listTaskRecords(project ? [await this.getProject(project)] : await this.listProjects(), this.#readTask));
   }
   async listTaskSummaries<T>(project: string | undefined, projectTask: (task: Readonly<Task>) => T): Promise<T[]> {
     return this.#projectTaskRecords(project ? [await this.getProject(project)] : await this.listProjects(), projectTask);
@@ -316,15 +397,18 @@ export class ForemanStore {
   async #projectTaskRecords<T>(projects: Project[], projectTask: (task: Readonly<Task>) => T): Promise<T[]> {
     return (await this.#listTaskRecords(projects, this.#readTaskRecord)).map(task => structuredClone(projectTask(task)));
   }
-  #readTaskRecord = async (dir: string): Promise<Task> =>
-    this.#taskRecord(join(await safePath(dirname(dir), basename(dir)), 'task.md'));
-  async #listTaskRecords<T extends Pick<Task, 'id' | 'updated'>>(projects: Project[], read: (dir: string) => Promise<T>): Promise<T[]> {
-    const groups = await Promise.all(projects.map(async p => {
-      const parent = await this.path('projects', p.id, 'tasks');
-      const dirs = (await entries(parent)).filter(entry => entry.isDirectory() && /^[a-z0-9]+-\d{4}(?:-|$)/.test(entry.name));
-      return dirs.map(entry => join(parent, entry.name));
-    }));
-    const dirs = groups.flat(), tasks: T[] = [];
+  #readTaskRecord = (dir: string): Promise<Task> => this.#watchedRead(this.#taskRecords, dir, async () => {
+    if (!this.#watcher) return this.#taskRecord(join(await safePath(dirname(dir), basename(dir)), 'task.md'));
+    try { return await this.#taskRecord(await this.#readPath(relative(this.root, dir), 'task.md')); }
+    catch (error) {
+      // A removal can be reported as a change to task.md before the folder event arrives.
+      if (error instanceof ForemanError && error.code === 'NOT_FOUND') this.#taskDirectories.delete(dirname(dir));
+      throw error;
+    }
+  });
+  async #listTaskRecords(projects: Project[], read: (dir: string) => Promise<Task>): Promise<Task[]> {
+    const groups = await Promise.all(projects.map(project => this.#taskDirs(project.id)));
+    const dirs = groups.flatMap(group => [...group.paths]), tasks: Task[] = [];
     // Bound concurrent opens when a large data folder is still cold.
     for (let i = 0; i < dirs.length; i += 32) tasks.push(...await Promise.all(dirs.slice(i, i + 32).map(read)));
     return tasks.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
@@ -406,7 +490,7 @@ export class ForemanStore {
         const event: TaskEvent = { t: now, type: 'created', text: 'Created the task.', data: {} };
         await this.#write(await this.path(relative(this.root, dir), 'events.jsonl'), JSON.stringify(event) + '\n', { event });
         await this.#saveTask(await this.path(relative(this.root, dir), 'task.md'), task);
-        return this.#readTask(dir);
+        return structuredClone(await this.#readTask(dir));
       });
     });
     return input.feature === undefined ? create() : withLock(await this.path('features', project + '.json'), create);
@@ -684,9 +768,27 @@ export class ForemanStore {
     await this.getProject(id); return this.path('projects', projectId(id), ...parts);
   }
   async readChat(scope: 'task' | 'project', id: string): Promise<ChatMessage[]> {
-    const lines = jsonLines<ChatMessage>(await textFile(await this.chatPath(scope, id, 'chat.jsonl'), ''));
+    return this.#readChat(await this.chatPath(scope, id, 'chat.jsonl'));
+  }
+  async #readChat(path: string): Promise<ChatMessage[]> {
+    const lines = jsonLines<ChatMessage>(await textFile(path, ''));
     // Append-only updates retain the file contract while readers see each message's latest version.
     return [...new Map(lines.map(message => [message.id, message])).values()];
+  }
+  async pendingChat(scope: 'task' | 'project', id: string, currentId?: string): Promise<ChatMessage | undefined> {
+    const pending = (messages: ChatMessage[]) => messages.filter(message => message.role === 'you' && ['sent', 'waiting'].includes(message.state));
+    if (!this.#watcher) return pending(await this.readChat(scope, id)).find(message => message.id !== currentId);
+    const dir = scope === 'task' ? await this.#findTaskDir(id) : join(this.root, 'projects', projectId(id));
+    const messages = await this.#watchedRead(this.#pendingChats, dir, async () =>
+      pending(await this.#readChat(await this.#readPath(relative(this.root, dir), 'chat.jsonl'))));
+    return structuredClone(messages.find(message => message.id !== currentId));
+  }
+  async clearProjectChat(id: string): Promise<void> {
+    for (const name of ['chat.jsonl', 'chat-session.json', 'chat-runs', 'chat-attachments']) {
+      const path = await this.chatPath('project', id, name);
+      await rm(path, { recursive: true, force: true });
+      if (name === 'chat.jsonl') this.#pendingChats.delete(dirname(path));
+    }
   }
   async saveChat(scope: 'task' | 'project', id: string, message: ChatMessage): Promise<ChatMessage> {
     const path = await this.chatPath(scope, id, 'chat.jsonl');
@@ -930,7 +1032,8 @@ export class ForemanStore {
   async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask: (task: Readonly<Task>) => T, records?: Promise<Task[]>): Promise<Omit<Overview, 'needs_you' | 'running' | 'recent'> & { needs_you: T[]; running: T[]; recent: T[] }>;
   async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask?: (task: Readonly<Task>) => T, records?: Promise<Task[]>) {
     const listed = await this.listProjects();
-    const tasks = await (records ?? this.#listTaskRecords(listed, projectTask ? this.#readTaskRecord : dir => this.#readTask(dir)));
+    const tasks = records ? await records : projectTask ? await this.#listTaskRecords(listed, this.#readTaskRecord)
+      : structuredClone(await this.#listTaskRecords(listed, this.#readTask));
     const rows = (selected: Task[]) => projectTask ? selected.map(task => structuredClone(projectTask(task))) : selected;
     // Colours are stable (by creation order) unless the owner picked one; the board order is the owner's.
     const auto = new Map([...listed].sort((x, y) => x.id.localeCompare(y.id)).map((p, index) => [p.id, PROJECT_COLORS[index % PROJECT_COLORS.length]]));

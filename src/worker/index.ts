@@ -511,7 +511,7 @@ export class Worker {
       const key = `${scope}:${id}`;
       if (scope === 'project' && this.#endingChats.has(id) || this.#chats.has(key) || scope === 'task' && this.#recovering.has(id)) continue;
       const ctx = scope === 'task' ? this.#active.get(id) : undefined;
-      const message = (await this.store.readChat(scope, id)).find(m => m.role === 'you' && m.id !== ctx?.chatId && ['sent', 'waiting'].includes(m.state));
+      const message = await this.store.pendingChat(scope, id, ctx?.chatId);
       if (!message) continue;
       if (scope === 'project' && !this.#recoveredChats.has(id)) { if (!await this.#recoverProjectChat(id)) continue; this.#recoveredChats.add(id); }
       if (scope === 'task' && ctx) { if (ctx.chatId !== message.id) ctx.turnInterrupt?.abort(); continue; }
@@ -2607,9 +2607,6 @@ export async function projectChatDiff(store: ForemanStore, id: string, full = fa
   }
   return { diff: output, head };
 }
-async function clearProjectChat(store: ForemanStore, id: string) {
-  for (const name of ['chat.jsonl', 'chat-session.json', 'chat-runs', 'chat-attachments']) await rm(await store.chatPath('project', id, name), { recursive: true, force: true });
-}
 export async function endProjectChat(store: ForemanStore, id: string): Promise<void> {
   const pending: Promise<void>[] = []; store.changes.emit('chat-stop', id, pending); await Promise.allSettled(pending);
   try { await withLock(await store.chatPath('project', id, 'chat-control'), async () => {
@@ -2619,7 +2616,7 @@ export async function endProjectChat(store: ForemanStore, id: string): Promise<v
       await removeCopy(store, project, { worktree: session.worktree, branch: session.branch, force: true });
     }
     await store.removeChatUsage(id);
-    await clearProjectChat(store, id);
+    await store.clearProjectChat(id);
   }); } finally { store.changes.emit('chat-ended', id); }
 }
 export async function projectChatTask(store: ForemanStore, id: string, title?: string): Promise<Task> {
@@ -2642,7 +2639,7 @@ export async function projectChatTask(store: ForemanStore, id: string, title?: s
       plan: '## Done when\nThe requested change passes the project gates.',
       worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: { summary: [...messages].reverse().find(m => m.role === 'agent')?.text ?? task.title, how_to_test: 'Run the project gates and review the diff against the request.', learned: [] } },
     } : task);
-    if (changes) await clearProjectChat(store, id);
+    if (changes) await store.clearProjectChat(id);
     return store.getTask(task.id);
   });
 }

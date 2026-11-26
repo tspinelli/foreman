@@ -1,4 +1,4 @@
-import { mkdir, writeFile, rename, rm, readFile, lstat } from 'node:fs/promises';
+import { mkdir, writeFile, rename, rm, readFile, lstat, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
@@ -36,14 +36,43 @@ export function component(value: string, label = 'name'): string {
 
 /** Reject nested symlinks as well as lexical traversal. The data root itself may be user-selected. */
 export async function safePath(root: string, ...parts: string[]): Promise<string> {
+  return checkedPath(root, parts);
+}
+
+/** Only used for watched reads. Write paths still check every component. */
+export class WatchedPaths {
+  #prefixes = new Map<string, number>();
+
+  path(root: string, ...parts: string[]): Promise<string> { return checkedPath(root, parts, this.#prefixes); }
+
+  invalidate(path: string, root: string): void {
+    if (path !== root && !this.#prefixes.has(path)) return;
+    for (const key of this.#prefixes.keys()) if (key === path || key.startsWith(path + sep)) this.#prefixes.delete(key);
+  }
+
+  clear(): void { this.#prefixes.clear(); }
+}
+
+async function checkedPath(root: string, parts: string[], prefixes?: Map<string, number>): Promise<string> {
   const path = resolve(root, ...parts);
   const rel = relative(root, path);
   if (rel === '..' || rel.startsWith('..' + sep) || resolve(root) === path && parts.length > 0) throw new ForemanError('Choose a path inside the data folder.');
   let current = root;
+  const now = Date.now();
+  let skipped: string | undefined;
   for (const part of rel.split(sep).filter(Boolean)) {
     current = join(current, part);
-    try { if ((await lstat(current)).isSymbolicLink()) throw new ForemanError('Symbolic links are not allowed inside the data folder.'); }
-    catch (error) { if (!missing(error)) throw error; }
+    if (current !== path && (prefixes?.get(current) ?? 0) > now) { skipped = current; continue; }
+    try {
+      const info = await lstat(current);
+      if (info.isSymbolicLink()) throw new ForemanError('Symbolic links are not allowed inside the data folder.');
+      if (info.isDirectory()) prefixes?.set(current, now + 30_000);
+    } catch (error) { if (!missing(error)) throw error; }
+  }
+  // A watcher event may still be in transit. Verify the deepest skipped prefix before returning the path.
+  if (skipped) {
+    const actual = await realpath(skipped).catch(error => { if (!missing(error)) throw error; });
+    if (actual !== skipped) return checkedPath(root, parts);
   }
   return path;
 }

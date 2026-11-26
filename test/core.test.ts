@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ForemanStore, transition, states, atomicWrite, withLock } from '../src/core/index.ts';
 import type { Task, Action } from '../src/core/index.ts';
 
@@ -58,6 +60,15 @@ test('state table permits exactly the contracted actions and always permits retr
   }
 });
 
+async function eventually(check: () => Promise<boolean>) {
+  const end = Date.now() + 5000;
+  do {
+    if (await check()) return;
+    await delay(25);
+  } while (Date.now() < end);
+  assert.fail('Timed out waiting for a data-folder edit');
+}
+
 test('cached task and project records isolate callers and see both store writes and external edits', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'foreman-cache-'));
   const store = await ForemanStore.open(dir);
@@ -76,10 +87,82 @@ test('cached task and project records isolate callers and see both store writes 
   const path = await store.taskFile(task.id);
   assert.equal((await store.getTask(task.id)).title, 'Saved title');
   await atomicWrite(path, (await readFile(path, 'utf8')).replace('Saved title', 'Edited title'));
-  assert.equal((await store.listTasks(project.id))[0].title, 'Edited title');
+  await eventually(async () => (await store.listTasks(project.id))[0].title === 'Edited title');
   const projectPath = await store.path('projects', project.id, 'project.md');
   await atomicWrite(projectPath, (await readFile(projectPath, 'utf8')).replace('New project name', 'External project'));
   assert.equal((await store.getProject(project.id)).name, 'External project');
+});
+
+test('a warm watched scan skips task and chat I/O and refreshes changed paths', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'foreman-watch-cache-'));
+  const store = await ForemanStore.open(root, { watch: false });
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
+  const project = 'ibird-react';
+  const first = await store.createTask(project, { title: 'First', request: 'Original request' });
+  const firstPath = await store.taskFile(first.id);
+  const content = await readFile(firstPath, 'utf8');
+  const chat = { id: 'test-message', t: first.created, role: 'you', text: 'Please continue.', state: 'sent' } as const;
+  await store.saveChat('task', first.id, chat);
+  store.startWatching();
+
+  const scan = async () => {
+    const tasks = await store.listTasks(project);
+    await store.listTaskSummaries(project, task => task.title);
+    for (const task of tasks) await store.pendingChat('task', task.id);
+    await store.pendingChat('project', project);
+  };
+  await scan();
+  const io = ['lstat', 'readdir', 'readFile'] as const;
+  const calls = io.map(method => t.mock.method(fs, method).mock);
+  syncBuiltinESMExports();
+  try {
+    await scan();
+    for (const mock of calls) assert.deepEqual(mock.calls.map(call => String(call.arguments[0])).filter(path =>
+      path.startsWith(join(store.root, 'projects', project, 'tasks')) || path.endsWith('/chat.jsonl')), []);
+    // A direct task read still checks the file, so this also proves the spy sees store I/O.
+    await store.getTask(first.id);
+    assert.ok(calls[0].calls.some(call => call.arguments[0] === firstPath));
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+
+  assert.equal((await store.pendingChat('task', first.id))?.id, chat.id);
+  assert.equal(await store.pendingChat('task', first.id, chat.id), undefined);
+  await store.saveChat('task', first.id, { ...chat, state: 'answered' });
+  assert.equal(await store.pendingChat('task', first.id), undefined);
+  await store.saveChat('project', project, chat);
+  assert.equal((await store.pendingChat('project', project))?.id, chat.id);
+  await store.clearProjectChat(project);
+  assert.equal(await store.pendingChat('project', project), undefined);
+
+  await atomicWrite(firstPath, content.replace('Original request', 'Edited request'));
+  await eventually(async () => (await store.listTasks(project))[0]?.request === 'Edited request');
+
+  const added = join(dirname(dirname(firstPath)), 'ibird-9999-external');
+  await atomicWrite(join(added, 'task.md'), content.replace(first.id, 'ibird-9999'));
+  await eventually(async () => (await store.listTasks(project)).some(task => task.id === 'ibird-9999'));
+  await rm(added, { recursive: true });
+  await eventually(async () => {
+    try { return !(await store.listTasks(project)).some(task => task.id === 'ibird-9999'); }
+    catch (error) {
+      if ((error as { code?: string }).code === 'NOT_FOUND') return false;
+      throw error;
+    }
+  });
+
+  const attachments = join(dirname(firstPath), 'attachments');
+  const target = join(store.root, 'attachment-target');
+  await mkdir(target);
+  await symlink(target, attachments, 'dir');
+  await eventually(async () => {
+    try { await store.listTasks(project); }
+    catch (error) {
+      assert.match(String(error), /Symbolic links are not allowed/);
+      return true;
+    }
+    return false;
+  });
 });
 
 // Catches partial reads, lost updates/events, duplicate counters, and markdown section corruption.
