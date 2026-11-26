@@ -13,6 +13,7 @@ import { pushProblem } from './build-errors.ts';
 import { fullSuite } from './config.ts';
 import type { FeatureUpdates } from './feature-updates.ts';
 import { digest } from './reviews.ts';
+import { landingCommand } from './stage-command.ts';
 import { applyingProposalPaths, prepareProposal } from './proposal-refresh.ts';
 
 // Landing several waiting tasks together, moved intact from the Worker class (this. → host.).
@@ -304,7 +305,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
       let previousBase: string | undefined;
       for (let attempt = 1; attempt <= 3; attempt++) {
         const fetched = feature ? await featureHead(project.repo, base, signal) : await (async () => {
-          await run(['fetch', '--no-tags', remote, `refs/heads/${base}`]);
+          await landingCommand(host.store, ctx.id, 'fetch', () => run(['fetch', '--no-tags', remote, `refs/heads/${base}`]));
           return run(['rev-parse', 'FETCH_HEAD']);
         })();
         if (finishing) {
@@ -329,7 +330,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         try { await git(task.worktree!, ['merge-base', '--is-ancestor', fetched, 'HEAD'], signal); } catch { changes = true; }
         // Persist before merging: checks must still run after a conflict or a restart.
         if (changes) task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: true, isolate } }));
-        try { await git(task.worktree!, ['merge', '--no-edit', fetched], signal); }
+        try { await landingCommand(host.store, ctx.id, 'merge', () => git(task.worktree!, ['merge', '--no-edit', fetched], signal)); }
         catch (error) {
           const files = (await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U', '-z'], signal)).split('\0').filter(Boolean);
           if (!files.length) { await stop(`Couldn't merge: ${firstLine(error)}.`); return; }
@@ -379,7 +380,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
             const commit = await run(['rev-parse', 'HEAD']);
             task = await host.save(ctx, current => ({ ...current, landed_commit: commit }));
           }
-          await git(task.worktree!, ['-c', 'push.followTags=false', 'push', remote, `HEAD:refs/heads/${target}`], signal);
+          await landingCommand(host.store, ctx.id, 'push', () => git(task.worktree!, ['-c', 'push.followTags=false', 'push', remote, `HEAD:refs/heads/${target}`], signal));
         }
         catch (error) {
           signal.throwIfAborted();

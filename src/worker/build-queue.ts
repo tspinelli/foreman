@@ -115,6 +115,20 @@ function independentSetupAndCheck(setup: Job, check: Job) {
   return kind(setup) === 'prepare' && setup.project && check.project && setup.project !== check.project
     && isCheck(check);
 }
+export function queuedBuildsAhead(ids: Set<string>) {
+  const counts = new Map<string, number>();
+  if (!ids.size) return counts;
+  try {
+    const pending = snapshot(root()).pending.sort(byPriority);
+    for (const [index, job] of pending.entries()) {
+      if (job.owner !== process.pid || !ids.has(job.id) || counts.has(job.id)) continue;
+      counts.set(job.id, pending.slice(0, index).filter(other =>
+        !independentSetupAndCheck(job, other) && !independentSetupAndCheck(other, job)).length);
+    }
+  } catch { /* A queue snapshot is optional for display. */ }
+  return counts;
+}
+
 function blocker(entry: Job, running: Job[], waiting: Job[]) {
   const competes = (job: Job) => !independentSetupAndCheck(entry, job) && !independentSetupAndCheck(job, entry);
   // A waiter that is only held up by its own resource (another check of the same project is running)

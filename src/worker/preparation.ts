@@ -1,3 +1,4 @@
+import { stageCommand } from './stage-command.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { defaultGeneratedPairs, packageLocks } from '../core/repositories.ts';
 import { prunePrepared } from './cleanup.ts';
@@ -186,7 +187,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
     await log(`$ cd ${quote(cwd)} && ${command}`);
     let outputWrites = Promise.resolve();
     const output = (text: string) => { outputWrites = outputWrites.then(() => appendFile(logFile, text)); };
-    const result = await runProcess('/bin/sh', ['-c', command], { cwd, signal, slot: options.slot ?? release, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
+    const result = await stageCommand(store, options.kind === 'try-owner' ? undefined : options.taskId, command, { cwd, signal, slot: options.slot ?? release, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
     await outputWrites;
     if (signal.aborted) throw signal.reason;
     if (result.exit) throw new PreparationError(withoutGemNoise(result.output).trim() || `Preparation exited with status ${result.exit}.`);

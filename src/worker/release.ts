@@ -18,7 +18,7 @@ import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 import type { Jira } from '../integrations/jira.ts';
 
-export interface ReleaseState { branch?: string; feature?: string; cleanup_error?: string; disk_used?: number; running: boolean; since: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
+export interface ReleaseState { branch?: string; feature?: string; cleanup_error?: string; disk_used?: number; running: boolean; since: string; command_started?: string; command_finished?: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
 const signal = () => AbortSignal.timeout(120000);
 export interface MadeFile { name: string; file: string; build: string; at: string }
 /** Cuts one release at a time: runs the project's release command in Foreman's own copy of the base branch. */
@@ -272,9 +272,10 @@ export class ReleaseManager {
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); child.stdout.on('data', output); child.stderr.on('data', output); child.on('error', error => output(error.message));
     const closed = new Promise<number | null>(done => child.once('close', done));
     state.pid = child.pid; state.identity = child.identity;
-    try { if (child.pid) await markBuildPid(child.pid, child.identity, slot); await this.#record(id, state); this.#checkStopped(); child.stdin.end('start\n'); }
+    try { if (child.pid) await markBuildPid(child.pid, child.identity, slot); state.command_started = new Date().toISOString(); await this.#record(id, state); this.#checkStopped(); child.stdin.end('start\n'); }
     catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await closed; throw error; }
     const code = await closed;
+    state.command_finished = new Date().toISOString();
     this.#pid = undefined;
     if (code !== 0 || this.#stopped) { state.running = false; state.ok = false; state.result = this.#stopped ? 'You stopped this release.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.'; return; }
     const endBytes = await available();

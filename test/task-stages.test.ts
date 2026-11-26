@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { Project, RunReceipt, Task, TaskEvent } from '../src/core/types.ts';
+import { stageHistory, stageSummary, taskStages } from '../src/server/task-stages.ts';
+
+const minute = 60_000;
+const at = (minutes: number) => new Date(minutes * minute).toISOString();
+const event = (minutes: number, type: string, data: TaskEvent['data'] = {}, text = '') => ({ t: at(minutes), type, data, text });
+const move = (minutes: number, from: string, to: string) => event(minutes, to, { from, to });
+const project: Project = { id: 'trial', name: 'Trial', repo: '', subdir: '', checks: [], setup: '', gates: { types: 'types', tests: 'tests' }, agent: 'codex', rules: '' };
+const task: Task = {
+  id: 'trial-0001', project: project.id, title: 'Stage example', state: 'inbox', source: 'direct',
+  size: 'medium', agent: 'codex', model: '', budget: { tokens: 100, minutes: 10 }, steps: ['code', 'check'],
+  created: at(0), updated: at(10), request: '', plan: 'Example plan', result: '', owner_notes: '', attachments: [],
+  needs_you: false, needs_you_reason: '',
+};
+const stages = (state: string, events: TaskEvent[] = [], changes: Partial<Task> = {}) => {
+  const row = { ...task, ...changes, state: state as Task['state'] };
+  return taskStages(row, project, stageHistory(row, events, []), { now: +new Date(at(10)) }).stages;
+};
+
+test('stage mapping covers the workflow, owner stops, quick changes and research', () => {
+  for (const [state, stage, status] of [
+    ['inbox', 'Plan', 'not started'], ['planning', 'Plan', 'in progress'], ['questions', 'Plan', 'waiting on you'],
+    ['plan-ready', 'Plan', 'waiting on you'], ['queued', 'Build', 'in progress'], ['setup', 'Build', 'in progress'],
+    ['running', 'Build', 'in progress'], ['checking', 'Verify', 'in progress'], ['ready', 'You', 'waiting on you'],
+    ['landing', 'Ship', 'in progress'], ['done', 'Ship', 'done'], ['cancelled', 'Plan', 'skipped'],
+  ]) {
+    assert.equal(stages(state).find(item => item.name === stage)?.state, status, state);
+    const summary = stageSummary({ ...task, state: state as Task['state'] });
+    assert.equal(summary.stages.find(item => item.name === stage)?.state, status, state);
+  }
+  for (const [state, origin, stage] of [['stuck', 'landing', 'Ship'], ['decision', 'checking', 'Verify']]) {
+    const row = stages(state, [move(5, origin, state)], { needs_you_reason: 'Please choose.' }).find(item => item.name === stage);
+    assert.equal(row?.state, 'waiting on you');
+    assert.equal(row?.waiting_reason, 'Please choose.');
+  }
+  assert.equal(stages('running', [], { lane: 'fast' })[0].label, 'Skipped, quick change');
+  for (const [state, index, status] of [['running', 0, 'in progress'], ['ready', 1, 'waiting on you'], ['done', 2, 'done']] as const) {
+    const result = stages(state, [], { kind: 'research' });
+    assert.deepEqual(result.map(stage => stage.name), ['Research', 'You', 'Done']);
+    assert.equal(result[index].state, status);
+  }
+});
+
+test('summary stages identify Foreman as the holder of checks and landing commands', () => {
+  const worker: Task['worker'] = { epoch: 'test', spent_ms: 0, tokens: 0, process: { pid: 123 } };
+  for (const key of ['tests', 'build', 'review', 'security']) {
+    const row: Task = { ...task, state: 'checking', worker: ['tests', 'build'].includes(key) ? worker : undefined,
+      gates: [{ key, name: key, status: 'running', why: '', detail: '', rounds: 0 }] };
+    assert.equal(stageSummary(row, true).stages[2].holder, 'foreman', key);
+  }
+  assert.equal(stageSummary({ ...task, state: 'landing', worker }, true).stages[4].holder, 'foreman');
+  assert.deepEqual(stageSummary({ ...task, state: 'running' }, true).stages[1].holder, { agent: task.agent, model: task.model });
+});
+
+test('working time counts the union of processes and leaves gaps as waiting', () => {
+  const row: Task = { ...task, state: 'ready', updated: at(10) };
+  const events = [
+    move(1, 'inbox', 'queued'), move(3, 'queued', 'running'),
+    event(3, 'stage-command-start', { command: 'setup' }), event(5, 'stage-command-end', { command: 'setup' }),
+    move(7, 'running', 'checking'), event(7, 'gate-started', { gate: 'tests' }),
+    event(8, 'stage-command-start', { command: 'tests' }), event(9, 'stage-command-end', { command: 'tests' }),
+    event(9, 'check-passed', { gate: 'tests' }), move(10, 'checking', 'ready'),
+  ];
+  const run: RunReceipt = { run: 1, agent: 'codex', model: 'test-model', step: 'code', started: at(2), process_started: at(4),
+    ended: at(6), exit: 0, tokens: { input: 0, output: 0, cached: 0 }, commits: [], session_id: '' };
+  const result = taskStages(row, project, stageHistory(row, events, [run]), { now: 12 * minute });
+  assert.deepEqual(result.stage_time, { working_ms: 4 * minute, waiting_ms: 8 * minute });
+  assert.deepEqual(result.stages.map(({ working_ms, waiting_ms }) => [working_ms / minute, waiting_ms / minute]),
+    [[0, 1], [3, 3], [1, 2], [0, 2], [0, 0]]);
+});
+
+test('Verify lists configured checks in order and reports test progress and fix rounds', () => {
+  const row: Task = { ...task, state: 'checking', gates: [
+    { key: 'types', name: 'Type check', status: 'passed', why: '', detail: '', rounds: 0 },
+    { key: 'tests', name: 'Tests', status: 'running', why: '', detail: '', rounds: 1 },
+    { key: 'review', name: 'Review', status: 'pending', why: '', detail: '', rounds: 0 },
+  ] };
+  const events = [
+    move(1, 'running', 'checking'), event(2, 'gate-started', { gate: 'tests' }),
+    event(3, 'stage-command-start', { command: 'tests', total: 4 }),
+    event(5, 'stage-test-progress', { command: 'tests', completed: 2 }),
+  ];
+  const read = (config: Project, task: Task) => taskStages(task, config, stageHistory(task, events, []), { now: 6 * minute, live: true }).stages[2];
+  const open = read(project, row);
+  assert.deepEqual(open.checks?.map(({ key, status }) => [key, status]), [
+    ['types', 'passed'], ['tests', 'running'], ['build', 'not set'], ['review', 'next'], ['security', 'not needed'],
+  ]);
+  assert.equal(open.fix_rounds, 1);
+  assert.equal(open.label, 'Tests, 1 min left');
+  const tests = open.checks?.find(item => item.key === 'tests');
+  assert.deepEqual(tests && 'files_total' in tests ? [tests.files_done, tests.files_total] : [], [2, 4]);
+  const withBuild = read({ ...project, build_gate: { enabled: true, command: 'build' } }, { ...row, gates: undefined });
+  assert.equal(withBuild.checks?.find(item => item.key === 'build')?.status, 'next');
+});
+
+test('Ship separates post-merge tests from verification and includes configured release builds', () => {
+  const row: Task = { ...task, state: 'done', landed_commit: 'abc123' };
+  const accepted = move(1, 'ready', 'landing'), landed = move(9, 'landing', 'done');
+  const shipping = [
+    accepted, event(2, 'stage-command-start', { command: 'merge', operation: 'merge' }),
+    event(3, 'stage-command-end', { command: 'merge', operation: 'merge', status: 'passed' }),
+  ];
+  const read = (config: Project, tests: TaskEvent[]) => taskStages(row, config, stageHistory(row,
+    [...shipping, ...tests, event(8, 'landing-pushed'), landed], []), { now: 10 * minute }).stages[4].checks;
+  const skipped = read(project, [event(4, 'gate-skipped', { gate: 'tests' })]);
+  assert.deepEqual(skipped?.map(({ key, status }) => [key, status]), [['merge', 'passed'], ['push', 'passed']]);
+  const run = read({ ...project, release: 'release' }, [
+    event(4, 'gate-started', { gate: 'tests' }), event(7, 'check-passed', { gate: 'tests' }),
+  ]);
+  assert.deepEqual(run?.map(({ key, status }) => [key, status]), [
+    ['merge', 'passed'], ['landing-tests', 'passed'], ['push', 'passed'], ['release', 'next'],
+  ]);
+  assert.equal(run?.[0].duration_ms, minute);
+});

@@ -1,5 +1,6 @@
 import { createFeature, listFeatures, featureAction } from './features.ts';
 import { taskSummary } from './task-summary.ts';
+import { isStageTelemetry, TaskStages } from './task-stages.ts';
 import { featuresFor, featureFinish, featureMoveProblem } from '../core/features.ts';
 import { reviewRounds, formatFindings, suggestSplit } from '../core/review-rounds.ts';
 import { summarizeUsage } from './usage-summary.ts';
@@ -116,6 +117,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     const live = options.worker?.live();
     return Boolean(live?.active.includes(id) || live?.chats.includes(`task:${id}`));
   };
+  const stages = new TaskStages(store, taskStepRunning);
   const cleanup = new CleanupSweep(store);
   const tuning = new AutoTuning(store);
   const uiDir = options.uiDir || fileURLToPath(new URL('../ui/', import.meta.url));
@@ -124,6 +126,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   const stream = new LiveStream(store);
   const contextCache = new Map<string, { value: ReturnType<typeof projectContext>; expires: number }>();
   const onStoreChange = (change: Change) => {
+    stages.changed(change);
     if (!change.activity) {
       const [area, project, entry] = relative(store.root, change.path).split('/');
       // A proposal or project configuration can affect shared rules and skills.
@@ -193,17 +196,17 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     uiVersions.set(ui.version, ui.files);
     stream.uiUpdated(ui.version);
   }, releasing: () => releases.alive, restartBlocked, restartBusy, resume: resumeAfterRestartCheck });
-  async function taskList(project?: string) {
-    return store.listTaskSummaries(project, taskSummary);
-  }
   async function readOverview() {
-    const [waiting, overview, notices, providers] = await Promise.all([
-      waitingItems(store), store.overview(taskSummary), models.notices(),
-      Promise.all([store.readSettings(), store.listTaskSummaries(undefined, ({ worker }) => ({ worker: worker?.pause && { pause: worker.pause } }))])
+    const records = store.listTaskSummaries(undefined, task => task);
+    const [waiting, overview, notices, providers, tasks] = await Promise.all([
+      waitingItems(store), store.overview(task => task, records), models.notices(),
+      Promise.all([store.readSettings(), records])
         .then(([settings, tasks]) => providerState(store, settings, false, tasks)),
+      records,
     ]);
-    const { checked_at, items } = await health.view(waiting);
-    return { ...overview, recent: overview.recent.slice(0, 5), recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
+    const [healthView, staged] = await Promise.all([health.view(waiting), stages.board(overview, taskSummary, tasks)]);
+    const { checked_at, items } = healthView;
+    return { ...overview, ...staged, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -251,10 +254,11 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if (method === 'GET' && path === '/api/recent-tasks') {
       const after = url.searchParams.get('after');
-      const rows = (await taskList()).filter(task => ['done', 'cancelled'].includes(task.state) && !task.declined).slice(0, 20);
+      const records = await store.listTaskSummaries(undefined, task => task);
+      const rows = records.filter(task => ['done', 'cancelled'].includes(task.state) && !task.declined).slice(0, 20);
       const offset = rows.findIndex(task => task.id === after) + 1;
       if (!offset) throw new ForemanError('The finished list changed. Reload the board to continue.', 409);
-      return send(res, { tasks: rows.slice(offset, offset + 5), more: rows.length > offset + 5 });
+      return send(res, { tasks: await stages.rows(rows.slice(offset, offset + 5), taskSummary, records), more: rows.length > offset + 5 });
     }
     if (method === 'GET' && path === '/api/summary') return send(res, await summary(store, url.searchParams.get('since')));
     if (method === 'POST' && path === '/api/summary/send') return send(res, await morning.sendNow());
@@ -521,15 +525,16 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {
       const id = match[1];
-      const tasks = () => taskList(id);
+      const records = () => store.listTaskSummaries(id, task => task);
+      const tasks = async () => { const rows = await records(); return stages.rows(rows, taskSummary, rows); };
       const finishedParam = Number(url.searchParams.get('finished'));
       const finishedLimit = Number.isSafeInteger(finishedParam) && finishedParam >= 5 ? finishedParam : 5;
       const projectRows = async () => {
-        const rows = await tasks();
+        const rows = await records();
         const finished = rows.filter(task => !task.declined && ['done', 'cancelled'].includes(task.state));
         const shown = new Set(finished.slice(0, finishedLimit).map(task => task.id));
         return {
-          tasks: rows.filter(task => !['done', 'cancelled'].includes(task.state) || shown.has(task.id)),
+          tasks: await stages.rows(rows.filter(task => !['done', 'cancelled'].includes(task.state) || shown.has(task.id)), taskSummary, rows),
           finished_count: finished.length,
           release_count: rows.filter(task => !task.kind && task.state === 'done' && !task.build && !task.undone && !task.reverts).length,
         };
@@ -793,9 +798,8 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const history = view === null || view === 'history' || task.kind === 'research' || task.kind === 'batch';
       const checks = view === null || view === 'checks';
       const active = ['stuck', 'decision'].includes(task.state) && Boolean(gate);
-      const [events, runs, reviews, features] = await Promise.all([
-        store.readEvents(task.id),
-        history || checks || active ? store.readRuns(task.id) : [],
+      const [{ events, runs, staged }, reviews, features] = await Promise.all([
+        stages.detail(task),
         history || checks || ['decision', 'done'].includes(task.state) ? store.readReviews(task.id) : [],
         task.feature || can_move_to_feature ? featuresFor(store, task.project) : [],
       ]);
@@ -806,10 +810,10 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const rounds = checks || active ? reviewView(events, runs) : {};
       const latest = rounds[gate]?.at(-1);
       const review_rounds = checks ? rounds : active && rounds[gate] ? { [gate]: rounds[gate] } : {};
-      const visibleEvents = history ? events : events.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
+      const visibleEvents = history ? events.filter(event => !isStageTelemetry(event)) : events.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
       const visibleReviews = history || checks ? reviews : reviews.filter(r => r.gate === 'report');
       const review_note = latest ? 'Fix these:\n' + formatFindings(latest.findings) + '\n\nLeave these for a follow-up:\n' + formatFindings(latest.notes) : '';
-      return send(res, { task, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task: { ...task, ...staged }, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;
@@ -976,7 +980,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('listening', () => { if (cliUpdates.options.enabled) cliAdmission.check = admit; health.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
-  server.on('close', () => { health.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => { if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
+  server.on('close', () => { stages.stop(); health.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

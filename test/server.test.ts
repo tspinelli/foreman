@@ -477,17 +477,23 @@ test('overview identifies a copy with agents disabled', async t => {
   assert.equal((await json('/api/overview')).data.worker_enabled, false);
 });
 
-test('task overview leaves review files and run receipts for Checks or History', async t => {
+test('task overview reuses stage receipts and leaves review files for Checks or History', async t => {
   const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  store.close();
   const task = await store.createTask('ibird-react', { title: 'Task history', request: '' });
   await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'activity', text: 'Reading task history.', data: {} });
+  await store.writeRun(task.id, { run: 1, agent: 'codex', model: '', step: 'plan', started: task.created, ended: task.created,
+    exit: 0, tokens: { input: 0, output: 0, cached: 0 }, commits: [], session_id: '' });
   const runs = t.mock.method(store, 'readRuns');
   const reviews = t.mock.method(store, 'readReviews');
   const path = `/api/tasks/${task.id}`;
   const overview = await json(path + '?view=overview');
   assert.equal(overview.status, 200);
   assert.equal(overview.data.events.length, 0);
-  assert.equal(runs.mock.callCount(), 0);
+  assert.equal(overview.data.task.stages[0].name, 'Plan');
+  assert.ok(overview.data.task.stages[2].checks.length);
+  assert.equal(typeof overview.data.task.stage_time.waiting_ms, 'number');
+  assert.equal(runs.mock.callCount(), 1);
   assert.equal(reviews.mock.callCount(), 0);
   const history = await json(path + '?view=history');
   assert.ok(history.data.events.some(event => event.text === 'Reading task history.'));
@@ -495,7 +501,7 @@ test('task overview leaves review files and run receipts for Checks or History',
   assert.equal(reviews.mock.callCount(), 1);
 });
 
-test('board and project views defer review receipts until a review is requested', async t => {
+test('board and project views show stages without reading task history', async t => {
   const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
   // The live stream can read events in response to filesystem notifications independently of HTTP.
   store.close();
@@ -503,16 +509,25 @@ test('board and project views defer review receipts until a review is requested'
     ...row, state: 'stuck', needs_you: true, needs_you_reason: 'Review found a blocker.',
     gates: [{ key: 'review', name: 'Review', why: '', detail: '', rounds: 1, status: 'failed' }],
   }));
+  store.changes.emit('change', { path: join(await store.path('projects', 'ibird-react', 'tasks'), task.id), external: true, taskId: task.id });
   const events = t.mock.method(store, 'readEvents');
   const runs = t.mock.method(store, 'readRuns');
   const reviews = t.mock.method(store, 'readReviews');
   const project = '/api/projects/ibird-react';
   const overview = await json('/api/overview');
   assert.equal(overview.data.needs_you[0].id, task.id);
+  assert.equal(overview.data.needs_you[0].stages.find(stage => stage.name === 'Verify').state, 'waiting on you');
+  assert.equal(events.mock.callCount(), 0);
+  assert.equal(runs.mock.callCount(), 0);
   const page = await json(project + '?view=project');
   assert.equal(page.data.tasks[0].id, task.id);
   assert.ok(!('branches' in page.data));
   assert.ok(!('share_access' in page.data));
+  assert.ok(page.data.tasks[0].stages.every(stage => !('working_ms' in stage) && !('checks' in stage)));
+  assert.deepEqual(page.data.tasks[0].stages.map(stage => stage.state), overview.data.needs_you[0].stages.map(stage => stage.state));
+  assert.equal(events.mock.callCount(), 0);
+  assert.equal(runs.mock.callCount(), 0);
+  await json('/api/overview');
   assert.equal(events.mock.callCount(), 0);
   assert.equal(runs.mock.callCount(), 0);
   const detail = await json(`/api/tasks/${task.id}?view=review`);

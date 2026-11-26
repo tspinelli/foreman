@@ -927,11 +927,10 @@ export class ForemanStore {
     });
   }
   async overview(): Promise<Overview>;
-  async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask: (task: Readonly<Task>) => T): Promise<Omit<Overview, 'needs_you' | 'running' | 'recent'> & { needs_you: T[]; running: T[]; recent: T[] }>;
-  async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask?: (task: Readonly<Task>) => T) {
+  async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask: (task: Readonly<Task>) => T, records?: Promise<Task[]>): Promise<Omit<Overview, 'needs_you' | 'running' | 'recent'> & { needs_you: T[]; running: T[]; recent: T[] }>;
+  async overview<T extends Pick<Task, 'state' | 'needs_you' | 'declined' | 'project'>>(projectTask?: (task: Readonly<Task>) => T, records?: Promise<Task[]>) {
     const listed = await this.listProjects();
-    const tasks = projectTask ? await this.#listTaskRecords(listed, this.#readTaskRecord)
-      : await this.#listTaskRecords(listed, dir => this.#readTask(dir));
+    const tasks = await (records ?? this.#listTaskRecords(listed, projectTask ? this.#readTaskRecord : dir => this.#readTask(dir)));
     const rows = (selected: Task[]) => projectTask ? selected.map(task => structuredClone(projectTask(task))) : selected;
     // Colours are stable (by creation order) unless the owner picked one; the board order is the owner's.
     const auto = new Map([...listed].sort((x, y) => x.id.localeCompare(y.id)).map((p, index) => [p.id, PROJECT_COLORS[index % PROJECT_COLORS.length]]));
