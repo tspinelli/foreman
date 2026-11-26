@@ -29,4 +29,5 @@
 - When a retry lists the findings to fix, change only those. Reviewers block only on a listed item that is still not fixed, a new defect in lines changed that round, or a P1 that loses data, breaks a build or breaks Foreman's own runs. Report anything else as a follow-up note.
 - When a retry says the work is already on the branch (fixed or merged with main by hand), change no code. Return the result for the branch as it is, and list test_updates for every existing test the task edited.
 - Agents cannot start Try it, open local ports or run the read-isolation canary. Put those under how to check it as owner steps. Do not make them a condition for passing review or landing.
+- Add or update a focused test for changed behaviour before handing off the task.
 <!-- foreman:end -->
