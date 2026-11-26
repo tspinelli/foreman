@@ -251,6 +251,26 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--font-mono); }
 .update-list li { display: block; padding-block: var(--s2); }
 .update-list li + li { border: 0; }
 .update-list a { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.backlog-hint { margin: 0 0 var(--s2); }
+.backlog-rows > li {
+  grid-template-columns: var(--s4) var(--s5) auto minmax(0, 1fr) auto;
+  gap: 0 var(--s2);
+  padding: 0;
+  align-items: center;
+}
+.backlog-handle { grid-column: 1; color: var(--soft); cursor: grab; }
+.backlog-pick { grid-column: 2; }
+.backlog-rows .tnum { grid-column: 3; }
+.backlog-rows .backlog-title {
+  grid-column: 4; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.backlog-rows .actions { grid-column: 5; margin: 0; flex-wrap: nowrap; gap: 0; }
+.backlog-rows button.quiet { padding-inline: var(--s1); font-size: 0.8125rem; }
+.backlog-rows [data-backlog-move] { min-width: calc(var(--s4) + var(--s4)); }
+.backlog-rows button.quiet:disabled {
+  background: transparent; border-color: transparent; color: var(--soft);
+  opacity: 0.55; cursor: default; text-decoration: none;
+}
 .rows .meta { font-size: 0.8125rem; color: var(--soft); font-variant-numeric: tabular-nums; }
 .rows .sub { grid-column: 1 / -1; margin-top: var(--s1); font-size: 0.9rem; color: var(--soft); }
 .rows .sub code { font-family: var(--font-mono); overflow-wrap: anywhere; }
@@ -584,6 +604,16 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
   .rows { padding-inline: var(--s4); }
   .sheet > :is(.card, .rows, .prose, .table-wrap) { padding: 0; }
   .rows li { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+  .backlog-rows > li {
+    grid-template-columns: var(--s4) var(--s5) minmax(0, 1fr) auto;
+    gap: 0 var(--s1);
+    padding-bottom: var(--s2);
+  }
+  .backlog-rows .tnum { overflow: hidden; text-overflow: ellipsis; }
+  .backlog-rows .actions { grid-column: 4; grid-row: 1; }
+  .backlog-rows .backlog-title {
+    grid-column: 1 / -1; grid-row: 2; white-space: normal; overflow-wrap: anywhere;
+  }
   .rows li > .state, .rows li > .meta { justify-self: start; white-space: normal; }
   .rows .sub { margin: 0; }
   .field-row > button { flex: 1 1 auto; }

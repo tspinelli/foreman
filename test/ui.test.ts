@@ -7,6 +7,7 @@ import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 import { suggestionList } from '../src/ui/suggested-tasks.js';
 import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
+import { backlogHtml, bindBacklog } from '../src/ui/backlog-rows.js';
 import { fitText } from '../src/ui/ui-helpers.js';
 import { stageRail } from '../src/ui/stage-rail.js';
 import { mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
@@ -433,7 +434,7 @@ test('board and project render statuses, actions and backlog from task summaries
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] }, batchPicks: new Set() }).paint();',
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
-    overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    backlogHtml, bindBacklog() {}, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, _: number, html: string) => `<section><h2>${name}</h2>${html}</section>`,
     when: String, esc: String, tnum: String,
@@ -446,7 +447,27 @@ test('board and project render statuses, actions and backlog from task summaries
     assert.match(html, /Finished task/);
     assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
   }
-  assert.match(nodes.get('p-body')!.innerHTML, /data-batch-pick="demo-0002"/);
+  const html = nodes.get('p-body')!.innerHTML;
+  assert.match(html, /Include in the plan[\s\S]*draggable="true"[\s\S]*data-batch-pick="demo-0002" aria-label="Include Backlog task in batch"[\s\S]*<span class="tnum">demo-0002<\/span>[\s\S]*href="\/t\/demo-0002" title="Backlog task">Backlog task/);
+  assert.match(html, /title="Move up" disabled/);
+  assert.match(html, /title="Move down" disabled/);
+});
+
+test('dropping a backlog handle sends the reordered task IDs, including hidden rows', async () => {
+  const listeners = new Map<string, (event: object) => unknown>();
+  const list = { querySelectorAll: () => [] };
+  const body = { querySelector: (selector: string) => selector === '.backlog-rows' ? list : null };
+  const calls: unknown[] = [];
+  bindBacklog(body, ['a', 'b', 'c', 'hidden'].map(id => ({ id })), { p: 'demo', refresh() {} }, {
+    api: async (path: string, options: object) => { calls.push([path, options]); },
+    bind: (_node: unknown, type: string, listener: (event: object) => unknown) => listeners.set(type, listener),
+  });
+  const target = (key: string) => ({ matches: () => true, closest: () => ({ dataset: { key } }) });
+  const data = new Map();
+  const dataTransfer = { setData: data.set.bind(data), getData: data.get.bind(data) };
+  listeners.get('dragstart')!({ target: target('a'), dataTransfer });
+  await listeners.get('drop')!({ target: target('c'), dataTransfer, preventDefault() {} });
+  assert.deepEqual(calls, [['/api/projects/demo/backlog', { method: 'PUT', body: { order: ['b', 'c', 'a', 'hidden'] } }]]);
 });
 
 test('live task changes update the shared overview without refreshing unrelated page data', async () => {
@@ -564,6 +585,7 @@ test('opened research reports remain reachable on the project page until finishe
       return { querySelector: () => ({}), querySelectorAll: () => [] };
     }, title: '' },
     Event,
+    backlogHtml, bindBacklog() {}, api() {}, bind() {},
     hasPlan: (t: { plan?: string }) => Boolean(t.plan?.trim()),
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
@@ -592,7 +614,7 @@ test('opened research reports remain reachable on the project page until finishe
   Object.assign(page, { paintTickets() { jiraPainted = true; } });
   page.data.tasks.push({ ...task, id: 'saved-task', title: 'Saved task', state: 'inbox', backlog: true, created: '2026-11-17' } as typeof task);
   paint.call(page);
-  assert.match(rendered, /Backlog:.*Saved task/);
+  assert.match(rendered, /Backlog:[\s\S]*Saved task/);
   assert.match(rendered, /data-backlog-start="saved-task"/);
   assert.match(projectSource, /<div id="p-body" class="stack"><p class="empty">Loading…<\/p><\/div>\s*<div id="p-jira"><\/div>/, 'Jira lives outside the task refresh region');
   assert.doesNotMatch(rendered, /id="p-jira"/, 'task refresh cannot replace Jira controls or their draft values');

@@ -1,5 +1,6 @@
 import { view, trail, pmark, projectName, featuresModule, go, current, rememberDependencies, holdAnchor, jiraKeys, tnum, patch, remember, store, waitingRow, unreadFor, ticket, steady, row, hasPlan, recentRows, finishedRow, bind } from "./app.js";
 import { imagePreview } from "./ui-helpers.js";
+import { backlogHtml, bindBacklog } from "./backlog-rows.js";
 import { esc, md, when, api, section } from "./view-helpers.js";
 
 // A Jira ticket shown in place: what the reporter wrote, their comments and screenshots.
@@ -315,7 +316,7 @@ export const project = {
         <section class="card form"><h2>Plan a batch</h2><p class="hint">Tick 2 to 10 backlog items or Jira tickets, or choose how many to take from the top of the backlog. One agent plans them together. Work starts after you approve the batch.</p>
           <label for="batch-next">Next N by priority</label><select id="batch-next"><option value="">Use ticked items</option>${Array.from({ length: 9 }, (_, i) => i + 2).map(n => `<option value="${n}" ${this.batchNext === String(n) ? "selected" : ""}>Next ${n}</option>`).join("")}</select>
           <button id="batch-start" class="primary">Plan these together</button>${this.batchError ? `<p class="inline-error" role="alert">${esc(this.batchError)}</p>` : ""}</section>
-        ${section("Backlog", backlog.length, backlog.length ? `<ul class="rows">${backlog.slice(0, this.backlogLimit ?? 20).map((t, i) => `<li data-key="${esc(t.id)}">${!t.kind && (!hasPlan(t) || t.lane === "fast" && !t.started_at) && !reserved.has(t.id) ? `<label class="pick"><input type="checkbox" data-batch-pick="${esc(t.id)}" aria-label="Include ${esc(t.title)} in batch" ${this.batchPicks.has(t.id) ? "checked" : ""}> Include</label>` : ""}<a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a><div class="actions"><button class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${esc(t.title)} up" ${i === 0 ? "disabled" : ""}>Move up</button><button class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${esc(t.title)} down" ${i === backlog.length - 1 ? "disabled" : ""}>Move down</button><button class="quiet" data-backlog-start="${esc(t.id)}" ${reserved.has(t.id) ? "disabled" : ""}>${reserved.has(t.id) ? "In a batch" : "Start"}</button></div></li>`).join("")}</ul>${backlog.length > (this.backlogLimit ?? 20) ? '<button class="quiet" type="button" data-more-backlog>Show more backlog tasks</button>' : ""}` : `<p class="empty">Save tasks here to prioritize and start them later.</p>`)}
+        ${section("Backlog", backlog.length, backlogHtml(backlog, this, reserved, { esc, hasPlan }))}
         ${waiting.length ? section("Waiting to start", waiting.length, recentRows(waiting, (t) => row(t, { where: false, move: true }), "rows", "waiting-more")) : ""}
         ${finished.length ? section("Finished", this.data.finished_count ?? finished.length, `<ul class="rows">${finished.map(t => finishedRow(t, { where: false })).join("")}</ul>${this.data.finished_count > finished.length ? `<button class="quiet" type="button" data-more-finished ${this.finishedBusy ? "disabled" : ""}>${this.finishedBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.finishedError ? `<p class="inline-error" role="alert">${esc(this.finishedError)} Try Show more finished tasks again.</p>` : ""}`) : ""}`);
       const moreFinished = body.querySelector("[data-more-finished]");
@@ -327,22 +328,9 @@ export const project = {
         try { await this.refresh(true, true); }
         finally { this.finishedBusy = false; this.paint(); }
       };
-      const moreBacklog = body.querySelector("[data-more-backlog]");
-      if (moreBacklog) moreBacklog.onclick = () => { this.backlogLimit = (this.backlogLimit ?? 20) + 20; this.paint(); };
       body.querySelector("#batch-start").onclick = () => this.startBatch(false);
       body.querySelector("#batch-next").onchange = e => { this.batchNext = e.target.value; };
       body.querySelectorAll("[data-batch-pick]").forEach(c => c.onchange = () => { c.checked ? this.batchPicks.add(c.dataset.batchPick) : this.batchPicks.delete(c.dataset.batchPick); });
-      body.querySelectorAll("[data-backlog-move], [data-backlog-start]").forEach(button => bind(button, "click", async () => {
-        button.disabled = true;
-        try {
-          if (button.dataset.backlogStart) await api(`/api/tasks/${encodeURIComponent(button.dataset.backlogStart)}`, { method: "PUT", body: { backlog: false } });
-          else {
-            const order = backlog.map(t => t.id), i = Number(button.dataset.backlogMove), j = i + Number(button.dataset.direction);
-            [order[i], order[j]] = [order[j], order[i]];
-            await api(`/api/projects/${encodeURIComponent(this.p)}/backlog`, { method: "PUT", body: { order } });
-          }
-          await this.refresh();
-        } catch (error) { this.error = error.message; this.paint(); }
-      }));
+      bindBacklog(body, backlog, this, { api, bind });
     },
   };
