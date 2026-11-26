@@ -928,39 +928,42 @@ html { overflow-anchor: none; }
 .living-graph > .graph-actions label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .living-graph input[type="checkbox"] { accent-color: var(--accent); }
 .living-stage { background: var(--rail-bg); }
-.living-stage svg { display: block; width: 100%; height: auto; max-height: min(85svh, 44rem); }
-.living-labels { fill: var(--rail-ink); font: 600 16px var(--font-ui); text-anchor: middle; pointer-events: none; }
+.living-stage svg { display: block; width: 100%; height: auto; }
+.living-labels { fill: var(--rail-ink); font-family: var(--font-ui); font-weight: 600; text-anchor: middle; pointer-events: none; }
 .living-links, .living-notes path { fill: none; stroke: var(--rail-ink); stroke-opacity: .23; pointer-events: none; }
 .living-files, .living-notes { fill: var(--rail-ink); }
-.living-files circle, .living-notes rect { opacity: .64; cursor: pointer; }
+.living-files path { fill: none; stroke: var(--rail-ink); stroke-linecap: round; opacity: .42; pointer-events: none; }
+.living-files circle, .living-notes rect { opacity: .85; cursor: pointer; }
 .living-ring { cursor: pointer; }
 .living-hit { fill: transparent; }
-.living-mark { fill: var(--rail-bg); stroke: var(--ring); stroke-width: 3; }
+.living-mark { fill: var(--rail-bg); stroke: color-mix(in srgb, var(--ring) 82%, var(--rail-ink)); stroke-width: 2; }
 .living-halo { fill: none; stroke: var(--ring); stroke-width: 2; opacity: 0; pointer-events: none; }
 .living-ring:is([data-tone="progress"], [data-tone="waiting"], [data-tone="stuck"]) .living-halo { animation: living-breathe 4s ease-in-out infinite; }
 .living-ring[data-tone="waiting"] .living-halo { animation-duration: 5.5s; }
 .living-ring[data-tone="stuck"] .living-halo { animation-duration: 7s; }
 @keyframes living-breathe { 50% { opacity: .65; } }
 .living-stage .is-playing .living-halo { animation-play-state: paused; }
-.living-stage svg[data-highlight="true"] :is([data-node], [data-links]):not(.is-lit) { opacity: .25; }
+.living-stage svg[data-highlight="true"] [data-node]:not(.is-lit) { opacity: .25; }
 .living-stage [data-node].is-lit { opacity: 1; }
-.living-links path.is-lit { stroke-opacity: .8; stroke-width: 1.5; }
+.living-links path { stroke-opacity: var(--link-opacity, .52); }
 .living-legend { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); padding: 0; margin: 0; list-style: none; font-size: .875rem; }
 .living-legend li { display: flex; align-items: center; gap: var(--s2); }
-.living-legend li::before { content: ""; width: .85em; height: .85em; border: 2px solid var(--ring, var(--rail-ink)); border-radius: 50%; background: var(--rail-bg); }
+.living-legend li::before { content: ""; width: .85em; height: .85em; border: 2px solid color-mix(in srgb, var(--ring, var(--rail-ink)) 82%, var(--rail-ink)); border-radius: 50%; background: var(--rail-bg); }
 .living-legend [data-tone="landed"] { --ring: var(--map-landed); }
 .living-legend [data-tone="progress"] { --ring: var(--map-progress); }
 .living-legend [data-tone="waiting"] { --ring: var(--map-waiting); }
 .living-legend [data-tone="stuck"] { --ring: var(--map-stuck); }
 .living-selection, .living-tasks button { overflow-wrap: anywhere; }
 .living-selection p { max-width: 52rem; }
-.living-graph > .living-tasks { max-height: 14rem; overflow: auto; padding: var(--s2); gap: var(--s1); }
+.living-graph .living-tasks { max-height: 14rem; overflow: auto; padding: var(--s2); gap: var(--s1); }
 .living-tasks button { text-align: start; border-color: var(--line); }
 .living-tasks button[aria-pressed="true"] { border-color: var(--accent); color: var(--ink); background: var(--bg); }
-.living-graph .graph-search { min-width: min(100%, 13rem); }
+.living-graph input[type="range"] { max-width: 100%; }
+@media (prefers-reduced-motion: reduce) {
+  .living-stage .living-ring[data-tone] .living-halo { animation: none; }
+}
 @media (max-width: 40rem) {
   .living-graph .stage-track { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); }
-  .living-labels { font-size: 28px; }
 }
 .usage-choices { display: flex; flex-wrap: wrap; gap: var(--s1); }
 .usage-choices button.quiet { color: var(--accent); border-color: var(--button-line); cursor: pointer; }

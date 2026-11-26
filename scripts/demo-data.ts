@@ -6,9 +6,10 @@ import { propose } from '../src/core/proposals.ts';
 import { renderResearch } from '../src/core/research.ts';
 import type { ResearchReport } from '../src/core/types.ts';
 import type { Action, State } from '../src/core/index.ts';
+import { livingMapData } from './living-map-data.ts';
 
 const destination = process.argv[2];
-if (!destination) { console.error('Usage: node scripts/demo-data.ts <data-dir> [--update=N]'); process.exitCode = 1; }
+if (!destination) { console.error('Usage: node scripts/demo-data.ts <data-dir> [--update=N|--living-map]'); process.exitCode = 1; }
 else {
   const store = await ForemanStore.open(resolve(destination), { watch: false });
   try {
@@ -153,7 +154,23 @@ else {
       await store.writeNote('field-guide', note, content);
       await store.updateTask(task.id, current => ({ ...current, state: 'ready', result: content, research: { report, note } }));
     }
-    if (process.argv[3]) {
+    if (process.argv[3] === '--living-map') {
+      const project = 'field-atlas';
+      const repo = await store.path('demo-repos', project);
+      const { files, tasks } = livingMapData();
+      await atomicWrite(join(repo, files[0].label), '// Example path mentioned by the demo note.\n');
+      await store.writeProject({ id: project, name: 'Field Atlas', repo, subdir: '',
+        setup: '', checks: [], agent: 'claude', rules: '' });
+      await store.writeNote(project, 'accounts.md', `# Account notes\n\nReview \`${files[0].label}\` when updating account settings.\n`);
+      for (const example of tasks) {
+        await store.createTask(project, { title: example.title, request: 'Update this part of the field atlas.' }, task => ({
+          ...task, state: example.state, created: new Date(Date.parse(example.when) - 1800000).toISOString(),
+          started_at: new Date(Date.parse(example.when) - 1800000).toISOString(), updated: example.when,
+          result: example.files.map(id => id.slice(5)).join(', '),
+        }));
+      }
+      console.log(`Added Field Atlas with ${tasks.length} tasks and ${files.length} mapped files.`);
+    } else if (process.argv[3]) {
       const match = /^--update=([1-9]\d*)$/.exec(process.argv[3]);
       if (!match) throw new Error('Use --update=N with a positive task count.');
       const tasks = [];

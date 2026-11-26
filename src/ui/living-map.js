@@ -1,13 +1,8 @@
+import { hash, labelLine, labelSize, layoutMap } from './living-layout.js';
 import { bindStageRail, stageRail } from './stage-rail.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const kinds = { task: 'Task', file: 'File', note: 'Note', skill: 'Skill', rules: 'Rules' };
-const width = 960, height = 680;
-const clusterCenters = {
-  'Project root': [150, 105], 'src/core': [380, 135], 'src/server': [620, 120],
-  'src/ui': [805, 250], 'src/worker': [300, 330], 'src/integrations': [145, 485],
-  test: [580, 460], scripts: [815, 510], docs: [350, 540],
-};
 const activeStates = new Set(['planning', 'running', 'checking', 'landing']);
 const tones = {
   landed: ['Landed', '--map-landed'],
@@ -16,12 +11,6 @@ const tones = {
   stuck: ['Stuck', '--map-stuck'],
 };
 const stamp = value => Date.parse(value) || 0;
-const hash = value => {
-  let result = 2166136261;
-  for (const char of value) result = Math.imul(result ^ char.codePointAt(0), 16777619);
-  return (result >>> 0) / 4294967296;
-};
-
 export function graphState(task) {
   const key = task.state === 'done' && !task.unlanded && task.landed_work !== false ? 'landed'
     : task.state === 'stuck' ? 'stuck'
@@ -29,68 +18,6 @@ export function graphState(task) {
     : activeStates.has(task.state) ? 'progress' : 'quiet';
   const [label, color] = tones[key] ?? [{ done: 'Finished without landing', inbox: 'Inbox', queued: 'Queued', cancelled: 'Cancelled' }[task.state] || 'Pending', '--rail-ink'];
   return { key, label, color };
-}
-
-function fileArea(path) {
-  const parts = path.split('/');
-  return parts.length === 1 ? 'Project root' : parts[0] === 'src' && parts.length > 2 ? parts.slice(0, 2).join('/') : parts[0];
-}
-
-export function filePositions(paths) {
-  const areas = [...new Set(paths.map(fileArea))].sort();
-  const centers = new Map(Object.entries(clusterCenters));
-  const occupied = new Set();
-  const columns = 6, rowHeight = 180;
-  // Reserve rows below the named clusters. Hash to a column and probe each row in order.
-  for (const area of areas) {
-    if (centers.has(area)) continue;
-    const firstColumn = Math.floor(hash('area:' + area) * columns);
-    let offset = 0;
-    while (occupied.has(slotAt(offset))) offset++;
-    const slot = slotAt(offset);
-    occupied.add(slot);
-    centers.set(area, [(slot % columns + .5) * width / columns, height + 90 + Math.floor(slot / columns) * rowHeight]);
-
-    function slotAt(offset) {
-      return Math.floor(offset / columns) * columns + (firstColumn + offset) % columns;
-    }
-  }
-  return paths.map(path => {
-    const area = fileArea(path);
-    const [x, y] = centers.get(area);
-    const angle = 2 * Math.PI * hash('angle:' + path);
-    const radius = 66 * Math.sqrt(hash('radius:' + path));
-    return { area, x: x + radius * Math.cos(angle), y: y + radius * Math.sin(angle), labelX: x, labelY: y + 80 };
-  });
-}
-
-function taskPosition(task, files) {
-  const centers = new Map(files.map(file => [file.area, file]));
-  const groups = [...centers.values()];
-  const centerX = groups.reduce((sum, file) => sum + file.labelX, 0) / groups.length;
-  const centerY = groups.reduce((sum, file) => sum + file.labelY - 80, 0) / groups.length;
-  const angle = hash('task:' + task.id) * 2 * Math.PI;
-  const radius = groups.length === 1 ? 78 + 15 * hash(task.id) : 12 + 110 * hash(task.id);
-  return { x: centerX + Math.cos(angle) * radius, y: centerY + Math.sin(angle) * radius };
-}
-
-export function unlinkedPositions(count, { x, y, width, height }) {
-  const columns = Math.ceil(Math.sqrt(count * 2));
-  const spacing = 32;
-  return Array.from({ length: count }, (_, index) => {
-    const column = index % columns;
-    const rowSize = Math.min(columns, count - index + column);
-    return {
-      x: x + width / 2 + (column - (rowSize - 1) / 2) * spacing,
-      y: y + height + 36 + Math.floor(index / columns) * spacing,
-    };
-  });
-}
-
-export function mapViewBox({ x, y, width, height }) {
-  // Leave room for strokes and note markers, and limit magnification on sparse maps.
-  const w = Math.max(320, width + 48), h = Math.max(200, height + 48);
-  return [x + (width - w) / 2, y + (height - h) / 2, w, h];
 }
 
 const xy = point => `${point.x.toFixed(1)} ${point.y.toFixed(1)}`;
@@ -104,29 +31,44 @@ export function mountGraph(host, { project, api, go }) {
       <label>Playback position <input data-scrub type="range" min="0" max="1000" value="1000"><output class="hint" data-play-position aria-hidden="true">End of playback</output></label>
       <label><input data-notes type="checkbox"> Show notes</label>
     </div>
-    <p class="hint">Choose a period for task activity. Play it back or move the slider to see tasks reach their files in order. Show notes adds squares beside the files they mention.</p>
+    <p class="hint">Choose a period for task activity. Play it back or move the slider to watch tasks appear in order. Select a task to see it reach its files. Show notes adds squares beside the files they mention.</p>
+    <p class="hint" data-no-notes hidden>No notes mention files in this period. Try a longer period or visit the project’s Notes page.</p>
     <ul class="living-legend" aria-label="Task states">${Object.entries(tones).map(([key, [label]]) => `<li data-tone="${key}">${label}</li>`).join('')}<li>Other states</li></ul>
     <div class="graph-stage living-stage">
-      <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="File clusters and task rings. Use the task buttons below to explore."></svg>
+      <svg width="960" height="540" viewBox="0 0 960 540" role="img" aria-label="File clusters and task rings. Open Browse tasks on the map to explore with the keyboard."></svg>
     </div>
     <p class="hint" data-status role="status">Loading the map…</p>
     <section class="card stack living-selection" tabindex="-1" data-selection aria-label="Selected item" hidden></section>
-    <div class="graph-actions living-tasks" data-tasks role="group" aria-label="Tasks on the map"></div>
-    <details class="adv" data-explorer><summary>Open the original graph explorer</summary><p class="hint">Search or browse every kind of item, focus on connections, or arrange and pin items in 3D.</p><div data-classic></div></details>
+    <details class="adv" data-task-list hidden><summary>Browse tasks on the map</summary><div class="graph-actions living-tasks" data-tasks role="group" aria-label="Tasks on the map"></div></details>
+    <details class="adv" data-note-list hidden><summary>Browse notes on the map</summary><div class="graph-actions living-tasks" data-note-buttons></div></details>
   </section>`;
   const root = host.firstElementChild;
   const get = key => root.querySelector(`[data-${key}]`);
   const svg = root.querySelector('svg'), panel = get('selection'), taskButtons = get('tasks');
-  const play = get('play'), scrub = get('scrub'), status = get('status'), explorer = get('explorer');
+  const play = get('play'), scrub = get('scrub'), status = get('status');
   const playPosition = get('play-position');
   const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   const abort = new AbortController();
   const on = (element, event, fn) => element.addEventListener(event, fn, { signal: abort.signal });
   let nodes = new Map(), positions = new Map(), neighbors = new Map(), tasks = [], rings = [];
-  let files = [], notes = [], mappedFiles = new Set(), selection = null, hovered = null, shownItem = null, railRequest = 0;
-  let graphData, fingerprint, disposed = false, generation = 0, classic, frame = 0, playing = false, previous = null;
-  let fraction = 1, start = 0, end = 1, ready = false;
+  let files = [], notes = [], selection = null, hovered = null, shownItem = null, railRequest = 0;
+  let fingerprint, disposed = false, generation = 0, frame = 0, playing = false, previous = null;
+  let fraction = 1, start = 0, end = 1, ready = false, stageWidth = 0, activeRing;
+  let links, focusFiles, clip, previousLinkReach;
+  const stage = svg.parentElement;
+  const metrics = document.createElement('canvas').getContext('2d');
+  metrics.font = `600 ${labelSize}px ${getComputedStyle(root).getPropertyValue('--font-ui')}`;
+  const measure = text => metrics.measureText(text).width;
+
+  const observer = new ResizeObserver(([entry]) => {
+    const width = Math.floor(entry.contentRect.width);
+    if (width > 40 && width !== stageWidth) {
+      stageWidth = width;
+      if (ready) draw();
+    }
+  });
+  observer.observe(stage);
 
   function paintSelection() {
     const item = nodes.get(hovered ?? selection);
@@ -137,7 +79,7 @@ export function mountGraph(host, { project, api, go }) {
     if (!item) { panel.replaceChildren(); return; }
     const related = neighbors.get(item.id);
     const files = [...related.keys()].map(id => nodes.get(id)).filter(node => node.kind === 'file');
-    const areas = [...new Set(files.map(file => positions.get(file.id).area))];
+    const areas = [...new Set(files.map(file => positions.get(file.id)?.area).filter(Boolean))];
     const state = item.kind === 'task' ? graphState(item) : null;
     const id = item.id.slice(item.kind.length + 1);
     panel.innerHTML = `<div class="graph-panel-top"><span class="hint">${esc(state ? id : kinds[item.kind])}</span>
@@ -174,9 +116,16 @@ export function mountGraph(host, { project, api, go }) {
   function highlight() {
     const item = hovered ?? selection;
     const related = neighbors.get(item);
+    activeRing = rings.find(ring => ring.task.id === item);
+    previousLinkReach = undefined;
+    links.setAttribute('d', activeRing ? linksPath(activeRing.point, activeRing.touched) : '');
+    if (activeRing) links.style.setProperty('--link-opacity', Math.min(.52, 3 / Math.sqrt(activeRing.touched.length)));
+    focusFiles.innerHTML = activeRing ? activeRing.touched.map(file =>
+      `<circle data-node="${esc(file.id)}" cx="${file.x}" cy="${file.y}" r="3"><title>${esc(file.label)}</title></circle>`).join('') : '';
+    renderLinks();
     svg.dataset.highlight = String(Boolean(item));
-    for (const element of svg.querySelectorAll('[data-node], [data-links]')) {
-      const id = element.dataset.node ?? element.dataset.links;
+    for (const element of svg.querySelectorAll('[data-node]')) {
+      const id = element.dataset.node;
       element.classList.toggle('is-lit', id === item || Boolean(related?.has(id)));
     }
     for (const button of taskButtons.children) button.setAttribute('aria-pressed', String(button.dataset.select === selection));
@@ -184,9 +133,33 @@ export function mountGraph(host, { project, api, go }) {
   }
 
   function renderNotes() {
-    svg.querySelector('[data-note-layer]').innerHTML = get('notes').checked ? notes.filter(({ file }) => mappedFiles.has(file.id)).map(({ note, file, x, y }) =>
+    const shown = get('notes').checked;
+    svg.querySelector('[data-note-layer]').innerHTML = shown ? notes.map(({ note, file, x, y }) =>
       `<path d="M${xy(file)}L${x} ${y}"/><rect data-node="${esc(note.id)}" x="${x - 3}" y="${y - 3}" width="6" height="6"><title>${esc(note.label)}</title></rect>`).join('') : '';
+    const distinct = new Map(notes.map(({ note }) => [note.id, note]));
+    get('no-notes').hidden = !shown || distinct.size > 0;
+    get('note-list').hidden = !shown || distinct.size === 0;
+    get('note-buttons').innerHTML = shown ? [...distinct.values()].map(note =>
+      `<button class="quiet" type="button" data-select="${esc(note.id)}">${esc(note.label)}</button>`).join('') : '';
     highlight();
+  }
+
+  function renderLinks() {
+    const ring = activeRing;
+    const reach = ring?.visible ? ring.lastReach : 0;
+    if (reach === previousLinkReach) return;
+    previousLinkReach = reach;
+    links.toggleAttribute('hidden', reach === 0);
+    focusFiles.toggleAttribute('hidden', reach === 0);
+    for (const layer of [links, focusFiles]) {
+      if (reach > 0 && reach < 1) layer.setAttribute('clip-path', 'url(#living-reach)');
+      else layer.removeAttribute('clip-path');
+    }
+    if (reach > 0 && reach < 1) {
+      clip.setAttribute('cx', ring.point.x);
+      clip.setAttribute('cy', ring.point.y);
+      clip.setAttribute('r', ring.distance * reach);
+    }
   }
 
   function renderTimeline() {
@@ -203,7 +176,6 @@ export function mountGraph(host, { project, api, go }) {
       const reach = !visible ? 0 : motion.matches || fraction === 1 ? 1 : Math.min(1, (time - ring.appears) / ring.reach);
       if (ring.visible !== visible) {
         ring.marker.toggleAttribute('hidden', !visible);
-        ring.lines?.toggleAttribute('hidden', !visible);
         ring.button.hidden = !visible;
         ring.visible = visible;
       }
@@ -211,19 +183,13 @@ export function mountGraph(host, { project, api, go }) {
         const state = settled ? ring.state : { key: 'progress', label: tones.progress[0], color: tones.progress[1] };
         ring.marker.dataset.tone = state.key;
         ring.marker.style.setProperty('--ring', `var(${state.color})`);
-        ring.marker.querySelector('title').textContent = `${ring.task.id.slice(5)} · ${ring.task.label} · ${state.label}`;
-        ring.button.querySelector('.hint').textContent = `· ${state.label}`;
+        ring.marker.querySelector('title').textContent = `${ring.task.label} (${state.label})`;
+        ring.button.querySelector('.hint').textContent = `(${state.label})`;
         ring.settled = settled;
       }
-      if (visible && ring.lines && ring.lastReach !== reach) {
-        if (reach === 1) ring.lines.removeAttribute('clip-path');
-        else {
-          ring.lines.setAttribute('clip-path', `url(#living-reach-${ring.index})`);
-          ring.clip.setAttribute('r', (ring.distance * reach).toFixed(1));
-        }
-        ring.lastReach = reach;
-      }
+      ring.lastReach = reach;
     }
+    renderLinks();
   }
 
   function stop() {
@@ -254,50 +220,66 @@ export function mountGraph(host, { project, api, go }) {
     start = visible.length ? Math.max(cutoff, begins(visible[0])) : cutoff;
     const last = visible.reduce((latest, task) => Math.max(latest, activity(task)), start);
     end = last + Math.max(1000, .08 * (last - start));
-    rings = visible.map((task, index) => {
-      const touched = [...neighbors.get(task.id).keys()].map(id => positions.get(id)).filter(Boolean);
-      const appears = Math.max(start, begins(task)), lands = stamp(task.landed);
-      const reach = Math.max(1, Math.min((end - start) / 25, lands > appears ? lands - appears : Infinity));
-      const point = touched.length ? taskPosition(task, touched) : null;
-      const distance = touched.reduce((max, file) => Math.max(max, Math.hypot(file.x - point.x, file.y - point.y)), 0);
-      return { index, task, files: touched, point, distance, state: graphState(task), appears, lands, reach };
+    rings = visible.map(task => ({
+      task,
+      files: [...neighbors.get(task.id).keys()].filter(id => nodes.get(id).kind === 'file'),
+      state: graphState(task), appears: Math.max(start, begins(task)), lands: stamp(task.landed),
+    }));
+    const mapped = new Set(rings.flatMap(ring => ring.files));
+    const periodFiles = range === 'all' ? files : files.filter(file => mapped.has(file.id));
+    const width = stageWidth ||= Math.floor(svg.getBoundingClientRect().width) || 960;
+    const narrow = Math.max(0, Math.min(1, (800 - width) / 320));
+    const height = width * (9 / 16 + narrow * (1.45 - 9 / 16));
+    const layout = layoutMap(periodFiles, rings, { width, height }, measure);
+    positions = layout.positions;
+    notes = [...nodes.values()].filter(node => node.kind === 'note').flatMap(note =>
+      [...neighbors.get(note.id).keys()].map(id => positions.get(id)).filter(Boolean).map(file => {
+        const angle = hash(note.id + file.id) * 2 * Math.PI;
+        return { note, file, x: file.x + 6 * Math.cos(angle), y: file.y + 6 * Math.sin(angle) };
+      }));
+    rings.forEach((ring, index) => {
+      ring.point = layout.points[index];
+      ring.touched = ring.files.map(id => positions.get(id));
+      ring.distance = ring.touched.reduce((max, file) => Math.max(max, Math.hypot(file.x - ring.point.x, file.y - ring.point.y)), 0);
+      ring.reach = Math.max(1, Math.min((end - start) / 25, ring.lands > ring.appears ? ring.lands - ring.appears : Infinity));
     });
-    mappedFiles = new Set(range === 'all' ? files.map(file => file.id) : rings.flatMap(ring => ring.files.map(file => file.id)));
-    const periodFiles = files.filter(file => mappedFiles.has(file.id));
-    const clusters = new Map(periodFiles.map(file => [file.area, file]));
-    const linked = rings.filter(ring => ring.point);
-    const unlinked = rings.filter(ring => !ring.point);
-    svg.innerHTML = `<g data-map-content><defs>${linked.map(({ index, point }) => `<clipPath id="living-reach-${index}"><circle cx="${point.x}" cy="${point.y}" r="0"/></clipPath>`).join('')}</defs>
-      <g class="living-links">${linked.map(({ task, point, files }) => `<path data-links="${esc(task.id)}" d="${linksPath(point, files)}"/>`).join('')}</g>
-      <g class="living-files">${periodFiles.map(file => `<circle data-node="${esc(file.id)}" cx="${file.x}" cy="${file.y}" r="2.7"><title>${esc(file.label)}</title></circle>`).join('')}</g>
-      <g class="living-labels">${[...clusters.values()].map(({ area, labelX, labelY }) => `<text x="${labelX}" y="${labelY}">${esc(area)}</text>`).join('')}</g>
-      <g class="living-notes" data-note-layer></g><g data-rings></g></g>`;
-    const content = svg.querySelector('[data-map-content]');
-    // A drawing surface that cannot measure itself is treated as filling the default view.
-    const measure = () => typeof content.getBBox === 'function' ? content.getBBox() : { x: 0, y: 0, width, height };
-    if (unlinked.length) {
-      // Include linked ring and label extents when reserving the edge rows.
-      const bounds = measure();
-      const linkedBottom = linked.reduce((bottom, { point }) => Math.max(bottom, point.y + 13), bounds.y + bounds.height);
-      const points = unlinkedPositions(unlinked.length, { x: bounds.x, y: bounds.y, width: bounds.width, height: linkedBottom - bounds.y });
-      unlinked.forEach((ring, index) => { ring.point = points[index]; });
-    }
-    content.querySelector('[data-rings]').innerHTML = rings.map(({ task, point, state }) => `<g class="living-ring" data-node="${esc(task.id)}" transform="translate(${xy(point)})">
-        <title>${esc(task.id.slice(5))} · ${esc(task.label)} · ${esc(state.label)}</title>
-        <circle class="living-halo" r="12"/><circle class="living-hit" r="10"/><circle class="living-mark" r="6"/>
-      </g>`).join('');
-    svg.setAttribute('viewBox', mapViewBox(measure()).join(' '));
+    svg.setAttribute('viewBox', `0 0 ${width} ${layout.bounds.height}`);
+    svg.setAttribute('width', width);
+    svg.setAttribute('height', layout.bounds.height);
+    svg.innerHTML = `<defs><clipPath id="living-reach"><circle r="0"/></clipPath></defs>
+      <g class="living-files">${layout.areas.map(area => {
+        const radius = area.files.length > 20 ? 1.15 : 1.9;
+        const marks = area.files.map(file =>
+          `M${xy(positions.get(file.id))}h.01`).join('');
+        return `<path d="${marks}" stroke-width="${radius * 2}"/>`;
+      }).join('')}</g>
+      <g class="living-links"><path data-links/></g>
+      <g class="living-files" data-focus-files></g>
+      <g class="living-labels" font-size="${labelSize}">${layout.areas.map(area =>
+        `<text>${area.lines.map((line, index) => `<tspan x="${area.x}" y="${area.y + labelLine * index}">${esc(line)}</tspan>`).join('')}</text>`).join('')}</g>
+      <g class="living-notes" data-note-layer></g>
+      <g>${rings.map(({ task, point, state }) => `<g class="living-ring" data-node="${esc(task.id)}" transform="translate(${xy(point)})">
+        <title>${esc(task.label)} (${esc(state.label)})</title>
+        <circle class="living-halo" r="${layout.ringRadius}"/><circle class="living-hit" r="${layout.ringRadius}"/><circle class="living-mark" r="${layout.ringRadius - 1}"/>
+      </g>`).join('')}</g>`;
     const focused = taskButtons.contains(document.activeElement) ? document.activeElement.dataset.select : null;
-    taskButtons.innerHTML = rings.map(({ task, state }) => `<button class="quiet" type="button" data-select="${esc(task.id)}" aria-pressed="false">${esc(task.id.slice(5))} · ${esc(task.label)} <span class="hint">· ${esc(state.label)}</span></button>`).join('');
-    const markers = svg.querySelectorAll('.living-ring'), lines = svg.querySelectorAll('[data-links]');
-    const clips = svg.querySelectorAll('clipPath circle');
+    taskButtons.innerHTML = rings.map(({ task, state }) => `<button class="quiet" type="button" data-select="${esc(task.id)}" aria-pressed="false">${esc(task.label)} <span class="hint">(${esc(state.label)})</span></button>`).join('');
+    const markers = svg.querySelectorAll('.living-ring');
     rings.forEach((ring, index) => Object.assign(ring, { marker: markers[index], button: taskButtons.children[index] }));
-    linked.forEach((ring, index) => Object.assign(ring, { lines: lines[index], clip: clips[index] }));
+    activeRing = null;
+    links = svg.querySelector('[data-links]');
+    focusFiles = svg.querySelector('[data-focus-files]');
+    clip = svg.querySelector('clipPath circle');
+    previousLinkReach = undefined;
+    shownItem = null;
     if (focused) rings.find(ring => ring.task.id === focused)?.button.focus({ preventScroll: true });
     if (!rings.some(ring => ring.task.id === hovered)) hovered = null;
+    if (nodes.get(selection)?.kind === 'task' && !rings.some(ring => ring.task.id === selection)) selection = null;
+    if (nodes.get(selection)?.kind === 'file' && !positions.has(selection)) selection = null;
+    get('task-list').hidden = rings.length === 0;
     play.disabled = scrub.disabled = rings.length === 0;
-    status.textContent = rings.length ? `${rings.length} ${rings.length === 1 ? 'task' : 'tasks'} in this period · ${periodFiles.length} mapped files`
-      : 'No task activity in this period. Choose a longer period or open the original explorer to browse other items.';
+    status.textContent = rings.length ? `${rings.length} ${rings.length === 1 ? 'task' : 'tasks'} in this period, with ${periodFiles.length} mapped files`
+      : 'No task activity in this period. Choose a longer period or return to the original graph to browse other items.';
     renderTimeline();
     renderNotes();
   }
@@ -310,29 +292,31 @@ export function mountGraph(host, { project, api, go }) {
   on(play, 'click', () => {
     if (playing) { stop(); return; }
     if (fraction === 1) fraction = 0;
-    selection = hovered = null; highlight();
+    hovered = null; highlight();
     playing = true; play.textContent = 'Pause playback'; svg.classList.add('is-playing');
     renderTimeline(); frame = requestAnimationFrame(tick);
   });
   on(scrub, 'input', () => {
     fraction = Number(scrub.value) / 1000;
-    stop(); hovered = selection = null; highlight(); renderTimeline();
+    stop(); hovered = null; highlight(); renderTimeline();
   });
   on(motion, 'change', () => { if (ready) renderTimeline(); });
   on(document, 'visibilitychange', () => { if (document.hidden && playing) stop(); });
   on(svg, 'pointermove', event => {
-    if (event.pointerType === 'touch') return;
+    if (!ready || event.pointerType === 'touch') return;
     const id = event.target.closest('[data-node]')?.dataset.node;
     const next = id && nodes.get(id)?.kind === 'task' ? id : null;
     if (next !== hovered && !panel.contains(document.activeElement)) { hovered = next; highlight(); }
   });
-  // Keep the last hovered card available when the pointer leaves the map for its link.
+  on(svg, 'pointerleave', () => {
+    if (hovered) { hovered = null; highlight(); }
+  });
   on(svg, 'click', event => {
+    if (!ready) return;
     const id = event.target.closest('[data-node]')?.dataset.node;
     selection = id ?? null; hovered = null; highlight();
   });
   on(root, 'click', event => {
-    if (explorer.contains(event.target)) return;
     const target = event.target.closest('[data-select], [data-open], [data-clear]');
     if (!target) return;
     if (target.hasAttribute('data-open')) {
@@ -342,43 +326,22 @@ export function mountGraph(host, { project, api, go }) {
     const fromPanel = panel.contains(target);
     const old = selection ?? hovered;
     selection = target.dataset.select ?? null; hovered = null; highlight();
-    if (selection && taskButtons.contains(target) && event.detail === 0) panel.focus();
+    if (selection && !fromPanel && event.detail === 0) panel.focus();
     if (fromPanel) {
       if (selection) panel.querySelector('[data-clear]')?.focus();
-      else (rings.find(ring => ring.task.id === old && !ring.button.hidden)?.button || play).focus();
+      else (get('task-list').open && rings.find(ring => ring.task.id === old && !ring.button.hidden)?.button || play).focus();
     }
   });
-  on(explorer, 'toggle', async () => {
-    if (!explorer.open) return;
-    if (classic) { classic.reload(); return; }
-    const legacy = await import('./graph.js');
-    if (!disposed && explorer.open && !classic) {
-      classic = legacy.mountGraph(get('classic'), { project, go, async api(path) {
-        const data = graphData ?? await api(path);
-        const files = data.nodes.filter(node => node.kind === 'file').slice(0, 60);
-        const nodes = [...data.nodes.filter(node => node.kind !== 'file'), ...files];
-        const ids = new Set(nodes.map(node => node.id));
-        return { nodes, edges: data.edges.filter(edge => ids.has(edge.from) && ids.has(edge.to)) };
-      } });
-    }
-  });
-
   async function reload() {
     const version = ++generation;
     try {
       const data = await api(`/api/projects/${encodeURIComponent(project)}/graph`);
       if (disposed || version !== generation || !host.isConnected) return;
-      graphData = data;
-      if (explorer.open) classic?.reload();
       const signature = JSON.stringify(data);
       if (fingerprint === signature) return;
-      fingerprint = signature;
       nodes = new Map(data.nodes.map(node => [node.id, node]));
       tasks = data.nodes.filter(node => node.kind === 'task');
-      const fileNodes = data.nodes.filter(node => node.kind === 'file');
-      const layout = filePositions(fileNodes.map(node => node.label));
-      files = fileNodes.map((node, index) => ({ ...node, ...layout[index] }));
-      positions = new Map(files.map(file => [file.id, file]));
+      files = data.nodes.filter(node => node.kind === 'file');
       neighbors = new Map(data.nodes.map(node => [node.id, new Map()]));
       function connect(from, to, why) {
         const related = neighbors.get(from);
@@ -386,15 +349,11 @@ export function mountGraph(host, { project, api, go }) {
         related.get(to).add(why);
       }
       for (const { from, to, why } of data.edges) { connect(from, to, why); connect(to, from, why); }
-      notes = data.nodes.filter(node => node.kind === 'note').flatMap(note =>
-        [...neighbors.get(note.id).keys()].map(id => positions.get(id)).filter(Boolean).map(file => {
-          const angle = hash(note.id + file.id) * 2 * Math.PI;
-          return { note, file, x: file.x + 10 * Math.cos(angle), y: file.y + 10 * Math.sin(angle) };
-        }));
       ready = true;
       if (!nodes.has(selection)) selection = null;
       if (!nodes.has(hovered)) hovered = null;
       draw();
+      fingerprint = signature;
     } catch (error) {
       if (!disposed && version === generation) status.textContent = `Could not load the map. Reload the page to try again. ${error.message}`;
     }
@@ -402,5 +361,5 @@ export function mountGraph(host, { project, api, go }) {
 
   play.disabled = scrub.disabled = true;
   reload();
-  return { reload, unmount() { disposed = true; stop(); abort.abort(); classic?.unmount(); } };
+  return { reload, unmount() { disposed = true; stop(); abort.abort(); observer.disconnect(); } };
 }
