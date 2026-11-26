@@ -1,5 +1,45 @@
-import { view, store, api, esc, patch, bind, trail, folderPath, projectName, when, md, loadOverview, mountDiff, setupModule, insightsModule, projectFields, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, MODEL_STEPS, modelRuleFields, readModelRule, wireModelRule, setModelFields, refreshModelInheritance, routingRows } from "./app.js";
-import { layoutSettingRows, panelSaves, saveFeedback } from "./settings-controls.js";
+import { view, store, api, esc, patch, bind, trail, folderPath, projectName, when, md, loadOverview, mountDiff, setupModule, insightsModule, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, MODELS, MODEL_STEPS, modelRuleFields, readModelRule, wireModelRule, setModelFields, refreshModelInheritance, routingRows } from "./app.js";
+import { layoutSettingRows, panelSaves, saveFeedback, mountSettingsSections, settingsNav } from "./settings-controls.js";
+import { projectFieldGroups } from "./project-fields.js";
+
+const sections = {
+  basics: "Basics",
+  checks: "Checks",
+  release: "Try it and release",
+  connections: "Jira and Telegram",
+  agents: "Agents and lanes",
+  preparation: "Preparation and shared files",
+};
+
+const anchors = { "#pf-setup-review": "preparation", "#pf-adv": "preparation", "#project-map": "preparation" };
+
+function panel(id, body) {
+  return `<section class="stack settings-panel" id="settings-${id}" aria-labelledby="settings-title-${id}" hidden>
+    <h2 id="settings-title-${id}">${sections[id]}</h2>${body}</section>`;
+}
+
+function projectPanels(project, branches, path) {
+  const fields = projectFieldGroups(project, branches);
+  const card = body => `<div class="card form">${body}</div>`;
+  return [
+    panel("basics", card(`<div class="setting-row"><div><strong>Repository</strong><p class="hint">Open this project’s folder on this Mac.</p></div><div class="setting-control prose actions flush">${folderPath(path)}<button type="button" class="quiet" data-open-folder="${esc(project.id)}" data-folder="project">Open in Finder</button></div></div>
+      ${fields.basics}`)),
+    panel("checks", card(`${fields.tests}${fields.extraChecks}${fields.build}
+      <details class="adv"><summary>Review</summary><div id="project-review-model" class="form"><p class="empty">Loading the review model…</p></div></details>
+      ${fields.security}${fields.overlap}`)),
+    panel("release", card(`${fields.targets}${fields.releaseCommand}
+      <div class="setting-row"><div><strong>Build number source</strong><p class="hint">Foreman reads the number from the project’s base branch.</p></div><div class="setting-control">Xcode project version, then the BUILD file</div></div>
+      <details class="adv"><summary>Release checks, notes and exports</summary><div class="form">${fields.releaseOptions}</div></details>`)),
+    panel("connections", fields.connections),
+    panel("agents", card(`${fields.coder}${fields.quick}${fields.critic}
+      <details class="adv"><summary>Research</summary><div class="form">${fields.research}</div></details>`)
+      + '<section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section><section id="kind-models" class="card form"></section>'),
+    panel("preparation", `<div class="card"><details class="adv" id="pf-setup-review"><summary>Check this project’s setup</summary><div class="form" id="project-setup"></div></details></div>
+      <div class="card form"><details class="adv" id="pf-adv"><summary>Prepare a task copy</summary><div class="form">${fields.preparation}${setupModule.retentionField(project)}</div></details>
+      <details class="adv"><summary>Rules and shared instructions</summary><div class="form">${fields.rules}</div></details>
+      <details class="adv"><summary>Project map</summary><div class="form"><label><input id="pf-map" type="checkbox" ${(project.project_map ?? ["ibird-react", "db"].includes(project.id)) ? "checked" : ""}> Keep a project map</label><p class="hint">Let agents use a guide to the project’s structure after you review it.</p><div id="project-map"></div></div></details></div>`),
+  ].join("");
+}
 
 export const projectSettings = {
     async load({ p }) {
@@ -12,13 +52,12 @@ export const projectSettings = {
       ]);
       if (!root.isConnected) return;
       const project = { ...data.project, share_access: data.share_access, shared_rules_default: data.shared_rules_default };
-      const branches = branchInfo?.branches?.length ? [...new Set([project.base, ...branchInfo.branches])] : undefined;
-      root.innerHTML = `${saveFeedback}<form class="form project-form" id="pf" autocomplete="off">
-        <div class="card form"><h2>Project folder</h2><div class="prose actions flush">${folderPath(project.repo + (project.subdir ? "/" + project.subdir : ""))}<button type="button" class="quiet" data-open-folder="${esc(p)}" data-folder="project">Open in Finder</button></div><p class="hint">Open in Finder shows this folder on this Mac.</p></div>
-        <section class="card form" id="pf-setup-review"></section>
-        ${projectFields(project, branches)}
-        <section class="card form"><h2>Project map</h2><label><input id="pf-map" type="checkbox" ${(project.project_map ?? ["ibird-react", "db"].includes(p)) ? "checked" : ""}> Keep a project map</label><p class="hint">Let agents use a guide to the project’s structure after you review it.</p><div id="project-map"></div></section>
-        </form><section id="project-tuning" class="stack"><p class="empty">Loading models…</p></section><section id="kind-models" class="card form"></section>`;
+      const branches = branchInfo?.branches?.length ? [...new Set([project.base, ...branchInfo.branches].filter(Boolean))] : undefined;
+      const path = project.repo + (project.subdir ? "/" + project.subdir : "");
+      root.className = "settings-layout";
+      root.innerHTML = `${settingsNav(sections, "Project settings sections")}
+        <form class="stack form project-form" id="pf" autocomplete="off">${saveFeedback}${projectPanels(project, branches, path)}</form>`;
+      mountSettingsSections(root, location, history, sections, `/p/${encodeURIComponent(p)}/settings`, anchors);
       const form = root.querySelector("#pf");
       layoutSettingRows(form);
       const mapPanel = document.getElementById("project-map"), mapUrl = `/api/projects/${encodeURIComponent(p)}/map`;
@@ -46,15 +85,19 @@ export const projectSettings = {
         catch (err) { button.disabled = false; mapPanel.append(err.message); }
       };
       void this.mapRefresh();
-      setupModule.mountSetup(document.getElementById("pf-setup-review"), { api, mountDiff, folder: project.repo + (project.subdir ? "/" + project.subdir : ""), project: p });
-      if (["#pf-setup-review", "#project-map"].includes(location.hash)) document.getElementById(location.hash.slice(1)).scrollIntoView();
+      setupModule.mountSetup(document.getElementById("project-setup"), { api, mountDiff, folder: path, project: p });
+      if (Object.hasOwn(anchors, location.hash)) {
+        const anchor = document.getElementById(location.hash.slice(1));
+        anchor.closest("details").open = true;
+        anchor.scrollIntoView();
+      }
       const tuning = mountProjectTuning(project);
       this.refreshSettings = async () => {
-        await Promise.all([paintProjectConnections(p), this.mapRefresh(), (await tuning)?.()]);
+        await Promise.all([paintProjectConnections(p, layoutSettingRows), this.mapRefresh(), (await tuning)?.()]);
       };
       const workflow = async jira => {
         await paintJiraOptions(p, jira);
-        if (root.isConnected) layoutSettingRows(form);
+        if (root.isConnected) layoutSettingRows(form.querySelector("#pf-jira-opts"));
       };
       const read = () => {
         const fields = readProjectFields(project.prepare);
@@ -75,16 +118,17 @@ export const projectSettings = {
         }
         void loadOverview().catch(() => {});
       };
-      bindProjectForm(form, read, write, root.querySelector(".setting-feedback"), project);
+      bindProjectForm(form, read, write, form.firstElementChild, project);
       void workflow(project.jira);
       void paintJiraPicker(p);
       wireRuleHelp(p);
-      await paintProjectConnections(p);
+      await paintProjectConnections(p, layoutSettingRows);
     },
 };
 
 async function mountProjectTuning(project) {
   const p = project.id, host = document.getElementById("project-tuning");
+  const review = document.getElementById("project-review-model");
   const routingUrl = "/api/providers?project=" + encodeURIComponent(p);
   let data, providerInfo, error = "";
   host.insertAdjacentHTML("beforebegin", saveFeedback);
@@ -95,7 +139,11 @@ async function mountProjectTuning(project) {
     const catalog = await api("/api/models").catch(() => null);
     for (const agent of ["claude", "codex"]) if (catalog?.agents?.[agent]?.some(model => model.id)) MODELS[agent] = catalog.agents[agent];
     [data, providerInfo] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl)]);
-  } catch (e) { host.innerHTML = `<p class="inline-error" role="alert">${esc(e.message)}</p>`; return; }
+  } catch (e) {
+    const message = `<p class="inline-error" role="alert">${esc(e.message)} Reopen Project settings to try again.</p>`;
+    host.innerHTML = review.innerHTML = message;
+    return;
+  }
   if (!host.isConnected) return;
   const { mountKindModels } = await import("./page-models.js");
   if (!host.isConnected) return;
@@ -112,11 +160,13 @@ async function mountProjectTuning(project) {
     const trialStep = host.querySelector("#trial-step")?.value || "plan";
     const trialEffort = host.querySelector("#trial-effort")?.value || "low";
     const own = overrides();
-    patch(host, `<form class="card form" id="project-models"><h2>Models for this project</h2><p class="hint">These choices override the global ones in Settings for this project only. Changes apply to runs that start afterwards.</p>
-      ${MODEL_STEPS.map((step) => modelRuleFields(`pg-${step}`, step, own.general[step], globalRule(step), "Same as global")).join("")}
+    patch(review, modelRuleFields("pg-review", "review", own.general.review, globalRule("review"), "Same as global"));
+    layoutSettingRows(review);
+    patch(host, `<div class="card form" id="project-models"><h2>Models for this project</h2><p class="hint">These choices override the global ones in Settings for this project only. Changes apply to runs that start afterwards.</p>
+      ${MODEL_STEPS.filter(step => step !== "review").map((step) => modelRuleFields(`pg-${step}`, step, own.general[step], globalRule(step), "Same as global")).join("")}
       <div id="project-routing">${routingRows(providerInfo)}</div>
       <details class="adv" id="project-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map((step) => modelRuleFields(`ps-${step}`, step, own.small[step], own.general[step] || data.global?.small?.[step] || globalRule(step))).join("")}</div></details>
-      </form>
+      </div>
       ${data.trial?.category ? "" : `<section class="card form"><h3>Effort trial for small tasks</h3><p class="hint">Choose one step and effort for new small tasks. Planning trials apply when a task is already sized small before its first plan, such as a small follow-up created from research or a small option chosen from a plan. Foreman checks hourly and stops the trial if acceptance falls or fix rounds rise beyond the allowed margin.</p>
       ${data.trial ? `<strong>${esc(data.trial.step)}, ${esc(data.trial.effort)} effort</strong>
         <ul class="rows"><li>Trial: ${insightsModule.outcomeText(data.trial.evaluation.trial)}</li><li>Normal: ${insightsModule.outcomeText(data.trial.evaluation.normal)}</li></ul>
@@ -133,9 +183,7 @@ async function mountProjectTuning(project) {
       bind(document.getElementById(`mr-pg-${step}-a`), "change", update, "inheritance");
       bind(document.getElementById(`mr-pg-${step}-slot`), "change", update, "inheritance");
     }
-    const form = host.querySelector("#project-models");
     layoutSettingRows(host);
-    bind(form, "submit", e => e.preventDefault());
     for (const step of MODEL_STEPS) {
       for (const [prefix, scope, key] of [[`pg-${step}`, "general", "model_rules"], [`ps-${step}`, "small", "model_rules_small"]]) {
         const inherited = () => scope === "general" ? globalRule(step) : smallFallback(step);
@@ -155,6 +203,7 @@ async function mountProjectTuning(project) {
           }
         };
         const changed = () => {
+          (prefix === "pg-review" ? review.closest("details") : host).before(feedback);
           const rule = readModelRule(prefix);
           pending++;
           return save(async () => {
@@ -286,8 +335,13 @@ function bindProjectForm(form, read, write, feedback, project) {
       const keys = [...currentValues.keys()].filter(key => !same(currentValues.get(key), observedControls.get(key)));
       if (!keys.includes(keyOf(input))) keys.push(keyOf(input));
       const row = inputs().find(control => keyOf(control) === keyOf(input))?.closest(".setting-row");
-      if (row && !jiraChoice.test(input.id)) row.after(feedback);
-      else if (jiraChoice.test(input.id)) form.querySelector("#pf-jira").closest(".setting-row").after(feedback);
+      if (jiraChoice.test(input.id)) {
+        form.querySelector("#pf-jira").closest(".setting-row").after(feedback);
+      } else if (row?.closest(".settings-panel")?.hidden) {
+        form.querySelector("#project-setup").prepend(feedback);
+      } else if (row) {
+        (row.closest("details:not([open])") || row).after(feedback);
+      }
       observedControls = currentValues;
       const remember = values => keys.forEach(key => {
         if (values.has(key)) committedControls.set(key, values.get(key));

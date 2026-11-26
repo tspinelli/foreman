@@ -9,7 +9,7 @@ import { suggestionList } from '../src/ui/suggested-tasks.js';
 import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
 import { fitText } from '../src/ui/ui-helpers.js';
 import { stageRail } from '../src/ui/stage-rail.js';
-import { settingSaves } from '../src/ui/settings-controls.js';
+import { mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
 
 test('task rail shows running checks, owner actions, stuck reasons and skipped quick plans', () => {
@@ -98,8 +98,10 @@ test('Tasks at once saves immediately and Undo saves the previous limit', async 
 
 test('Settings opens the section in the address and writes the section when selected', async () => {
   const source = await readFile(new URL('../src/ui/page-settings.js', import.meta.url), 'utf8');
-  const setup = source.slice(source.indexOf('const sections ='), source.indexOf('const checked =')).replace('export function', 'function');
-  const mount = runInNewContext(setup + '\nmountSettingsSections', { URLSearchParams });
+  const sections = source.match(/^const sections = \{[\s\S]*?^\};/m);
+  const mountCall = source.match(/^\s*(mountSettingsSections\(root, location, history, .*\));$/m);
+  assert.ok(sections && mountCall, 'Settings declares its sections and mounts them');
+  const mount = runInNewContext(`${sections[0]}\n(root, location, history) => ${mountCall[1]}`, { mountSettingsSections });
   const elements = new Map();
   const root = { querySelector(selector: string) {
     if (!elements.has(selector)) {
@@ -122,6 +124,99 @@ test('Settings opens the section in the address and writes the section when sele
   assert.equal(root.querySelector('[data-section="agents"]').attributes.get('aria-current'), 'page');
   mount(root, { search: '', hash: '#health' }, navigation);
   assert.equal(root.querySelector('#settings-data').hidden, false);
+  mount(root, { search: '', hash: '#providers' }, navigation);
+  assert.equal(root.querySelector('#settings-agents').hidden, false);
+});
+
+test('Project settings give every existing field one home across six sections', async () => {
+  const ui = new URL('../src/ui/', import.meta.url);
+  const [page, fields, setup] = await Promise.all(['page-project-settings.js', 'project-fields.js', 'setup.js'].map(file => readFile(new URL(file, ui), 'utf8')));
+  const stripImports = (source: string) => source.replace(/^import .*$/gm, '').replace(/^export /gm, '');
+  const render = runInNewContext([
+    stripImports(fields),
+    stripImports(setup.slice(setup.indexOf('const esc'), setup.indexOf('export function setupProject('))),
+    page.slice(page.indexOf('const sections ='), page.indexOf('export const projectSettings')),
+    'const setupModule = { retentionField }; ({ projectPanels, projectFields, sections })',
+  ].join('\n'), {
+    store: { overview: {} }, pcOf: () => 'blue', PROJECT_COLORS: ['blue'], testFileLimits: [1, 2],
+    jiraKeys: () => [], modelRuleFields: () => '<select id="mr-research-a"></select>', folderPath: String,
+  });
+  const project = { id: 'trial', name: 'Trial', base: 'main' };
+  const branches = ['main', 'next'];
+  const html = render.projectPanels(project, branches, '/tmp/trial');
+  const ids = (markup: string) => [...markup.matchAll(/ id="([^"]+)"/g)].map(([, id]) => id);
+  const expected = {
+    basics: ['pf-name', 'pf-base', 'pf-keep-local', 'pf-color-label'],
+    checks: ['pf-g-types', 'pf-g-tests', 'pf-build-enabled', 'project-review-model', 'pf-g-sens'],
+    release: ['pf-try', 'pf-release', 'pf-release-checks', 'pf-release-style', 'pf-exports'],
+    connections: ['pf-jira-connection', 'pf-jira', 'pf-tg-connection'],
+    agents: ['pf-agent', 'pf-quick-lines', 'pf-plan-critic', 'pf-research-web', 'project-tuning', 'kind-models'],
+    preparation: ['pf-setup-review', 'pf-packages', 'pf-share', 'pf-rules', 'pf-map'],
+  };
+  const nav = settingsNav(render.sections, 'Project settings sections');
+  for (const [section, fields] of Object.entries(expected)) {
+    assert.match(nav, new RegExp(`data-section="${section}" aria-controls="settings-${section}"`));
+    const panel = html.split(`id="settings-${section}"`)[1].split('<section class="stack settings-panel"')[0];
+    const controls = ids(panel);
+    let previous = -1;
+    for (const field of fields) {
+      const index = controls.indexOf(field);
+      assert.ok(index > previous, `${field} is in order in ${section}`);
+      previous = index;
+    }
+  }
+  const placed = ids(html);
+  for (const id of ids(render.projectFields(project, branches)).filter(id => id !== 'pf-adv')) {
+    assert.equal(placed.filter(value => value === id).length, 1, id);
+  }
+  assert.match(html, /Build number source[\s\S]*Xcode project version, then the BUILD file/);
+});
+
+test('Project settings save the base and quick lane separately, and Undo only the last edit', async () => {
+  const source = await readFile(new URL('../src/ui/page-project-settings.js', import.meta.url), 'utf8');
+  const bindProjectForm = runInNewContext(source.slice(source.indexOf('const same =')) + '\nbindProjectForm', {
+    panelSaves, queueMicrotask, store: { overview: {} },
+  });
+  const status = { textContent: '' };
+  const undo = { hidden: true, disabled: false, onclick: async () => {} };
+  const feedback = { querySelector: (selector: string) => selector === '[data-save-status]' ? status : undo };
+  const row = { after() {}, closest: (selector: string) => selector === '.settings-panel' ? { hidden: false } : null };
+  const field = (id: string, value: string) => ({
+    id, value, type: 'text', dataset: {}, closest: (selector: string) => selector === '.setting-row' ? row : null,
+    reportValidity: () => true, focus() {},
+  });
+  const base = field('pf-base', 'main'), lines = field('pf-quick-lines', '40');
+  const handlers = new Map<string, Function>();
+  const form = {
+    isConnected: true,
+    querySelectorAll: (selector: string) => selector.startsWith('input') ? [base, lines] : [],
+    addEventListener: (type: string, handler: Function) => handlers.set(type, handler),
+  };
+  const read = () => ({ base: base.value, fast_lane: { off: false, lines: Number(lines.value), files: 3 }, jira: null });
+  const writes: unknown[] = [];
+  let saved = read();
+  bindProjectForm(form, read, async (body: Partial<ReturnType<typeof read>>) => {
+    writes.push(JSON.parse(JSON.stringify(body)));
+    saved = { ...saved, ...body };
+  }, feedback, {});
+  const edit = async (input: ReturnType<typeof field>, value: string) => {
+    input.value = value;
+    handlers.get('change')!({ target: input });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(status.textContent, 'Saved');
+  };
+  await edit(base, 'next');
+  await edit(lines, '55');
+  assert.equal(saved.base, 'next');
+  assert.equal(saved.fast_lane.lines, 55);
+  assert.equal(undo.hidden, false);
+  await undo.onclick();
+  assert.deepEqual(writes, [
+    { base: 'next' }, { fast_lane: { off: false, lines: 55, files: 3 } }, { fast_lane: { off: false, lines: 40, files: 3 } },
+  ]);
+  assert.equal(base.value, 'next');
+  assert.equal(lines.value, '40');
+  assert.equal(status.textContent, 'Restored');
 });
 
 test('Context switches between four flat lists and updates the waiting count and prompt skills', async () => {

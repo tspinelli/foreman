@@ -1,5 +1,5 @@
 import { view, api, esc, when, current, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, MODEL_STEPS, modelLabel, modelRuleFields, setModelFields, readModelRule, wireModelRule, refreshModelInheritance, routingRows, numberOptions, testFileLimits, timeOptions } from "./app.js";
-import { settingRow, layoutSettingRows, panelSaves, saveFeedback, bindSetting } from "./settings-controls.js";
+import { settingRow, layoutSettingRows, panelSaves, saveFeedback, bindSetting, mountSettingsSections, settingsNav } from "./settings-controls.js";
 
 const sections = {
   appearance: "Appearance and alerts",
@@ -8,30 +8,6 @@ const sections = {
   updates: "Updates",
   data: "Data and clean-up",
 };
-
-function settingsSection(search, hash) {
-  const section = new URLSearchParams(search).get("section");
-  if (Object.hasOwn(sections, section)) return section;
-  return { "#health": "data", "#providers": "agents" }[hash] || "appearance";
-}
-
-export function mountSettingsSections(root, address, navigation) {
-  const show = section => {
-    for (const item of Object.keys(sections)) {
-      root.querySelector("#settings-" + item).hidden = section !== item;
-      const button = root.querySelector(`[data-section="${item}"]`);
-      if (section === item) button.setAttribute("aria-current", "page");
-      else button.removeAttribute("aria-current");
-    }
-  };
-  show(settingsSection(address.search, address.hash));
-  root.querySelector(".settings-nav").onclick = e => {
-    const section = e.target.closest("[data-section]")?.dataset.section;
-    if (!section) return;
-    navigation.replaceState(navigation.state, "", "/settings?section=" + section);
-    show(section);
-  };
-}
 
 const checked = on => on ? "checked" : "";
 const toggle = (id, on) => `<input type="checkbox" id="${id}" aria-describedby="${id}-help" ${checked(on)}>`;
@@ -131,8 +107,7 @@ export const settings = {
     const d = this.data, mr = d.model_rules || {}, notification = notificationStatus();
     const suggestion = this.machine?.suggestion;
     view.innerHTML = `<div class="page-head"><h1>Settings</h1></div><div class="settings-layout" id="settings-layout">
-      <nav class="settings-nav" aria-label="Settings sections">${Object.entries(sections).map(([id, label]) =>
-        `<button type="button" class="quiet" data-section="${id}" aria-controls="settings-${id}">${label}</button>`).join("")}</nav>
+      ${settingsNav(sections, "Settings sections")}
       <div class="stack">
         ${panel("appearance", `<div class="card form">
           ${settingRow("settings-theme", "Theme", "System follows your Mac’s appearance.", select("settings-theme", ["System", "Light", "Dark"].map(label => `<option value="${label.toLowerCase()}" ${theme() === label.toLowerCase() ? "selected" : ""}>${label}</option>`).join("")))}
@@ -178,7 +153,7 @@ export const settings = {
       </div></div>`;
     this.root = view.querySelector("#settings-layout");
     const root = this.root;
-    mountSettingsSections(root, location, history);
+    mountSettingsSections(root, location, history, sections, "/settings", { "#health": "data", "#providers": "agents" });
     layoutSettingRows(root.querySelector("#work"));
     settings.bindInputs.call(this);
     const { mountKindModels } = await import("./page-models.js");

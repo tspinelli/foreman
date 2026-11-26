@@ -1,3 +1,27 @@
+export function settingsNav(sections, label) {
+  return `<nav class="settings-nav" aria-label="${label}">${Object.entries(sections).map(([id, name]) =>
+    `<button type="button" class="quiet" data-section="${id}" aria-controls="settings-${id}">${name}</button>`).join("")}</nav>`;
+}
+
+export function mountSettingsSections(root, address, navigation, sections, path, anchors = {}) {
+  const show = section => {
+    for (const item of Object.keys(sections)) {
+      root.querySelector("#settings-" + item).hidden = section !== item;
+      const button = root.querySelector(`[data-section="${item}"]`);
+      if (section === item) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+  };
+  const section = new URLSearchParams(address.search).get("section");
+  show(Object.hasOwn(sections, section) ? section : anchors[address.hash] || Object.keys(sections)[0]);
+  root.querySelector(".settings-nav").onclick = e => {
+    const next = e.target.closest("[data-section]")?.dataset.section;
+    if (!Object.hasOwn(sections, next)) return;
+    navigation.replaceState(navigation.state, "", path + "?section=" + next);
+    show(next);
+  };
+}
+
 export function settingRow(id, label, help, control) {
   return `<div class="setting-row"><div><label for="${id}">${label}</label><p class="hint" id="${id}-help">${help}</p></div><div class="setting-control">${control}</div></div>`;
 }
@@ -8,8 +32,9 @@ export function layoutSettingRows(host) {
     if (label.closest(".setting-row, .pick")) continue;
     const control = label.control || label.querySelector("input, select");
     if (!control || control.closest(".swatches")) continue;
-    const field = control.closest('[id$="-slot"]') || control;
-    if (field !== control && !field.id.startsWith("mr-")) continue;
+    const model = control.closest('[id^="mr-"][id$="-slot"]');
+    const field = model || control.closest(".field-row") || control;
+    const picker = label.nextElementSibling?.matches("[data-test-picker]") ? label.nextElementSibling : null;
     const help = (label.contains(control) ? label : field).nextElementSibling;
     const row = document.createElement("div"), copy = document.createElement("div"), slot = document.createElement("div");
     row.className = "setting-row";
@@ -23,6 +48,7 @@ export function layoutSettingRows(host) {
       control.setAttribute("aria-describedby", help.id);
       copy.append(help);
     }
+    if (picker) slot.append(picker);
     slot.append(field);
     row.append(copy, slot);
   }

@@ -1,6 +1,7 @@
 // Foreman board. No build step: one ES module, server-sent events for live updates.
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
+import { projectFields } from "./project-fields.js";
 import { fitText, imagePreview } from "./ui-helpers.js";
 import { bindStageRail, taskTop } from "./stage-rail.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
@@ -716,7 +717,7 @@ function tryHtml(t, project) {
   let body;
   if (tr?.running) body = `<p><strong>${esc(tr.target ? "Trying on " + tr.target : "Trying it")}.</strong> ${esc(tr.reason || "")}</p>
       <div class="actions"><button data-try-stop="${esc(t.id)}" ${tryState.busy ? "disabled" : ""}>Stop</button>${tr.mode === "fast" ? `<button class="quiet" data-try="${esc(t.id)}" data-target="${esc(tr.target || "")}" data-mode="full" data-force="1" ${tryState.busy ? "disabled" : ""}>Do a full build instead</button>` : ""}</div>`;
-  else if (!targets.length) body = `<p class="soft">No way to try this project is set up yet. <a href="/p/${esc(t.project)}/settings">Add a Try-it command in Project settings</a>.</p>`;
+  else if (!targets.length) body = `<p class="soft">No way to try this project is set up yet. <a href="/p/${esc(t.project)}/settings?section=release">Add a Try-it command in Project settings</a>.</p>`;
   else body = `<p class="soft">Runs this task's copy of the code. Loads into the app already installed when it can; builds when the task changed native files.</p>
       <div class="actions">${targets.map((x) => `<button data-try="${esc(t.id)}" data-target="${esc(x.name)}" ${tryState.busy ? "disabled" : ""}>${tryState.busy === t.id + x.name ? "Starting…" : "Try on " + esc(x.name)}</button><button class="quiet" data-try="${esc(t.id)}" data-target="${esc(x.name)}" data-mode="full" ${tryState.busy ? "disabled" : ""}>Full build${targets.length > 1 ? " on " + esc(x.name) : ""}</button>`).join("")}</div>`;
   if (tr && !tr.running && tr.mode === 'fast') body += `<p class="hint">${esc(tr.reason)}</p><button class="quiet" data-try="${esc(t.id)}" data-target="${esc(tr.target || '')}" data-mode="full" data-force="1" ${tryState.busy ? 'disabled' : ''}>Do a full build instead</button>`;
@@ -2542,7 +2543,7 @@ const views = {
       const { command, next_build: n, waiting, state: s } = this.data;
       const pending = this.data.jira_pending || [];
       const jira = pending.length ? section("Jira update pending", pending.length, `<ul class="rows">${pending.map((t) => `<li><a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.jira_key)}: ${esc(t.title)}</a><p>${esc(t.jira_pending.reason)}</p><div class="actions"><button data-sync="${esc(t.id)}" data-build="${esc(t.jira_pending.build)}">Try the Jira update again</button></div></li>`).join("")}</ul>`) : "";
-      if (!command) return patch(el, `<p class="empty">This project has no release command yet. <a href="/p/${esc(this.p)}/settings">Add one in Project settings, under Advanced</a>.</p>${jira}`);
+      if (!command) return patch(el, `<p class="empty">This project has no release command yet. <a href="/p/${esc(this.p)}/settings?section=release">Add one under Try it and release in Project settings</a>.</p>${jira}`);
       const build = n ? "build " + n : "the next build";
       const list = waiting.length ? `<ul class="rows">${waiting.map((t) => row(t, { where: false })).join("")}</ul>` : `<p class="empty">Accept a task to include it in the next build.</p>`;
       const log = s?.output ? `<div class="prose inset-top"><pre class="log" data-log="release"><code>${esc(s.output)}</code></pre></div>` : "";
@@ -2567,7 +2568,7 @@ const views = {
         ? `<p><strong>Making ${esc(m.name)}${m.build ? " from build " + esc(m.build) : ""}.</strong> ${m.result ? esc(m.result) + ". " : ""}You can leave this page.</p><div class="actions"><button data-release-stop>Stop</button></div>${mlog}`
         : `${m?.result ? `<p ${m.ok ? "" : 'class="inline-error" role="alert"'}>${esc(m.result)}</p>${m.ok ? `<div class="actions"><button data-reveal>Show the file in Finder</button></div>` : mlog}` : ""}
           <div class="actions">${names.map((x) => `<button data-make="${esc(x)}" ${this.busy || s?.running ? "disabled" : ""}>Make ${esc(x)}</button>`).join("")}</div>
-          <p class="hint">Built in Foreman's own copy from ${esc(this.data.base || "the base branch")} as it is now, so right after cutting a build it is exactly that build. Your checkout isn't touched. Set these up in Project settings, under Advanced.</p>`}</div>`);
+          <p class="hint">Built in Foreman's own copy from ${esc(this.data.base || "the base branch")} as it is now, so right after cutting a build it is exactly that build. Your checkout isn't touched. Set these up under <a href="/p/${esc(this.p)}/settings?section=release">Try it and release in Project settings</a>.</p>`}</div>`);
       const st = this.storage, size = (b) => (b == null ? "size unknown" : b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1048576)) + " MB");
       const problems = this.preflight?.problems || [];
       const preflight = problems.length ? `<section class="card form tone-card tone-wait"><h2>Before you cut <span class="state tone-wait">${problems.length} to check</span></h2><p>${problems.length} file${problems.length === 1 ? "" : "s"} your build mentions are in your checkout but not in Foreman's copies.</p>
@@ -2704,83 +2705,12 @@ function refreshModelInheritance(prefix, step, inherited, inheritLabel = "Same a
   if (agent.value === "__inherit") slot.innerHTML = modelPicker(step, inherited.agent, "__inherit", prefix, label);
   else slot.querySelector('option[value="__inherit"]').textContent = label;
 }
-function projectFields(pr, branches) {
-  const base = branches?.length
-    ? `<select id="pf-base">${branches.map((b) => `<option ${b === pr.base ? "selected" : ""}>${esc(b)}</option>`).join("")}</select>`
-    : `<input id="pf-base" class="path" type="text" value="${esc(pr.base || "")}" placeholder="The repository's main branch">`;
-  return `<section class="card form"><h2>Project</h2>
-    ${pr.id ? `<div class="setting-row"><div><strong id="pf-color-label">Project colour</strong><p class="hint" id="pf-color-help">Marks this project’s name and tasks.</p></div><div class="setting-control"><div class="swatches" role="radiogroup" aria-labelledby="pf-color-label" aria-describedby="pf-color-help">${PROJECT_COLORS.map((c) => `<label title="${c}"><input type="radio" name="pf-color" value="${c}" ${pcOf(pr.id) === c ? "checked" : ""}><span style="--pc:var(--pc-${c})"></span><span class="sr">${c}</span></label>`).join("")}</div></div></div>` : ""}
-    ${store.overview.self_update?.self_project === pr.id ? "<p>This is the Foreman you are using</p>" : ""}
-    <div class="two"><div><label for="pf-name">Name</label><input id="pf-name" type="text" value="${esc(pr.name || "")}" required><p class="hint">This name appears on the board.</p></div><div><label for="pf-base">Start new work from</label>${base}<p class="hint">The branch each task begins from.</p></div></div>
-    <div><label><input type="checkbox" id="pf-keep-local" ${pr.keep_local_base !== false ? "checked" : ""}> Keep my local ${esc(pr.base || "base branch")} up to date</label><p class="hint">After Foreman pushes, it fast-forwards this branch in your own folder. It never merges, resets or switches branches, and leaves the branch alone if you have changes.</p></div>
-    <details class="adv" data-build-gate><summary>Compile the app</summary><div class="form">
-      <label><input type="checkbox" id="pf-build-enabled" aria-describedby="pf-build-hint" ${pr.build_gate?.enabled ? "checked" : ""}> Compile the app when a task changes native files</label>
-      <p class="hint" id="pf-build-hint">Foreman compiles native changes for the simulator before the task reaches Ready. JavaScript-only changes skip this check.</p>
-      ${pr.id ? '<div class="actions flush"><button type="button" class="quiet" disabled>Use the detected command</button></div><p class="hint" data-build-detection role="status">Looking for a simulator compile command…</p>' : ""}
-      <div><label for="pf-build-command">Simulator compile command</label><input id="pf-build-command" class="path" type="text" value="${esc(pr.build_gate?.command || "")}" aria-describedby="pf-build-command-hint"><p class="hint" id="pf-build-command-hint">Use a command that compiles without signing, installing or launching the app.</p></div>
-      <p class="hint" data-build-time></p>
-    </div></details>
-    <div><label><input type="checkbox" id="pf-plan-critic" aria-describedby="pf-plan-critic-hint" ${pr.plan_critic !== false ? "checked" : ""}> Check plans before approval</label><p class="hint" id="pf-plan-critic-hint">Foreman checks the plan for contradictions and missing pieces before approval. It uses another provider when available, then another model, then the same model in a fresh session. Turn off to save usage.</p></div>
-    </section><section class="card form"><h2>Research</h2>
-    <label><input type="checkbox" id="pf-research-web" ${pr.research_web !== false ? "checked" : ""}> Research may use the web</label><p class="hint">Allow research agents to consult online sources.</p>
-    ${modelRuleFields("research", "research", pr.model_rules?.research, pr.model_rules?.plan || store.overview.settings?.model_rules?.plan || { agent: pr.agent || "claude", model: "" }, "Same as planning")}
-    <div class="two"><div><label for="pf-research-minutes">Research time limit (minutes)</label><input type="number" min="1" id="pf-research-minutes" value="${pr.research_budget?.minutes ?? 45}"><p class="hint">Limit the time available for a research run.</p></div><div><label for="pf-research-tokens">Research token limit</label><input type="number" min="1" id="pf-research-tokens" value="${pr.research_budget?.tokens ?? 2000000}"><p class="hint">Limit token use in a research run.</p></div></div>
-    </section><details class="adv" id="pf-adv"><summary>Advanced: setup, checks and try-it commands</summary><div class="form">
-    <section class="card form"><h2>Getting a copy ready</h2><p class="hint">What Foreman does to each fresh copy of the code before any work.</p>
-    <div><label for="pf-setup">Get it ready</label><input id="pf-setup" class="path" type="text" value="${esc(pr.setup || "")}" placeholder="npm ci"><p class="hint">Runs once in each fresh copy, before any work. Usually the install command.</p></div>
-    <div><label for="pf-packages">Package folders</label><input id="pf-packages" class="path" value="${esc(pr.prepare?.packages?.join(", ") ?? "")}" placeholder="Detect automatically"><p class="hint">Folders with their own lockfile, separated by commas. Use . for the project root. Empty detects them.</p></div>
-    <div><label for="pf-pods">CocoaPods folders</label><input id="pf-pods" class="path" value="${esc(pr.prepare?.pods?.join(", ") ?? "")}" placeholder="Detect automatically"><p class="hint">Folders containing Podfiles, separated by commas.</p></div>
-    <div><label for="pf-generated">Generated native folders</label><input id="pf-generated" class="path" value="${esc(pr.prepare?.generated?.join(", ") ?? "")}" placeholder="Detect automatically"><p class="hint">Generated native output folders, separated by commas.</p></div>
-    <div class="two"><div><label for="pf-install">Dependency install command</label><input id="pf-install" class="path" value="${esc(pr.prepare?.install_command || "")}" placeholder="Detect from each lockfile"><p class="hint">Override how Foreman installs dependencies.</p></div><div><label for="pf-pod-command">CocoaPods command</label><input id="pf-pod-command" class="path" value="${esc(pr.prepare?.pod_command || "")}" placeholder="pod install"><p class="hint">Override how Foreman installs CocoaPods.</p></div></div>
-    <div><label for="pf-build-dir">Build folder inside this project's Foreman cache</label><input id="pf-build-dir" class="path" value="${esc(pr.prepare?.build_dir || "")}" placeholder="Use this project's cache folder"><p class="hint">A relative folder inside Foreman's cache. Full commands can use FOREMAN_BUILD_DIR for incremental builds. Direct xcodebuild commands receive -derivedDataPath automatically.</p></div>
-    <div><label for="pf-share">Local files each task needs</label><textarea id="pf-share" class="code" rows="3" placeholder=".env&#10;assets/db">${esc((pr.share || []).join("\n"))}</textarea><p class="hint">Files and folders git ignores that the app needs to run, one per line. Foreman copies them from your checkout into each task's copy. It never changes your originals.</p></div>
-    <label for="pf-protected">Other files to protect</label><textarea id="pf-protected" class="code" rows="2"></textarea><p class="hint">Enter a path relative to the project folder on each line to protect a file with an ordinary name.</p>
-    <details class="adv"><summary>Agent file access</summary><p class="hint">Clear a box to withhold a shared file from the agent’s task copy. Foreman restores shared files for preparation, checks, Try it and release. If Git contains a protected file, agents can still edit the copy, but Git history is restricted. Reload after adding shared paths to see them here.</p>${pr.share_access?.length ? `<ul class="rows">${pr.share_access.map(({path, readable}) => `<li><label><input type="checkbox" data-agent-path="${esc(path)}" ${readable ? "checked" : ""}> Allow agents to read ${esc(path)}</label></li>`).join("")}</ul>` : `<p class="empty">${pr.share_access === null ? "Could not list files. Check the repository and shared paths." : "No shared or protected files listed."}</p>`}</details>
-    </section><section class="card form"><h2>Checks</h2><p class="hint">A task cannot be marked ready until these pass.</p>
-    <div class="two"><div><label for="pf-g-types">Type check</label><input id="pf-g-types" class="path" type="text" value="${esc(pr.gates?.types || "")}" placeholder="npx tsc --noEmit"><p class="hint">Run this command to check types before landing.</p></div><div><label for="pf-g-lint">Lint</label><input id="pf-g-lint" class="path" type="text" value="${esc(pr.gates?.lint || "")}" placeholder="npx eslint {files}"><p class="hint">Run this linter before landing.</p></div></div>
-    <div><label for="pf-g-tests">Related tests</label><input id="pf-g-tests" class="path" type="text" value="${esc(pr.gates?.tests || "")}" placeholder="npx jest --findRelatedTests {files} --passWithNoTests"><p class="hint">Include {files} to let Foreman select test files from the changes.</p></div>
-    <details class="adv"><summary>Full suite and test files</summary><div class="form">
-      <div><label for="pf-g-tests_full">Full test suite</label><input id="pf-g-tests_full" class="path" type="text" value="${esc(pr.gates?.tests_full || "")}" placeholder="npm test"><p class="hint">Runs overnight when the board is idle and before release. Leave empty to derive the command from Related tests.</p><label><input type="checkbox" id="pf-g-tests-full-at-landing" ${pr.gates?.tests_full_at_landing ? "checked" : ""}> Run the full suite at landing</label><p class="hint">Enable this to check every test before landing. Leave it off to check the files affected by newer work.</p></div>
-      <div><label for="pf-test-files-at-once">Test files at once</label><select id="pf-test-files-at-once" class="short-field"><option value="">Use global setting</option>${testFileLimits.map(n => `<option value="${n}" ${n === pr.gates?.test_files_at_once ? 'selected' : ''}>${n}</option>`).join('')}</select><p class="hint">Choose a limit for this project’s supported test runners or use the limit in Settings.</p></div>
-      ${[["tests_always", "Always run these tests", "Choose a file or enter one project-relative path per line. These tests run alongside related tests and serve as smoke tests when Foreman finds no match."], ["tests_alone", "Tests that must run alone", "Choose a Node test or enter one project-relative path per line. Foreman adds files that pass alone after failing in parallel and also uses the project's tracked run-alone list."]].map(([key, label, hint]) => `<div><label for="pf-g-${key}">${label}</label><select aria-label="Add a file to ${label.toLowerCase()}" data-test-picker="pf-g-${key}" hidden></select><textarea id="pf-g-${key}" class="code" rows="2">${esc((pr.gates?.[key] || []).join("\n"))}</textarea><p class="hint">${hint}</p></div>`).join("")}
-    </div></details>
-    <div><label for="pf-g-sens">Sensitive code</label><input id="pf-g-sens" class="path" type="text" value="${esc((pr.gates?.sensitive || []).join(", "))}" placeholder="auth, token, sync, package.json"><p class="hint">Words in file paths, separated by commas. Touching one adds an adversarial review and a security check.</p></div>
-    <details class="adv"><summary>Quick changes</summary>
-      <label><input id="pf-quick" type="checkbox" ${pr.fast_lane?.off ? "" : "checked"}> Allow quick changes</label><p class="hint">When on, new direct tasks start coding right away unless you choose Full process.</p>
-      <div class="two"><div><label for="pf-quick-lines">Maximum changed lines</label><input id="pf-quick-lines" type="number" min="1" required value="${esc(pr.fast_lane?.lines ?? 40)}"><p class="hint">Count additions and deletions together. Larger changes get the full checks.</p></div>
-      <div><label for="pf-quick-files">Maximum changed files</label><input id="pf-quick-files" type="number" min="1" required value="${esc(pr.fast_lane?.files ?? 3)}"><p class="hint">Touching more files switches the task to full checks. Sensitive changes always get full checks.</p></div></div></details>
-    ${setupModule.retentionField(pr)}
-    <div><label for="pf-checks">Checks</label><textarea id="pf-checks" class="code" rows="3" placeholder="One command per line">${esc((pr.checks || []).join("\n"))}</textarea><p class="hint">Extra commands Foreman runs itself after every change.</p><label><input type="checkbox" id="pf-checks-serial" ${pr.checks_one_at_a_time ? "checked" : ""}> Run this project's checks one at a time</label></div>
-    <div><label for="pf-overlap">When two tasks change the same file</label><select id="pf-overlap" aria-describedby="pf-overlap-hint"><option value="strict" ${pr.overlap_hold === "strict" ? "selected" : ""}>Strict: wait for any shared file</option><option value="balanced" ${!pr.overlap_hold || pr.overlap_hold === "balanced" ? "selected" : ""}>Balanced: wait only for risky overlaps</option><option value="off" ${pr.overlap_hold === "off" ? "selected" : ""}>Off: never wait for shared files</option></select><p class="hint" id="pf-overlap-hint">Balanced waits when a shared file is sensitive, both tasks are large, both change the same area, or the other task is landing.</p></div>
-    </section><section class="card form"><h2>Trying it yourself</h2><p class="hint">The buttons you get on a finished task.</p>
-    <div><label for="pf-try">Try it</label><textarea id="pf-try" class="code" rows="3" placeholder="iPhone | just sim-iphone | npx expo start --dev-client">${esc((pr.try || []).map((x) => [x.name, x.full, x.fast || "", x.native?.join(", ") || ""].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button: name | command that builds and runs the app | optional faster command that only loads the code into an app that is already installed | optional native paths, separated by commas. Leave the last field empty to use detected defaults. {port} is filled with a free local port when Try-it starts.</p></div>
-    </section><section class="card form"><h2>Releases</h2><p class="hint">Cutting a build from the project's Release page.</p>
-    <div><label for="pf-release">Release command</label><input id="pf-release" class="path" type="text" value="${esc(pr.release || "")}" placeholder="cd ios && bundle exec fastlane beta"><p class="hint">Builds and uploads a release. Foreman runs it in its own clean copy of the base branch, pushes the version commit it makes, then updates the Jira tickets that went out. Leave empty to update Jira at Accept instead.</p></div>
-    <div><label for="pf-release-checks">Extra checks before a release</label><textarea id="pf-release-checks" rows="3" placeholder='security find-identity -v -p codesigning | grep -q "Apple Distribution"'>${esc((pr.release_checks || []).join("\n"))}</textarea><p class="hint">Enter one read-only command per line. These run when you open the Release page, check again or cut a release. Exit 0 passes. Any other exit stops the cut. Leave empty to use only the standard checks.</p></div>
-    <div><label for="pf-release-style">Style for tester notes</label><textarea id="pf-release-style" rows="2" maxlength="2000" placeholder="Short, friendly, English. Max 10 lines.">${esc(pr.release_style || "")}</textarea><p class="hint">Set the length, tone or language for notes on the Release page. Leave empty for short plain English.</p></div>
-    <div><label for="pf-exports">Things to make for a release</label><textarea id="pf-exports" class="code" rows="2" placeholder="a simulator build | just sim-package | dist/sim/app.zip">${esc((pr.exports || []).map((x) => [x.name, x.command, x.file].join(" | ")).join("\n"))}</textarea><p class="hint">One line per button on the Release page: name | command | the file it produces (a path inside the project). If the command prints the file's path as its last line, Foreman uses that.</p></div>
-    </section></div></details>
-    <section class="card form"><h2>Agents</h2>
-    <div><label for="pf-agent">Usual coder</label><select id="pf-agent"><option value="codex" ${pr.agent === "codex" ? "selected" : ""}>Codex</option><option value="claude" ${pr.agent === "claude" ? "selected" : ""}>Claude</option></select><p class="hint">Use this agent when the project has no more specific coding rule.</p></div>
-    <div><label for="pf-shared-mode">Shared rules file</label><select id="pf-shared-mode"><option value="auto" ${pr.shared_rules === undefined ? "selected" : ""}>Use the detected workspace file</option><option value="file" ${pr.shared_rules ? "selected" : ""}>Choose a file</option><option value="off" ${pr.shared_rules === "" ? "selected" : ""}>Turn shared rules off</option></select></div><div><label for="pf-shared-rules">Shared rules file path</label><input id="pf-shared-rules" class="path" type="text" aria-label="Shared rules file path" value="${esc(pr.shared_rules || "")}" placeholder="Absolute path, for example /Users/you/Development/Workspace/AGENTS.md"><p class="hint">${pr.shared_rules_default ? `Detected default: ${esc(pr.shared_rules_default)}.` : "The default is AGENTS.md in the folder above the project repository, when present."} Choose a file to use the path above. Agents read it before project rules.</p></div>
-    <div><label for="pf-rules">Rules for agents</label><textarea id="pf-rules" rows="4" placeholder="Short, plain rules every agent should follow in this project.">${esc(pr.rules || "")}</textarea><p class="hint">Agents get these instructions when they work on the project.</p>
-      ${pr.id ? `<div class="rule-help"><label for="pf-rule-ask">Get help writing a rule</label>
-        <div class="field-row"><input id="pf-rule-ask" type="text" placeholder="Say it in your own words, e.g. leave the assets folder alone except the database"><button type="button" id="pf-rule-go">Draft a rule</button></div>
-        <p class="hint">An agent looks at the project (read only) and writes the rule. It may ask you a question first. Review the draft, then choose Add to rules to save it.</p>
-        <div id="pf-rule-out"></div></div>` : ""}</div>
-    </section>${pr.id ? '<section class="card form"><h2>Jira connection</h2><div id="pf-jira-connection"></div></section>' : ''}
-    ${pr.id ? "" : '<p class="hint">After adding this project, connect Jira in Project settings.</p>'}
-    <section class="card form" id="pf-jira-tickets" hidden><h2>Jira tickets</h2><p class="hint">Link this project to Jira and choose what Foreman changes on a ticket.</p>
-    <div><label for="pf-jira">Jira project keys</label><input id="pf-jira" class="path" type="text" value="${esc(jiraKeys(pr.jira).join(", "))}" placeholder="Optional, for example HELP"><p class="hint">One key, or several separated by commas. Each key gets its own choices below; After adding a key, choose when to update its tickets.</p><div id="pf-jira-pick"></div></div>
-    <div id="pf-jira-opts"></div>
-    </section>${pr.id ? '<section class="card form"><h2>Telegram</h2><p class="hint">Choose a bot and pair this project with a chat.</p><div id="pf-tg-connection"></div></section>' : ''}`;
-}
 // A Jira ticket shown in place: what the reporter wrote, their comments and screenshots.
 // For a ticket whose work is already done elsewhere: apply the project's "finished" Jira choices without a task.
 function markDoneHtml(pv, key) {
   const j = pv.data?.project?.jira || {}, n = pv.data?.next_build, k = esc(key), busy = pv.marking === key;
   const does = [j.done_status && `moves it to ${esc(j.done_status)}`, j.done_assignee && `assigns it to ${esc(j.done_assignee_name || "the person you chose")}`].filter(Boolean);
-  if (!does.length) return `<p class="hint">To mark a ticket as already implemented, first choose its finished status in <a href="/p/${esc(pv.p)}/settings">Project settings</a>.</p>`;
+  if (!does.length) return `<p class="hint">To mark a ticket as already implemented, first choose its finished status in <a href="/p/${esc(pv.p)}/settings?section=connections">Jira and Telegram in Project settings</a>.</p>`;
   return `<div class="form inset-top"><div><label for="mk-${k}">Already implemented?</label>
     <div class="field-row"><input id="mk-${k}" class="path" type="text" data-keep="mk-${k}" placeholder="Build number (optional)" value="${busy || pv.markError ? esc(pv.markBuild || "") : ""}" ${busy ? "disabled" : ""}><button data-mark="${k}" ${busy ? "disabled" : ""}>${busy ? "Updating Jira…" : "Mark ready for testing"}</button></div>
     ${n ? `<p><button class="quiet" data-mark-next="${k}" data-build="${esc(n)}">Use the next build, ${esc(n)}</button></p>` : ""}
@@ -2823,7 +2753,7 @@ function wireRuleHelp(p) {
 }
 
 // Each connection saves separately, so editing a bot never submits the project fields.
-async function paintProjectConnections(p) {
+async function paintProjectConnections(p, layout) {
   const jiraEl = document.getElementById("pf-jira-connection"), tgEl = document.getElementById("pf-tg-connection");
   if (!jiraEl || !tgEl) return;
   const base = `/api/projects/${encodeURIComponent(p)}`;
@@ -2841,7 +2771,7 @@ async function paintProjectConnections(p) {
   const draw = (el, state, html, wire) => {
     const key = JSON.stringify(state);
     if (el.dataset.state === key) return;
-    el.dataset.state = key; patch(el, html); wire();
+    el.dataset.state = key; patch(el, html); layout?.(el); wire();
   };
   const fail = (id, ex) => { const el = document.getElementById(id); if (el) { el.textContent = ex.message; el.hidden = false; } };
   const save = async (button, path, body, error, after) => {
@@ -2849,7 +2779,7 @@ async function paintProjectConnections(p) {
     document.getElementById(error).hidden = true;
     try {
       await api(base + path, { method: body === null ? "DELETE" : "PUT", ...(body === null ? {} : { body }) });
-      await paintProjectConnections(p);
+      await paintProjectConnections(p, layout);
       if (after) await after();
     } catch (ex) { fail(error, ex); button.disabled = false; button.textContent = label; }
   };
@@ -2864,18 +2794,18 @@ async function paintProjectConnections(p) {
       <div class="actions flush"><button type="button" class="primary" id="j-save">Connect Jira</button></div>
       ${select("j-same", "Use the same Jira connection as", jiraPeers)}`}
     <p class="inline-error" id="j-err" role="alert" hidden></p></div>`, () => {
-    const after = async () => { document.getElementById("pf-jira-pick").innerHTML = ""; await paintJiraPicker(p); const pr = (await api(base)).project; await paintJiraOptions(p, pr.jira); };
+    const after = async () => { document.getElementById("pf-jira-pick").innerHTML = ""; await paintJiraPicker(p); const pr = (await api(base)).project; await paintJiraOptions(p, pr.jira); layout?.(document.getElementById("pf-jira-opts")); };
     bind(document.getElementById("j-save"), "click", (e) => save(e.target, "/jira/connection", { site: "https://" + document.getElementById("j-site").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, ""), email: document.getElementById("j-email").value.trim(), token: document.getElementById("j-token").value }, "j-err", after));
     bind(document.getElementById("j-same-use"), "click", (e) => save(e.target, "/jira/connection", { same_as: document.getElementById("j-same").value }, "j-err", after));
     bind(document.getElementById("j-off"), "click", (e) => save(e.target, "/jira/connection", null, "j-err", after));
   });
   const tg = connections.telegram, botPeers = others.filter((pr) => pr.connections.telegram.configured);
-  draw(tgEl, [tg, botPeers.map((pr) => [pr.id, pr.name])], `<div class="form">
+  draw(tgEl, [tg, j.configured, botPeers.map((pr) => [pr.id, pr.name])], `<div class="form">
     ${tg.configured ? tg.paired ? `<p>Connected as <strong>@${esc(tg.bot_username)}</strong> in ${esc(tg.chat_title)}.</p>` : `
       <p>In Telegram, send this to <strong>@${esc(tg.bot_username)}</strong> in the chat for this project:</p><div class="prose"><pre><code>/pair ${esc(tg.pairing_code)}</code></pre></div>
       <div class="actions flush"><button type="button" id="tg-done">Check pairing</button></div>` : `
       <div><label for="tg-token">Bot token</label><input id="tg-token" type="password" autocomplete="off" data-keep="tg-token"><p class="hint">Message @BotFather in Telegram and send /newbot to create a bot. For a topic per project, add it to a group with Topics turned on and make it an admin.</p></div>
-      <div class="actions flush"><button type="button" class="primary" id="tg-save">Connect this bot</button></div>
+      <div class="actions flush"><button type="button" class="${j.configured ? "primary" : "quiet"}" id="tg-save">Connect this bot</button></div>
       ${select("tg-same", "Use the same bot as", botPeers)}`}
     ${tg.shares_bot_with?.length ? `<p class="hint">Shares a bot with ${tg.shares_bot_with.map((id) => esc(projectName(id))).join(", ")}.</p>` : ""}
     ${tg.configured ? '<div class="actions flush"><button type="button" id="tg-off">Disconnect Telegram</button></div>' : ""}
@@ -2888,7 +2818,7 @@ async function paintProjectConnections(p) {
       try {
         const result = await api(base + "/connections");
         if (!result.telegram.paired) throw new Error("Foreman hasn't seen the pairing message yet. Send it, then check again.");
-        await paintProjectConnections(p);
+        await paintProjectConnections(p, layout);
       } catch (ex) { fail("tg-err", ex); button.disabled = false; button.textContent = "Check pairing"; }
     });
   });
@@ -3317,4 +3247,4 @@ async function start() {
 }
 void start();
 
-export { view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, MODEL_STEPS, modelLabel, modelRuleFields, readModelRule, wireModelRule, setModelFields, refreshModelInheritance, routingRows, numberOptions, testFileLimits, timeOptions, projectFields, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, showKnowledge, go };
+export { view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, MODEL_STEPS, modelLabel, modelRuleFields, readModelRule, wireModelRule, setModelFields, refreshModelInheritance, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, showKnowledge, go };
