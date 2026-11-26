@@ -1,0 +1,183 @@
+const minutes = ms => Math.round((ms || 0) / 60000);
+const duration = ms => ms < 60000 ? `${Math.round(ms / 1000)} s` : `${minutes(ms)} min`;
+const measured = ({ working_ms, waiting_ms }) => `${minutes(working_ms)} min working, ${minutes(waiting_ms)} min waiting`;
+const statusWords = {
+  passed: "Passed", running: "Running", next: "Next", failed: "Failed",
+  "not needed": "Not needed", "not set": "Not set", yours: "Yours",
+};
+const stageWords = {
+  done: "Done", "in progress": "In progress", "waiting on you": "Waiting on you",
+  skipped: "Skipped", "not started": "Not started",
+};
+const stageKeys = {
+  done: "done", "in progress": "progress", "waiting on you": "wait",
+  skipped: "idle", "not started": "idle",
+};
+
+function taskHeading(task, breadcrumb, { esc, clock }) {
+  const { id, title, lane, started_at, stage_time } = task;
+  return `<header class="page-head task-heading">${breadcrumb}<h1>${esc(title)}</h1>
+    <div class="task-meta soft"><button type="button" class="quiet task-id" data-copy-id="${esc(id)}" aria-label="Copy task number ${esc(id)}" aria-live="polite">${esc(id)}</button>
+      <span>${lane === "fast" ? "Quick change" : "Full process"}</span>
+      ${started_at ? `<span>Started <time datetime="${esc(started_at)}">${esc(clock(started_at))}</time></span>` : "<span>Work has not started</span>"}
+      <span>${measured(stage_time || {})} so far</span>
+    </div></header>`;
+}
+
+function stageTime(stage) {
+  const actual = measured(stage);
+  if (stage.expected_ms == null || stage.state === "waiting on you") return `${actual}.`;
+  const expected = `Usually takes ${duration(stage.expected_ms)}`;
+  const left = stage.expected_ms - (stage.working_ms || 0);
+  return stage.state === "in progress" && !stage.waiting_reason && left > 0
+    ? `${actual}. About ${duration(left)} left.` : `${actual}. ${expected}.`;
+}
+
+function stageLine(stage, status) {
+  const label = stage.label;
+  const line = label.toLowerCase().startsWith(status.toLowerCase()) ? label : `${status}. ${label}`;
+  const left = stage.expected_ms - (stage.working_ms || 0);
+  return stage.state === "in progress" && !stage.waiting_reason && left > 0 && !/\bleft\b/.test(label)
+    ? `${status}. About ${duration(left)} left` : line;
+}
+
+function checkTime(check) {
+  const elapsed = check.duration_ms == null ? "" : duration(check.duration_ms);
+  const estimate = check.remaining_ms != null ? `about ${duration(check.remaining_ms)} left`
+    : check.expected_ms != null && ["next", "running"].includes(check.status) ? `usually ${duration(check.expected_ms)}` : "";
+  if (elapsed && estimate) return `${elapsed} so far, ${estimate}`;
+  return elapsed || (estimate ? estimate[0].toUpperCase() + estimate.slice(1) : "");
+}
+
+export function stageRail(task, selected, { esc, reason, controls = "", side = "" }) {
+  const stages = task.stages || [];
+  if (!stages.length) return "";
+  const current = task.current_stage;
+  const active = stages.some(stage => stage.name === selected) ? selected : current || stages[0].name;
+  const stuck = task.state === "stuck";
+  const present = stage => stage.name === current;
+  const failed = stage => stuck && present(stage);
+  const id = stage => "task-stage-" + stage.name.toLowerCase();
+  return `<section class="task-stages stack" aria-label="Task progress" data-stage-rail>
+    <div class="stage-track" role="group" aria-label="Task stages">
+      ${stages.map(stage => {
+        const status = failed(stage) ? "Stuck" : stageWords[stage.state];
+        const line = stageLine(stage, status);
+        return `<button type="button" id="${id(stage)}" class="stage-button" data-task-stage="${esc(stage.name)}"
+          data-stage-state="${failed(stage) ? "failed" : stageKeys[stage.state]}" aria-pressed="${stage.name === active}"
+          aria-controls="${id(stage)}-panel"${present(stage) ? ' aria-current="step"' : ""}
+          title="${esc(`${line.replace(/\.$/, "")}. ${/\bleft\b/.test(line) ? measured(stage) + "." : stageTime(stage)}`)}">
+          <strong>${esc(stage.name)}</strong>
+          <span class="stage-label">${esc(line)}</span>
+        </button>`;
+      }).join("")}
+    </div>
+    <div class="card stage-detail">
+      <div>${stages.map(stage => {
+        const selected = stage.name === active;
+        const holder = stage.holder === "you" ? "you" : stage.holder === "foreman" ? "Foreman"
+          : [stage.holder?.agent, stage.holder?.model].filter(Boolean).join(", ") || "Foreman";
+        const explanation = present(stage) && reason ? reason : stage.label;
+        const step = {
+          key: "step", name: stage.name === "You" ? "Review the result" : stage.name,
+          status: failed(stage) ? "failed" : ({
+            done: "passed", "in progress": "running", "waiting on you": "yours", skipped: "not needed", "not started": "next",
+          })[stage.state],
+          duration_ms: (stage.state === "waiting on you" ? stage.waiting_ms : stage.working_ms) || undefined,
+          expected_ms: stage.expected_ms,
+        };
+        const checks = stage.checks?.length ? [...stage.checks] : [step];
+        if (stage.checks?.length && present(stage) && stage.state === "waiting on you") {
+          checks.push({ ...step, name: "Choose what happens next", duration_ms: stage.waiting_ms });
+        }
+        return `<section class="stack" id="${id(stage)}-panel" aria-labelledby="${id(stage)}"${selected ? "" : " hidden"}>
+          <h2>${esc(stage.name)}</h2><p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>
+          <p${failed(stage) ? ' class="stage-failure"' : ""}>${esc(explanation)}${/[.!?]$/.test(explanation) ? "" : "."}</p>
+          <ul class="rows stage-checks">${checks.map(check => `<li data-key="${esc(check.key)}">
+            <span class="state stage-check-status" data-check-status="${esc(check.status)}">${esc(statusWords[check.status] || "Next")}</span>
+            <span>${esc(check.name)}${check.label ? ` <span class="hint">${esc(check.label)}</span>` : ""}</span>
+            <span class="hint">${esc(checkTime(check))}</span>
+          </li>`).join("")}</ul>
+          ${present(stage) ? controls : ""}
+        </section>`;
+      }).join("")}</div>
+      ${side ? `<div class="stage-side">${side}</div>` : ""}
+    </div>
+  </section>`;
+}
+
+function taskBrief(request, events, id, { esc, clock }) {
+  return `<div class="task-brief">
+    <section class="card stack"><h2>What you asked for</h2>${request}</section>
+    <section class="card stack"><h2>Latest</h2>
+      ${events.length ? `<ol class="log">${events.slice(-4).reverse().map(event => `<li><time datetime="${esc(event.t)}">${esc(clock(event.t))}</time><span>${esc(event.text)}</span></li>`).join("")}</ol>`
+        : '<p class="empty">Task activity will appear here as work begins.</p>'}
+      <p><a href="/t/${esc(id)}#task-rest" data-task-history>View full history</a></p>
+    </section>
+  </div>`;
+}
+
+export function bindStageRail(root, page) {
+  root.querySelectorAll("[data-task-stage]").forEach(button => {
+    button.onclick = () => {
+      const stage = button.dataset.taskStage;
+      page.selectedStage = stage === page.data.task.current_stage ? null : stage;
+      page.paint();
+    };
+  });
+  const fullHistory = root.querySelector("[data-task-history]");
+  if (fullHistory) fullHistory.onclick = event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const button = root.querySelector('.tabs [data-tab="history"]');
+    button.click();
+    button.focus();
+  };
+  root.querySelectorAll("[data-task-open]").forEach(button => {
+    button.onclick = () => {
+      const disclosure = document.getElementById(button.dataset.taskOpen);
+      if (!disclosure) return;
+      disclosure.open = true;
+      disclosure.querySelector("summary")?.focus();
+    };
+  });
+}
+
+export function taskTop(page, {
+  esc, clock, md, breadcrumb, categoryControls, trialBadge, featureControls, latestRetry, reviewGate, activeRounds,
+  updateHint, live, statusSentence, folderPath, reviewFindings, agentNote, actionsHtml, backlogControls,
+  taskLinks, taskEditor, imagePreview, tnum,
+}) {
+  const { data, buildDetails, conflictPanel, jira, jiraError, selectedStage } = page;
+  const { task: t, events } = data;
+  const acts = actionsHtml(t, { mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main" });
+  const stageReason = t.state === "stuck" ? buildDetails?.may_be_fixed?.reason || statusSentence(t)
+    : t.state === "decision" ? statusSentence(t) : "";
+  const stageControls = `
+      ${t.state === "stuck" && t.worktree ? folderPath(t.worktree) : ""}
+      ${t.state === "stuck" && t.resolve_files?.length ? `<div id="conflict-status"${conflictPanel ? "" : " data-loading"}>${conflictPanel || '<p class="hint">Checking the conflicted files…</p>'}</div>` : ""}
+      ${activeRounds?.length ? reviewFindings(activeRounds, reviewGate, t.id, true) : ""}${agentNote(t, data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}`;
+  const stageSide = `${backlogControls(t)}${actionsHtml(t, { stagePart: "side" })}
+    ${["done", "cancelled"].includes(t.state) ? "" : '<button type="button" class="quiet" data-task-open="conversation">Add a note</button>'}
+    ${live ? '<button type="button" class="quiet" data-task-open="console-detail">Watch the agent</button>' : ""}`;
+  const details = `<details class="adv card stack" id="task-details"><summary>Details</summary>
+      ${t.from_research ? `<p>From research <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(data.research_title || "Research")}</a></p>` : ""}
+      ${t.jira_key ? `<p class="soft" aria-live="polite">${esc(t.jira_key)}${jira ? ", in Jira: " + esc(jira.status) : jiraError ? "" : ", checking Jira…"}</p>` : ""}
+      ${t.lane_exit ? `<p class="hint">Left the quick lane: ${esc(t.lane_exit)}.</p>` : ""}
+      ${t.screenshots_missing ? `<p class="hint">${esc(t.screenshots_missing)} Attach before.png and after.png or choose to approve without them.</p>` : ""}
+      ${categoryControls}${trialBadge}${featureControls}
+      ${latestRetry ? `<p class="hint">${esc(latestRetry.text)}</p>` : ""}
+      ${t.jira_key ? jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
+      ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && jira?.done_status && jira.status !== jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(jira.done_status)}”, but Jira now shows “${esc(jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
+    ${taskLinks(t)}${taskEditor(t)}
+    ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}
+    </details>`;
+  const request = `<div class="prose">${md(t.request) || '<p class="empty">No details were given.</p>'}</div>`;
+  return `
+    ${taskHeading(t, breadcrumb, { esc, clock })}
+    ${stageRail(t, selectedStage, { esc, reason: stageReason, controls: stageControls, side: stageSide })}
+    ${taskBrief(t.request?.length > 600 ? `<details class="adv"><summary>Read the full request</summary>${request}</details>` : request,
+      data.latest_events || [], t.id, { esc, clock })}
+    ${details}`;
+}

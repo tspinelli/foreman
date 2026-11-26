@@ -533,7 +533,7 @@ test('overview identifies a copy with agents disabled', async t => {
 test('task overview reuses stage receipts and leaves review files for Checks or History', async t => {
   const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
   store.close();
-  const task = await store.createTask('ibird-react', { title: 'Task history', request: '' });
+  const task = await store.createTask('ibird-react', { title: 'Task history', request: '', lane: 'full' });
   await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'activity', text: 'Reading task history.', data: {} });
   await store.writeRun(task.id, { run: 1, agent: 'codex', model: '', step: 'plan', started: task.created, ended: task.created,
     exit: 0, tokens: { input: 0, output: 0, cached: 0 }, commits: [], session_id: '' });
@@ -543,6 +543,8 @@ test('task overview reuses stage receipts and leaves review files for Checks or 
   const overview = await json(path + '?view=overview');
   assert.equal(overview.status, 200);
   assert.equal(overview.data.events.length, 0);
+  assert.ok(overview.data.latest_events.some(event => event.text === 'Reading task history.'));
+  assert.equal(overview.data.task.current_stage, 'Plan');
   assert.equal(overview.data.task.stages[0].name, 'Plan');
   assert.ok(overview.data.task.stages[2].checks.length);
   assert.equal(typeof overview.data.task.stage_time.waiting_ms, 'number');

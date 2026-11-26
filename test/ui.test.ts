@@ -8,8 +8,53 @@ import { imagePreview } from '../src/ui/chat.js';
 import { suggestionList } from '../src/ui/suggested-tasks.js';
 import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
 import { fitText } from '../src/ui/ui-helpers.js';
+import { stageRail } from '../src/ui/stage-rail.js';
 import { settingSaves } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
+
+test('task rail shows running checks, owner actions, stuck reasons and skipped quick plans', () => {
+  const rail = (state: string, current_stage: string, selected: string | null, overrides: Record<string, object> = {}, options = {}) => stageRail({
+    state, current_stage,
+    stages: ['Plan', 'Build', 'Verify', 'You', 'Ship'].map(name => ({
+      name, holder: 'foreman', state: name === 'Plan' ? 'done' : 'not started',
+      label: name === 'Plan' ? 'Done in 1 min' : 'Not started', working_ms: 0, waiting_ms: 0, ...overrides[name],
+    })),
+  }, selected, { esc: String, ...options });
+
+  const running = rail('running', 'Build', 'Verify', {
+    Build: { state: 'in progress', label: 'Building', expected_ms: 120000 },
+    Verify: { checks: [{ key: 'tests', name: 'Tests', status: 'running', duration_ms: 30000, remaining_ms: 60000 }] },
+  });
+  assert.equal((running.match(/data-task-stage=/g) || []).length, 5);
+  assert.match(running, /data-task-stage="Build"[^>]*aria-current="step"[^>]*title="In progress\. About 2 min left\. 0 min working, 0 min waiting\."[^>]*>[\s\S]*?<span class="stage-label">In progress\. About 2 min left<\/span>/);
+  assert.match(running, /data-task-stage="Verify"[\s\S]*?aria-pressed="true"/);
+  assert.match(running, /data-check-status="running">Running[\s\S]*?Tests[\s\S]*?30 s so far, about 1 min left/);
+
+  const ready = rail('ready', 'You', null, {
+    You: { state: 'waiting on you', holder: 'you', label: 'Waiting for your review.' },
+  }, { controls: '<button class="primary">Accept</button>' });
+  assert.match(ready, /data-task-stage="You"[\s\S]*?data-stage-state="wait" aria-pressed="true"/);
+  assert.match(ready, /id="task-stage-you-panel" aria-labelledby="task-stage-you">[\s\S]*?Held by you[\s\S]*?Yours[\s\S]*?Accept/);
+
+  const stuck = rail('stuck', 'Verify', null, {
+    Verify: { state: 'waiting on you', holder: 'you', label: 'Tests could not finish.' },
+  }, { reason: 'Tests could not finish.', controls: '<button class="primary">Try again</button>' });
+  assert.match(stuck, /data-task-stage="Verify"[\s\S]*?data-stage-state="failed" aria-pressed="true"/);
+  assert.match(stuck, /class="stage-failure">Tests could not finish\.<[\s\S]*?Try again/);
+
+  const quick = rail('running', 'Build', 'Plan', {
+    Plan: { state: 'skipped', label: 'Skipped, quick change' },
+    Build: { state: 'in progress', label: 'Build in progress' },
+  });
+  assert.match(quick, /data-task-stage="Plan"[\s\S]*?data-stage-state="idle" aria-pressed="true"[\s\S]*?Skipped, quick change/);
+  assert.match(quick, /id="task-stage-plan-panel" aria-labelledby="task-stage-plan">[\s\S]*?Not needed/);
+
+  const landed = rail('done', 'Ship', null, Object.fromEntries(
+    ['Plan', 'Build', 'Verify', 'You', 'Ship'].map(name => [name, { state: 'done', label: 'Done in 1 min', working_ms: 60000 }]),
+  ));
+  assert.equal((landed.match(/data-stage-state="done"/g) || []).length, 5);
+  assert.match(landed, /id="task-stage-ship-panel" aria-labelledby="task-stage-ship">[\s\S]*?1 min working/);
+});
 
 test('image previews retain the original source and are labeled buttons', () => {
   const html = imagePreview('/api/image?file=a&version=2', 'Before "home".png');

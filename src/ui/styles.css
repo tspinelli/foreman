@@ -32,7 +32,7 @@
   --rail-error: #ffb4a9;
   color-scheme: light;
 
-  --font-ui: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-ui: system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
   --body: var(--font-ui); /* Also read by the project map. */
 
@@ -813,6 +813,45 @@ html { overflow-anchor: none; }
 .updates-above button.quiet {
   background: var(--sheet); color: var(--accent);
 }
+
+/* Task progress and summary */
+.task-heading h1, #task { overflow-wrap: anywhere; }
+.task-meta { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s4); font-size: 0.8125rem; }
+.task-meta time, .task-meta .task-id, .task-brief time { font: 400 0.75rem var(--font-mono); }
+.task-meta .task-id { padding-inline: 0; }
+.stage-track { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--s2); }
+.stage-button { --stage-bar: var(--button-line); display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s1); min-width: 0;
+  padding: var(--s2) var(--s3); text-align: start; border-radius: var(--r-card-small); }
+.stage-button::before { content: ""; height: var(--r-sm); border-radius: var(--r-sm); background: var(--stage-bar); margin-bottom: var(--s1); }
+.stage-button[data-stage-state="done"] { --stage-bar: var(--accent); }
+.stage-button[data-stage-state="progress"] { --stage-bar: var(--progress); }
+.stage-button[data-stage-state="wait"] { --stage-bar: var(--wait-line); }
+.stage-button[data-stage-state="failed"] { --stage-bar: var(--bad-line); }
+.stage-button[aria-pressed="true"] { border-color: var(--ink); }
+.stage-button[aria-pressed="true"] strong { text-decoration: underline; text-underline-offset: var(--s1); }
+.stage-label { color: var(--soft); font-size: 0.8125rem; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
+.stage-detail section > p, .task-brief .prose { max-width: 52rem; }
+.stage-detail section[hidden] { display: none; }
+.stage-side, .stage-side .actions { display: flex; flex-wrap: wrap; align-items: start; gap: var(--s1) var(--s2); }
+.stage-side .actions { margin-top: 0; }
+.stage-side button { text-align: start; }
+.stage-side button[data-act="cancel"] { color: var(--bad-ink); }
+@media (min-width: 48rem) {
+  .stage-detail:has(.stage-side) { grid-template-columns: minmax(0, 1fr) minmax(0, 13rem); }
+}
+.stage-checks { border: 0; border-radius: 0; padding: 0; max-width: 52rem; }
+.stage-checks li { grid-template-columns: minmax(0, 6rem) minmax(0, 1fr) auto; gap: var(--s2); padding-block: var(--s2); }
+.stage-checks .stage-check-status { justify-self: start; white-space: normal; }
+@media (max-width: 30rem) {
+  .stage-checks li { grid-template-columns: minmax(0, 1fr); }
+}
+.stage-check-status[data-check-status="passed"], .stage-check-status[data-check-status="running"] { color: var(--accent); }
+.stage-check-status[data-check-status="yours"] { background: var(--wait); color: var(--wait-ink); }
+.stage-check-status[data-check-status="failed"] { background: var(--bad); color: var(--bad-ink); }
+.stage-failure { color: var(--bad-ink); white-space: pre-line; }
+.task-brief { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--s4); }
+.task-brief .log { border: 0; border-radius: 0; padding: 0; }
 
 /* Settings */
 .settings-layout { display: grid; grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr); gap: var(--s5); }

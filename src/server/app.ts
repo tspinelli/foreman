@@ -800,10 +800,11 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const rounds = checks || active ? reviewView(events, runs) : {};
       const latest = rounds[gate]?.at(-1);
       const review_rounds = checks ? rounds : active && rounds[gate] ? { [gate]: rounds[gate] } : {};
-      const visibleEvents = history ? events.filter(event => !isStageTelemetry(event)) : events.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
+      const activity = events.filter(event => !isStageTelemetry(event));
+      const visibleEvents = history ? activity : activity.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
       const visibleReviews = history || checks ? reviews : reviews.filter(r => r.gate === 'report');
       const review_note = latest ? 'Fix these:\n' + formatFindings(latest.findings) + '\n\nLeave these for a follow-up:\n' + formatFindings(latest.notes) : '';
-      return send(res, { task: { ...task, ...staged }, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task: { ...task, ...staged }, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

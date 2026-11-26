@@ -380,7 +380,7 @@ export function taskStages(task: Readonly<Task>, project: Project, history: Hist
       expected_ms: unfinished(state) ? expected.stages.get(name) : undefined,
       checks, ...(name === 'Verify' && { fix_rounds: task.gates?.reduce((sum, gate) => sum + gate.rounds, 0) ?? 0 }) };
   });
-  return { stages, stage_time: total };
+  return { stages, current_stage: current, stage_time: total };
 }
 
 export const isStageTelemetry = (event: TaskEvent) => event.type.startsWith('stage-');
