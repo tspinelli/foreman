@@ -1,4 +1,5 @@
-import { view, api, esc, patch, tnum, tokens, projectName, trail, current, mountDiff, pollWhenVisible } from "./app.js";
+import { view, patch, tnum, projectName, trail, current, mountDiff, pollWhenVisible } from "./app.js";
+import { api, esc, tokens } from "./view-helpers.js";
 import { contextNotes } from "./context-notes.js";
 
 const tabs = [

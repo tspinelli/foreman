@@ -1,5 +1,6 @@
 // Shared category settings for the global and project Settings pages.
-import { api, esc, patch } from "./app.js";
+import { patch } from "./app.js";
+import { api, esc } from "./view-helpers.js";
 import { settingRow, layoutSettingRows, settingSaves, saveFeedback } from "./settings-controls.js";
 import { changeSentence, ruleText as sharedRuleText } from "./insights.js";
 

@@ -1,4 +1,5 @@
-import { view, api, esc, when, current, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, MODEL_STEPS, modelLabel, modelRuleFields, setModelFields, readModelRule, wireModelRule, refreshModelInheritance, routingRows, numberOptions, testFileLimits, timeOptions } from "./app.js";
+import { view, current, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, MODEL_STEPS, modelLabel, modelRuleFields, setModelFields, readModelRule, wireModelRule, refreshModelInheritance, routingRows } from "./app.js";
+import { api, esc, when, numberOptions, testFileLimits, timeOptions } from "./view-helpers.js";
 import { settingRow, layoutSettingRows, panelSaves, saveFeedback, bindSetting, mountSettingsSections, settingsNav } from "./settings-controls.js";
 
 const sections = {

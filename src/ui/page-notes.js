@@ -1,4 +1,5 @@
-import { view, api, esc, patch, projectName, trail, current, pollWhenVisible, showKnowledge, when, md, go } from "./app.js";
+import { view, patch, projectName, trail, current, pollWhenVisible, showKnowledge, go } from "./app.js";
+import { api, esc, when, md } from "./view-helpers.js";
 
 const filters = [["All", "all"], ["Topics", "Topic"], ["Task facts", "Task facts"], ["Research", "Research"], ["Retiring soon", "soon"]];
 const title = note => note.source?.title || note.content.match(/^# ([^\r\n]+)/m)?.[1].trim() || note.file.replace(/^(research|map)\//, "").replace(/\.md$/, "");

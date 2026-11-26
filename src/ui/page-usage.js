@@ -1,5 +1,6 @@
 import { buildTime } from "./ui-helpers.js";
-import { view, store, esc, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks } from "./app.js";
+import { view, store, patch, pc, pdot, projectName, bind, allowanceSection, tnum, knownTasks } from "./app.js";
+import { esc, api, cacheUsage, section, tokens, dayLabel } from "./view-helpers.js";
 import { outcomeText, insightsHtml, suggestionKey } from "./insights.js";
 
 function wireTuningCards(host, suggestions, states, paint, changed, agent = false) {

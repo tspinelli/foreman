@@ -360,6 +360,7 @@ test('page modules are imported by the shell and use exported helpers', async ()
 
 test('a saved update has its own board strip and adds nothing to either decision count', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const boardSource = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const nav = { innerHTML: '' };
   let board = '';
@@ -367,8 +368,8 @@ test('a saved update has its own board strip and adds nothing to either decision
   const self_update = { state: 'applied', current: 'abcdef1', previous: 'abcdef0', at: new Date().toISOString(), tasks, message: tasks.map(t => t.title).join(', ') };
   const paint = () => runInNewContext([
     part('function recentRows(', '// Where you are'), part('const updateSentence', 'document.addEventListener'),
-    part('const views = {', '  project: {') + '};', part('function paintNav()', '// ---------- theme'),
-    'views.home.paint(); paintNav();',
+    boardSource.slice(boardSource.indexOf('export const home')).replace('export ', ''), part('function paintNav()', '// ---------- theme'),
+    'home.paint(); paintNav();',
   ].join('\n'), {
     bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}], running: [], recent: [], projects: [] } },
     document: { getElementById: () => ({ addEventListener() {} }), querySelectorAll: () => [] }, location: { pathname: '/' },
@@ -398,6 +399,8 @@ test('a saved update has its own board strip and adds nothing to either decision
 
 test('board and project render statuses, actions and backlog from task summaries', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const projectSource = await readFile(new URL('../src/ui/page-project.js', import.meta.url), 'utf8');
+  const boardSource = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const task = {
     id: 'demo-0001', project: 'demo', title: 'Approve the plan', state: 'plan-ready', needs_you: true,
@@ -419,14 +422,15 @@ test('board and project render statuses, actions and backlog from task summaries
     return nodes.get(id);
   };
   runInNewContext([
-    part('const hasPlan', '// Link plain web'),
+    part('const hasPlan', '// Re-render a region'),
     part('function actionsFor(', '// Try it:'),
-    part('function actionsHtml(', 'function taskLinks('),
+    part('function actionsHtml(', 'function backlogWaits('),
     part('function backlogWaits(', 'async function rememberDependencies('),
     part('function ticket(', 'function waitingRow('),
-    part('const views = {', '  task: {') + '};',
-    'views.home.paint();',
-    'Object.assign(views.project, { p: "demo", data: { project, tasks: [needs, backlog, done] }, batchPicks: new Set() }).paint();',
+    boardSource.slice(boardSource.indexOf('export const home')).replace('export ', ''),
+    projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
+    'home.paint();',
+    'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] }, batchPicks: new Set() }).paint();',
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
@@ -516,7 +520,7 @@ test('cancel buttons resolve to a runnable action', async () => {
 });
 
 test('task kind updates the composer wording without clearing the owner question', async () => {
-  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../src/ui/page-project.js', import.meta.url), 'utf8');
   const listeners = new Map<string, () => void>();
   const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options', 'c-from', 'c-from-empty', 'c-feature'].map(id => [id, { value: '', textContent: '', placeholder: '', hidden: false, addEventListener() {} }]));
   const titleLabel = { textContent: 'Title' };
@@ -549,11 +553,11 @@ test('task kind updates the composer wording without clearing the owner question
 
 test('opened research reports remain reachable on the project page until finished', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const projectSource = source.slice(source.indexOf('\n  project: {'), source.indexOf('\n  task: {'));
+  const projectSource = await readFile(new URL('../src/ui/page-project.js', import.meta.url), 'utf8');
   const recentRows = runInNewContext(source.slice(source.indexOf('function recentRows('), source.indexOf('// Where you are')) + '; recentRows');
   const afterList = { dataset: { ids: '' }, innerHTML: '', querySelectorAll: () => [], dispatchEvent() {} };
   const featureSelect = { value: '', options: [{ value: '' }] };
-  const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  },')) + '}).paint', {
+  const paint = runInNewContext('({' + projectSource.slice(projectSource.lastIndexOf('    paint() {'), projectSource.lastIndexOf('\n  };')) + '}).paint', {
     document: { getElementById: (id: string) => {
       if (id === 'c-after-list') return afterList;
       if (id === 'c-feature') return featureSelect;
@@ -848,15 +852,15 @@ test('scroll anchoring uses a surviving reading position and leaves the page top
 });
 
 test('local addresses in output are clickable', async () => {
-  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
   const webLinks = runInNewContext(source.slice(source.indexOf('function webLinks('), source.indexOf('\n// Minimal, safe markdown')) + '\nwebLinks');
   assert.equal(webLinks('Open http://127.0.0.1:3000'), 'Open <a href="http://127.0.0.1:3000" target="_blank" rel="noopener">http://127.0.0.1:3000</a>');
 });
 
 test('the UI sends the selected artifact in a DELETE request body', async () => {
-  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
   let request: RequestInit | undefined;
-  const api = runInNewContext(source.slice(source.indexOf('async function api('), source.indexOf('\nfunction normTaskId(')) + '\napi', {
+  const api = runInNewContext(source.slice(source.indexOf('async function api('), source.indexOf('\nconst sameDay')) + '\napi', {
     fetch: async (_path: string, init: RequestInit) => {
       request = init;
       return { ok: true, json: async () => ({}) };
@@ -868,18 +872,18 @@ test('the UI sends the selected artifact in a DELETE request body', async () => 
 });
 
 test('research page uses task styling, live history and usage without note metadata or repeated sources', async () => {
-  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const cacheUsage = runInNewContext(source.slice(source.indexOf('const PRICES ='), source.indexOf('const projectName =')) + '\ncacheUsage');
-  const start = source.indexOf('    paint() {', source.indexOf('\n  task: {'));
-  const end = source.indexOf('\n  graph: {', start);
+  const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
+  const helpers = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
+  const cacheUsage = runInNewContext(helpers.slice(helpers.indexOf('const PRICES ='), helpers.indexOf('// Link plain web')) + '\ncacheUsage');
+  const start = source.indexOf('    paint() {', source.indexOf('export const task'));
   const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
-  const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n({' + source.slice(start, source.lastIndexOf('\n  },', end)) + '}).paint', {
+  const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
     bind() {}, api() {}, suggestionList, featuresModule: { taskFeatureControls, bindTaskFeature }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
     trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
-    stateClass: () => 'tone-info', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => 'Investigating', actionsHtml: () => '',
+    stateClass: () => 'tone-info', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => 'Investigating', actionsHtml: () => '', backlogControls: () => '',
     md: (s: string) => s, patch: (el: { innerHTML: string }, html: string) => { el.innerHTML = html; },
   });
   const page = { data: { task: { id: 'r', kind: 'research', project: 'trial', title: 'Question', state: 'ready', result: '---\ndescription: private metadata\n---\n## Short answer\nAnswer\n## Sources\nDuplicate URL\n\n## Follow-up: More\nMore answer\n## Sources\nOther duplicate', research: { report: { flags: [], findings: [], proposals: [{ title: 'Next', request: 'Do it', size: 'small', finding: 1 }] } } }, events: [{ t: 'today', text: 'Started' }], runs: [{ step: 'research', tokens: { input: 10 } }] } };
@@ -918,7 +922,7 @@ test('suggestion controls default dependent work to ordered and offer alternativ
 });
 
 test('task history keeps the same row keys when the oldest visible event rolls off', async () => {
-  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
   const start = source.indexOf('      const stepLabels ='), end = source.indexOf('      const total =', start);
   const renderLog = runInNewContext('(events => {' + source.slice(start, end) + 'return log; })', {
     live: null, clock: String, esc: String,
@@ -949,15 +953,15 @@ test('research model picker uses shared labels and disables the inherited model'
 });
 
 test('research pages keep the original question, details and attachments visible before a report', async () => {
-  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
   const start = source.indexOf('      if (t.kind === "research") {');
   const end = source.indexOf('        patch(document.getElementById("task-rest"), history);', start);
   let rendered = '';
-  runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nlet knownTasks')) + '\n' + source.slice(start, end) + '\n}', {
+  runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n' + source.slice(start, end) + '\n}', {
     t: { kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial', attachments: [{ name: 'context.txt', url: '/attachment' }] },
     categoryControls: '', trialBadge: '', taskBar: '', wireTaskControls() {},
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
-    stateClass: () => '', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => '', actionsHtml: () => '',
+    stateClass: () => '', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => '', actionsHtml: () => '', backlogControls: () => '',
     section: (title: string, _count: unknown, body: string) => `${title}:${body}`,
     patch: (_element: unknown, html: string) => { rendered = html; },
   });
@@ -1095,7 +1099,7 @@ test('a stale UI shows a reload notice in place of loading or errors without cle
 test('the stuck card shows the agent explanation under the no-change headline', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const reason = 'The agent finished without changing anything.';
-  const ticket = runInNewContext(source.slice(source.indexOf('function agentNote('), source.indexOf('function taskLinks(')) +
+  const ticket = runInNewContext(source.slice(source.indexOf('function agentNote('), source.indexOf('function backlogWaits(')) +
     source.slice(source.indexOf('function ticket('), source.indexOf('// Running work keeps')) + '\nticket', {
     esc: String, md: String, tnum: () => '', replyMarker: () => '', statusSentence: () => reason, actionsHtml: () => '',
   });
@@ -1103,8 +1107,8 @@ test('the stuck card shows the agent explanation under the no-change headline', 
 });
 
 test('reports render aligned tables and nested lists with escaped text', async () => {
-  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const md = runInNewContext(source.match(/^const esc = .*$/m)![0] + '\n' + source.slice(source.indexOf('function webLinks('), source.indexOf('// Re-render a region')) + '\nmd');
+  const source = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
+  const md = runInNewContext(source.match(/^const esc = .*$/m)![0] + '\n' + source.slice(source.indexOf('function webLinks('), source.indexOf('// Zero represents Automatic')) + '\nmd');
   const report = md('| Name | Count |\n| :-- | --: |\n| <script> | 2 |\n\n3. One\n  - "><img onerror>\n4. Two');
   assert.match(report, /class="table-wrap"[^>]*><table>/);
   assert.match(report, /<td class="align-right">2/);

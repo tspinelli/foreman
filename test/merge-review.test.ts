@@ -78,11 +78,13 @@ test('several places step in order, and a new proposal starts at the first place
 
 test('the merge review offers manual resolution and the task then shows its folder controls', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  // folderPath lives in view-helpers.js since app.js was split by page.
+  const helpers = await readFile(new URL('../src/ui/view-helpers.js', import.meta.url), 'utf8');
   const take = (from: string, to: string) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
   const store = { pending: new Map(), drafts: new Map(), errors: new Map() };
   const { actionsFor, actionsHtml, folderPath } = runInNewContext(
     take('function actionsFor(', '// Try it:') + take('function actionsHtml(', 'function agentNote(') +
-    take('function folderPath(', '\nfunction ') + '\n({ actionsFor, actionsHtml, folderPath })',
+    helpers.slice(helpers.indexOf('function folderPath('), helpers.indexOf('\nfunction ', helpers.indexOf('function folderPath(') + 1)) + '\n({ actionsFor, actionsHtml, folderPath })',
     { store, esc: String },
   );
   const review = mergeReviewHtml(task, actionsHtml);
