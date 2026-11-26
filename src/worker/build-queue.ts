@@ -301,6 +301,17 @@ export async function acquireBuildSlot(id: string, signal: AbortSignal, onWait?:
   void slot.waiting.then(holder => onWait?.(holder)).catch(() => {});
   return slot.ready;
 }
+export function buildBlockerKind(opts: BuildOptions, holder?: string) {
+  const { holders, pending } = snapshot(root());
+  const running = holders.filter(job => live(job.owner) || (job.build_pid && processGroupAlive(job.build_pid)));
+  const waiting = pending.filter(job => live(job.owner));
+  const entry: Job = { id: '', token: '', owner: process.pid, kind: opts.kind, resource: opts.resource,
+    project: opts.project, capacity: opts.capacity ?? 1, order: Number.MAX_SAFE_INTEGER };
+  const job = holder === undefined ? blocker(entry, running, [...waiting, entry])?.job
+    : [...running, ...waiting].find(job => job.id === holder);
+  return job && kind(job);
+}
+
 export function heavyLane() {
   const { holders, pending } = snapshot(root());
   return { running: holders.filter(job => live(job.owner) || (job.build_pid && processGroupAlive(job.build_pid))).map(label),

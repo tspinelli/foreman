@@ -60,7 +60,7 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   async function send() {
     const text = state.draft.trim(); if ((!text && !state.files.length) || state.sending) return;
     state.sending = true; state.error = null; host.querySelector("textarea").disabled = true; paint();
-    try { const { message } = await api(base, { method: "POST", body: { text, attachments: state.files.map(({ name, base64 }) => ({ name, base64 })) } }); state.draft = ""; const field = host.querySelector("textarea"); field.value = ""; fitText(field); state.files = []; receive(message); }
+    try { const { message } = await api(base, { method: "POST", body: { text, attachments: state.files.map(({ name, base64 }) => ({ name, base64 })) } }); state.draft = ""; const field = host.querySelector("textarea"); field.value = ""; fitText(field); state.files = []; if (!state.messages?.some(m => m.id === message.id)) receive(message); }
     catch (e) { state.error = e.message; }
     state.sending = false; paint(); host.querySelector("textarea")?.focus();
   }
@@ -88,7 +88,6 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
     const hadFocus = previous && previous === document.activeElement;
     const selection = hadFocus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd, document.activeElement.scrollTop] : null;
     const list = state.messages || [];
-    const last = list.at(-1), waiting = last && last.role === "you" && (last.state === "sent" || last.state === "waiting");
     patch(host, `<section class="chat card"><div class="sec-head"><h2>${esc(typeof title === "function" ? title() : title)}</h2></div>
       <div class="chat-body">
         ${list.length ? `<ol class="chat-log">${list.map((m) => `<li tabindex="-1" data-reply="${esc(m.id)}" class="${m.role === "you" ? "me" : "agent"}${fresh === m.id ? " fresh" : ""}"><div class="who"><span>${m.role === "you" ? "You" : "Agent"}</span><time>${esc(clock(m.t))}</time></div>
@@ -97,9 +96,10 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
           ${(m.suggestions || []).map((s, i) => createsTask(s) ? "" : suggestionCard(s, m, i)).join('')}
           ${m.suggestions?.some(createsTask) ? suggestionList(scope === "task" ? "tasks" : "projects", id, "chat", m.id) : ""}
           <div class="actions compact"><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="research">Research this</button>${scope === 'task' ? `<button type="button" class="quiet" data-message="${esc(m.id)}" data-work="amend">Add to this task</button>` : ''}</div>
+          ${m.role === "you" && (m.state === "sent" || m.state === "waiting") ? `<p class="hint" role="status">Received. ${esc(m.waiting_reason || "Waiting for the worker to start.")}</p>` : ""}
           ${m.state === "failed" ? `<p class="inline-error">This message didn't go through.</p>` : ""}
           ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions compact"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}</li>`).join("")}
-          ${waiting ? `<li class="agent"><div class="who">Agent</div><p class="soft">${esc(last.waiting_reason || "Working on a reply…")}</p></li>` : ""}</ol>` : `<p class="empty">Send a message to start a conversation about this project or task.</p>`}
+          </ol>` : `<p class="empty">Send a message to start a conversation about this project or task.</p>`}
         ${jump ? `<button type="button" class="chat-jump">New reply</button>` : ""}
         <form class="chat-form"><label class="soft" for="chat-${esc(scope)}-text">${esc(typeof hint === "function" ? hint() : hint)}</label>
           <textarea id="chat-${esc(scope)}-text" rows="2" ${state.sending ? "disabled" : ""}>${esc(state.draft)}</textarea>

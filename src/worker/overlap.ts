@@ -30,6 +30,7 @@ export function overlapHold(task: Task, tasks: Task[], project?: Project, now = 
 
 // Typical minutes measured Nov 22, used until a step has three local samples.
 const typicalMinutes = { plan: 2, code: 2, check: 6, review: 3, landing: 3.5 };
+export const typicalCheckMinutes = typicalMinutes.check;
 type TimingHistory = { runs: Pick<RunReceipt, 'step' | 'started' | 'ended'>[]; events: TaskEvent[] };
 export function expectedMinutes(blocker: Task, current: TimingHistory, history: TimingHistory[], now = Date.now()) {
   const typical = { ...typicalMinutes };

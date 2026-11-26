@@ -109,7 +109,8 @@ test('project chat edits its copy and hands it to a task through every gate', as
   assert.ok((await f.store.readUsage()).some(u => u.task === 'chat:trial' && u.step === 'chat'));
   const waiting: string[] = [];
   f.store.changes.on('change', change => { if (change.chat?.message.state === 'waiting') waiting.push(change.chat.message.waiting_reason); });
-  await f.store.sendChat('project', 'trial', 'Why 42? pause-chat');
+  // Ask for an edit so this turn creates a copy that ending the chat can remove.
+  await f.store.sendChat('project', 'trial', 'Fix answer.js to return 42.\npause-chat');
   await until(async () => (await f.store.readChat('project', 'trial')).some(m => m.role === 'agent'));
   assert.ok(waiting.some(reason => /Continuing the conversation with Claude/.test(reason)));
   const chatTree = (await f.store.readChatSession('trial'))!.worktree;

@@ -479,6 +479,43 @@ for (const mode of ['worktree only', 'cached packages', 'changed packages']) tes
   if (mode === 'changed packages') assert.equal(await readFile(installs, 'utf8'), 'install\ninstall\n');
 });
 
+test('scenario: project chat reports the test queue while a read-only question skips preparation', async t => {
+  const f = await fixture(t, 'unused', false, 'touch .fake-prepared');
+  await f.store.transition(f.task.id, 'cancel');
+  const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
+  const release = await acquireBuildSlot('trial-previous', new AbortController().signal, undefined, {
+    kind: 'task-check', project: 'trial', label: 'a check for trial-previous',
+  });
+  const replies = async (id: string) => (await f.store.readChat('project', 'trial')).find(m => m.role === 'agent' && m.reply_to === id);
+  let editId: string;
+  try {
+    await f.start();
+    for (const text of [
+      'what is the workflow for a ticket',
+      "What is the typical workflow for a ticket? I'd like to consider a UI to go\nthrough the steps. Don't build this yet, ideate and report back",
+    ]) {
+      const question = await f.store.sendChat('project', 'trial', text);
+      const answer = await until(() => replies(question.message.id), 15000);
+      assert.equal(answer.state, 'answered');
+      assert.equal(await f.store.readChatSession('trial'), undefined);
+      assert.equal(f.git('worktree', 'list', '--porcelain').includes('/trial/chat'), false);
+      assert.equal(existsSync(join(f.repo, '.fake-prepared')), false);
+    }
+
+    const waiting: string[] = [];
+    f.store.changes.on('change', change => {
+      const message = change.chat?.message;
+      if (message?.waiting_reason?.startsWith('Waiting for a test run')) waiting.push(message.waiting_reason);
+    });
+    const edit = await f.store.sendChat('project', 'trial', 'Fix answer.js to return 42.');
+    editId = edit.message.id;
+    await until(async () => (await f.store.readChat('project', 'trial')).some(m => m.id === editId && m.waiting_reason?.startsWith('Waiting for a test run')), 15000);
+    assert.deepEqual(waiting, ['Waiting for a test run to finish (usually about 6 minutes).']);
+    assert.equal(await replies(editId), undefined);
+  } finally { await release(); }
+  assert.equal((await until(() => replies(editId), 15000)).state, 'answered');
+});
+
 test('scenario: an ordered suggestion waits for landing and asks for approval even for a small plan', async t => {
   const f = await fixture(t);
   const first = await f.store.createTask('trial', { title: 'First suggestion', request: '' },

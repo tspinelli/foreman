@@ -63,6 +63,41 @@ async function telegramFixture(t: test.TestContext, forum = false, intake = stub
   return { live, setUnchanged: () => { unchanged = true; }, store, json, beforeClose, telegram, jira, transport, peakPolls: () => peakPolls, calls, push, message, callback, setForum: (value: boolean) => { forum = value; }, setFailed: (value: boolean) => { fail = value; } };
 }
 
+test('Telegram acknowledges a queued chat once in the same thread and sends the answer', async t => {
+  const f = await telegramFixture(t, true);
+  await f.telegram.sendProjectMessage('ibird-react', 'Project chat');
+  const incoming = f.message('Fix the board copy', { message_thread_id: 77 });
+  f.push(incoming);
+  const [message] = await until(async () => {
+    const messages = await f.store.readChat('project', 'ibird-react');
+    return messages.length && messages;
+  });
+  const replies = () => f.calls.filter(c => c.method === 'sendMessage' && c.body.reply_parameters?.message_id === incoming.message_id);
+  const reason = 'Waiting for a test run to finish (usually about 6 minutes).';
+  await f.store.saveChat('project', 'ibird-react', { ...message, state: 'waiting', waiting_reason: reason });
+  await f.store.saveChat('project', 'ibird-react', { ...message, state: 'waiting', waiting_reason: 'Getting the code ready.' });
+  await f.telegram.idle();
+  assert.deepEqual(replies().map(c => c.body.text), ['Received. ' + reason]);
+  assert.equal(replies()[0].body.message_thread_id, incoming.message_thread_id);
+  const now = Date.now;
+  let elapsed = 0;
+  t.mock.method(Date, 'now', () => now() + elapsed);
+  const ready = 'Getting the code ready.';
+  async function update(waiting_reason: string) {
+    elapsed += 5 * 60_000;
+    await f.store.saveChat('project', 'ibird-react', { ...message, state: 'waiting', waiting_reason });
+    await f.telegram.idle();
+  }
+  await update(reason);
+  await update(reason);
+  await update(ready);
+  assert.deepEqual(replies().map(c => c.body.text), ['Received. ' + reason, reason, ready]);
+  await f.store.saveChat('project', 'ibird-react', { ...message, state: 'answered' });
+  await f.store.saveChat('project', 'ibird-react', { ...message, id: 'reply', role: 'agent', state: 'answered', text: 'The copy is ready.', reply_to: message.id });
+  await f.telegram.idle();
+  assert.deepEqual(replies().map(c => c.body.text), ['Received. ' + reason, reason, ready, 'The copy is ready.']);
+});
+
 test('Telegram pairs once, ignores non-owner, sends needs-you once and applies board buttons', async t => {
   const f = await telegramFixture(t, true);
   const configured = (await f.json('/api/projects/ibird-react/connections')).data.telegram;

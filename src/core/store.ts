@@ -796,11 +796,11 @@ export class ForemanStore {
     await withLock(path, async () => { await this.#write(path, await textFile(path, '') + JSON.stringify(message) + '\n', { chat: { scope, id, message } }); });
     return message;
   }
-  async sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[] = []): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
-    if (scope === 'project') return withLock(await this.chatPath(scope, id, 'chat-control'), () => this.#sendChat(scope, id, text, attachments));
-    return this.#sendChat(scope, id, text, attachments);
+  async sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[] = [], beforeSave?: (message: ChatMessage) => Promise<unknown>): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
+    if (scope === 'project') return withLock(await this.chatPath(scope, id, 'chat-control'), () => this.#sendChat(scope, id, text, attachments, beforeSave));
+    return this.#sendChat(scope, id, text, attachments, beforeSave);
   }
-  async #sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[] = []): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
+  async #sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[] = [], beforeSave?: (message: ChatMessage) => Promise<unknown>): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
     if (!Array.isArray(attachments) || attachments.length > 5) throw new ForemanError('Attach at most 5 images.');
     const files = this.#attachments(attachments);
     if (files.some(f => !/\.(png|jpe?g|gif|webp)$/i.test(f.name))) throw new ForemanError('Attach PNG, JPEG, GIF or WebP images.');
@@ -821,7 +821,9 @@ export class ForemanStore {
       else await this.#write(await this.chatPath(scope, id, 'chat-attachments', name), file.bytes);
       images.push({ name, url: `/api/${scope === 'task' ? 'tasks' : 'projects'}/${id}/${scope === 'project' ? 'chat/' : ''}attachments/${encodeURIComponent(name)}` });
     }
-    const message = await this.saveChat(scope, id, { id: randomUUID(), t: new Date().toISOString(), role: 'you', text: text.trim(), attachments: images, state: note ? 'answered' : 'sent', ...(suggest_action ? { suggest_action } : {}) });
+    const message: ChatMessage = { id: randomUUID(), t: new Date().toISOString(), role: 'you', text: text.trim(), attachments: images, state: note ? 'answered' : 'sent', ...(suggest_action ? { suggest_action } : {}) };
+    await beforeSave?.(message);
+    await this.saveChat(scope, id, message);
     if (task) await this.appendEvent(id, { t: message.t, type: 'owner-chat', text: `You: ${text.trim()}`, data: {} });
     return { message, ...(suggest_action ? { suggest_action } : {}) };
   }

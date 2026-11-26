@@ -152,7 +152,7 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 /** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
 export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
   kind?: 'try-owner' | 'landing-check' | 'landing-batch' | 'task-check' | 'prepare';
-  podRetryMs?: number; onSlotWait?: (waiting: boolean) => void; onWait?: (reason: string, holder?: string) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
+  podRetryMs?: number; onSlotWait?: (waiting: boolean) => void | Promise<void>; onWait?: (reason: string, holder?: string) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
 } = {}): Promise<PreparationInfo> {
   const redone: string[] = [];
   const signal = options.signal ?? new AbortController().signal;
@@ -479,7 +479,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           project: options.kind ? undefined : project.id, resource: 'prepare:' + project.id,
           capacity: (await store.readSettings()).heavy_at_once, onWait: options.onWait ?? log,
         });
-      } finally { options.onSlotWait?.(false); }
+      } finally { await options.onSlotWait?.(false); }
     }
   } catch (error: any) {
     if (error instanceof PreparationError && !/^CocoaPods (?:incompatible ranges|deployment target|CDN outage|lockfile pin|conflict could not be verified)/.test(error.message) && !/^(?:npm|pnpm|yarn) could not update /.test(error.message) && !error.message.startsWith("This task's ")) {
