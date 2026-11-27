@@ -24,7 +24,7 @@ import { withheldPaths } from '../core/secrets.ts';
 import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
 import { podLine, podsToMove, readPodFacts } from './pods.ts';
-import { prepareCopy, buildDirectory, PreparationError, inspectPreparation } from './preparation.ts';
+import { prepareCopy, buildDirectory, PreparationError, inspectPreparation, preparationErrorLine } from './preparation.ts';
 import { taskShadow, pruneShadowTasks } from './task-shadow.ts';
 import { MachineStillBusy, busyReason, maxMachineWait, observeCheck, overloaded, readMachine, retryBusyCheck, sample, trackLight } from './machine.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
@@ -40,6 +40,7 @@ import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { blockedGitRead, runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { BaseMoved, freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
+import { busyStop, restartStop } from '../core/task-stop.ts';
 import { confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { stageCommand, checkJob } from './stage-command.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
@@ -75,7 +76,6 @@ async function runAvailableAgent(store: ForemanStore, settings: Settings, option
 }
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
 import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary } from './prompts.ts';
-
 function dependencyIds(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 10 && value.every(id => typeof id === 'string' && /^[a-z0-9]+-\d{4}$/.test(id));
 }
@@ -160,18 +160,6 @@ export interface Context {
 type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
 const buildCommand = (command: string, project?: Project) => (Boolean(command) && project?.build_gate?.command.trim() === command) || project?.try?.some(target => target.full === command) || /\b(?:xcodebuild|gradlew?|pod)\b|\b(?:expo|react-native)\s+(?:run:|run-)|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build[\w:-]*|ios|android|sim[-\w]*)\b|\bjust\s+(?:sim[-\w]*|ios|android|build[-\w]*)/.test(command);
 const activeStates = ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'];
-function preparationErrorLine(error: unknown) {
-  if (!(error instanceof PreparationError)) return firstLine(error);
-  const lines = error.message.split('\n').map(line => line.trim()).filter(Boolean);
-  if (/^(?:npm|pnpm|yarn) could not update /.test(lines[0])) return error.message;
-  const mismatch = lines.find(line => line.includes('does not match its dependencies'));
-  const detail = lines.find(line => line.startsWith('[!]')) ??
-    lines.find(line => /^(?:npm (?:err!|error)|error\b|fatal:)|\bcommand (?:failed|not found)\b/i.test(line));
-  const manifest = lines.find(line => line.includes('Pods/Manifest.lock'));
-  if (mismatch) return [mismatch, detail ?? manifest].filter(Boolean).map(firstLine).join('. ');
-  const command = lines.find(line => !line.startsWith("This task's") && !line.startsWith('Foreman tried') && !line.startsWith('CocoaPods changed tracked files'));
-  return firstLine(detail ?? command ?? manifest ?? error);
-}
 const gateOutcomes = (task: Task) => task.gates!.map(g => `${g.name}: ${g.status}. ${g.detail.replace(/\s+/g, ' ').slice(0, 140)}`).join('\n');
 const hasCheckSteps = (value: any) => Array.isArray(value?.check_steps) && value.check_steps.length > 0 && value.check_steps.every((step: any) => typeof step === 'string' && step.trim()) && Array.isArray(value.watch_for) && value.watch_for.every((step: any) => typeof step === 'string' && step.trim());
 async function planPodSection(project: Project, tree: string, cwd: string, files: string[]) {
@@ -702,6 +690,7 @@ export class Worker {
       if (!this.#waiting.has(task.id)) { this.#waiting.add(task.id); await this.#event(task.id, 'recovery-waiting', 'Waiting for the previous agent process to stop before picking this back up.'); }
       return false;
     }
+    const interrupted = task.worker && !task.merge_review && !task.landing?.review_head && !task.resolve_files && !task.snapshot_update?.inspect && task.snapshot_update?.state !== 'started' && (task.worker.process || runs.some(run => !run.ended && run.budget_epoch === task.worker!.epoch));
     const usage = await this.store.readUsage();
     for (const receipt of runs) if (!usage.some(line => line.task === task.id && line.run === receipt.run)) {
       if (!receipt.ended) {
@@ -717,6 +706,10 @@ export class Worker {
     if (task.worker) {
       const tokens = runs.filter(run => run.budget_epoch === task.worker!.epoch).reduce((total, run) => total + run.tokens.input - run.tokens.cached + run.tokens.output, 0); // cached input is re-read context, not new work
       if (task.worker.process || tokens > task.worker.tokens) await this.store.updateTask(task.id, latest => { if (latest.worker?.epoch === task.worker!.epoch) { latest.worker.tokens = Math.max(latest.worker.tokens, tokens); delete latest.worker.process; } return latest; });
+    }
+    if (interrupted && task.worker && activeStates.includes(task.state)) {
+      const result = await this.#ask(task, 'stuck', restartStop, { epoch: task.worker.epoch, state: task.state });
+      return result.ok && result.task.state !== 'stuck';
     }
     if (['planning', 'running', 'checking', 'landing'].includes(task.state)) await this.#event(task.id, 'recovered', 'Foreman restarted and picked this back up.');
     return true;
@@ -844,7 +837,7 @@ export class Worker {
           const summary = (error.value as Partial<CodeResult>)?.summary;
           await this.#save(ctx, task => ({ ...task, agent_note: typeof summary === 'string' ? summary.trim() || undefined : undefined }));
         }
-        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof BudgetStop || error instanceof NoChanges || error instanceof TaskRangeError ? error.message : `${error instanceof PreparationError ? "Couldn't get the project ready" : "Couldn't finish the task"}: ${preparationErrorLine(error)}.`);
+        await this.#move(ctx, 'stuck', reason instanceof BudgetStop ? reason.message : error instanceof MachineStillBusy ? busyStop : error instanceof BudgetStop || error instanceof NoChanges || error instanceof TaskRangeError ? error.message : `${error instanceof PreparationError ? "Couldn't get the project ready" : "Couldn't finish the task"}: ${preparationErrorLine(error)}.`);
       } catch (failure) { this.store.changes.emit('warning', `Could not save the task outcome: ${firstLine(failure)}.`); }
     }).finally(async () => {
       try { if (activeStates.includes((await this.store.getTask(ctx.id)).state)) await this.#save(ctx, task => task); } catch {}
@@ -1845,6 +1838,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true); }, output => !tests || Boolean(tests.node && (!confirmFiles || !failedTestFiles(tests, output, cwd).length)));
       if (result.load_related) {
         const retry = result.load_related;
+        if (!retry.retried && origin === 'task-check') throw new MachineStillBusy();
         const text = retry.retried ? subject + ' failed while the Mac was busy. It ' + (retry.passed ? 'passed' : 'failed again') + ' on one retry.' : subject + ' failed and the Mac was still busy after 10 minutes. Foreman skipped the retry.';
         await this.#event(ctx.id, 'load-related-check', text, { load_related: retry });
         return { ...result, detail: text + (tests?.node && retry.retried && retry.passed ? busyTestDetail : '') };

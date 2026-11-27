@@ -1,3 +1,4 @@
+import { hiccup } from './task-stop.ts';
 import { featureReviewDefault } from './owner-asks.ts';
 import { stuckReason } from './stuck-reasons.ts';
 import { arbitrationChoice } from './arbitration.ts';
@@ -91,6 +92,8 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const landingFix = action === 'retry' && task.needs_you_reason.startsWith('The checks failed after merging newer work:') ? task.landing?.failed_check : undefined;
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing && !landingFix) state = 'landing';
   const resumeCheckMerge = task.check_merge && ['use-resolution', 'retry', 'more-budget'].includes(action);
+  const resumeHiccupCheck = ['retry', 'more-budget'].includes(action) && state === 'queued' &&
+    task.worker?.result && task.needs_you_reason.includes('This happened again after Foreman tried once on its own.') && hiccup(task.needs_you_reason);
   if (resumeCheckMerge) state = 'checking';
   const now = new Date().toISOString();
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
@@ -154,7 +157,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(action === 'accept-anyway' && task.decision?.gate ? { decision: undefined } : {}),
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
     ...(['answer', 'accept', 'accept-anyway', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
-    ...(resumeCheckMerge && task.worker ? { worker: { ...task.worker, epoch: randomUUID(), spent_ms: 0, tokens: 0 } } : {}),
+    ...((resumeCheckMerge || resumeHiccupCheck) && task.worker ? { worker: { ...task.worker, epoch: randomUUID(), spent_ms: 0, tokens: 0 } } : {}),
     ...(landingFix ? { landing: undefined, base: landingFix.base, worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0,
       pending_fix: { kind: 'check' as const, gate: landingFix.gate, extra: landingFix.extra } } } : {}),
     // A broken project command needs setup and checks again, not another no-op coding run.

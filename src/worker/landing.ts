@@ -1,3 +1,4 @@
+import { movedLandingStop } from '../core/task-stop.ts';
 import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { safePath, withLock } from '../core/files.ts';
@@ -322,14 +323,13 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           task = await host.save(ctx, current => ({ ...current, base: tip }));
         }
       }
-      let previousBase: string | undefined;
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      merge: {
         const fetched = feature ? await featureHead(project.repo, base, signal) : await (async () => {
           await landingCommand(host.store, ctx.id, 'fetch', () => run(['fetch', '--no-tags', remote, `refs/heads/${base}`]));
           return run(['rev-parse', 'FETCH_HEAD']);
         })();
         if (finishing) {
-          if (task.landed_commit && await run(['merge-base', task.landed_commit, fetched]) === task.landed_commit) break;
+          if (task.landed_commit && await run(['merge-base', task.landed_commit, fetched]) === task.landed_commit) break merge;
           if (await featureHead(project.repo, feature.branch, signal) !== feature.tip) {
             await stop('The feature branch moved while finishing. Cancel this review and choose Finish feature again.');
             return;
@@ -359,7 +359,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         }
         if (feature || isolate || task.landing?.checks_pending || fullSuite(project)) {
           // Related tests include upstream changes since the task's check or the last landing attempt.
-          const since = previousBase ?? (fullSuite(project) ? task.base : undefined);
+          const since = fullSuite(project) ? task.base : undefined;
           const files = !task.landing?.checks_pending ? [] : since
             ? (await run(['diff', '--name-only', '--no-renames', '-z', since, fetched]))
               .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file))
@@ -407,14 +407,9 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           const output = error instanceof Error ? error.message : String(error);
           await writeFile(join(dirname(await host.store.taskFile(ctx.id)), 'landing.log'), output);
           const problem = pushProblem(output);
-          if (problem.moved && attempt < 3) {
-            previousBase = fetched;
-            await host.event(ctx.id, 'landing-retry', `The latest ${base} moved while landing. Merging the newer work and pushing again (attempt ${attempt + 1} of 3).`, { attempt });
-            continue;
-          }
-          await stop(`The push was rejected: ${problem.line.replace(/\.$/, '')}. ${problem.meaning}`); return;
+          await stop(problem.moved ? movedLandingStop + ' ' + problem.line : `The push was rejected: ${problem.line.replace(/\.$/, '')}. ${problem.meaning}`);
+          return;
         }
-        break;
       }
       await host.event(ctx.id, 'landing-pushed', `Pushed to ${target}.`);
       // Updating the owner's branch is best-effort and cannot fail the landing.

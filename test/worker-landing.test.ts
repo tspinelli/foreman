@@ -97,6 +97,10 @@ test('landing retries when another commit reaches the remote during checks', asy
   execFileSync('git', ['init', '-q', '--bare', remote]);
   f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
   await f.start(); await f.state('ready');
+  await f.store.appendEvent(f.task.id, { t: new Date().toISOString(), type: 'hiccup-retried',
+    text: 'The base moved while Foreman was checking. Tried again on the latest work.',
+    data: { auto: true, hiccup: 'base-moved', from: 'checking', to: 'checking' },
+  });
   f.git('commit', '--allow-empty', '-qm', 'Trigger landing checks'); f.git('push', '-q');
   await writeFile(join(f.repo, 'other.txt'), 'Other work');
   f.git('add', 'other.txt'); f.git('commit', '-qm', 'Concurrent work');
@@ -104,7 +108,7 @@ test('landing retries when another commit reaches the remote during checks', asy
   await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [`git -C "${f.repo}" push -q origin main`] });
   await f.store.transition(f.task.id, 'accept'); await f.state('done');
   const retries = (await f.store.readEvents(f.task.id)).filter(event => event.type === 'landing-retry');
-  assert.deepEqual(retries.map(event => event.data.attempt), [1]);
+  assert.deepEqual(retries.map(event => [event.data.attempt, event.data.hiccup]), [[1, 'push-moved']]);
   const show = (file: string) => execFileSync('git', ['--git-dir', remote, 'show', 'main:' + file], { encoding: 'utf8' }).trim();
   assert.equal(show('other.txt'), 'Other work');
   assert.equal(show('answer.js'), 'export const answer = 42;');

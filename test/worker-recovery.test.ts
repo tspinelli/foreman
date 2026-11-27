@@ -74,14 +74,34 @@ test('failed checks get one fix run and then pass', async t => {
   assert.match((await f.store.readRunFiles(f.task.id, 2)).prompt, /Failing checks/);
 });
 
-for (const kind of ['time', 'token']) test(`${kind} budget stops the process and retry gets a new allowance`, async t => {
-  const f = await fixture(t, kind === 'token' ? 'hang token-budget' : 'hang', true);
-  await f.store.updateTask(f.task.id, task => ({ ...task, budget: { minutes: kind === 'time' ? 0.015 : 5, tokens: kind === 'token' ? 50 : 100000 } }));
-  await f.start(); const task = await f.state('stuck'); assert.match(task.needs_you_reason, new RegExp(`Ran out of its ${kind} budget`));
-  const runs = await f.store.readRuns(task.id); assert.equal(runs.length, 1); assert.ok(runs[0].ended);
-  assert.ok(runs[0].process_started);
+test('a time-budget retry extends only time and preserves the check checkpoint', async t => {
+  const f = await fixture(t);
+  const task = await f.store.updateTask(f.task.id, current => ({ ...current, state: 'checking',
+    worker: { epoch: 'test', spent_ms: 1000, tokens: 27 },
+  }));
+  const retried = await f.store.transition(task.id, 'stuck', 'Ran out of its time budget.', { epoch: task.worker!.epoch });
+  assert.ok(retried.ok);
+  assert.equal(retried.task.state, 'checking');
+  assert.deepEqual(retried.task.budget, { ...task.budget, minutes: task.budget.minutes + 45 });
+  assert.deepEqual(retried.task.worker, task.worker);
+});
+
+test('scenario: a budget stop retries once and asks the owner on recurrence', async t => {
+  const f = await fixture(t, 'hang token-budget', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, budget: { minutes: 5, tokens: 50 } }));
+  await f.start();
+  const task = await f.state('stuck');
+  assert.match(task.needs_you_reason, /Ran out of its token budget.*Earlier:.*Recommended: choose Give it more time/);
+  assert.deepEqual(task.budget, { minutes: 5, tokens: 2000050 });
+  const events = await f.store.readEvents(task.id);
+  assert.equal(events.filter(event => event.type === 'hiccup-retried' && event.data.hiccup === 'token-budget').length, 1);
+  assert.equal(events.filter(event => event.type === 'stuck').length, 1);
+  const runs = await f.store.readRuns(task.id);
+  assert.equal(runs.length, 2);
+  assert.ok(runs.every(run => run.ended && run.process_started));
   await f.store.transition(task.id, 'more-budget', 'try now');
-  await f.state('ready'); assert.equal((await f.store.readRuns(task.id)).length, 2);
+  await f.state('ready');
+  assert.equal((await f.store.readRuns(task.id)).length, 3);
 });
 
 test('restart recovers running tasks with persisted worktree and records recovery', async t => {

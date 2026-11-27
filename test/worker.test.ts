@@ -518,6 +518,7 @@ test('scenario: the worker merges a base that moved while the final check was wa
   const events = await f.store.readEvents(ready.id);
   const wait = events.findIndex(event => event.text === 'Waiting for the Mac: a check for Trial is running.');
   const merge = events.findIndex(event => event.type === 'check-merge');
+  assert.equal(events.filter(event => event.type === 'hiccup-retried' && event.data.hiccup === 'base-moved').length, 1);
   assert.ok(merge > wait && events.slice(wait + 1, merge).some(event => event.type === 'committed' && event.text === 'Saved the remaining changes in a local commit.'));
   assert.equal(events.filter(event => event.type === 'check-passed').length, 1);
   assert.ok(!events.some(event => event.type === 'check-failed' || event.type === 'stuck'));

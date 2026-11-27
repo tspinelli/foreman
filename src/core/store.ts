@@ -28,6 +28,7 @@ import { promisify } from 'node:util';
 import { WatchedReads } from './watched-reads.ts';
 import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, missing, json, jsonLines, frontMatter, markdown, taskBody, parseTaskBody } from './files.ts';
 import { transition, transitionStamp } from './transitions.ts';
+import { taskStop } from './task-stop.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
 import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, fastLanePolicy, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
@@ -727,14 +728,18 @@ export class ForemanStore {
           note = questions.map(question => `Question: ${question}`).join('\n') + `\nAnswer: ${note.trim()}`;
         }
       }
-      const result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note, input);
+      let result = transition(input.ask?.default === 'queue' ? { ...task, auto_plan: true } : task, action, note, input);
       if (!result.ok) return result;
+      if (action === 'stuck') {
+        result = taskStop(task, result, guard?.epoch && task.worker && !input.remove_after ? await this.readEvents(id) : undefined);
+        if (result.event.data.hiccup) input = { auto: true };
+      }
       if (task.screenshots_missing && action === 'choose' && result.task.state === 'ready' && note?.startsWith('Use attached screenshots')) {
         for (const name of ['before.png', 'after.png']) {
           if (!(await this.readAttachment(id, name)).length) throw new ForemanError('One of the screenshots is empty. Attach both images again.');
         }
       }
-      if (action === 'stuck' && task.worktree) {
+      if (result.event.type === 'stuck' && task.worktree) {
         try { result.event.data.head = (await run('git', ['rev-parse', 'HEAD'], { cwd: task.worktree, timeout: 5000 })).stdout.trim(); } catch {}
         try {
           const project = await this.getProject(task.project);

@@ -9,6 +9,7 @@ import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, r
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { atomicWrite, ForemanError, withLock } from '../core/index.ts';
 import type { ForemanStore, Project } from '../core/index.ts';
+import { firstLine } from './landing.ts';
 import { buildCopyPath } from './build-copy.ts';
 import { git, workdir } from './git.ts';
 import type { Job } from './job-needs.ts';
@@ -17,6 +18,18 @@ import { runProcess, subscriptionEnvironment } from './runner.ts';
 export interface PreparationInfo { packages: string[]; pods: string[]; generated: string[]; locks?: string[]; key?: string; log?: string; redone?: string[] }
 export class PreparationError extends ForemanError {
   constructor(message: string) { super(withoutGemNoise(message), 409, 'PREPARATION_REQUIRED'); }
+}
+export function preparationErrorLine(error: unknown) {
+  if (!(error instanceof PreparationError)) return firstLine(error);
+  const lines = error.message.split('\n').map(line => line.trim()).filter(Boolean);
+  if (/^(?:npm|pnpm|yarn) could not update /.test(lines[0])) return error.message;
+  const mismatch = lines.find(line => line.includes('does not match its dependencies'));
+  const detail = lines.find(line => line.startsWith('[!]')) ??
+    lines.find(line => /^(?:npm (?:err!|error)|error\b|fatal:)|\bcommand (?:failed|not found)\b/i.test(line));
+  const manifest = lines.find(line => line.includes('Pods/Manifest.lock'));
+  if (mismatch) return [mismatch, detail ?? manifest].filter(Boolean).map(firstLine).join('. ');
+  const command = lines.find(line => !line.startsWith("This task's") && !line.startsWith('Foreman tried') && !line.startsWith('CocoaPods changed tracked files'));
+  return firstLine(detail ?? command ?? manifest ?? error);
 }
 const exists = (path: string) => lstat(path).then(() => true, () => false);
 import { isManaged } from './managed-paths.ts';

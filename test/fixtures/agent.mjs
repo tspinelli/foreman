@@ -220,7 +220,7 @@ if (step === 'research') {
   }
   if (/\bhang\b/.test(request) && !prompt.includes('Owner notes:\ntry now') && !prompt.includes('The owner says:')) {
     emit({ type: 'thread.started', thread_id: 'hanging-session' });
-    if (request.includes('token-budget')) emit({ type: 'turn.completed', usage: { input_tokens: 9999, cached_input_tokens: 0, output_tokens: 9999 } });
+    if (request.includes('token-budget')) emit({ type: 'turn.completed', usage: { input_tokens: 2000000, cached_input_tokens: 0, output_tokens: 9999 } });
     setInterval(() => {}, 1000);
   } else if (request.includes('foreman-0134')) {
     done({ decision: { headline: 'Pilot one target first.', report: 'Use Maestro on ibird-react or Playwright on db-manager to pair screenshots with visible assertions. Sound and haptics still need a person. Choose the first target, failure handling, flow storage and timing of the web pilot.', choices: [

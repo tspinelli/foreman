@@ -1,3 +1,4 @@
+import { movedBaseStop } from '../core/task-stop.ts';
 import type { Project, Task } from '../core/index.ts';
 import { git, resolveBase } from './git.ts';
 import type { Context } from './index.ts';
@@ -111,19 +112,18 @@ export async function verifyCurrentBase(host: CheckMergeHost, ctx: Context, proj
   // These tasks already have their own base reconciliation at landing.
   if (task.reverts || task.proposal_id) { await verify(); return true; }
   const signal = ctx.controller.signal, cwd = task.worktree!;
-  for (;;) {
-    const base = await updateCheckBase(host, ctx, project, task);
-    if (!base) return false;
-    ctx.checkBase = async dir => {
-      if (dir === checkDir && (await latestTaskBase(project, task, signal, cwd)).commit !== base) throw new BaseMoved();
-    };
-    try {
-      await verify();
-      await ctx.checkBase(checkDir);
-      return true;
-    } catch (error) {
-      if (!(error instanceof BaseMoved)) throw error;
-    } finally { delete ctx.checkBase; }
-    task = await host.store.getTask(ctx.id);
-  }
+  const base = await updateCheckBase(host, ctx, project, task);
+  if (!base) return false;
+  ctx.checkBase = async dir => {
+    if (dir === checkDir && (await latestTaskBase(project, task, signal, cwd)).commit !== base) throw new BaseMoved();
+  };
+  try {
+    await verify();
+    await ctx.checkBase(checkDir);
+    return true;
+  } catch (error) {
+    if (!(error instanceof BaseMoved)) throw error;
+    await host.move(ctx, 'stuck', movedBaseStop);
+    return false;
+  } finally { delete ctx.checkBase; }
 }

@@ -9,6 +9,7 @@ export const defaults = {
     'merge-sensitive': 'circling', merge: 'circling', 'landing-git': 'circling',
     'absorbed-work': 'circling', 'fork-point': 'circling', 'arbiter-final': 'circling',
     'fix-no-change': 'circling', 'fix-rounds': 'circling', 'after-merge': 'circling',
+    restart: 'circling', busy: 'circling', 'base-moved': 'circling', 'push-moved': 'circling', network: 'circling',
     snapshots: 'circling', budget: 'circling', waiting: 'circling', mismatch: 'circling', other: 'circling',
   },
 } as const;
