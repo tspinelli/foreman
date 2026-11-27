@@ -236,7 +236,7 @@ async function describe(store: ForemanStore, project: Project, name: Name, facts
   const budget = new AbortController(), started = new Date().toISOString();
   const current = await store.readSettings();
   const rule = await oneShotRule(store, current, project, 'plan');
-  const release = automatic ? await admitLight('plan', 'Map description for ' + project.name, signal) : undefined;
+  const release = automatic ? await admitLight('plan', 'Map description for ' + project.name, signal, undefined, undefined, { store, project: project.id, kind: 'background' }) : undefined;
   const result = await runAgent({ ...rule, costStore: store, costProject: project.id, background: automatic || weight('map').background, slot, withheld: withheldPaths(project), readonly: true, executable: current.worker?.executables?.[rule.agent], cwd: workspace, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budget.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budget.abort(); } }).finally(() => release?.());
   const receipt = { run: 1, ...rule, step: 'mapping' as const, started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId };
   await atomicWrite(join(dir, 'receipt.json'), JSON.stringify(receipt));

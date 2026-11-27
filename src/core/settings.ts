@@ -97,7 +97,7 @@ export async function publicSettings(store: ForemanStore) {
   const settings = await store.readSettings();
   const catalog = await modelCatalog(store, false, true);
   return { providers: settings.providers ?? {}, retry_models: { codex: retryModels(catalog, 'codex'), claude: retryModels(catalog, 'claude') }, escalation: settings.escalation ?? {}, default_escalation_ceiling: defaultCeiling(catalog),
-    scheduler_shadow: settings.scheduler_shadow ?? true,
+    scheduler: settings.scheduler ?? 'old', scheduler_shadow: settings.scheduler_shadow ?? true,
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
     terminal_app: settings.terminal_app ?? 'Terminal', terminal_apps: terminalApps,
     map_stale_commits: settings.map_stale_commits ?? mapStaleDefaults.map_stale_commits, map_stale_days: settings.map_stale_days ?? mapStaleDefaults.map_stale_days,
@@ -163,6 +163,10 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.landing_batch_size !== undefined) {
       if (!Number.isInteger(input.landing_batch_size) || input.landing_batch_size < 1 || input.landing_batch_size > 10) throw new ForemanError('Choose between 1 and 10 tasks per landing batch.');
       settings.landing_batch_size = input.landing_batch_size;
+    }
+    if (input.scheduler !== undefined) {
+      if (input.scheduler !== 'old' && input.scheduler !== 'new') throw new ForemanError('Choose the old or new scheduler.');
+      settings.scheduler = input.scheduler;
     }
     if (input.scheduler_shadow !== undefined) {
       if (typeof input.scheduler_shadow !== 'boolean') throw new ForemanError('Choose whether to record scheduler shadow decisions.');

@@ -17,7 +17,7 @@ import { prepareCopy, buildDirectory } from './preparation.ts';
 import { jobScope, trackJob, tryJob } from './job-needs.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
 import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './build-queue.ts';
-import { admitLight, trackLight } from './machine.ts';
+import { admitLight } from './machine.ts';
 import { nativeChange, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed } from './build-copy.ts';
 export { nativeDefaults } from './build-copy.ts';
 interface Trying {
@@ -78,7 +78,7 @@ export class TryManager {
             shadow: tryJob(this.store, project.id, value, true), kind: 'try-owner', label: 'a build for ' + task.id, resource: await buildDirectory(this.store, project), capacity: (await this.store.readSettings()).heavy_at_once,
           }).ready;
           await markBuildPid(value.pid!, value.identity, ctx.release);
-        } else ctx.untrack = trackLight('try', 'Try it for ' + task.id).untrack;
+        } else ctx.untrack = await admitLight('try', 'Try it for ' + task.id, ctx.controller.signal, undefined, undefined, tryJob(this.store, task.project, value, true), true, true);
         this.#commands.set(task.id, ctx);
         if (ctx.value.verification === 'waiting') ctx.value.verification = 'failed';
         ctx.value.reason = 'Still running from before Foreman restarted';

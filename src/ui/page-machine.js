@@ -55,12 +55,12 @@ function chart({ points, from, now }, capacity) {
   </figure>`;
 }
 
-function compare(shadow) {
+function compare(shadow, scheduler) {
   const days = shadow.days.slice(-2).reverse();
   const starts = days.flatMap(day => day.starts).sort((a, b) => b.old_at - a.old_at);
   const timing = ms => ms == null ? "Shadow did not start this job" : ms === 0 ? "Same start time"
     : duration(Math.abs(ms)) + (ms > 0 ? " sooner in shadow" : " later in shadow");
-  return `<p class="hint">The old scheduler runs your jobs. Shadow mode compares decisions without starting jobs.</p>
+  return `<p class="hint">${scheduler === "new" ? "The new scheduler runs your jobs." : "The old scheduler runs your jobs. Shadow mode compares decisions without starting jobs."}</p>
     ${shadow.write_errors ? '<p class="hint">Some comparison records could not be saved. Recent activity may be missing.</p>' : ""}
     ${list(days, day => `<strong>${esc(day.date)}</strong><span>Old scheduler waited ${duration(day.old.waiting_ms)}. Shadow scheduler waited ${duration(day.shadow.waiting_ms)}.</span>`, "No comparison yet. Keep shadow mode on while Foreman runs jobs.")}
     <details class="adv"><summary>Job start times</summary>${list(starts, start => `<strong>${esc(start.job)}</strong><span>${timing(start.sooner_ms)}</span>`, "No job starts recorded for these days.")}</details>
@@ -92,7 +92,7 @@ function cachePanel(cache, pruning, topProcess) {
     </details>`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one }) {
+export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, scheduler = "old", scheduler_notice, costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
@@ -105,9 +105,10 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
       const usual = costs.find(cost => cost.project === job.project && cost.kind === job.kind)?.usualSeconds;
       return `<div>${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><span>${duration(now - job.at)} running. Usual time: ${duration(usual == null ? null : usual * 1000)}.</span>`;
     }, "Nothing is running. Jobs will appear here as they start."))}
-    ${card("Waiting", `${waiting.length ? `<p class="hint">${shadow ? "Move one waiting job to the front of the shadow comparison." : "Turn on shadow mode to move a waiting job to the front of the comparison."}</p>` : ""}
+    ${scheduler_notice ? `<p class="hint" role="status">${esc(scheduler_notice)}</p>` : ""}
+    ${card("Waiting", `${waiting.length ? `<p class="hint">${scheduler === "new" ? "Move one waiting job to the front of the queue. It starts when its resources are free." : shadow ? "Move one waiting job to the front of the shadow comparison." : "Turn on shadow mode to move a waiting job to the front of the comparison."}</p>` : ""}
       ${list(waiting, job => `<div>${jobLabel(job)}</div><span>${esc(job.reason)}</span>
-        ${job.front ? '<span class="hint">At the front in shadow mode</span>' : `<button type="button" class="quiet" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}" ${shadow ? "" : "disabled"}>Move to front</button>`}`,
+        ${job.front ? `<span class="hint">At the front${scheduler === "new" ? "" : " in shadow mode"}</span>` : `<button type="button" class="quiet" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}" ${shadow || scheduler === "new" ? "" : "disabled"}>Move to front</button>`}`,
       "No jobs are waiting for the scheduler.")}`)}
     ${card("Last 24 hours", `${chart(history, reading?.logicalCores)}
       <p>Average utilisation while work was available: <strong>${percent(history.utilization)}</strong></p>
@@ -115,7 +116,7 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
         <p class="hint">Times are sampled. Several reasons can apply at once.</p>
         ${list(history.waiting, ([reason, ms]) => `<span>${esc(reason)}</span><strong>${duration(ms)}</strong>`, "No waiting time recorded in this window.")}
       </details>`)}
-    ${shadow ? card("Side by side", compare(shadow)) : ""}
+    ${shadow ? card("Side by side", compare(shadow, scheduler)) : ""}
     ${card("What it has learned", `<details class="adv"><summary>Job costs by project</summary>
       ${list(measured, cost => `<strong>${esc(name(cost.project))} <span class="hint">${esc(kinds[cost.kind] ?? cost.kind)}</span></strong>
         <span>${cost.measured ? cores(cost.measured.cores) + ", " + memory(cost.measured.memory * 1024 ** 3) : "Still measuring"} (${cost.samples} measured)</span>`,
@@ -164,8 +165,8 @@ export const machine = {
       button.disabled = true;
       delete feedback.dataset.refreshError;
       try {
-        await api("/api/machine/front", { method: "POST", body: { id: button.dataset.machineFront } });
-        feedback.textContent = "Moved to the front of the shadow comparison.";
+        const result = await api("/api/machine/front", { method: "POST", body: { id: button.dataset.machineFront } });
+        feedback.textContent = result.scheduler === "new" ? "Moved to the front of the queue." : "Moved to the front of the shadow comparison.";
       } catch (error) {
         feedback.textContent = error.message;
       } finally {

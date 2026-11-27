@@ -14,14 +14,14 @@ export function watchAdmission(store: object, label: string, project: string | n
   const id = randomUUID();
   const entries = jobs.get(store) ?? new Map<string, Entry>();
   jobs.set(store, entries);
-  return (action: Action, reason: string) => {
+  return Object.assign((action: Action, reason: string) => {
     if (action === 'finish' || action === 'withdraw') { entries.delete(id); return false; }
     const before = entries.get(id);
     const front = action === 'wait' && before?.front === true;
     entries.set(id, { id, label, project, kind, task: project && taskFromLabel(label), reason,
       at: before?.waiting === (action === 'wait') ? before.at : Date.now(), waiting: action === 'wait', front, replay });
     return front;
-  };
+  }, { id });
 }
 
 export function machineJobs(store: object) {

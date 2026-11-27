@@ -43,6 +43,8 @@ import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
 import { proposeReviewRule } from './review-suggestions.ts';
 import { machineCosts } from '../worker/job-needs.ts';
+import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
+import { providerNoticeDestinations } from '../core/settings.ts';
 import { shadowReport } from '../worker/scheduler-shadow.ts';
 import { machineReport, readMachine } from '../worker/machine.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
@@ -134,6 +136,13 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   let ui = uiSnapshot(uiDir);
   const uiVersions = new Map([[ui.version, ui.files]]);
   const stream = new LiveStream(store);
+  const onSchedulerNotice = (message?: string) => {
+    stream.refreshOverview();
+    if (!message) return;
+    void providerNoticeDestinations(store).then(destinations =>
+      Promise.allSettled([...destinations.values()].map(project => telegram.sendForemanNotice(project, message))))
+      .catch(error => store.changes.emit('warning', String(error)));
+  };
   const cacheHealth = new CacheHealth(store, telegram, () => stream.refreshOverview(), () => cleanup.failure());
   const contextCache = new Map<string, { value: ReturnType<typeof projectContext>; expires: number }>();
   const onStoreChange = (change: Change) => {
@@ -218,6 +227,8 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         .then(([settings, tasks]) => providerState(store, settings, false, tasks)),
       records,
     ]);
+    const schedulerWarning = schedulerNotice(store);
+    const schedulerWaiting = (await store.readSettings()).scheduler === 'new' ? liveScheduler(store).waitingTasks() : [];
     const now = Date.now(), today = new Date(now).setHours(0, 0, 0, 0);
     const [healthView, staged, cuts] = await Promise.all([
       health.view(waiting), stages.board(overview, taskSummary, tasks, today, now),
@@ -225,7 +236,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     ]);
     const landedReleases = cuts.filter(cut => cut && Date.parse(cut.at) >= today && Date.parse(cut.at) <= now);
     const { checked_at, items } = healthView;
-    return { ...overview, ...staged, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...cacheHealth.notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
+    return { ...overview, ...staged, scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...cacheHealth.notices, ...(schedulerWarning ? [{ kind: 'machine', text: schedulerWarning, href: '/machine' }] : []), ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -306,7 +317,12 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if (path === '/api/machine/front' && method === 'POST') {
       const { id } = await body(req);
-      await store.readSettings();
+      const settings = await store.readSettings();
+      if (settings.scheduler === 'new') {
+        if (typeof id !== 'string' || !liveScheduler(store).moveToFront(id)) throw new ForemanError('This job is no longer waiting. Pick another waiting job.', 409);
+        stream.refreshOverview();
+        return send(res, { ok: true, scheduler: 'new' });
+      }
       if (!store.schedulerShadowEnabled) throw new ForemanError('Turn on scheduler shadow mode to move a job to the front of the comparison.', 409);
       if (typeof id !== 'string' || !moveMachineJob(store, id)) throw new ForemanError('This job is no longer waiting. Pick another waiting job.', 409);
       return send(res, { ok: true });
@@ -1077,7 +1093,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('listening', () => { if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); if (!process.env.NODE_TEST_CONTEXT) cacheHealth.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
-  server.on('close', () => { if (checkAdmission.get(store.root) === holdsChecks && !holdsChecks()) checkAdmission.delete(store.root); stages.stop(); health.stop(); cacheHealth.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => { store.changes.on('scheduler-notice', onSchedulerNotice); if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); if (!process.env.NODE_TEST_CONTEXT) cacheHealth.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
+  server.on('close', () => { store.changes.off('scheduler-notice', onSchedulerNotice); if (checkAdmission.get(store.root) === holdsChecks && !holdsChecks()) checkAdmission.delete(store.root); stages.stop(); health.stop(); cacheHealth.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

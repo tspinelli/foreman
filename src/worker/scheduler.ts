@@ -7,6 +7,7 @@ export type SchedulerJob = Resources & {
   rank: 0 | 1 | 2 | 3 | 4 | 5;
   queuedAt: number;
   front?: boolean;
+  allowOversize?: boolean;
   pressure?: 'critical-only' | 'ignore';
 };
 
@@ -23,6 +24,7 @@ export function scheduleJobs(
   waiting: readonly SchedulerJob[],
   now: number,
   starvationMs = 3 * 60 * 1000,
+  live = false,
 ): SchedulerDecision[] {
   let { cores, memory } = budget;
   const held = new Map<string, string>();
@@ -41,13 +43,18 @@ export function scheduleJobs(
     const hold = job.pressure === 'ignore' ? undefined : job.pressure === 'critical-only' ? budget.criticalHold : budget.hold;
     if (hold) return { id: job.id, start: false, reason: hold };
     const holder = job.exclusive === undefined ? undefined : held.get(job.exclusive);
+    const ownerTry = live && job.pressure === 'critical-only';
+    const oversized = job.allowOversize && budget.cores > 0 && budget.memory > 0
+      && (job.cores > budget.cores || job.memory > budget.memory);
+    const canExceedBudget = ownerTry || oversized && cores === budget.cores && memory === budget.memory;
     let reason: string | undefined;
-    if (job.cores > cores) reason = `needs ${job.cores} cores, ${cores} free`;
-    else if (job.memory > memory) reason = `needs ${job.memory} GB of memory, ${memory} GB free`;
+    if (!canExceedBudget && job.cores > cores) reason = `needs ${job.cores} cores, ${cores} free`;
+    else if (!canExceedBudget && job.memory > memory) reason = `needs ${job.memory} GB of memory, ${memory} GB free`;
     else if (holder !== undefined) reason = `${job.exclusive} is in use by ${holder}`;
 
     if (reason !== undefined) {
-      if (now - job.queuedAt > starvationMs && job.cores <= budget.cores && job.memory <= budget.memory) {
+      if ((!live || job.rank === 0) && now - job.queuedAt > starvationMs
+          && (ownerTry || oversized || job.cores <= budget.cores && job.memory <= budget.memory)) {
         reservations.push(job);
       }
       return { id: job.id, start: false, reason };
@@ -56,7 +63,7 @@ export function scheduleJobs(
     for (const ahead of reservations) {
       const resource = cores - job.cores < Math.min(cores, ahead.cores) ? 'cores'
         : memory - job.memory < Math.min(memory, ahead.memory) ? 'memory' : undefined;
-      if (resource !== undefined) {
+      if (!ownerTry && resource !== undefined) {
         return { id: job.id, start: false, reason: `saving ${resource} for a ${rankNames[ahead.rank]} (${ahead.id})` };
       }
     }

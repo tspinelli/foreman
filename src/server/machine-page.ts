@@ -2,6 +2,7 @@ import type { ForemanStore } from '../core/index.ts';
 import { cachedMachineHistory, cachedMachineReading } from '../worker/machine-readings.ts';
 import { machineJobs } from '../worker/machine-jobs.ts';
 import { machineCosts, runningProcesses } from '../worker/job-needs.ts';
+import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
 import { shadowReport } from '../worker/scheduler-shadow.ts';
 
 function currentJobs(store: ForemanStore) {
@@ -97,10 +98,12 @@ function machineShadow(store: ForemanStore, now: number) {
 export async function machinePage(store: ForemanStore) {
   const now = Date.now();
   // Read settings first so the current shadow toggle is reflected even with the worker off.
-  await store.readSettings();
+  const { scheduler = 'old' } = await store.readSettings();
   const [costs, shadow, projects] = await Promise.all([
     machineCosts(store), store.schedulerShadowEnabled ? machineShadow(store, now) : null, store.listProjects(),
   ]);
-  return { now, reading: cachedMachineReading(store), ...currentJobs(store), history: historySummary(cachedMachineHistory(store), now),
+  const jobs = currentJobs(store);
+  if (scheduler === 'new') jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
+  return { now, scheduler, scheduler_notice: schedulerNotice(store), reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
     ...costs, shadow, projects: projects.map(({ id, name }) => ({ id, name })) };
 }

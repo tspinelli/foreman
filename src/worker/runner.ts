@@ -257,7 +257,7 @@ function agentJob(options: Parameters<typeof executeAgent>[0]): Job | undefined 
 export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
   const kind = options.lightKind ?? 'agent';
   const admissionSignal = options.interrupt ? AbortSignal.any([options.signal, options.interrupt]) : options.signal;
-  const untrack = options.background ? undefined : await admitLight(kind, options.label ?? (options.agent + ' in ' + basename(options.cwd)), admissionSignal, options.onWait, options.admitWaitMs, options.slot ? undefined : agentJob(options));
+  const untrack = options.background ? undefined : await admitLight(kind, options.label ?? (options.agent + ' in ' + basename(options.cwd)), admissionSignal, options.onWait, options.admitWaitMs, options.slot ? undefined : agentJob(options), false, options.slot?.modern);
   activeRuns++;
   try {
     options.onAdmitted?.();

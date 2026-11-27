@@ -56,6 +56,7 @@ const recentCosts = new WeakMap<Job['store'], Map<string, ReturnType<typeof meas
 const key = (job: Job) => JSON.stringify([job.project, job.kind]);
 export function shadowJobNeeds(job: Job, label: string, options: Pick<SchedulerJob, 'exclusive' | 'front' | 'pressure'> = {}, parallelFiles = () => job.parallelFiles) {
   let front = false;
+  const needs = () => ({ ...declaredNeeds({ ...job, parallelFiles: parallelFiles() }), ...options });
   const shadow = shadowJob(job.store, label, () => ({
     ...declaredNeeds({ ...job, parallelFiles: parallelFiles() }), ...recentCosts.get(job.store)?.get(key(job)), ...options,
     front: front || options.front,
@@ -65,7 +66,7 @@ export function shadowJobNeeds(job: Job, label: string, options: Pick<SchedulerJ
     front = observe(action, reason);
     shadow(action, reason);
   }
-  return report;
+  return Object.assign(report, { id: observe.id, needs });
 }
 
 const costPath = (store: Job['store']) => store.path('job-costs.json');

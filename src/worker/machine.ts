@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { appendFile } from 'node:fs/promises';
 import type { ForemanStore } from '../core/store.ts';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
+import { awaitLightAdmission, registerJob } from './scheduler-admission.ts';
 import { jobScope, shadowJobNeeds, type Job } from './job-needs.ts';
 import { machineProcesses, type ProcessReading } from './machine-processes.ts';
 import { runProcess } from './runner.ts';
@@ -135,14 +136,15 @@ export function busyReason(r: Reading) {
   if (r.topProcess) metrics.push(`top process: ${r.topProcess.name}`);
   return `The Mac is busy (${metrics.join(', ')}); starting when it calms down`;
 }
-export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachineWait, pollMs = 15000, onWait, criticalOnly = false }: {
-  maxWaitMs?: number; pollMs?: number; onWait?: (reason: string) => unknown; criticalOnly?: boolean;
+export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachineWait, pollMs = 15000, onWait, criticalOnly = false, changed }: {
+  changed?: () => Promise<boolean>; maxWaitMs?: number; pollMs?: number; onWait?: (reason: string) => unknown; criticalOnly?: boolean;
 } = {}) {
   const end = Date.now() + maxWaitMs;
   let notified = false;
   for (;;) {
     signal.throwIfAborted();
     const reading = await readMachine();
+    if (await changed?.()) return { cleared: false, changed: true, reading };
     if (!(criticalOnly ? reading.pressure === 'critical' : overloaded(reading))) return { cleared: true, reading };
     if (!notified) {
       notified = true;
@@ -150,7 +152,11 @@ export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachi
     }
     const remaining = end - Date.now();
     if (remaining <= 0) return { cleared: false, reading };
-    await sleep(Math.min(pollMs, remaining), undefined, { signal });
+    const next = Date.now() + Math.min(pollMs, remaining);
+    do {
+      await sleep(Math.min(changed ? 250 : Infinity, Math.max(0, next - Date.now())), undefined, { signal });
+      if (await changed?.()) return { cleared: false, changed: true, reading };
+    } while (Date.now() < next);
   }
 }
 /** Measure after admission. Node test evidence also needs the load during the run. */
@@ -172,14 +178,14 @@ export async function observeCheck(run: () => Promise<{ exit: number; output: st
 }
 export class MachineStillBusy extends Error {}
 export type LoadRelated = { retried: true; passed: boolean } | { retried: false; reason: string };
-export async function retryBusyCheck(run: (retry: boolean, clearBy?: number) => ReturnType<typeof observeCheck>, signal: AbortSignal, onWait?: (reason: string) => unknown, retryWholeCheck = (_output: string) => true) {
+export async function retryBusyCheck(run: (retry: boolean, clearBy?: number) => ReturnType<typeof observeCheck>, signal: AbortSignal, onWait?: (reason: string) => unknown, retryWholeCheck = (_output: string) => true, changed?: () => Promise<boolean>) {
   const result = await run(false);
   let load_related: LoadRelated | undefined;
   if (result.exit && result.busy && retryWholeCheck(result.output)) {
     const clearBy = Date.now() + maxMachineWait;
-    const { cleared } = await waitForMachine(signal, { onWait });
-    if (cleared) try {
-      const next = await run(true, clearBy);
+    const ready = await changed?.() ? { changed: true, cleared: false } : await waitForMachine(signal, { onWait, changed });
+    if (ready.changed || ready.cleared) try {
+      const next = await run(true, ready.changed ? undefined : clearBy);
       load_related = { retried: true, passed: next.exit === 0 };
       return { ...next, load_related };
     } catch (error) { if (!(error instanceof MachineStillBusy)) throw error; }
@@ -193,18 +199,28 @@ export function trackLight(kind: LightKind, label: string, waiting = false) {
   light.add(entry);
   return { start() { entry.waiting = false; }, untrack() { light.delete(entry); } };
 }
-export async function admitLight(kind: LightKind, label: string, signal: AbortSignal, onWait?: (reason: string) => unknown, maxWaitMs?: number, job?: Job, criticalOnly = false) {
+export async function admitLight(kind: LightKind, label: string, signal: AbortSignal, onWait?: (reason: string) => unknown, maxWaitMs?: number, job?: Job, criticalOnly = false, alreadyAdmitted = false) {
   const observe = job && shadowJobNeeds(job, label, {
     pressure: kind === 'chat' ? 'ignore' : criticalOnly ? 'critical-only' : undefined,
   });
   const entry = trackLight(kind, label, true);
+  const admission = job && observe && 'readSettings' in job.store
+    ? registerJob(job.store as ForemanStore, observe.id, label, job, { ...observe.needs(), pressure: criticalOnly ? 'critical-only' : undefined }) : undefined;
+  const waiting = (reason: string) => { admission?.wait(reason); observe?.('wait', reason); return onWait?.(reason); };
   try {
-    if (kind !== 'chat') await waitForMachine(signal, { onWait: reason => { observe?.('wait', reason); return onWait?.(reason); }, maxWaitMs: criticalOnly ? Infinity : maxWaitMs, criticalOnly });
+    if (admission) observe?.('wait', 'Waiting for available resources.');
+    for (;;) {
+      if (!alreadyAdmitted && admission && await awaitLightAdmission(admission, signal, waiting)) break;
+      if (!alreadyAdmitted && kind !== 'chat' && (await waitForMachine(signal, { onWait: waiting, maxWaitMs: criticalOnly ? Infinity : maxWaitMs, criticalOnly,
+        changed: admission && (async () => await admission.poll() === 'new') })).changed) continue;
+      admission?.start();
+      break;
+    }
     signal.throwIfAborted();
     entry.start();
     observe?.('start', 'The light lane admitted the job.');
-    return () => { entry.untrack(); observe?.('finish', 'The light job ended.'); };
-  } catch (error) { entry.untrack(); observe?.('withdraw', 'The light lane wait ended.'); throw error; }
+    return () => { entry.untrack(); admission?.finish(); observe?.('finish', 'The light job ended.'); };
+  } catch (error) { entry.untrack(); admission?.finish(); observe?.('withdraw', 'The light lane wait ended.'); throw error; }
 }
 function lightLane() {
   const entries = [...light];

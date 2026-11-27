@@ -85,6 +85,13 @@ test('scheduler protects cores after the threshold and allows work outside the r
   assert.equal(scheduleJobs(budget, running, [big, small], 2, 1)[1].start, false);
   assert.equal(scheduleJobs(budget, running, [big, { ...small, front: true }], 2, 1)[0].start, true);
   assert.equal(scheduleJobs(budget, running, [small, { ...big, rank: 5, front: true }], 2, 1)[1].start, false);
+
+  const oversizedRelease = { ...tooBig, id: 'large release', allowOversize: true };
+  assert.equal(scheduleJobs(budget, running, [oversizedRelease, small], 2, 2, true)[1].start, true);
+  assert.deepEqual(scheduleJobs(budget, running, [oversizedRelease, small], 3, 2, true)[1], {
+    id: 'small', start: false, reason: 'saving memory for a Try it or release job (large release)',
+  });
+  assert.equal(scheduleJobs(budget, [], [oversizedRelease, small], 4, 2, true)[0].start, true);
 });
 
 test('scheduler lets an older large job start during a stream of same-rank arrivals', () => {

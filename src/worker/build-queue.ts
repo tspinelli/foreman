@@ -7,7 +7,8 @@ import type { ForemanStore } from '../core/store.ts';
 import { ForemanError, type Task, type WaitKind } from '../core/types.ts';
 import { processGroupAlive, processIdentity } from './runner.ts';
 import { ownsCommand, stopCommand } from './command.ts';
-import { shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
+import { registerJob } from './scheduler-admission.ts';
+import { declaredNeeds, shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
 import { MachineStillBusy, maxMachineWait, waitForMachine, weight, type HeavyKind } from './machine.ts';
 
 type TestSlot = { cores: number; budget: number; scope: string; isolated: boolean };
@@ -22,7 +23,7 @@ export interface BuildOptions {
   onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown;
   maxWaitMs?: number; pollMs?: number; clearBy?: number;
 }
-export type BuildRelease = (() => Promise<void>) & { token: string };
+export type BuildRelease = (() => Promise<void>) & { token: string; modern?: boolean };
 interface Marker { token: string; owner: number; owner_identity?: string }
 interface Job extends Marker {
   tests?: TestSlot;
@@ -190,7 +191,7 @@ function blocker(entry: Job, running: Job[], waiting: Job[]) {
     || testIsolationConflict(entry.tests, job.tests));
   if (conflict) return { job: conflict, queued: false, count: 0 };
 }
-function releaseHandle(base: string, job: Job, preserve: () => boolean): BuildRelease {
+function releaseHandle(base: string, job: Job, preserve: () => boolean, modern: boolean): BuildRelease {
   const holder = { base, job, releasing: false };
   active.set(job.token, holder);
   async function release() {
@@ -210,9 +211,9 @@ function releaseHandle(base: string, job: Job, preserve: () => boolean): BuildRe
     completion = release();
     completion.catch(() => { completion = undefined; holder.releasing = false; });
     return completion;
-  }, { token: job.token });
+  }, { token: job.token, modern });
 }
-async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: BuildOptions, notify: (id: string | undefined, reason: string, waitKind?: WaitKind) => Promise<void>): Promise<BuildRelease> {
+async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: BuildOptions, scheduled: ReturnType<typeof registerJob> | undefined, notify: (id: string | undefined, reason: string, waitKind?: WaitKind) => Promise<void>): Promise<BuildRelease> {
   job.owner_identity = await ownIdentity();
   const preserve = () => signal.aborted && Boolean(opts.preserveOnAbort?.());
   const recover = (state: State, dead: Awaited<ReturnType<typeof abandoned>>) => {
@@ -241,14 +242,17 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
     }
     state.pending.push(job);
   }, signal);
-  let checked = false, deadline: number | undefined;
+  let checked = false, wasModern = false, deadline: number | undefined;
   const ownerTry = kind(job) === 'try-owner';
   const ownerStarting = () => !job.build_pid && !ownerTry && kind(job) !== 'release' && ownerStarts.values().next().value;
   try {
     for (;;) {
-      if (checksHeld(job) && opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
+      const modern = await scheduled?.poll() === 'new';
+      if (modern !== wasModern) { checked = false; deadline = undefined; wasModern = modern; }
+      if (!modern && checksHeld(job) && opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
       const request = ownerStarting();
       if (request) {
+        if (modern) scheduled?.block('Waiting for Try it to start for ' + request.id);
         await notify(request.id, 'Waiting for Try it to start for ' + request.id, 'queue');
         checked = false;
         await sleep(100, undefined, { signal });
@@ -257,6 +261,10 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
       const refreshed = await opts.refreshTests?.();
       if (refreshed) {
         job.tests = refreshed.tests;
+        if (modern && opts.shadow?.kind === 'test' && job.tests) {
+          const { cores, memory } = declaredNeeds({ ...opts.shadow, parallelFiles: job.tests.cores });
+          scheduled?.updateNeeds({ cores, memory });
+        }
         await update(base, state => {
           const pending = state.pending.find(other => other.token === job.token);
           if (pending) pending.tests = job.tests;
@@ -266,7 +274,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
       const dead = await abandoned(observed, job.build_pid);
       // A blocked waiter can poll the atomic snapshot without contending for
       // the mutex. Grant, adoption and orphan cleanup always recheck under it.
-      const blocked = !dead.any && blocker(job, observed.holders, observed.pending);
+      const blocked = !modern && !dead.any && blocker(job, observed.holders, observed.pending);
       const step: Admission = blocked ? { ahead: blocked } : await update(base, state => {
         recover(state, dead);
         state.holders = state.holders.filter(other => !dead.matches(other) || Boolean(other.build_pid && processGroupAlive(other.build_pid)));
@@ -285,6 +293,16 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           orphan.owner = job.owner; orphan.owner_identity = job.owner_identity;
           return { orphan: previous };
         }
+        if (modern && scheduled) {
+          // Keep the shared folder and test-isolation protections across Foreman processes.
+          const holder = state.holders.find(other => (job.resource && job.resource === other.resource) || testIsolationConflict(job.tests, other.tests));
+          const request = ownerStarting();
+          scheduled.block(request ? 'Waiting for Try it to start for ' + request.id : holder ? 'Waiting for ' + label(holder) + ' to release its shared resources.' : undefined);
+          if (!job.build_pid && !scheduled.claim()) return {};
+          state.pending = state.pending.filter(other => other.token !== job.token);
+          state.holders.push(job);
+          return { granted: job };
+        }
         const ahead = blocker(job, state.holders, state.pending);
         if (ahead) return { ahead };
         if (ownerStarting()) return {};
@@ -294,7 +312,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         state.holders.push(job);
         return { granted: job };
       }, signal);
-      if (step.granted) return releaseHandle(base, step.granted, preserve);
+      if (step.granted) { scheduled?.start(); return releaseHandle(base, step.granted, preserve, modern); }
       if (step.paused) {
         if (opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
         await notify(undefined, 'Waiting for Foreman to restart before running this check.');
@@ -324,9 +342,15 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         checked = false;
         await sleep(100, undefined, { signal });
       } else {
+        if (modern && scheduled) {
+          await notify(undefined, scheduled.reason(), 'machine');
+          await sleep(250, undefined, { signal });
+          continue;
+        }
         if (ownerStarting()) continue;
         deadline ??= opts.clearBy ?? Date.now() + (opts.maxWaitMs ?? maxMachineWait);
-        const { cleared } = await waitForMachine(signal, { criticalOnly: ownerTry, maxWaitMs: ownerTry ? Infinity : Math.max(0, deadline - Date.now()), pollMs: opts.pollMs, onWait: reason => notify(undefined, reason, 'machine') });
+        const { cleared, changed } = await waitForMachine(signal, { changed: scheduled && (async () => await scheduled.poll() === 'new'), criticalOnly: ownerTry, maxWaitMs: ownerTry ? Infinity : Math.max(0, deadline - Date.now()), pollMs: opts.pollMs, onWait: reason => notify(undefined, reason, 'machine') });
+        if (changed) continue;
         if (!cleared && opts.clearBy !== undefined) throw new MachineStillBusy();
         checked = true;
       }
@@ -365,7 +389,16 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: numb
     ...(job.resource ? { exclusive: job.resource } : {}),
     pressure: kind(job) === 'try-owner' ? 'critical-only' : undefined,
   }, () => job.tests?.cores);
-  const admission = machineSlot(base, job, signal, opts, async (holder, reason, waitKind) => {
+  const needs = opts.shadow;
+  const scheduled = needs && observe && 'readSettings' in needs.store && registerJob(needs.store as ForemanStore, observe.id, label(job),
+    { ...needs, parallelFiles: job.tests?.cores ?? needs.parallelFiles }, {
+      ...observe.needs(), ...(job.tests?.isolated && !job.resource && { exclusive: 'tests:' + job.tests.scope }),
+      ...(kind(job) === 'try-owner' || kind(job) === 'release' ? { rank: 0 } : {}),
+      pressure: kind(job) === 'try-owner' ? 'critical-only' : undefined,
+    });
+  if (scheduled) observe?.('wait', 'Waiting for available resources.');
+  const admission = machineSlot(base, job, signal, opts, scheduled || undefined, async (holder, reason, waitKind) => {
+    if (scheduled) scheduled.wait(reason);
     resolveWaiting(holder ?? 'the Mac');
     if (reported?.reason === reason && reported.holder === holder) return;
     reported = { holder, reason };
@@ -376,9 +409,10 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: numb
     observe('start', 'The heavy lane granted a slot.');
     return Object.assign(async () => {
       await release();
+      if (scheduled) scheduled.finish();
       observe('finish', 'The heavy lane released the slot.');
-    }, { token: release.token });
-  }, error => { observe('withdraw', 'The heavy lane wait ended.'); throw error; }) : admission;
+    }, { token: release.token, modern: release.modern });
+  }, error => { if (scheduled) scheduled.finish(); observe('withdraw', 'The heavy lane wait ended.'); throw error; }) : admission;
   return { waitingFor, waiting, ready };
 }
 

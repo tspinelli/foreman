@@ -87,13 +87,13 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     const { bavail, bsize } = await statfs(path);
     return bavail * bsize;
   },
-}): Promise<Reading> {
+}, interval = jobsRunning ? 5000 : 30000): Promise<Reading> {
   const state = states.get(store) ?? {};
   states.set(store, state);
   const at = probes.now();
   if (state.pending) return state.pending;
-  if (state.at !== undefined && at - state.at < (jobsRunning ? 5000 : 30000)) {
-    if (state.latest) return state.latest;
+  if (state.at !== undefined && at - state.at < interval) {
+    if (state.latest?.at === state.at) return state.latest;
     throw new Error('Machine readings are temporarily unavailable.');
   }
   state.at = at;

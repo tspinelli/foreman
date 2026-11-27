@@ -10,6 +10,10 @@ import { SelfUpdate } from '../src/server/self-update.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { unlandedFiles } from '../src/worker/git.ts';
+import { liveScheduler, SchedulerAdmission } from '../src/worker/scheduler-admission.ts';
+import { flushShadow } from '../src/worker/scheduler-shadow.ts';
+import { acquireBuildSlot, checkAdmission, reserveTryStart } from '../src/worker/build-queue.ts';
+import { machineJobs } from '../src/worker/machine-jobs.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
 
 test('research saves its confidence, method and files alongside its sources', async t => {
@@ -416,8 +420,10 @@ for (const request of ['report-decision', 'report-options']) test(request + ' wa
   assert.ok((await f.state('done')).result.includes(waiting.decision.report));
   assert.ok((await f.store.readEvents(waiting.id)).some(e => e.data.action === 'nothing-to-land'));
 });
-test('scenario: a pending restart lets queued work start while a command runs', async t => {
-  const f = await fixture(t, 'Fix answer.js', true, 'touch .fake-setup-started; until test -f .fake-setup-continue; do sleep 0.05; done');
+for (const scheduler of ['old', 'new'] as const) test('scenario: a pending restart lets queued work start while a command runs (' + scheduler + ')', async t => {
+  const f = await fixture(t, 'Fix answer.js', true, 'case "$PWD" in *-0001) touch .fake-setup-started; until test -f .fake-setup-continue; do sleep 0.05; done;; esac');
+  liveScheduler(f.store, async () => ({ cores: 4, memory: 16 }));
+  await f.store.writeSettings({ ...await f.store.readSettings(), scheduler });
   const worker = await f.start();
   const updater = new SelfUpdate(f.store, { enabled: false });
   const server = createServer(f.store, { worker, workerEnabled: false, selfUpdate: updater });
@@ -426,17 +432,212 @@ test('scenario: a pending restart lets queued work start while a command runs', 
     const { worktree } = await f.store.getTask(f.task.id);
     return worktree && existsSync(join(worktree, '.fake-setup-started'));
   });
+  if (scheduler === 'old') {
+    const job = machineJobs(f.store).find(job => job.label === 'Task ' + f.task.id);
+    assert.equal(job?.waiting, false);
+  }
   assert.equal(await updater.options.idle!(false), false);
   assert.equal(worker.live().paused, false);
   const queued = await f.store.createTask('trial', { title: 'Waiting task', request: 'Fix answer.js' });
   await f.store.updateTask(queued.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
-  await until(async () => worker.live().active.includes(queued.id));
+  await until(async () => worker.live().active.includes(queued.id), scheduler === 'new' ? 5000 : undefined);
+  if (scheduler === 'new') {
+    await f.store.writeSettings({ ...await f.store.readSettings(), scheduler: 'old' });
+    const { worktree } = await f.store.getTask(f.task.id);
+    assert.ok(worktree);
+    assert.ok(worker.live().active.includes(f.task.id));
+    await writeFile(join(worktree, '.fake-setup-continue'), '');
+    await f.state('ready');
+    assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 1);
+    return;
+  }
   assert.equal(await updater.options.idle!(true), true);
   await worker.stop();
   await f.store.writeProject({ ...await f.store.getProject('trial'), setup: '' });
   await f.start();
   await f.state('ready');
   assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 1);
+});
+
+test('scenario: eight preparations start during a test, including setup for another project', async t => {
+  const { store } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 6, memory: 16 }));
+  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new', heavy_at_once: 1 });
+  const signal = AbortSignal.timeout(5000);
+  const releaseTest = await acquireBuildSlot('trial-check', signal, undefined, {
+    shadow: { store, project: 'trial', kind: 'test' }, kind: 'task-check', project: 'trial',
+  });
+  const preparations = Array.from({ length: 8 }, async (_, index) => {
+    const project = index === 7 ? 'other' : 'trial';
+    const release = await acquireBuildSlot('prepare-' + index, signal, undefined, {
+      shadow: { store, project, kind: 'prepare' }, kind: 'prepare', project, resource: 'prepare:' + project,
+    });
+    await release();
+  });
+  try {
+    await Promise.all(preparations);
+  } finally {
+    await Promise.allSettled(preparations);
+    await releaseTest();
+    await flushShadow(store);
+  }
+});
+
+test('scenario: a pending restart hold does not block new-scheduler checks', async t => {
+  const { store } = await fixture(t);
+  liveScheduler(store, async () => ({ cores: 4, memory: 16 }));
+  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
+  checkAdmission.set(store.root, () => true);
+  try {
+    const release = await acquireBuildSlot('trial-check', AbortSignal.timeout(5000), undefined, {
+      shadow: { store, project: 'trial', kind: 'test' }, checkScope: store.root, rejectOnRestart: true,
+    });
+    assert.equal(release.modern, true);
+    await release();
+  } finally { checkAdmission.delete(store.root); }
+});
+
+test('scenario: an accepted task starts while queued checks spend no time budget, then switching back preserves work', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  let cores = 4;
+  const scheduler = liveScheduler(f.store, async () => ({ cores, memory: 16 }));
+  await f.store.writeSettings({ ...await f.store.readSettings(), scheduler: 'new', concurrency: 1, heavy_at_once: 1 });
+  const worker = await f.start();
+  await f.state('ready');
+  cores = 1.5;
+  const hold = await acquireBuildSlot('other-check', AbortSignal.timeout(20000), undefined, {
+    shadow: { store: f.store, project: 'other', kind: 'test' },
+  });
+  const queued = await f.store.createTask('trial', { title: 'Another change', request: f.task.request });
+  try {
+    await f.store.updateTask(queued.id, task => ({ ...task, state: 'queued', plan: f.task.plan, plan_version: PLAN_VERSION, size: 'small' }));
+    await until(async () => (await f.store.getTask(queued.id)).state === 'checking' && scheduler.waitingTasks().includes(queued.id));
+    const before = await f.store.getTask(queued.id);
+    await f.store.updateTask(queued.id, task => ({ ...task, budget: { ...task.budget, minutes: (before.worker!.spent_ms + 500) / 60000 } }));
+    await f.store.transition(f.task.id, 'accept');
+    await until(async () => worker.live().active.includes(f.task.id) || (await f.store.getTask(f.task.id)).state === 'done', 5000);
+    await new Promise(resolve => setTimeout(resolve, 600));
+    const waiting = await f.store.getTask(queued.id);
+    assert.equal(waiting.state, 'checking');
+    assert.equal(waiting.worker?.spent_ms, before.worker?.spent_ms);
+    await f.store.updateTask(queued.id, task => ({ ...task, budget: before.budget }));
+    await f.store.writeSettings({ ...await f.store.readSettings(), scheduler: 'old' });
+    assert.ok(worker.live().active.includes(queued.id));
+  } finally { await hold(); }
+  await f.state('done');
+  await until(async () => (await f.store.getTask(queued.id)).state === 'ready');
+  assert.equal((await f.store.readRuns(queued.id)).filter(run => run.step === 'code').length, 1);
+});
+
+test('scenario: a release leaves room for other work and the owner can move a waiter to the front', async t => {
+  const { store } = await fixture(t);
+  const scheduler = liveScheduler(store, async () => ({ cores: 9, memory: 16 }));
+  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new', heavy_at_once: 1 });
+  const signal = AbortSignal.timeout(5000);
+  const release = await acquireBuildSlot('release', signal, undefined, {
+    shadow: { store, project: 'trial', kind: 'release' }, kind: 'release',
+  });
+  const testJob = (label: string, onWait?: () => void) => acquireBuildSlot(label, signal, undefined, {
+    shadow: { store, project: 'other', kind: 'test' }, label, onWait,
+  });
+  try {
+    const first = await testJob('a check for other-0001');
+    try {
+      const waiting = Promise.withResolvers<void>();
+      const order: string[] = [];
+      const run = async (id: string) => {
+        const finish = await testJob('a check for ' + id, waiting.resolve);
+        order.push(id);
+        await finish();
+      };
+      const older = run('other-0002');
+      const newer = run('other-0003');
+      await waiting.promise;
+      assert.ok(scheduler.moveToFront('other-0003'));
+      await first();
+      await Promise.all([older, newer]);
+      assert.deepEqual(order, ['other-0003', 'other-0002']);
+    } finally { await first(); }
+  } finally { await release(); }
+});
+
+test('scenario: large release and Build gate jobs start on a smaller Mac, with owner Try it protected', async t => {
+  const { store } = await fixture(t);
+  let pressure: 'normal' | 'warn' | 'critical' = 'normal';
+  liveScheduler(store, async () => ({
+    cores: pressure === 'normal' ? 1.7 : 0, memory: 8,
+    ...(pressure !== 'normal' && { hold: pressure }),
+    ...(pressure === 'critical' && { criticalHold: pressure }),
+  }));
+  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
+  const release = await acquireBuildSlot('release', AbortSignal.timeout(5000), undefined, {
+    kind: 'release', shadow: { store, project: null, kind: 'release' },
+  });
+  await release();
+  const releaseStart = reserveTryStart('trial-0001');
+  const controller = new AbortController();
+  t.after(() => { releaseStart(); controller.abort(); });
+  const waiting = Promise.withResolvers<string>();
+  const check = acquireBuildSlot('gate', AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), undefined, {
+    kind: 'task-check', shadow: { store, project: 'trial', kind: 'build' }, onWait: waiting.resolve,
+  });
+  assert.match(await Promise.race([waiting.promise, check.then(async finish => {
+    await finish();
+    throw new Error('The Build gate started before owner Try it.');
+  })]), /Waiting for Try it to start/);
+  pressure = 'critical';
+  const tryWaiting = Promise.withResolvers<string>();
+  const trying = acquireBuildSlot('trial-0001', AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), undefined, {
+    kind: 'try-owner', shadow: { store, project: 'trial', kind: 'build' }, onWait: tryWaiting.resolve,
+  });
+  assert.match(await Promise.race([tryWaiting.promise, trying.then(async finish => {
+    await finish();
+    throw new Error('Owner Try it started under critical memory pressure.');
+  })]), /critical/);
+  pressure = 'warn';
+  const finish = await trying;
+  try { assert.equal(finish.modern, true); }
+  finally { await finish(); }
+  pressure = 'normal';
+  releaseStart();
+  await (await check)();
+});
+
+test('scenario: an idle scheduler reports an error, warns once, and restores the old setting at ten minutes', async t => {
+  const { store } = await fixture(t);
+  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new', concurrency: 2 });
+  let now = 0;
+  const notices: string[] = [];
+  let visible: string | undefined;
+  const scheduler = new SchedulerAdmission({
+    now: () => now,
+    mode: async () => (await store.readSettings()).scheduler ?? 'old',
+    budget: async () => {
+      if (now === 0) throw new Error('machine reading unavailable');
+      return { cores: 0, memory: 16 };
+    },
+    fallBack: () => store.restoreOldScheduler(),
+    notice: text => { notices.push(text); visible = text; },
+    clearNotice: () => { visible = undefined; },
+  });
+  const job = scheduler.register('job', 'Waiting check', { cores: 1, memory: 1, rank: 2 });
+  assert.equal(await job.poll(), 'new');
+  assert.match(notices[0], /machine reading unavailable/);
+  now = 120_000;
+  assert.equal(await job.poll(), 'new');
+  assert.match(notices[1], /two minutes.*Waiting check.*needs 1 cores, 0 free/);
+  now = 599_999;
+  assert.equal(await job.poll(), 'new');
+  assert.equal(notices.length, 2);
+  now = 600_000;
+  assert.equal(await job.poll(), 'old');
+  assert.match(notices[2], /switched back to the old scheduler.*needs 1 cores, 0 free/);
+  const settings = await store.readSettings();
+  assert.equal(settings.scheduler, 'old');
+  assert.equal(settings.concurrency, 2);
+  assert.equal(visible, notices[2]);
+  job.start();
+  assert.equal(visible, undefined);
 });
 
 test('scenario: a sensitive landing conflict directs the owner to Merge review', async t => {

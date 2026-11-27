@@ -91,6 +91,15 @@ export const home = {
         this.showAllLanded = button.getAttribute("aria-expanded") !== "true";
         button.setAttribute("aria-expanded", String(this.showAllLanded));
       });
+      host.querySelectorAll("[data-board-front]").forEach(button => bind(button, "click", async () => {
+        const feedback = host.querySelector("#board-front-status");
+        button.disabled = true;
+        try {
+          await api("/api/machine/front", { method: "POST", body: { id: button.dataset.boardFront } });
+          feedback.textContent = "Moved to the front of the queue.";
+        } catch (error) { feedback.textContent = error.message; }
+        finally { button.disabled = false; }
+      }));
       const more = document.getElementById("recent-more");
       if (more) more.onclick = async () => {
         if (this.recentBusy) return;
@@ -191,11 +200,13 @@ export function boardSections(o, { esc, pdot, projectName, actions, actionLabel,
     const status = ahead > 0 && !/\bahead\b/i.test(label) ? `${label.replace(/\.$/, "")}, ${ahead} ahead`
       : Number.isFinite(left) && left > 0 && !stage.waiting_reason && !/\bleft\b/i.test(label) ? `${label}, about ${duration(left)} left` : label;
     return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}">${id(t)}<span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)}</span></span>
-      ${rail(t)}<span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span></a></li>`;
+      ${rail(t)}<span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span></a>
+      ${o.scheduler_waiting?.includes(t.id) ? `<button type="button" class="quiet" data-board-front="${esc(t.id)}" aria-label="Move to front: ${esc(t.title)}">Move to front</button>` : ""}</li>`;
   }).join("");
   return `<h1>Board</h1>
     ${waiting}
     <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>
+      ${o.scheduler_waiting?.length ? '<p id="board-front-status" class="hint" role="status">Move a waiting task to the front. It starts when its resources are free.</p>' : ""}
       ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>
     <section class="card" data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
       ${needed || '<p class="empty">No other items are waiting for you.</p>'}</section>
