@@ -650,6 +650,7 @@ test('board and project render statuses, actions and backlog from task summaries
     part('function backlogWaits(', 'async function rememberDependencies('),
     part('function ticket(', 'function waitingRow('),
     boardSource.slice(boardSource.indexOf('export const home'), boardSource.indexOf('const duration')).replace('export ', ''),
+    projectSource.slice(projectSource.indexOf('function projectNeedsRow('), projectSource.indexOf('export const project')),
     projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
     'home.paint();',
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] }, batchPicks: new Set() }).paint();',
@@ -659,19 +660,21 @@ test('board and project render statuses, actions and backlog from task summaries
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
-    patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event,
+    patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event, location: { hash: '' },
+    pdot: () => '', compactStageRail: () => '', featureProgress() {},
   });
   for (const id of ['home', 'p-body']) {
     const html = nodes.get(id)!.innerHTML;
-    assert.match(html, /Check the new header/);
     assert.match(html, /Approve the plan/);
     assert.match(html, /Finished task/);
     assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
   }
+  assert.match(nodes.get('home')!.innerHTML, /Check the new header/);
   assert.match(nodes.get('home')!.innerHTML, /stuck-segment">Stuck, needs you/);
   assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><p>Tests failed\.<\/p>/);
   assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 1 stuck<\/p>/);
   const html = nodes.get('p-body')!.innerHTML;
+  assert.match(html, /class="btn quiet" aria-label="Review plan for Approve the plan"/);
   assert.match(html, /Include in the plan[\s\S]*draggable="true"[\s\S]*data-batch-pick="demo-0002" aria-label="Include Backlog task in batch"[\s\S]*<span class="tnum">demo-0002<\/span>[\s\S]*href="\/t\/demo-0002" title="Backlog task">Backlog task/);
   assert.match(html, /title="Move up" disabled/);
   assert.match(html, /title="Move down" disabled/);
@@ -813,10 +816,21 @@ test('cancel buttons resolve to a runnable action', async () => {
   }
 });
 
-test('task kind updates the composer wording without clearing the owner question', async () => {
+test('the new task composer starts closed, opens on focus, and preserves the draft on close', async () => {
   const source = await readFile(new URL('../src/ui/page-project.js', import.meta.url), 'utf8');
   const listeners = new Map<string, () => void>();
-  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options', 'c-from', 'c-from-empty', 'c-feature'].map(id => [id, { value: '', textContent: '', placeholder: '', hidden: false, addEventListener() {} }]));
+  const composerEvents = new Map<string, () => void>();
+  let expanded = '';
+  let focused = '';
+  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options', 'c-from', 'c-from-empty', 'c-feature', 'c-extra', 'c-close', 'c-attach'].map(id => [id, {
+    value: '', textContent: '', placeholder: '', hidden: id === 'c-extra',
+    addEventListener(event: string, callback: () => void) { composerEvents.set(id + '-' + event, callback); },
+    setAttribute(_name: string, value: string) { expanded = value; },
+    focus() { focused = id; },
+  }]));
+  assert.match(source, /id="c-go" aria-controls="c-extra" aria-expanded="false"/);
+  assert.match(source, /id="c-extra" class="stack" hidden/);
+  let draft: string | null = null;
   const titleLabel = { textContent: 'Title' };
   let kind = 'change';
   const form = {
@@ -826,9 +840,22 @@ test('task kind updates the composer wording without clearing the owner question
   };
   const wire = runInNewContext('({' + source.slice(source.indexOf('    wireComposer() {'), source.indexOf('    async refresh(', source.indexOf('    wireComposer() {'))) + '}).wireComposer', {
     document: { getElementById: (id: string) => id === 'composer' ? form : fields[id] },
-    sessionStorage: { getItem: () => JSON.stringify({ title: 'From chat', request: 'Investigate this', kind: 'research' }), removeItem() {} },
+    sessionStorage: { getItem: () => draft, removeItem() {} },
   });
   wire.call({ files: [] });
+  assert.equal(fields['c-extra'].hidden, true);
+  composerEvents.get('c-title-focus')!();
+  assert.equal(fields['c-extra'].hidden, false);
+  assert.equal(expanded, 'true');
+  fields['c-title'].value = 'Keep this draft';
+  composerEvents.get('c-close-click')!();
+  assert.equal(fields['c-extra'].hidden, true);
+  assert.equal(expanded, 'false');
+  assert.equal(focused, 'c-go');
+  assert.equal(fields['c-title'].value, 'Keep this draft');
+  draft = JSON.stringify({ title: 'From chat', request: 'Investigate this', kind: 'research' });
+  wire.call({ files: [] });
+  assert.equal(fields['c-extra'].hidden, false);
   assert.equal(fields['c-title'].value, 'From chat');
   assert.equal(fields['c-req'].value, 'Investigate this');
   assert.equal(kind, 'research');
@@ -839,7 +866,7 @@ test('task kind updates the composer wording without clearing the owner question
   assert.equal(fields['c-lane-field'].hidden, true);
   assert.match(fields['c-kind-hint'].textContent, /never changes code/);
   kind = 'change'; listeners.get(kind)!();
-  assert.equal(titleLabel.textContent, 'Title');
+  assert.equal(titleLabel.textContent, 'New task');
   assert.equal(fields['c-go'].textContent, 'Add task');
   assert.equal(fields['c-lane-field'].hidden, false);
   assert.equal(fields['c-title'].value, 'Which library version should we use?');
@@ -857,7 +884,8 @@ test('opened research reports remain reachable on the project page until finishe
       if (id === 'c-feature') return featureSelect;
       return { querySelector: () => ({}), querySelectorAll: () => [] };
     }, title: '' },
-    Event,
+    Event, location: { hash: '' }, featureProgress() {},
+    projectNeedsRow: (t: { id: string }) => t.id,
     backlogHtml, bindBacklog() {}, api() {}, bind() {},
     hasPlan: (t: { plan?: string }) => Boolean(t.plan?.trim()),
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
@@ -871,23 +899,23 @@ test('opened research reports remain reachable on the project page until finishe
   const task = { id: 'research-report', title: 'Research report', kind: 'research', state: 'ready', needs_you: true, updated: '2026-11-16' };
   const page = { p: 'trial', data: { project: { name: 'Trial', checks: ['test'] }, tasks: [task] } };
   paint.call(page);
-  assert.match(rendered, /Needs you:research-report/);
+  assert.match(rendered, /Needs you:<ul class="rows project-needs">research-report<\/ul>/);
   assert.match(afterList.innerHTML, /type="checkbox" value="research-report"[^>]*> research-report Research report/);
   task.needs_you = false;
   paint.call(page);
-  assert.match(rendered, /Working now:<ul class="rows">research-report<\/ul>/);
+  assert.match(rendered, /In motion:<ul class="rows">research-report<\/ul>/);
   assert.doesNotMatch(rendered, /Needs you:/);
   task.state = 'done';
   paint.call(page);
-  assert.match(rendered, /Finished:<ul class="rows">research-report<\/ul>/);
-  assert.doesNotMatch(rendered, /Working now:<ul/);
+  assert.match(rendered, /<summary>Research reports<\/summary>\s*<ul class="rows">research-report<\/ul>/);
+  assert.doesNotMatch(rendered, /In motion:<ul/);
   assert.match(afterList.innerHTML, /No open tasks to wait for/);
   let jiraPainted = false;
   Object.assign(page.data.project, { jira: { project: 'TRIAL' } });
   Object.assign(page, { paintTickets() { jiraPainted = true; } });
   page.data.tasks.push({ ...task, id: 'saved-task', title: 'Saved task', state: 'inbox', backlog: true, created: '2026-11-17' } as typeof task);
   paint.call(page);
-  assert.match(rendered, /Backlog:[\s\S]*Saved task/);
+  assert.match(rendered, /<summary>Backlog \(1\)<\/summary>[\s\S]*Saved task/);
   assert.match(rendered, /data-backlog-start="saved-task"/);
   assert.match(projectSource, /<div id="p-body" class="stack"><p class="empty">Loading…<\/p><\/div>\s*<div id="p-jira"><\/div>/, 'Jira lives outside the task refresh region');
   assert.doesNotMatch(rendered, /id="p-jira"/, 'task refresh cannot replace Jira controls or their draft values');

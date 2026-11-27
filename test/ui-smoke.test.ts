@@ -197,6 +197,8 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
   const fetch = httpFetch(agent);
   const pending = new Set<Promise<Response>>();
   const requests: string[] = [];
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
 
   const document = new Element('document');
   document.innerHTML = await readFile(new URL('index.html', ui), 'utf8');
@@ -218,7 +220,9 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     addEventListener: noop, removeEventListener: noop, scrollY: 0, scrollTo: noop,
     ResizeObserver: Observer, MutationObserver: Observer, IntersectionObserver: Observer,
     EventSource: class { addEventListener = noop; }, HTMLElement: Element, customElements: { get: () => undefined, define: noop },
-    requestAnimationFrame: () => 1, cancelAnimationFrame: noop, matchMedia: () => ({ matches: true, addEventListener: noop }),
+    requestAnimationFrame: (callback: FrameRequestCallback) => { frames.set(++frameId, callback); return frameId; },
+    cancelAnimationFrame: (id: number) => { frames.delete(id); },
+    matchMedia: () => ({ matches: true, addEventListener: noop }),
     getComputedStyle: () => ({ getPropertyValue: () => '#000000' }),
     Option: class extends Element { constructor(label: string, value: string) { super('option'); this.textContent = label; this.value = value; } },
     fetch: (path: string, options?: Parameters<typeof fetch>[1]) => {
@@ -302,6 +306,32 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       if (name === 'graph') assert.doesNotMatch(view.querySelector('[data-status]')!.textContent, /Loading the map|Could not load the map/);
     });
   }
+
+  await t.test('Project shows the release and feature cards above compact owner rows', async () => {
+    await open('/p/ibird-react');
+    assert.ok(view.querySelector('#c-extra')!.hasAttribute('hidden'));
+    assert.deepEqual(view.querySelectorAll('#p-tools a').map(a => a.textContent), ['Tasks', 'Chat', 'Notes', 'Context', 'Graph', 'Usage', 'Settings']);
+    const releaseCard = view.querySelector('#p-release')!;
+    // The background release response queues a repaint after the initial render.
+    for (const id of [...frames.keys()]) {
+      const callback = frames.get(id);
+      frames.delete(id);
+      callback?.(performance.now());
+    }
+    assert.match(releaseCard.textContent, /Build 240, 1 task ready to go out/);
+    assert.match(releaseCard.textContent, /Cut build 240/);
+    assert.deepEqual(
+      releaseCard.querySelectorAll('[data-state]').map(segment => segment.getAttribute('title')?.split(', ')[0]),
+      ['Checks', 'Run the release command', 'Out'],
+    );
+    const featureCard = view.querySelector('#feature-list')!;
+    assert.match(featureCard.textContent, /Species navigation/);
+    assert.match(featureCard.textContent, /2 stories/);
+    assert.equal(featureCard.querySelectorAll('[data-state]').length, 2);
+    assert.ok(view.querySelector('#c-feature [value="feature/species-navigation"]'));
+    assert.match(featureCard.textContent, /Try the feature.*Finish feature/s);
+    assert.match(view.querySelector('#p-body')!.textContent, /Needs you.*In motion/s);
+  });
 
   await t.test('a broken Usage paint fails the page-open check', async subtest => {
     const { usage } = await import('../src/ui/page-usage.js');

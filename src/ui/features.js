@@ -1,5 +1,5 @@
 export function featureSection() {
-  return `<section class="card">
+  return `<section>
     <h2>Features</h2>
     <details class="adv">
       <summary>New feature</summary>
@@ -7,29 +7,29 @@ export function featureSection() {
         <div><label for="feature-name">Feature name</label>
         <input id="feature-name" name="name" required maxlength="100" aria-describedby="feature-hint">
         <p class="hint" id="feature-hint">Create a branch from the project's base on the remote.</p></div>
-        <div><button class="primary" type="submit">Create feature</button></div>
+        <div><button class="quiet" type="submit">Create feature</button></div>
         <p class="hint" role="status" id="feature-message"></p>
       </form>
     </details>
-    <div id="feature-list"></div>
   </section>`;
 }
 
-export function showFeatures(features, tasks, esc, patch) {
+export function showFeatures(features, tasks, esc, patch, progress, earlierStories = []) {
   const list = document.getElementById("feature-list");
   if (!list) return;
-  patch(list, features.length ? `<ul class="rows">${features.map(feature => {
-    const stories = tasks.filter(task => task.feature === feature.branch);
+  const card = feature => {
+    const stories = [...tasks, ...earlierStories].filter(task => task.feature === feature.branch && !task.feature_work && !task.declined);
     const movable = tasks.filter(task => task.can_move_to_feature && task.feature !== feature.branch);
     return `
-    <li data-key="${esc(feature.branch)}"><strong>${esc(feature.name)}</strong>
-    <p class="hint">${esc(feature.branch)} · ${feature.state === "creating"
+    <section class="card project-summary" data-key="${esc(feature.branch)}"><h2>${esc(feature.name)}</h2>
+    ${progress(stories)}
+    <details class="adv"><summary>Branch status</summary><p class="hint">${esc(feature.branch)}. ${feature.state === "creating"
       ? "Creation pending. Submit the same name to retry."
-      : feature.state !== "open" ? ({ abandoned: "Abandoned · Branch kept on the remote", finished: "Finished · Landed on the base", undone: "Undone on the base", finishing: "Finishing · Review and accept the feature", updating: "Merging newer base work and checking the result" })[feature.state] + (feature.ahead === undefined ? "" : ` · ${feature.ahead} ahead, ${feature.behind} behind the base`)
-        : feature.ahead === undefined ? "Open · Branch comparison unavailable."
-        : `Open · ${feature.ahead} ahead, ${feature.behind} behind the base`}</p>
+      : feature.state !== "open" ? ({ abandoned: "Abandoned. Branch kept on the remote", finished: "Finished. Landed on the base", undone: "Undone on the base", finishing: "Finishing. Review and accept the feature", updating: "Merging newer base work and checking the result" })[feature.state] + (feature.ahead === undefined ? "" : `. ${feature.ahead} ahead, ${feature.behind} behind the base`)
+        : feature.ahead === undefined ? "Open. Branch comparison unavailable."
+        : `Open. ${feature.ahead} ahead, ${feature.behind} behind the base`}</p>
+    ${feature.reason && feature.status === "stuck" ? `<p class="board-failed">${esc(feature.reason)} Open the linked task to continue.</p>` : ""}</details>
     ${feature.task ? `<p><a href="/t/${esc(feature.task)}">${feature.state === "updating" ? "Open feature update" : "Open feature review"}</a></p>` : ""}
-    ${feature.reason && feature.status === "stuck" ? `<p class="hint">${esc(feature.reason)} Open the linked task to continue.</p>` : ""}
     ${["open", "updating"].includes(feature.state) ? `<form class="stack" data-feature="${esc(feature.branch)}" data-feature-actions>
       <div class="actions"><button class="quiet" type="submit" value="try">Try the feature</button>${feature.state === "open" ? '<button class="quiet" type="submit" value="finish">Finish feature</button>' : ""}</div>
       <p class="hint">Try the complete branch, or check it and review the combined changes before landing.</p>
@@ -40,14 +40,16 @@ export function showFeatures(features, tasks, esc, patch) {
       <summary>Stories (${stories.length})</summary>
       ${stories.length ? `<ul class="rows">${stories.map(task => `<li><a href="/t/${esc(task.id)}">${esc(task.title)}</a> <span class="hint">${task.state === "done" && !task.kind ? (feature.state === "finished" ? "Landed on base" : feature.state === "undone" ? "Reverted on base" : "Done on feature") : esc(task.state.replaceAll("-", " "))}</span></li>`).join("")}</ul>` : '<p class="empty">No stories yet. Choose this feature when adding a task, or move a task here.</p>'}
       ${feature.state === "open" && movable.length ? `<form class="stack" data-feature="${esc(feature.branch)}">
-        <label>Task to move <select name="task" required><option value="">Choose a task</option>${movable.map(task => `<option value="${esc(task.id)}">${esc(task.id)} · ${esc(task.title)}</option>`).join("")}</select></label>
+        <label>Task to move <select name="task" required><option value="">Choose a task</option>${movable.map(task => `<option value="${esc(task.id)}">${esc(task.id)} ${esc(task.title)}</option>`).join("")}</select></label>
         <p class="hint">Move a task before it lands. If it has started, this feature must already contain its starting commit.</p>
         <div><button type="submit" class="quiet">Move task</button></div>
         <p class="hint" role="status"></p>
       </form>` : ""}
-    </details></li>`;
-  }).join("")}</ul>`
-    : '<p class="empty">No features yet. Choose New feature to create one.</p>');
+    </details></section>`;
+  };
+  const active = features.filter(feature => ["open", "updating", "finishing"].includes(feature.state));
+  const other = features.filter(feature => !active.includes(feature));
+  patch(list, active.map(card).join("") + (other.length ? `<details class="adv project-feature-history" data-key="feature-history"><summary>Other features</summary><div class="grid project-summaries">${other.map(card).join("")}</div></details>` : ""));
   const feature = document.getElementById("c-feature"), selectedFeature = feature.value;
   patch(feature, '<option value="">Project base</option>' + features.filter(item => ["open", "updating"].includes(item.state)).map(item => `<option value="${esc(item.branch)}">${esc(item.name)}</option>`).join(""));
   if ([...feature.options].some(option => option.value === selectedFeature)) feature.value = selectedFeature;
@@ -105,10 +107,6 @@ export function taskBranchFields(feature) {
 
 export function resetTaskBranches(feature) {
   feature.value = ""; document.getElementById("c-from").value = "";
-}
-
-export function featureAwareReleaseCount(tasks, features) {
-  return tasks.filter((t) => !t.kind && !t.feature_work && (!t.feature || features.some(f => f.branch === t.feature && f.state === "finished")) && t.state === "done" && !t.build && !t.undone && !t.reverts).length;
 }
 
 export function featureFinishHint(t, md) {
@@ -190,9 +188,6 @@ export function taskBranchOptions() {
                 <div class="multi-list" id="c-after-list" role="group" aria-labelledby="c-after-label"><p class="empty">Loading…</p></div>
               </details>
               <p class="hint" id="c-after-hint">This task waits until the chosen tasks land.</p></div>
-            <div><label for="c-feature">Feature</label>
-              <select id="c-feature" aria-describedby="c-feature-hint"><option value="">Project base</option></select>
-              <p class="hint" id="c-feature-hint">Choose a feature to start and land this task on its branch.</p></div>
             <div><label for="c-from">Start from the work on a branch</label>
               <select id="c-from" aria-describedby="c-from-hint" disabled><option value="">None</option></select>
               <p class="hint" id="c-from-hint">Foreman copies that branch's commits into this task before the agent starts. If they clash, or the branch has merge commits, the task stops and says why.</p>

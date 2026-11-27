@@ -44,6 +44,16 @@ else {
   const store = await ForemanStore.open(resolve(destination), { watch: false });
   try {
     if ((await store.listTasks()).length) throw new Error('Use a data folder without tasks so existing work stays safe.');
+    await store.writeProject({ ...(await store.getProject('ibird-react')),
+      repo: '/private/tmp/foreman-demo-ibird-react', base: 'main', release: 'true' });
+    const speciesFeature = 'feature/species-navigation';
+    await atomicWrite(await store.path('features', 'ibird-react.json'), JSON.stringify([
+      { name: 'Species navigation', branch: speciesFeature, start: '0'.repeat(40), state: 'open' },
+    ]));
+    const releasedAt = new Date(Date.now() - 86400000).toISOString();
+    await atomicWrite(await store.path('projects', 'ibird-react', 'release.json'), JSON.stringify({
+      build: '239', ok: true, running: false, since: releasedAt, finished: releasedAt, tasks: [],
+    }));
     await store.writeProject({ id: 'field-guide', name: 'Field Guide', repo: '/private/tmp/foreman-demo-field-guide',
       subdir: '', setup: 'npm ci --ignore-scripts', checks: ['npm test'], agent: 'claude',
       rules: 'Keep the guide useful on slow connections. Use descriptive headings and accessible links.',
@@ -102,7 +112,7 @@ else {
     for (const [index, state] of states.entries()) {
       const project = index % 3 === 1 ? 'field-guide' : 'ibird-react';
       const [title, request] = examples[index];
-      const task = await store.createTask(project, { title, request, attachments: [{ name: 'reproduction.txt', base64: Buffer.from('Open a species page, rotate the phone, then tap the section heading.\n').toString('base64') }] });
+      const task = await store.createTask(project, { title, request, feature: project === 'ibird-react' && ['plan-ready', 'ready'].includes(state) ? speciesFeature : undefined, attachments: [{ name: 'reproduction.txt', base64: Buffer.from('Open a species page, rotate the phone, then tap the section heading.\n').toString('base64') }] });
       const changes = state === 'ready' ? await demoChanges(store.root, task.id) : undefined;
       await store.updateTask(task.id, current => ({ ...current, ...changes,
         ...(state === 'ready' ? { check_steps: ['Open a species page.', 'Read the label for the photo with VoiceOver.'],

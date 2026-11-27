@@ -4,7 +4,7 @@ import { createFeature, listFeatures, featureAction } from './features.ts';
 import { recentStopRecommendation } from './rework.ts';
 import { taskSummary } from './task-summary.ts';
 import { isStageTelemetry, TaskStages } from './task-stages.ts';
-import { featuresFor, featureFinish, featureMoveProblem } from '../core/features.ts';
+import { featuresFor, featureFinish, featureMoveProblem, waitingForBase } from '../core/features.ts';
 import { reviewRounds, formatFindings, suggestSplit } from '../core/review-rounds.ts';
 import { summarizeUsage } from './usage-summary.ts';
 import { usagePeriod } from '../core/store.ts';
@@ -565,7 +565,9 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         return {
           tasks: await stages.rows(rows.filter(task => !['done', 'cancelled'].includes(task.state) || shown.has(task.id)), taskSummary, rows),
           finished_count: finished.length,
-          release_count: rows.filter(task => !task.kind && task.state === 'done' && !task.build && !task.undone && !task.reverts).length,
+          release_count: waitingForBase(rows).length,
+          earlier_feature_stories: finished.filter(task => task.feature && !shown.has(task.id))
+            .map(({ id, title, state, feature, feature_work, kind }) => ({ id, title, state, feature, feature_work: feature_work?.action, kind })),
         };
       };
       if (url.searchParams.get('view') === 'project-tasks') return send(res, await projectRows());

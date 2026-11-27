@@ -1100,3 +1100,38 @@ html { overflow-anchor: none; }
 .merge-proposed { border-color: var(--accent); }
 #merge-diff-host:not([data-approval-ready]) + .merge-review-actions [data-act="use-resolution"] { display: none; }
 #task:has(#merge-review) [data-act="cancel"] { color: var(--bad-ink); }
+
+/* Project */
+.project-head { overflow-wrap: anywhere; }
+.project-tabs { border-bottom: 1px solid var(--line); }
+.project-tabs a { padding-block: var(--s2); }
+.project-tabs [aria-current="page"] { font-weight: 700; border-bottom: 2px solid var(--accent); }
+.project-compose-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s2); }
+.project-compose-row label { margin: 0; }
+#composer { padding: var(--s3); }
+#composer .title-input { min-width: 0; font: inherit; }
+#composer .files:empty { display: none; }
+.project-summaries { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
+#p-release:not([hidden]), #feature-list { display: contents; }
+.project-summaries:not(:has(.project-summary, .project-feature-history)) { display: none; }
+.project-summary { display: grid; align-content: start; justify-items: start; gap: var(--s2); overflow-wrap: anywhere; }
+.project-summary p { margin: 0; }
+.project-feature-history { grid-column: 1 / -1; }
+#p-body > * + * { margin-top: var(--s3); }
+.project-needs > li.project-needs-row { grid-template-columns: minmax(0, 1fr) minmax(0, 10rem) auto; align-items: center; padding-block: var(--s2); }
+.project-needs-row > details { grid-column: 1 / -1; }
+.project-needs-row .board-failed summary { color: inherit; }
+.project-needs-row { overflow-wrap: anywhere; }
+@media (max-width: 36rem) {
+  .project-needs > li.project-needs-row { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+}
+@media (max-width: 28rem) {
+  .project-compose-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .project-compose-row label { grid-column: 1 / -1; }
+}
+.project-summary .actions { margin-top: 0; }
+.project-summary .stage-rail { flex-wrap: wrap; }
+.project-summary .stage-rail > span { min-width: var(--s2); }
+#p-body { overflow-wrap: anywhere; }
+.project-summary :is(form, details) { min-width: 0; max-width: 100%; }
+.project-summary select { max-width: 100%; }
