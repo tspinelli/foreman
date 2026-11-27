@@ -971,6 +971,9 @@ html { overflow-anchor: none; }
 .usage-choices button.quiet { color: var(--accent); border-color: var(--button-line); cursor: pointer; }
 .usage-choices button[aria-pressed="true"] { color: var(--ink); border-color: var(--ink); text-decoration: underline; text-underline-offset: var(--s1); }
 .usage-figures { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+#usage-saved .hint { max-width: 52rem; }
+#usage-saved .totals dd, .usage-context > li { overflow-wrap: anywhere; }
+.usage-context > li { grid-template-columns: minmax(0, 1fr); padding-block: var(--s2); }
 .usage-day-bars { display: flex; align-items: stretch; height: calc(2 * var(--s7)); padding: 0; margin: 0; list-style: none; border-bottom: 1px solid var(--line); }
 .usage-day-bars li { display: flex; align-items: end; flex: 1 1 0; min-width: 0; }
 .usage-day-bars li > [aria-hidden] { width: 90%; background: var(--chart-1); }

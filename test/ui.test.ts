@@ -13,11 +13,19 @@ import { duration, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
+import { cacheUsage } from '../src/ui/view-helpers.js';
 
 test('Usage loads demo totals through the router and switches the token breakdown', async () => {
   const source = await readFile(new URL('../src/ui/page-usage.js', import.meta.url), 'utf8');
   const date = '2026-11-25';
-  const data = { days: [{ k: date, i: 70e6, c: 2e6, o: 700000, runs: 2 }], models: [], biggest: [], totals: { runs: 2, output: 700000 } };
+  const data = {
+    days: [{ k: date, i: 70e6, c: 2e6, o: 700000, runs: 2 }], models: [], biggest: [], totals: { runs: 2, input: 70e6, output: 700000 },
+    cache: [{ model: 'opus', tokens: { input: 70e6, cached: 2e6, written: 500000 } }],
+    context_usage: [
+      { project: 'guide', notes: 3, map: 2, recorded: 10, used: 5, unused: 5, difference: { reads: -3, searches: 1, tokens: -100 } },
+      { project: 'atlas', notes: 1, map: 0, recorded: 1, used: 1, unused: 0, difference: null },
+    ],
+  };
   const insights = {
     headlines: {
       new_tokens: 68.7e6, tokens_per_landed: 68.7e6, change: 0.25, rework_share: 0.2,
@@ -50,7 +58,7 @@ test('Usage loads demo totals through the router and switches the token breakdow
     stageTimeBar, insightsHtml, stepName, suggestionsHtml,
     esc: String, tokens: String, dayLabel: String, MODELS: {},
     section: (_title: string, _action: null, html: string) => html,
-    allowanceSection: () => '', cacheUsage: () => ({ ratio: 0, dollars: null }),
+    allowanceSection: () => '', cacheUsage, projectName: (id: string) => id === 'guide' ? 'Field Guide' : 'Field Atlas',
   });
   // The router gives the first call and subsequent refreshes its own page state.
   const route = { refresh() { return page.refresh.call(this); }, paint() { page.paint.call(this); } };
@@ -61,6 +69,12 @@ test('Usage loads demo totals through the router and switches the token breakdow
   assert.match(headlines, /Tokens per landed task<\/dt><dd>68\.7M<\/dd>[\s\S]*?25% higher/);
   assert.match(headlines, /Share spent on rework<\/dt><dd>20%/);
   assert.match(headlines, /Average time per task<\/dt><dd>3 h<\/dd>[\s\S]*?2 min working, 3 h waiting per landed task/);
+  assert.match(headlines, /<section class="card stack" id="usage-saved"><h2>Saved<\/h2>/);
+  assert.match(headlines, /Share of input cached<\/dt><dd>2\.9%/);
+  assert.match(headlines, /Estimated net cache savings<\/dt><dd>\$7\.10/);
+  assert.match(headlines, /Cached input by day<\/summary>[\s\S]*?2\.0M cached input tokens/);
+  assert.match(headlines, /Field Guide<\/strong>[\s\S]*?Project notes opened in 3 runs and map notes in 2 runs\.[\s\S]*?3 fewer file reads, 1 more search, and 100 fewer new tokens/);
+  assert.match(headlines, /Field Atlas<\/strong>[\s\S]*?Can't tell yet/);
   assert.match(headlines, /Busiest day: 2026-11-25, 68\.7M new tokens/);
   const time = nodes.get('usage-time')!.innerHTML;
   assert.match(time, /Build waited longest, at 3 h/);
@@ -72,6 +86,16 @@ test('Usage loads demo totals through the router and switches the token breakdow
   model.click();
   assert.match(nodes.get('usage-breakdown')!.innerHTML, /Codex, Default model<\/span><span class="hint">68\.7M tokens \(100%\)/);
   assert.equal(focused, true);
+  data.cache[0].model = 'gpt-6.1-sol';
+  data.cache.push({ model: 'opus-5-5', tokens: { input: 0, cached: 0, written: 0 } });
+  route.paint();
+  const unpriced = nodes.get('usage-headlines')!.innerHTML;
+  assert.match(unpriced, /Estimated net cache savings<\/dt><dd>List prices unavailable/);
+  assert.match(unpriced, /Foreman has no list prices for the models with cache activity in this period/);
+  data.cache[0].tokens = { input: 70e6, cached: 0, written: 0 };
+  data.days[0].c = 0;
+  route.paint();
+  assert.match(nodes.get('usage-headlines')!.innerHTML, /Estimated net cache savings<\/dt><dd>Can't tell yet<\/dd>[\s\S]*?No cache hits or writes were recorded/);
 });
 
 test('task durations use minutes, hours and days', () => {

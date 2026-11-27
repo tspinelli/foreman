@@ -9,6 +9,40 @@ import { promisify } from 'node:util';
 import { fixture } from './server-fixture.ts';
 import { Jira } from '../src/integrations/jira.ts';
 
+test('Usage compares recorded task runs that opened notes or the map with runs that opened neither', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  const project = 'ibird-react';
+  const task = await store.createTask(project, { title: 'Compare context use', request: '' });
+  const started = '2026-01-02T12:00:00Z';
+  const used = { task: task.id, project, run: 1, agent: 'codex' as const, model: '', step: 'code' as const,
+    started, ended: started, exit: 0, tokens: { input: 100, cached: 25, output: 5 }, commits: [], session_id: '',
+    notes_opened: ['patterns.md'], exploration: { reads: 2, searches: 4 } };
+  const unused = { ...used, notes_opened: [], tokens: { input: 150, cached: 10, output: 10 }, exploration: { reads: 5, searches: 3 } };
+  const both = { ...used, notes_opened: ['patterns.md', 'map/layout.md'] };
+  await store.appendUsage(both);
+  await store.appendUsage(both);
+  await store.appendUsage({ ...used, run: 2, notes_opened: undefined, map_notes_opened: ['map/layout.md'] });
+  for (let run = 3; run <= 10; run++) await store.appendUsage({ ...(run <= 5 ? used : unused), run });
+  await store.appendUsage({ ...unused, run: 11, notes_opened: undefined, map_notes_opened: [] });
+  await store.appendUsage({ ...used, run: 12, ended: null });
+  await store.appendUsage({ ...used, run: 13, exploration: undefined });
+  await store.appendUsage({ ...unused, run: 14, started: '2026-01-01T12:00:00Z' });
+  await store.appendUsage({ ...used, task: `map:${project}:layout`, step: 'mapping' });
+
+  await store.writeProject({ ...await store.getProject(project), id: 'atlas', name: 'Field Atlas' });
+  const atlas = await store.createTask('atlas', { title: 'Map research', request: '' });
+  await store.appendUsage({ ...unused, task: atlas.id, project: 'atlas' });
+
+  const { status, data } = await json('/api/usage?from=2026-01-02');
+  assert.equal(status, 200);
+  assert.deepEqual(data.context_usage, [
+    { project, recorded: 11, notes: 5, map: 2, used: 5, unused: 5, difference: { reads: -3, searches: 1, tokens: -70 } },
+    { project: 'atlas', recorded: 1, notes: 0, map: 0, used: 0, unused: 1, difference: null },
+  ]);
+  const { data: filtered } = await json('/api/usage?from=2026-01-02&project=atlas');
+  assert.deepEqual(filtered.context_usage, [data.context_usage[1]]);
+});
+
 test('terminal folders and conflict files stay in their allowed directories', async t => {
   const { dir, store } = await fixture(t);
   const settings = await store.readSettings(), root = settings.worker!.worktree_root!;

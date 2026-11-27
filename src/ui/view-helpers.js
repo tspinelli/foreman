@@ -45,7 +45,8 @@ function cacheUsage(runs) {
     const t = run.tokens || {}, cached = t.cached || 0, written = t.written || 0;
     input += (t.input || 0) - cached - written;
     read += cached; write += written;
-    const price = Object.entries(PRICES).find(([model]) => (run.model || "").toLowerCase().includes(model))?.[1];
+    const model = (run.model || "").toLowerCase();
+    const price = model === "opus" ? PRICES["opus-5-5"] : Object.entries(PRICES).find(([name]) => model.includes(name))?.[1];
     if (price) dollars = (dollars ?? 0) + (cached * (price[0] - price[2]) - written * (price[1] - price[0])) / 1e6;
   }
   return { input, read, write, ratio: input + read + write ? read / (input + read + write) : 0, saved: read, dollars };

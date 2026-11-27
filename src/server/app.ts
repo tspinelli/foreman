@@ -951,7 +951,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         if (filters.project && error instanceof ForemanError && error.status === 404) return [];
         throw error;
       })]);
-      const summary = summarizeUsage(usage, url.searchParams.get('tz') ?? undefined);
+      const summary = summarizeUsage(usage, url.searchParams.get('tz') ?? undefined, tasks);
       const fallbackRuns = usage.flatMap(({ task, step, agent, model, fallback }) => fallback ? [{ task, step, agent, model, fallback }] : []);
       const taskIds = new Set([...summary.biggest.map(group => group.k), ...fallbackRuns.map(run => run.task)]);
       const titles = Object.fromEntries(tasks.filter(task => taskIds.has(task.id)).map(task => [task.id, task.title]));

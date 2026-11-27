@@ -41,15 +41,60 @@ function usageFigures(h, days) {
   </dl>`;
 }
 
-function dayChart(days) {
-  const rows = [...days].reverse().map(d => ({ date: d.k, total: d.i - d.c + d.o }));
+function dayChart(days, cached = false) {
+  const label = cached ? "cached input tokens" : "new tokens";
+  const rows = [...days].reverse().map(d => ({ date: d.k, total: cached ? d.c : d.i - d.c + d.o }));
   const peak = rows.reduce((best, row) => !best || row.total > best.total ? row : best, null);
-  return `<section class="card stack"><h2>Tokens by day</h2>${peak?.total > 0
-    ? `<p class="hint">Busiest day: ${esc(dayLabel(peak.date))}, ${compact(peak.total)} new tokens.</p>
-      <ol class="usage-day-bars" role="list" aria-label="New tokens by recorded day">${rows.map(row =>
-        `<li><span class="sr-only">${esc(row.date)}, ${row.total.toLocaleString()} new tokens</span><span aria-hidden="true" title="${esc(row.date)}, ${compact(row.total)} new tokens" style="height:${100 * row.total / peak.total}%"></span></li>`).join("")}</ol>
+  const chart = peak?.total > 0
+    ? `<p class="hint">${cached ? "Most cached input" : "Busiest day"}: ${esc(dayLabel(peak.date))}, ${compact(peak.total)} ${label}.</p>
+      <ol class="usage-day-bars" role="list" aria-label="${label} by recorded day">${rows.map(row =>
+        `<li><span class="sr-only">${esc(row.date)}, ${row.total.toLocaleString()} ${label}</span><span aria-hidden="true" title="${esc(row.date)}, ${compact(row.total)} ${label}" style="height:${100 * row.total / peak.total}%"></span></li>`).join("")}</ol>
       <div class="usage-chart-dates hint" aria-hidden="true"><span>${esc(dayLabel(rows[0].date))}</span>${rows.length > 1 ? `<span>${esc(dayLabel(rows.at(-1).date))}</span>` : ""}</div>`
-    : '<p class="empty">No new tokens recorded. Choose a longer period to see earlier work.</p>'}</section>`;
+    : '<p class="empty">No new tokens recorded. Choose a longer period to see earlier work.</p>';
+  return cached ? `<details class="adv"><summary>Cached input by day</summary>${chart}</details>`
+    : `<section class="card stack"><h2>Tokens by day</h2>${chart}</section>`;
+}
+
+function savedCard(data, cache) {
+  const cacheActivity = (data.cache ?? []).filter(row => row.tokens.cached || row.tokens.written);
+  const { dollars } = cacheUsage(cacheActivity);
+  const cantTell = "Can't tell yet";
+  const amount = dollars !== null ? `${dollars < 0 ? "-" : ""}$${Math.abs(dollars).toFixed(2)}`
+    : cacheActivity.length ? "List prices unavailable" : cantTell;
+  const cacheHint = dollars !== null
+    ? "Estimates use known list prices for cache hits and five-minute writes, with Opus 5.5 rates for runs recorded as Opus. Older runs may lack write counts."
+    : cacheActivity.length ? "Foreman has no list prices for the models with cache activity in this period."
+    : "No cache hits or writes were recorded. Choose a longer period to see earlier work.";
+  const number = value => value.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  const runCount = value => `${number(value)} ${value === 1 ? "run" : "runs"}`;
+  const difference = (value, unit, plural) => {
+    if (Math.abs(value) < 0.05) return `about the same number of ${plural}`;
+    const magnitude = number(Math.abs(value));
+    return `${magnitude} ${value < 0 ? "fewer" : "more"} ${magnitude === "1" ? unit : plural}`;
+  };
+  const projects = (data.context_usage ?? []).map(row => ({ ...row, name: projectName(row.project) }));
+  projects.sort((a, b) => a.name.localeCompare(b.name));
+  return `<section class="card stack" id="usage-saved"><h2>Saved</h2>
+    <section><h3 class="sec-head">AI cache</h3>
+      <dl class="totals usage-figures">
+        <div><dt>Cached input tokens</dt><dd>${data.totals.input ? number(cache.read) : cantTell}</dd></div>
+        <div><dt>Share of input cached</dt><dd>${data.totals.input ? `${(cache.ratio * 100).toFixed(1)}%` : cantTell}</dd></div>
+        <div><dt>Estimated net cache savings</dt><dd>${amount}</dd></div>
+      </dl>
+      <p class="hint">${cacheHint}</p>
+      ${cache.read > 0 ? dayChart(data.days, true) : ""}
+    </section>
+    <section><h3>Notes and map</h3>
+      <p class="hint">Compares runs that opened a note or map note with runs that opened neither. Reads and searches count before the first edit, and the work itself can affect the difference.</p>
+      ${projects.length ? `<ul class="rows flat usage-context">${projects.map(row => `<li><div>
+        <strong>${esc(row.name)}</strong>
+        ${row.recorded ? `<p>Project notes opened in ${runCount(row.notes)} and map notes in ${runCount(row.map)}.</p>` : `<p class="empty">${cantTell}. No note activity was recorded for these runs. Try a longer period.</p>`}
+        ${row.difference ? `<p class="hint">With notes or map, the average run used ${difference(row.difference.reads, "file read", "file reads")}, ${difference(row.difference.searches, "search", "searches")}, and ${difference(row.difference.tokens, "new token", "new tokens")}.</p>
+          <p class="hint">Compared ${runCount(row.used)} that opened notes or map notes with ${runCount(row.unused)} that opened neither.</p>`
+          : row.recorded ? `<p class="hint">${cantTell}. The comparison needs at least five recorded runs in each group. Try a longer period.</p>` : ""}
+      </div></li>`).join("")}</ul>` : `<p class="empty">${cantTell}. Choose a longer period or a project with completed runs.</p>`}
+    </section>
+  </section>`;
 }
 
 function timeChart(stages) {
@@ -162,7 +207,8 @@ export const usage = {
         return patch(body, `<p class="inline-error" role="alert">${esc(this.error)} Choose another filter or reload Usage to try again.</p>`);
       }
       const { headlines } = this.insights;
-      patch(document.getElementById("usage-headlines"), usageFigures(headlines, this.days) + dayChart(this.data.days));
+      const cache = cacheUsage(this.data.cache ?? []);
+      patch(document.getElementById("usage-headlines"), usageFigures(headlines, this.days) + savedCard(this.data, cache) + dayChart(this.data.days));
       usage.paintBreakdown.call(this);
       patch(document.getElementById("usage-time"), timeChart(headlines.stages));
       const suggestions = [...this.insights.suggestions];
@@ -187,13 +233,10 @@ export const usage = {
         : '<p class="empty">No app builds in this period. Choose a longer period to see earlier builds.</p>'}`);
       const stepModels = this.insights.by_step_model || [];
       const estimatedCost = (n) => n == null ? "—" : `≈ $${n.toFixed(2)}`;
-      const cache = cacheUsage(this.data.cache);
-      const share = (cache.ratio * 100).toFixed(1);
       const table = (head, rows, label) => rows.length ? `<div class="table-wrap"><table><thead><tr><th>${head}</th><th class="num">Runs</th><th class="num">In</th><th class="num">Cached</th><th class="num">Out</th></tr></thead><tbody>${rows.map((g) => `<tr><td>${label(g)}</td><td class="num">${g.runs}</td><td class="num">${tokens(g.i)}</td><td class="num">${tokens(g.c)}</td><td class="num">${tokens(g.o)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty">No runs recorded. Choose a longer period to see earlier work.</p>';
       patch(body, `
         ${this.project ? `<p><a class="pchip" style="${pc(this.project)}" href="/p/${esc(this.project)}">${pdot(this.project)}${esc(projectName(this.project))}</a></p>` : ""}
-        <details class="adv card"><summary>Token and cache totals</summary><dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Input</dt><dd>${tokens(cache.input)}</dd></div><div class="tone-good"><dt>Cache-hit ratio</dt><dd>${share}%</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div><div class="tone-info"><dt>Cache read</dt><dd>${tokens(cache.read)}</dd></div><div class="tone-info"><dt>Cache write</dt><dd>${tokens(cache.write)}</dd></div><div class="tone-good"><dt>Tokens saved</dt><dd>${tokens(cache.saved)}</dd></div>${cache.dollars !== null ? `<div class="tone-good"><dt>Est. saving</dt><dd>≈ $${cache.dollars.toFixed(2)}</dd></div>` : ""}</dl>
-        <p class="hint">Estimate from list prices using five-minute cache writes; unknown models show tokens only and are excluded from the dollar total. Older runs did not record cache writes.</p></details>
+        ${disclosure("Token and cache totals", `<dl class="totals"><div class="tone-quiet"><dt>Runs</dt><dd>${totals.runs}</dd></div><div class="tone-info"><dt>Uncached input</dt><dd>${tokens(cache.input)}</dd></div><div class="tone-info"><dt>Tokens out</dt><dd>${tokens(totals.output)}</dd></div><div class="tone-info"><dt>Cache write</dt><dd>${tokens(cache.write)}</dd></div></dl>`)}
         ${disclosure("Allowance", allowanceSection(this.data))}
         ${appBuilds}${testTime}${landingTime}
         ${reviewsHtml(this.insights.reviews)}
