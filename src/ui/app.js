@@ -1,6 +1,7 @@
 // Foreman board. No build step: ES modules, server-sent events for live updates.
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
+import { planApprovalActions } from "./page-plan-approval.js";
 import { fitText, imagePreview } from "./ui-helpers.js";
 import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
@@ -532,15 +533,7 @@ function actionsFor(t) {
     { key: "follow-up", action: "follow-up", label: "Ask a follow-up", busy: "Researching…", note: "What else should it investigate?", send: "Research this" },
     { key: "finish", action: "finish", label: "Done", busy: "Finishing…", primary: true },
   ];
-  if (t.state === "plan-ready" && t.plan_stale) return [
-    { key: "change-plan", action: "change-plan", label: "Update the plan", hint: "Foreman changed how reports and temporary folders work after this plan was approved. Update the plan to use the new rules, or run the existing plan as written.", busy: "Updating…", primary: true },
-    { key: "approve", action: "approve", label: "Run as planned", busy: "Approving…", quiet: true },
-  ];
-  if (t.state === "plan-ready") return [
-    { key: "approve", action: "approve", label: "Approve plan", busy: "Approving…", primary: true },
-    { key: "approve-later", action: "approve-later", label: "Approve and save to backlog", busy: "Saving…", quiet: true },
-    { key: "change-plan", action: "change-plan", label: "Change the plan", busy: "Sending…", note: "What should change in the plan?", send: "Send changes" },
-  ];
+  if (t.state === "plan-ready") return planApprovalActions(t.plan_stale);
   if (t.feature_work?.action === "try") return t.state === "ready" ? [{ key: "cancel", action: "cancel", label: "Close feature Try it", busy: "Closing…", quiet: true }] : [];
   if (t.feature_work && t.state === "done") return [];
   if (t.state === "ready") return [

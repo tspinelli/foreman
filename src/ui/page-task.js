@@ -87,7 +87,7 @@ export const task = {
       this.conflictPanel = panel;
       this.paint();
     },
-    async load({ id }) { this.id = id; this.featureMove = null; this.selectedStage = null; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; resetConsolePoll(); this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = location.hash === "#task-rest" ? "history" : null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
+    async load({ id }) { this.id = id; this.planFollowUps = null; this.featureMove = null; this.selectedStage = null; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; resetConsolePoll(); this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = location.hash === "#task-rest" ? "history" : null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details><div id="diff-host"></div><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
     async refresh(taskOnly = false, tabOnly = false) {
       const tab = ["checks", "history"].includes(this.tab) ? this.tab : "overview";
       const request = this.detailRequest = api(`/api/tasks/${encodeURIComponent(this.id)}?view=${tab}`);
@@ -253,7 +253,7 @@ export const task = {
       const failing = (t.gates || []).filter((g) => g.status === "failed").length;
       const tabList = [["overview", "Overview"], ["changes", "Changes"], ["checks", "Checks"], ["plan", "Plan"], ["history", "History"]]
         .filter(([k]) => k === "overview" || k === "history" || (k === "changes" && !["inbox", "planning", "plan-ready", "questions", "queued"].includes(t.state)) || (k === "checks" && t.gates?.length) || (k === "plan" && t.plan?.trim()));
-      if (!this.tab) this.tab = t.state === "plan-ready" && t.plan?.trim() ? "plan" : "overview";
+      this.tab ??= "overview";
       const tab = tabList.some(([k]) => k === this.tab) ? this.tab : "overview";
       const screenshots = t.snapshot_update?.files || [];
       const testUpdates = t.test_updates || [];

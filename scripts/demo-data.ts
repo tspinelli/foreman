@@ -66,9 +66,12 @@ else {
       const [title, request] = examples[index];
       const task = await store.createTask(project, { title, request, attachments: [{ name: 'reproduction.txt', base64: Buffer.from('Open a species page, rotate the phone, then tap the section heading.\n').toString('base64') }] });
       await store.updateTask(task.id, current => ({ ...current,
-        plan: '1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.'
-          + (state === 'stuck' ? '\n\nFiles: `src/ui/downloads.ts`, `src/core/offline-cache.ts`, `test/downloads.test.ts`.'
-            : state === 'done' || state === 'running' || state === 'ready' ? '\n\nFiles: `src/ui/guide.ts`, `test/guide.test.ts`.' : ''),
+        ...(state === 'plan-ready' ? { files: ['src/maps/RangeLegend.tsx', 'ios/RangeMapRenderer.swift'] } : {}),
+        plan: state === 'plan-ready'
+          ? '## Steps\n\n1. Check the current range legend in light and dark mode.\n2. Adjust the range outlines and their labels for contrast.\n3. Check the map with both themes on a phone.\n\n## Testing notes\n\n- Try it needs a native rebuild because the map renderer changes. Allow about 12 minutes.\n\n## Left out\n\n- Add a pattern to distinguish overlapping ranges.\n\n## Done when\n\nThe map legend and range boundaries are readable in both themes.'
+          : '1. Reproduce the behavior using the existing screen.\n2. Reuse the current component and keep the change small.\n3. Run the project checks.\n\n**Done when**: the requested behavior works on phone and tablet, and all project checks pass.'
+            + (state === 'stuck' ? '\n\nFiles: `src/ui/downloads.ts`, `src/core/offline-cache.ts`, `test/downloads.test.ts`.'
+              : state === 'done' || state === 'running' || state === 'ready' ? '\n\nFiles: `src/ui/guide.ts`, `test/guide.test.ts`.' : ''),
         result: state === 'ready' || state === 'done'
           ? 'Updated the existing screen and checked the requested behavior.\n\nHow to test: open the guide on phone and tablet and repeat the steps in Request.\n\nProject checks passed.\n\nBranch: `foreman/' + task.id + '`\nBase: `main`\nWorktree: `/private/tmp/foreman-demo-worktrees/' + task.id + '`'
           : state === 'stuck' ? 'The first check found a failing layout assertion. Retry will continue with a fresh agent session.' : '',

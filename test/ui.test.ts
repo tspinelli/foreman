@@ -9,6 +9,7 @@ import { suggestionList } from '../src/ui/suggested-tasks.js';
 import { taskFeatureControls, bindTaskFeature, taskFeatureName, taskFeatureStatus } from '../src/ui/features.js';
 import { backlogHtml, bindBacklog } from '../src/ui/backlog-rows.js';
 import { fitText } from '../src/ui/ui-helpers.js';
+import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
 import { duration, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
@@ -124,6 +125,8 @@ test('the task top card places the feature picker beside the other side actions'
   };
   const html = render();
   assert.match(html, /data-check-status="yours">Yours<\/span>\s*<span>Plan<\/span>\s*<span class="hint">waiting 3 days 17 h<\/span>/);
+  assert.match(html, /Waiting for your approval/);
+  assert.match(html, /<h2>Your call<\/h2>[\s\S]*?<div class="stage-side">/);
   assert.match(html, /<div class="stage-side">(?:(?!<\/div>)[\s\S])*Move to backlog[\s\S]*?Add a note[\s\S]*?<summary>Add to a feature<\/summary>/);
   assert.match(html, /<option value="feature\/offline">Offline reading<\/option>/);
   const moved = render('feature/offline', { id: 'trial-0001', branch: 'feature/offline', name: 'Offline reading' });
@@ -155,6 +158,14 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
   }, { controls: '<button class="primary">Accept</button>' });
   assert.match(ready, /data-task-stage="You"[\s\S]*?data-stage-state="wait" aria-pressed="true"/);
   assert.match(ready, /id="task-stage-you-panel" aria-labelledby="task-stage-you">[\s\S]*?Held by you[\s\S]*?Yours[\s\S]*?Accept/);
+
+  const approving = rail('plan-ready', 'Plan', null, {
+    Plan: { state: 'waiting on you', holder: 'you', label: 'Plan ready' },
+    Build: { expected_ms: 2400000 },
+  }, { compact: true });
+  assert.match(approving, /data-stage-state="wait" aria-pressed="false"[\s\S]*?Waiting for your approval<\/span>/);
+  assert.match(approving, /data-task-stage="Build"[\s\S]*?About 40 min<\/span>/);
+  assert.match(approving, /class="card stage-detail" hidden/);
 
   const stuck = rail('stuck', 'Verify', null, {
     Verify: { state: 'waiting on you', holder: 'you', label: 'Tests could not finish.' },
@@ -462,6 +473,12 @@ test('page modules are imported by the shell and use exported helpers', async ()
   }
   const imports = [...shell.matchAll(/import\(["']\.\/([^"']+)["']\)/g)].map(match => match[1]);
   for (const file of (await readdir(ui)).filter(file => /^page-.*\.js$/.test(file))) {
+    if (file === 'page-plan-approval.js') {
+      const rail = await readFile(new URL('stage-rail.js', ui), 'utf8');
+      assert.match(rail, /from "\.\/page-plan-approval\.js"/);
+      assert.match(shell, /import \{ planApprovalActions \} from "\.\/page-plan-approval\.js"/);
+      continue;
+    }
     if (file === 'page-models.js') {
       for (const owner of ['page-settings.js', 'page-project-settings.js']) {
         const source = await readFile(new URL(owner, ui), 'utf8');
@@ -553,7 +570,7 @@ test('board and project render statuses, actions and backlog from task summaries
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] }, batchPicks: new Set() }).paint();',
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
-    backlogHtml, bindBacklog() {}, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    backlogHtml, planApprovalActions, bindBacklog() {}, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, _: number, html: string) => `<section><h2>${name}</h2>${html}</section>`,
     when: String, esc: String, tnum: String,
@@ -562,7 +579,7 @@ test('board and project render statuses, actions and backlog from task summaries
   for (const id of ['home', 'p-body']) {
     const html = nodes.get(id)!.innerHTML;
     assert.match(html, /Check the new header/);
-    assert.match(html, /Approve plan/);
+    assert.match(html, /Approve the plan/);
     assert.match(html, /Finished task/);
     assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
   }
@@ -1286,4 +1303,29 @@ test('Notes counts matching kinds, selects a row, and removes a kept note from R
     ['/api/projects/guide/context/retired-note', 'POST', topic.file, 'keep'],
     ['/api/projects/guide/context/retired-note', 'POST', topic.file, 'retire'],
   ]);
+});
+
+test('plan approval shows steps, expected files, testing notes and separate follow-ups', () => {
+  const task = {
+    plan: '## Outcome\n\nCode changes\n\n## Steps\n\n1. Check contrast.\n2. Update the legend.\n\n## Testing notes\n\n- Try it needs a native rebuild. Allow about 12 minutes.\n\n## Left out\n\n- Add range patterns.\n\n## Done when\n\nBoth themes work.',
+    files: ['ios/Map.swift'],
+    stages: [
+      { name: 'Plan', state: 'waiting on you', working_ms: 120000 },
+      { name: 'Build', state: 'not started', expected_ms: 2400000 },
+    ],
+  };
+  const services = { esc: String, md: String, duration: () => '2 min', actions: '', controls: '' };
+  const html = planApproval(task, { author: 'Codex', check: 'The plan check found no remaining issues.' }, services);
+  assert.match(html, /Written by Codex · 2 min of planning/);
+  assert.match(html, /<ol[^>]*><li>Check contrast\.<\/li><li>Update the legend\.<\/li><\/ol>/);
+  assert.match(html, /Expected files \(1\)[\s\S]*?ios\/Map\.swift/);
+  assert.match(html, /Affects testing<\/span> Try it needs a native rebuild/);
+  assert.match(html, /Add range patterns\.[\s\S]*?Create follow-up task/);
+  assert.match(html, /Allow about 40 min/);
+
+  const noNotes = planApproval({ ...task, plan: '## Steps\n\n1. Update the legend.\n\n## Testing notes\n\n## Left out\n' }, {}, services);
+  assert.match(noNotes, /no special testing requirements/);
+  assert.doesNotMatch(noNotes, /Affects testing|Create follow-up task/);
+  const oldPlan = planApproval({ plan: 'Update the legend with the existing controls.' }, {}, services);
+  assert.match(oldPlan, /Read the saved plan[\s\S]*?Update the legend with the existing controls/);
 });

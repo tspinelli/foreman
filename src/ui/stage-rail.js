@@ -1,3 +1,5 @@
+import { bindPlanApproval, planApproval } from "./page-plan-approval.js";
+import { api } from "./view-helpers.js";
 import { taskFeatureName, taskFeatureStatus } from "./features.js";
 
 export function duration(ms = 0) {
@@ -63,20 +65,21 @@ function checkTime(check) {
   return elapsed || (estimate ? estimate[0].toUpperCase() + estimate.slice(1) : "");
 }
 
-export function stageRail(task, selected, { esc, reason, controls = "", side = "" }) {
+export function stageRail(task, selected, { esc, reason, controls = "", side = "", compact = false }) {
   const stages = task.stages || [];
   if (!stages.length) return "";
   const current = task.current_stage;
-  const active = stages.some(stage => stage.name === selected) ? selected : current || stages[0].name;
+  const active = stages.some(stage => stage.name === selected) ? selected : compact ? null : current || stages[0].name;
   const stuck = task.state === "stuck";
   const present = stage => stage.name === current;
   const failed = stage => stuck && present(stage);
   const id = stage => "task-stage-" + stage.name.toLowerCase();
-  return `<section class="task-stages stack" aria-label="Task progress" data-stage-rail>
+  return `<section class="task-stages stack" aria-label="Task progress" data-stage-rail${compact ? " data-plan-rail" : ""}>
     <div class="stage-track" role="group" aria-label="Task stages">
       ${stages.map(stage => {
         const status = failed(stage) ? "Stuck" : stageWords[stage.state];
-        const line = stageLine(stage, status);
+        const line = compact && present(stage) ? "Waiting for your approval"
+          : compact && stage.state === "not started" && stage.expected_ms != null ? `About ${duration(stage.expected_ms)}` : stageLine(stage, status);
         return `<button type="button" id="${id(stage)}" class="stage-button" data-task-stage="${esc(stage.name)}"
           data-stage-state="${failed(stage) ? "failed" : stageKeys[stage.state]}" aria-pressed="${stage.name === active}"
           aria-controls="${id(stage)}-panel"${present(stage) ? ' aria-current="step"' : ""}
@@ -86,7 +89,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         </button>`;
       }).join("")}
     </div>
-    <div class="card stage-detail">
+    <div class="card stage-detail"${active ? "" : " hidden"}>
       <div>${stages.map(stage => {
         const selected = stage.name === active;
         const holder = stage.holder === "you" ? "you" : stage.holder === "foreman" ? "Foreman"
@@ -132,10 +135,13 @@ function taskBrief(request, events, id, { esc, clock }) {
 }
 
 export function bindStageRail(root, page) {
+  bindPlanApproval(root, page, api);
   root.querySelectorAll("[data-task-stage]").forEach(button => {
     button.onclick = () => {
       const stage = button.dataset.taskStage;
-      page.selectedStage = stage === page.data.task.current_stage ? null : stage;
+      page.selectedStage = page.data.task.state === "plan-ready"
+        ? page.selectedStage === stage ? null : stage
+        : stage === page.data.task.current_stage ? null : stage;
       page.paint();
     };
   });
@@ -165,14 +171,15 @@ export function taskTop(page, {
 }) {
   const { data, buildDetails, jira, jiraError, selectedStage } = page;
   const { task: t, events } = data;
-  const acts = actionsHtml(t, { mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main" });
+  const approving = t.state === "plan-ready";
+  const acts = approving ? "" : actionsHtml(t, { mayBeFixed: buildDetails?.may_be_fixed, stagePart: "main" });
   const manualMerge = t.state === "stuck" && t.resolve_files?.length;
   const stageReason = t.state === "stuck" ? buildDetails?.may_be_fixed?.reason || statusSentence(t).replace("Review it below, then choose Use this resolution or I'll resolve it myself", "Open Merge review below to choose what happens next")
     : t.state === "decision" ? statusSentence(t) : "";
   const stageControls = `
       ${t.state === "stuck" && t.worktree && !manualMerge ? folderPath(t.worktree) : ""}
       ${activeRounds?.length ? reviewFindings(activeRounds, reviewGate, t.id, true) : ""}${agentNote(t, data.reviews)}${t.state === "plan-ready" && t.after_hint?.length ? `<p class="hint">The request mentions waiting for ${esc(t.after_hint.join(", "))}. Set it as "Starts after"?</p><button type="button" class="quiet" id="wait-for-task">Wait for ${esc(t.after_hint.join(", "))}</button><p id="wait-error" class="inline-error" role="alert"></p>` : ""}${t.mismatch?.handoff ? `<p class="hint">Handed off to ${esc(t.mismatch.project)} as <a href="/t/${esc(t.mismatch.handoff)}">${esc(t.mismatch.handoff)}</a>.</p>` : ""}${updateHint}${acts}${t.state === "queued" && t.overlap ? `<button class="quiet" data-start-anyway aria-describedby="overlap-hint">Start anyway</button><p class="hint" id="overlap-hint">Starting now may cause a merge conflict when both tasks land.</p>` : ""}`;
-  const stageSide = `${backlogControls(t)}${actionsHtml(t, { stagePart: "side" })}
+  const stageSide = `${backlogControls(t)}${approving ? "" : actionsHtml(t, { stagePart: "side" })}
     ${["done", "cancelled"].includes(t.state) ? "" : '<button type="button" class="quiet" data-task-open="conversation">Add a note</button>'}
     ${featureControls}
     ${live ? '<button type="button" class="quiet" data-task-open="console-detail">Watch the agent</button>' : ""}`;
@@ -192,9 +199,10 @@ export function taskTop(page, {
   return `
     ${taskHeading(t, breadcrumb, { esc, clock, featureName: taskFeatureName(data) })}
     ${taskFeatureStatus(t, page.featureMove, esc)}
-    ${stageRail(t, selectedStage, { esc, reason: stageReason, controls: stageControls, side: stageSide })}
+    ${stageRail(t, selectedStage, { esc, reason: stageReason, controls: approving ? "" : stageControls, side: approving ? "" : stageSide, compact: approving })}
     ${mergeReview}
-    ${taskBrief(t.request?.length > 600 ? `<details class="adv"><summary>Read the full request</summary>${request}</details>` : request,
+    ${approving ? planApproval(t, data.plan_approval, { esc, md, duration, actions: actionsHtml(t), controls: stageControls + `<div class="stage-side">${stageSide}</div>` }) : ""}
+    ${taskBrief(approving ? `<details class="adv" id="task-request"><summary>Read the full request</summary>${request}</details>` : t.request?.length > 600 ? `<details class="adv"><summary>Read the full request</summary>${request}</details>` : request,
       data.latest_events || [], t.id, { esc, clock })}
     ${details}`;
 }

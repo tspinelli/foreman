@@ -163,6 +163,25 @@ test('cancelling keeps the task record and removes the decline route', async t =
   assert.equal((await json(`/api/tasks/${task.id}/decline`, 'POST', {})).status, 404);
 });
 
+test('plan approval restores linked follow-ups and reuses them on repeated creation', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  const project = 'ibird-react';
+  const task = await store.createTask(project, { title: 'Improve the map', request: 'Improve contrast.' });
+  await store.updateTask(task.id, task => ({ ...task, state: 'plan-ready', plan: '## Left out\n\n- Add range patterns.' }));
+  const url = `/api/projects/${project}/tasks`;
+  const input = { title: 'Add range patterns.', request: 'Add range patterns.', backlog: true, links: [task.id] };
+  const unrelated = await json(url, 'POST', { ...input, links: [] });
+  const created = await json(url, 'POST', { ...input, plan_follow_up: true });
+  assert.equal(created.status, 201);
+  const id = created.data.task.id;
+  assert.notEqual(id, unrelated.data.task.id);
+  const detail = await json(`/api/tasks/${task.id}?view=overview`);
+  assert.deepEqual(detail.data.plan_approval.follow_ups, [{ id, title: input.title, request: input.request }]);
+  const repeated = await json(url, 'POST', { ...input, plan_follow_up: true });
+  assert.equal(repeated.data.task.id, id);
+  assert.equal((await store.listTasks(project)).length, 3);
+});
+
 test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a task', async t => {
   const { store, dir, base, json, fetch } = await fixture(t);
   const created = await json('/api/projects/ibird-react/tasks', 'POST', {

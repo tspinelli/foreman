@@ -593,7 +593,14 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const infer = (input.title == null || typeof input.title === 'string' && !input.title.trim()) && typeof input.request === 'string' && input.request.trim();
       const projectId = match[1];
       const create = () => store.createTask(projectId, { title: infer ? fallbackTitle(input.request) : input.title, request: input.request ?? '', attachments: input.attachments, lane: input.lane, jira_key: input.jira_key, kind: input.kind, backlog: input.backlog === true, links: input.links, after: input.after, from_branch: input.from_branch, feature: input.feature });
-      const task = input.review_follow_up && input.backlog === true && input.after?.length === 1
+      const task = input.plan_follow_up === true && input.backlog === true && Array.isArray(input.links) && input.links.length === 1
+        ? await withLock('plan-follow-up:' + projectId, async () => {
+          const matches = await store.listTaskSummaries(projectId, t =>
+            t.links?.includes(input.links[0]) && t.title === input.title && t.request === input.request && t.state !== 'cancelled' ? t.id : null);
+          const id = matches.find(id => id !== null);
+          return id ? store.getTask(id) : create();
+        })
+        : input.review_follow_up && input.backlog === true && input.after?.length === 1
         ? await withLock('review-follow-up:' + projectId, async () => (await store.listTasks(projectId)).find(t => t.after?.includes(input.after[0]) && t.title === input.title && t.request === input.request && t.state !== 'cancelled') ?? await create())
         : await create();
       if (infer) void retitleLater(store, task, intake(store, task.project, task.request));
@@ -814,7 +821,16 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const visibleEvents = history ? activity : activity.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
       const visibleReviews = history || checks ? reviews : reviews.filter(r => r.gate === 'report');
       const review_note = latest ? 'Fix these:\n' + formatFindings(latest.findings) + '\n\nLeave these for a follow-up:\n' + formatFindings(latest.notes) : '';
-      return send(res, { task: { ...task, ...staged }, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      const planStarted = task.state === 'plan-ready' ? events.findLast(event => event.type === 'plan-started') : undefined;
+      const planRun = task.state === 'plan-ready' ? runs.findLast(run => (!planStarted || run.started >= planStarted.t) && run.exit === 0 && (run.step === 'plan' || run.step === 'chat' && run.chat_step === 'plan')) : undefined;
+      const planCheck = task.state === 'plan-ready' ? events.findLast(event => event.type === 'plan-critic' && (!planStarted || event.t >= planStarted.t)) : undefined;
+      const plan_approval = task.state === 'plan-ready' ? {
+        author: planRun && [planRun.agent, planRun.model].filter(Boolean).join(' · '),
+        follow_ups: (await store.listTaskSummaries(task.project, child => child.links?.includes(task.id) && child.state !== 'cancelled'
+          ? { id: child.id, title: child.title, request: child.request } : null)).filter(child => child !== null),
+        check: planCheck && (planCheck.text.includes('Using the original plan.') ? 'The plan check could not finish. Review the plan before approving.' : planCheck.data.unresolved ? `${planCheck.data.unresolved} plan check finding(s) still open. See the saved plan for details.` : 'The plan check found no remaining issues.'),
+      } : undefined;
+      return send(res, { task: { ...task, ...staged }, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;
