@@ -276,13 +276,13 @@ test('recognized test commands are set up at project creation and migrated once 
 test('automatic Node test concurrency leaves two cores free and falls under pressure', async t => {
   const { store, repo, git } = await fixture(t);
   const project = await store.writeProject({ ...await store.getProject('trial'), gates: { tests: 'node --test {files}' } });
-  let load = 0;
-  setMachineReader(() => ({ cores: 10, memory: 16 * 1024 ** 3, load: [load, 0, 0] }));
+  let cpuPercent = 0;
+  setMachineReader(() => ({ cores: 10, memory: 16 * 1024 ** 3, load: [0, 0, 0], cpuPercent }));
   t.after(() => setMachineReader());
   assert.equal(await testConcurrency(store, project), 8);
   await store.writeSettings({ ...await store.readSettings(), test_files_at_once: 6 });
   assert.equal(await testConcurrency(store, project), 6);
-  load = 16;
+  cpuPercent = 95;
   assert.equal(await testConcurrency(store, project), 3);
 
   await mkdir(join(repo, 'test/fixtures'), { recursive: true });

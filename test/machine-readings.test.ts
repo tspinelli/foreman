@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { Reading } from '../src/worker/machine.ts';
 import { readMachineReading } from '../src/worker/machine-readings.ts';
 
 test('machine readings split usage, reserve capacity and retain recent samples at the job cadence', async t => {
@@ -15,13 +16,13 @@ test('machine readings split usage, reserve capacity and retain recent samples a
 
   let at = 100_000_000;
   let hidIdle = 299_999_999_999;
-  let pressure = '1\n80\n';
+  let pressure: Reading['pressure'] = 'normal';
+  let freePercent = 80;
   let commands = 0;
   const probes = {
     pid: 10,
     now: () => at,
-    cpuTicks: () => ({ count: 8, total: at * 8, idle: at * 6 }),
-    totalmem: () => 1_000_000_000,
+    readMachine: async () => ({ cores: 8, memory: 1_000_000_000, load: [0, 0, 0], cpuPercent: 25, pressure, freePercent }),
     freeDisk: async (path: string) => { assert.equal(path, root); return 123_456; },
     command: async (path: string, _args: string[], probePids: Set<number>) => {
       commands++;
@@ -31,7 +32,6 @@ test('machine readings split usage, reserve capacity and retain recent samples a
           return '30 20 15.0 64\n10 1 10.0 100\n20 10 35.0 256\n40 1 50.0 400\n50 10 10.0 300\n';
         case '/usr/bin/vm_stat':
           return 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages active: 20.\nPages inactive: 10.\nPages wired down: 5.\nPages occupied by compressor: 4.\n';
-        case '/usr/sbin/sysctl': return pressure;
         case '/usr/sbin/ioreg': return `"HIDIdleTime" = ${hidIdle}`;
         default: throw new Error(path);
       }
@@ -52,7 +52,7 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   assert.equal(active.allowed.memoryBytes, active.memory.jobs + 550_000_000);
   at += 29_999;
   assert.equal(await readMachineReading(store, false, probes), active);
-  assert.equal(commands, 4);
+  assert.equal(commands, 3);
 
   at++;
   hidIdle = 300_000_000_000;
@@ -62,11 +62,12 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   at += 4999;
   assert.equal(await readMachineReading(store, true, probes), away);
   at++;
-  pressure = '1\n24\n';
+  freePercent = 24;
   assert.deepEqual((await readMachineReading(store, true, probes)).allowed, { cores: 0, memoryBytes: active.memory.jobs });
-  for (const [level, expected] of [[2, 'warn'], [4, 'critical']] as const) {
+  for (const expected of ['warn', 'critical'] as const) {
     at += 5000;
-    pressure = `${level}\n80\n`;
+    pressure = expected;
+    freePercent = 80;
     const busy = await readMachineReading(store, true, probes);
     assert.equal(busy.pressure, expected);
     assert.deepEqual(busy.allowed, { cores: 0, memoryBytes: busy.memory.jobs });

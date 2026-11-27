@@ -363,6 +363,7 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: numb
   let reported: { holder?: string; reason: string } | undefined;
   const observe = opts.shadow && shadowJobNeeds(opts.shadow, label(job), {
     ...(job.resource ? { exclusive: job.resource } : {}),
+    pressure: kind(job) === 'try-owner' ? 'critical-only' : undefined,
   }, () => job.tests?.cores);
   const admission = machineSlot(base, job, signal, opts, async (holder, reason, waitKind) => {
     resolveWaiting(holder ?? 'the Mac');

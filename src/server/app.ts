@@ -301,7 +301,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const prepared_pruning = await Promise.all(page.projects.map(async project => ({
         project: project.name, ...await preparedPruneReport(store, project.id).catch(() => undefined),
       })));
-      return send(res, { ...page, top_process: reading.topProcess, cache: cacheHealth.report,
+      return send(res, { ...page, cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess, cache: cacheHealth.report,
         prepared_pruning: prepared_pruning.filter(row => row.at) });
     }
     if (path === '/api/machine/front' && method === 'POST') {

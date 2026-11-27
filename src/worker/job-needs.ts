@@ -54,7 +54,7 @@ function measuredNeeds(samples: Sample[], mac = { cores: availableParallelism(),
 
 const recentCosts = new WeakMap<Job['store'], Map<string, ReturnType<typeof measuredNeeds>>>();
 const key = (job: Job) => JSON.stringify([job.project, job.kind]);
-export function shadowJobNeeds(job: Job, label: string, options: { exclusive?: string; front?: boolean } = {}, parallelFiles = () => job.parallelFiles) {
+export function shadowJobNeeds(job: Job, label: string, options: Pick<SchedulerJob, 'exclusive' | 'front' | 'pressure'> = {}, parallelFiles = () => job.parallelFiles) {
   let front = false;
   const shadow = shadowJob(job.store, label, () => ({
     ...declaredNeeds({ ...job, parallelFiles: parallelFiles() }), ...recentCosts.get(job.store)?.get(key(job)), ...options,

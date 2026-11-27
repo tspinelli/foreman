@@ -22,10 +22,12 @@ const kinds = {
 };
 const limits = { concurrency: "Tasks at once", heavy_at_once: "Heavy jobs at once", test_files_at_once: "Test files at once" };
 
-function nowPanel(reading) {
-  if (!reading) return empty("No Mac reading yet. Keep this page open for the next reading.");
+function nowPanel(reading, cpuPercent, loadOne) {
+  const current = `<div><dt>CPU in use</dt><dd>${cpuPercent == null ? "Measuring" : number(cpuPercent) + "%"}</dd></div>
+    <div><dt>One-minute load average</dt><dd>${number(loadOne)}</dd></div>`;
+  if (!reading) return `<dl class="machine-grid">${current}</dl>` + empty("Keep this page open for the breakdown by job.");
   const usage = [["Foreman’s jobs", "jobs"], ["Foreman itself", "server"], ["Everything else", "other"], ["Total", "total"]];
-  return `<dl class="machine-grid">${usage.map(([label, key]) => `<div><dt>${label}</dt><dd>${cores(reading.cores[key])}, ${memory(reading.memory[key])}</dd></div>`).join("")}
+  return `<dl class="machine-grid">${current}${usage.map(([label, key]) => `<div><dt>${label}</dt><dd>${cores(reading.cores[key])}, ${memory(reading.memory[key])}</dd></div>`).join("")}
     <div><dt>Your activity</dt><dd>${reading.ownerActive ? "Active" : "Away"}</dd></div>
     <div><dt>Allowed for jobs</dt><dd>${cores(reading.allowed.cores)}, ${memory(reading.allowed.memoryBytes)}</dd></div></dl>`;
 }
@@ -86,14 +88,14 @@ function cachePanel(cache, pruning, topProcess) {
     </details>`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, costs = [], projects = [], cache, prepared_pruning = [], top_process }) {
+export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
     ? `<a href="/t/${encodeURIComponent(job.task)}">${esc(job.task)}</a> <span>${esc(kinds[job.kind] ?? job.kind)}</span>`
     : `<strong>${esc(job.label)}</strong>`;
   const card = (title, content) => `<section class="card stack"><h2>${title}</h2>${content}</section>`;
-  return `${card("Now", nowPanel(reading))}
+  return `${card("Now", nowPanel(reading, cpu_percent, load_one))}
     ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
     ${card("Running", list(running, job => {
       const usual = costs.find(cost => cost.project === job.project && cost.kind === job.kind)?.usualSeconds;

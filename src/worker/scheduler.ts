@@ -1,11 +1,13 @@
-export type SchedulerBudget = { cores: number; memory: number };
+type Resources = { cores: number; memory: number };
+export type SchedulerBudget = Resources & { hold?: string; criticalHold?: string };
 
-export type SchedulerJob = SchedulerBudget & {
+export type SchedulerJob = Resources & {
   id: string;
   exclusive?: string;
   rank: 0 | 1 | 2 | 3 | 4 | 5;
   queuedAt: number;
   front?: boolean;
+  pressure?: 'critical-only' | 'ignore';
 };
 
 export type SchedulerDecision =
@@ -36,6 +38,8 @@ export function scheduleJobs(
   const reservations: SchedulerJob[] = [];
 
   return ordered.map(job => {
+    const hold = job.pressure === 'ignore' ? undefined : job.pressure === 'critical-only' ? budget.criticalHold : budget.hold;
+    if (hold) return { id: job.id, start: false, reason: hold };
     const holder = job.exclusive === undefined ? undefined : held.get(job.exclusive);
     let reason: string | undefined;
     if (job.cores > cores) reason = `needs ${job.cores} cores, ${cores} free`;

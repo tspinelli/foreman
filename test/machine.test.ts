@@ -13,7 +13,6 @@ test('full swap alone does not count as a busy Mac; low free memory under pressu
   assert.equal(overloaded({ ...quiet, swapUsed: 10.6e9, swapTotal: 11.3e9, pressure: 'warn', freePercent: 58 }), false);
   assert.equal(overloaded({ ...quiet, pressure: 'warn', freePercent: 12 }), true);
   assert.equal(overloaded({ ...quiet, pressure: 'critical', freePercent: 40 }), true);
-  assert.equal(overloaded({ ...quiet, load: [40, 20, 10] }), true);
 });
 
 test('a second heavy job waits for the first to release the default slot', async t => {
@@ -148,23 +147,23 @@ for (const crash of [false, true]) test(`check order survives a ${crash ? 'crash
   assert.deepEqual(heavyLane(), { running: [], waiting: [] });
 });
 
-test('a heavy job reports machine pressure and waits until the load drops', async t => {
-  let load = 20;
-  setMachineReader(() => ({ ...idle, load: [load, 0, 0] })); t.after(() => setMachineReader());
+test('a heavy job reports current CPU pressure and starts when CPU drops despite high load', async t => {
+  let cpuPercent = 95;
+  setMachineReader(() => ({ ...idle, cpuPercent, load: [60, 0, 0], recentHighLoad: true })); t.after(() => setMachineReader());
   const busy = Promise.withResolvers<string>();
   const slot = queueBuild('compile', AbortSignal.timeout(5000), undefined, { label: 'compile', pollMs: 10, onWait: busy.resolve });
-  assert.equal(await busy.promise, 'The Mac is busy (load 20 on 4 cores); starting when it calms down');
+  assert.equal(await busy.promise, 'The Mac is busy (CPU 95% in use); starting when it calms down');
   assert.deepEqual(heavyLane(), { running: [], waiting: ['compile'] });
-  load = 0;
+  cpuPercent = 10;
   const release = await slot.ready;
   assert.deepEqual(heavyLane().running, ['compile']);
   await release();
   assert.deepEqual(heavyLane(), { running: [], waiting: [] });
 });
 
-test('a failed check under load gets one retry after pressure clears', async t => {
-  const loads = [20, 0, 0];
-  setMachineReader(() => ({ ...idle, load: [loads.shift() ?? 0, 0, 0] }));
+test('a failed check under CPU pressure gets one retry after pressure clears', async t => {
+  const readings = [95, 0, 0];
+  setMachineReader(() => ({ ...idle, cpuPercent: readings.shift() ?? 0 }));
   t.after(() => setMachineReader());
   const attempts: boolean[] = [];
   const result = await retryBusyCheck(retry => observeCheck(async () => {
@@ -174,17 +173,17 @@ test('a failed check under load gets one retry after pressure clears', async t =
   assert.deepEqual(attempts, [false, true]);
   assert.equal(result.exit, 0);
   assert.deepEqual(result.load_related, { retried: true, passed: true });
-  assert.equal(loads.length, 0);
+  assert.equal(readings.length, 0);
 });
 
-test('load that rises during a failed check does not trigger a pressure wait or retry', async t => {
-  let load = 0;
-  setMachineReader(() => ({ ...idle, load: [load, 0, 0] }));
+test('CPU use that rises during a failed check does not trigger a pressure wait or retry', async t => {
+  let cpuPercent = 0;
+  setMachineReader(() => ({ ...idle, cpuPercent }));
   t.after(() => setMachineReader());
   const attempts: boolean[] = [];
   const result = await retryBusyCheck(retry => observeCheck(async () => {
     attempts.push(retry);
-    load = retry ? 0 : 20;
+    cpuPercent = retry ? 0 : 95;
     return { exit: 1, output: 'check failed' };
   }), AbortSignal.timeout(1000), () => assert.fail('Unexpected pressure wait'));
   assert.deepEqual(attempts, [false]);

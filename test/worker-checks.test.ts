@@ -222,11 +222,11 @@ test('native check diagnostics retain relative paths when run in the build copy'
 
 test('a Node run records overload that starts during the check', async t => {
   const idle = await readMachine();
-  let load = 0;
-  setMachineReader(() => ({ ...idle, load: [load, 0, 0] }));
+  let cpuPercent = 0;
+  setMachineReader(() => ({ ...idle, cpuPercent }));
   t.after(() => setMachineReader(() => idle));
   const result = await observeCheck(async () => {
-    load = idle.cores * 2;
+    cpuPercent = 95;
     return { exit: 1, output: "not ok 1 - slow case\n  ---\n  location: 'example.test.ts:1:1'\n  error: 'timed out'\n  ...\n" };
   }, true);
   assert.equal(result.busy, true);
@@ -254,10 +254,10 @@ for (const mode of ['calm', 'busy flaky', 'busy persistent']) test(
   let observedOverload = false;
   setMachineReader(fresh => {
     // Report the spike to the running check's sampler. The baseline and
-    // confirmation still use normal admission and run after the load clears.
+    // confirmation still use normal admission and run after CPU pressure clears.
     const busy = fresh && mode !== 'calm' && !observedOverload && existsSync(attempt);
     observedOverload ||= busy;
-    return { ...idle, pressure: 'normal', load: [busy ? idle.cores * 2 : 0, 0, 0] };
+    return { ...idle, pressure: 'normal', cpuPercent: busy ? 95 : 0 };
   });
   t.after(() => setMachineReader(() => idle));
   await writeFile(join(f.repo, 'sometimes.test.js'), `

@@ -28,23 +28,64 @@ export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: 
 }
 export interface Reading {
   cores: number; memory: number; load: number[];
+  cpuPercent?: number; recentHighLoad?: boolean;
   swapUsed?: number; swapTotal?: number; pressure?: 'normal' | 'warn' | 'critical';
   freePercent?: number;
   topProcess?: ProcessReading;
 }
 const minute = 60000, week = 7 * 24 * 60 * minute;
-const loadPerCore = 1.5, lowFreePercent = 25;
+const loadPerCore = 1.5, lowFreePercent = 25, busyCpuPercent = 90, corroboratedCpuPercent = 80;
+let previousCpu: ReturnType<typeof cpuTicks> | undefined;
+let highLoadSince: number | undefined, wasHighLoad: boolean | undefined;
+
+function cpuTicks() {
+  const cores = cpus();
+  let used = 0, total = 0;
+  for (const { times } of cores) {
+    const active = times.user + times.nice + times.sys + times.irq;
+    used += active;
+    total += active + times.idle;
+  }
+  return { at: performance.now(), cores: cores.length || 1, used, total };
+}
+
+async function currentCpu() {
+  let current = cpuTicks();
+  let previous = previousCpu;
+  if (!previous || current.at - previous.at < 1000 || current.at - previous.at > 6000) {
+    previous = current;
+    await sleep(1000);
+    current = cpuTicks();
+  }
+  previousCpu = current;
+  const used = current.used - previous.used, total = current.total - previous.total;
+  const cpuPercent = current.cores === previous.cores && total > 0 && used >= 0 && used <= total
+    ? 100 * used / total : undefined;
+  return { cores: current.cores, cpuPercent };
+}
 export const maxMachineWait = 10 * minute;
 async function systemReading(): Promise<Reading> {
-  const reading: Reading = { cores: cpus().length || 1, memory: totalmem(), load: loadavg() };
-  if (process.platform !== 'darwin') return reading;
+  const cpu = currentCpu();
   async function sysctl(key: string) {
+    if (process.platform !== 'darwin') return;
     try {
       const result = await runProcess('/usr/sbin/sysctl', ['-n', key], { cwd: '/', signal: AbortSignal.timeout(1500) });
       if (!result.exit) return result.output.trim();
     } catch { /* A missing metric leaves the other pressure checks available. */ }
   }
-  const [swap, level, free] = await Promise.all([sysctl('vm.swapusage'), sysctl('kern.memorystatus_vm_pressure_level'), sysctl('kern.memorystatus_level')]);
+  const [{ cores, cpuPercent }, swap, level, free] = await Promise.all([
+    cpu, sysctl('vm.swapusage'), sysctl('kern.memorystatus_vm_pressure_level'), sysctl('kern.memorystatus_level'),
+  ]);
+  const load = loadavg();
+  const highLoad = load[0] > cores * loadPerCore;
+  const now = performance.now();
+  // Only a crossing observed after startup can corroborate current CPU use.
+  if (!highLoad) highLoadSince = undefined;
+  else if (wasHighLoad === false && process.uptime() >= 60) highLoadSince = now;
+  wasHighLoad = highLoad;
+  const reading: Reading = { cores, cpuPercent, memory: totalmem(), load,
+    recentHighLoad: highLoadSince !== undefined && now - highLoadSince < 2 * minute };
+  if (process.platform !== 'darwin') return reading;
   function bytes(field: string) {
     const match = swap?.match(new RegExp(field + '\\s*=\\s*([\\d.]+)([KMGT]?)', 'i'));
     if (!match) return;
@@ -56,28 +97,39 @@ async function systemReading(): Promise<Reading> {
   if (free !== undefined && /^\d+$/.test(free)) reading.freePercent = Number(free);
   if (overloaded(reading)) {
     const processes = await machineProcesses().catch(() => undefined);
-    reading.topProcess = reading.load[0] > reading.cores * loadPerCore
-      ? processes?.cpuTop ?? (reading.pressure === 'warn' || reading.pressure === 'critical' ? processes?.memoryTop : undefined)
+    reading.topProcess = cpuBusy(reading)
+      ? processes?.cpuTop ?? processes?.memoryTop
       : processes?.memoryTop;
   }
   return reading;
 }
 let reader: ((fresh: boolean) => Reading | Promise<Reading>) | undefined;
 let latest: { at: number; reading: Promise<Reading> } | undefined;
+let pendingReading: Promise<Reading> | undefined;
 export function setMachineReader(fn?: typeof reader) { reader = fn; latest = undefined; }
 export async function readMachine(fresh = false): Promise<Reading> {
   if (reader) return reader(fresh);
   // Share the sysctl probes across simultaneous admissions and fast worker ticks.
-  if (fresh || !latest || Date.now() - latest.at >= 5000) latest = { at: Date.now(), reading: systemReading() };
+  if (pendingReading) return pendingReading;
+  if (fresh || !latest || performance.now() - latest.at >= 5000) {
+    pendingReading = systemReading().finally(() => { pendingReading = undefined; });
+    latest = { at: performance.now(), reading: pendingReading };
+  }
   return latest.reading;
+}
+function cpuBusy(r: Reading) {
+  return (r.cpuPercent ?? 0) >= (r.recentHighLoad ? corroboratedCpuPercent : busyCpuPercent);
 }
 export function overloaded(r: Reading) {
   // Swap in use is not a signal on macOS: swap files grow on demand and stay full long after the pressure has passed.
   // Memory counts as busy when the system says critical, or says warn while little memory is actually free.
-  return r.load[0] > r.cores * loadPerCore || r.pressure === 'critical' || r.pressure === 'warn' && (r.freePercent === undefined || r.freePercent < lowFreePercent);
+  return cpuBusy(r) || r.pressure === 'critical' || r.pressure === 'warn' && (r.freePercent === undefined || r.freePercent < lowFreePercent);
 }
 export function busyReason(r: Reading) {
-  const metrics = [`load ${Number(r.load[0].toFixed(1))} on ${r.cores} cores`];
+  const metrics = [];
+  if (r.cpuPercent !== undefined) metrics.push(`CPU ${Math.round(r.cpuPercent)}% in use`);
+  if (r.recentHighLoad && cpuBusy(r) && (r.cpuPercent ?? 0) < busyCpuPercent)
+    metrics.push(`load ${Number(r.load[0].toFixed(1))} on ${r.cores} cores`);
   if (r.freePercent !== undefined) metrics.push(`${r.freePercent}% of memory free`);
   if (r.pressure) metrics.push(`${r.pressure} memory pressure`);
   if (r.topProcess) metrics.push(`top process: ${r.topProcess.name}`);
@@ -142,7 +194,9 @@ export function trackLight(kind: LightKind, label: string, waiting = false) {
   return { start() { entry.waiting = false; }, untrack() { light.delete(entry); } };
 }
 export async function admitLight(kind: LightKind, label: string, signal: AbortSignal, onWait?: (reason: string) => unknown, maxWaitMs?: number, job?: Job, criticalOnly = false) {
-  const observe = job && shadowJobNeeds(job, label);
+  const observe = job && shadowJobNeeds(job, label, {
+    pressure: kind === 'chat' ? 'ignore' : criticalOnly ? 'critical-only' : undefined,
+  });
   const entry = trackLight(kind, label, true);
   try {
     if (kind !== 'chat') await waitForMachine(signal, { onWait: reason => { observe?.('wait', reason); return onWait?.(reason); }, maxWaitMs: criticalOnly ? Infinity : maxWaitMs, criticalOnly });

@@ -15,7 +15,31 @@ test('scheduler orders by front, rank and queue time without mutating inputs', (
   const expected = ['front', 'release', 'landing', 'check', 'old coding', 'new coding', 'plan', 'background']
     .map(id => ({ id, start: true }));
   assert.deepEqual(scheduleJobs(budget, [], waiting, 3), expected);
-  assert.deepEqual(scheduleJobs(budget, [], waiting, 3), expected);
+});
+
+test('scheduler applies machine pressure holds according to live job admission', () => {
+  const waiting = [
+    job('owner Try it', { rank: 0, pressure: 'critical-only' }),
+    job('release', { rank: 0 }),
+    job('chat', { pressure: 'ignore' }),
+    job('automatic Try it', { rank: 2 }),
+  ];
+  const hold = 'The Mac is busy (CPU 95% in use); starting when it calms down';
+  const criticalHold = 'The Mac is busy (critical memory pressure)';
+  for (const reading of [hold, 'The Mac is busy (warn memory pressure); starting when it calms down']) {
+    assert.deepEqual(scheduleJobs({ ...budget, hold: reading }, [], waiting, 3), [
+      { id: 'owner Try it', start: true },
+      { id: 'release', start: false, reason: reading },
+      { id: 'automatic Try it', start: false, reason: reading },
+      { id: 'chat', start: true },
+    ]);
+  }
+  assert.deepEqual(scheduleJobs({ ...budget, hold: criticalHold, criticalHold }, [], waiting, 3), [
+    { id: 'owner Try it', start: false, reason: criticalHold },
+    { id: 'release', start: false, reason: criticalHold },
+    { id: 'automatic Try it', start: false, reason: criticalHold },
+    { id: 'chat', start: true },
+  ]);
 });
 
 test('scheduler skips jobs blocked by cores, memory or an exclusive and starts jobs that fit', () => {
