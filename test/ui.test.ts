@@ -598,7 +598,7 @@ test('a saved update has its own board strip and adds nothing to either decision
   ].join('\n'), {
     bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}], running: [], recent: [], projects: [] } },
     document: { getElementById: (id: string) => id === 'mac-status' ? mac : id === 'recent-more' ? null : {}, querySelectorAll: () => [] }, location: { pathname: '/' },
-    esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: () => '<h1>Board</h1><p>Waiting task</p>', boardMac,
+    landedToday: () => '', landedTodayOpen: () => false, esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: () => '<h1>Board</h1><p>Waiting task</p>', boardMac,
     overviewError: null, uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
     paintMachineMeter() {},
   });
@@ -662,7 +662,7 @@ test('board and project render statuses, actions and backlog from task summaries
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] } }).paint();',
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs, stuck], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
-    boardSections: readBoardSections(boardSource), planApprovalActions, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    boardSections: readBoardSections(boardSource), landedToday: () => '', landedTodayOpen: () => false, planApprovalActions, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
@@ -702,10 +702,10 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
 });
 
 function readBoardSections(source: string) {
-  return runInNewContext(source.slice(source.indexOf('const duration')).replace('export function', 'function') + '\nboardSections', { compactStageRail });
+  return runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nboardSections', { compactStageRail });
 }
 
-test('board prioritizes the oldest owner wait and renders moving and landed rows from summaries', async () => {
+test('board prioritizes the oldest owner wait and renders moving rows from summaries', async () => {
   const boardSections = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
   const now = Date.parse('2026-11-23T12:00:00Z');
   const stages = ['Plan', 'Build', 'Verify', 'You', 'Ship'].map((name, index) => ({
@@ -722,11 +722,9 @@ test('board prioritizes the oldest owner wait and renders moving and landed rows
     running: [task, { ...task, id: 'demo-2', title: 'Ship fixes', stages: [{ name: 'Ship', state: 'in progress', current: true, waiting_reason: 'Waiting for other tasks to land first.', queue_ahead: 2, expected_ms: 240000 }] },
       { ...task, id: 'demo-4', title: 'Wait for checks', stages: [{ name: 'Verify', state: 'in progress', current: true, waiting_reason: 'Waiting its turn: 2 jobs ahead', queue_ahead: 2, expected_ms: 240000 }] },
       { ...task, id: 'demo-5', title: 'Finish checks', stages: [{ ...stages[2], label: 'Tests, less than a minute left', remaining_ms: 30000 }] }],
-    landed: [{ ...task, id: 'demo-3', title: 'Fix scrolling', landed_at: new Date(now - 60000).toISOString(), stage_time: { working_ms: 180000, waiting_ms: 120000 } }],
-    landed_releases: [{ project: 'Demo', build: '239', at: new Date(now).toISOString() }],
   };
   const html = boardSections(overview, deps, now);
-  const [next, moving, needed, landed] = ['next-for-you', 'now', 'needs-you', 'landed-today'].map(key => html.split('data-key="' + key + '">')[1].split('</section>')[0]);
+  const [next, moving, needed] = ['next-for-you', 'now', 'needs-you'].map(key => html.split('data-key="' + key + '">')[1].split('</section>')[0]);
   assert.match(next, /Next for you, waiting 30 min[\s\S]*Review first[\s\S]*Plan, Build are complete/);
   assert.equal((next.match(/data-state=/g) || []).length, 5);
   assert.equal((html.match(/class="btn board-primary"/g) || []).length, 1);
@@ -738,7 +736,6 @@ test('board prioritizes the oldest owner wait and renders moving and landed rows
   assert.match(moving, /Waiting its turn: 2 jobs ahead<\/span>/);
   assert.match(needed, /Other project[\s\S]*Review other[\s\S]*Waiting 10 min[\s\S]*btn quiet[\s\S]*Review later/);
   assert.doesNotMatch(needed, /Review first/);
-  assert.match(landed, /href="\/p\/Demo\/release"[\s\S]*Build 239 went out[\s\S]*Fix scrolling[\s\S]*3 min working, 2 min waiting/);
   assert.match(html, /Stage rail: Plan, Build, Verify, You, Ship/);
   assert.equal(boardMac({ mac: { tests: 1, agents: 2 }, self_update: { state: 'available' } }), '1 test run, 2 agents. Foreman is running older code');
 
@@ -746,8 +743,26 @@ test('board prioritizes the oldest owner wait and renders moving and landed rows
   assert.match(stuck, /No stages are complete yet\.[\s\S]*class="board-failed">Stuck\. Read the reason<\/summary><p class="board-failed">The check stopped\./);
 
   const empty = boardSections({ needs_you: [], running: [] }, deps, now);
-  assert.match(empty, /Nothing is waiting for you\.[\s\S]*Now[\s\S]*Nothing is in motion[\s\S]*No other items are waiting[\s\S]*Nothing has landed today/);
+  assert.match(empty, /Nothing is waiting for you\.[\s\S]*Now[\s\S]*Nothing is in motion[\s\S]*No other items are waiting/);
   assert.doesNotMatch(empty, /board-primary/);
+});
+
+test('Landed today starts collapsed and previews the ten newest tasks across project groups', async () => {
+  const source = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
+  const render = runInNewContext(source.slice(source.indexOf('const duration')).replaceAll('export function', 'function') + '\nlandedToday', { esc: String });
+  const landed = Array.from({ length: 12 }, (_, i) => ({
+    id: 'task-' + i, title: 'Finished task ' + i, project: i === 11 ? 'Birds' : 'Demo', landed_at: new Date(Date.UTC(2026, 10, 27, 12, i)).toISOString(),
+  }));
+  const overview = { landed, landed_releases: [{ project: 'Demo', build: '239', at: landed[11].landed_at }] };
+  const html = render(overview, String);
+  assert.match(html, /^<details class="adv" id="landed-today"><summary>Landed today: 12 <span class="hint">Demo 11, Birds 1<\/span>/);
+  assert.match(html, /Birds<\/h3>[\s\S]*task-11[\s\S]*Demo<\/h3>[\s\S]*task-10[\s\S]*task-2[\s\S]*class="board-landed-extra"><a href="\/t\/task-1"/);
+  assert.equal((html.match(/<li class="board-landed-extra">/g) || []).length, 2);
+  assert.match(html, /<time class="meta" datetime="2026-11-27T12:11:00.000Z">[^<]+<\/time>/);
+  assert.match(html, /aria-expanded="false"><span class="board-landed-show">Show all 12/);
+  assert.match(html, /href="\/p\/Demo\/release">Demo: Build 239 went out/);
+  assert.doesNotMatch(html, /class="card|data-state=/);
+  assert.match(render(overview, String, true, true), /id="landed-today" open[\s\S]*aria-expanded="true"/);
 });
 
 test('live task changes update the shared overview without refreshing unrelated page data', async () => {

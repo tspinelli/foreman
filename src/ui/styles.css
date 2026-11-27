@@ -1017,9 +1017,14 @@ html { overflow-anchor: none; }
 #home .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); }
 #home .folder { background: var(--sheet); }
 .board-row > .tnum { white-space: normal; }
-.board-landed { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: var(--s3); }
-.board-landed-card { display: grid; align-content: start; gap: var(--s1); border-radius: var(--r-card-small); }
-.board-landed-card:hover { border-color: var(--accent); }
+#landed-today { overflow-wrap: anywhere; }
+.board-landed-group + .board-landed-group, #landed-all, #landed-today > .board-landed-group { margin-top: var(--s2); }
+.board-landed-group .rows { background: transparent; border: 0; padding: 0; }
+.board-landed-group .rows li { grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--s2); padding: var(--s1) 0; }
+.board-landed-group .tnum { white-space: normal; }
+#landed-today:not(:has(#landed-all[aria-expanded="true"])) .board-landed-extra,
+#landed-all[aria-expanded="false"] .board-landed-hide,
+#landed-all[aria-expanded="true"] .board-landed-show { display: none; }
 .board-legend { max-width: 52rem; }
 #p-body [data-key="Backlog"] { scroll-margin-top: 11rem; }
 

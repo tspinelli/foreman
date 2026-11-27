@@ -80,7 +80,17 @@ export const home = {
         <details class="adv"><summary>Backlog</summary><p class="hint">Open a project’s backlog to start or reorder saved tasks.</p>
           ${o.projects.length ? `<ul class="rows">${o.projects.map(p => `<li><a href="/p/${encodeURIComponent(p.id)}/tickets">${pdot(p.id)}${esc(p.name)} backlog</a></li>`).join("")}</ul>` : '<p class="empty">Add a project below to start saving tasks.</p>'}</details>
         ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
-        <details class="adv" data-key="recently-finished"><summary>Recently finished</summary>${o.recent.length ? `<ul class="rows">${[...o.recent, ...(this.recentExtra?.tasks || []).filter(task => !o.recent.some(row => row.id === task.id))].map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button class="quiet" type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`}</details>`);
+        <details class="adv" data-key="recently-finished"><summary>Recently finished</summary>${o.recent.length ? `<ul class="rows">${[...o.recent, ...(this.recentExtra?.tasks || []).filter(task => !o.recent.some(row => row.id === task.id))].map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button class="quiet" type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`}</details>
+        ${landedToday(o, projectName, landedTodayOpen(), this.showAllLanded)}`);
+      const landed = document.getElementById("landed-today");
+      if (landed) landed.ontoggle = () => {
+        try { localStorage.setItem("foreman-landed-today-open", String(landed.open)); } catch {}
+      };
+      bind(document.getElementById("landed-all"), "click", event => {
+        const button = event.currentTarget;
+        this.showAllLanded = button.getAttribute("aria-expanded") !== "true";
+        button.setAttribute("aria-expanded", String(this.showAllLanded));
+      });
       const more = document.getElementById("recent-more");
       if (more) more.onclick = async () => {
         if (this.recentBusy) return;
@@ -183,20 +193,37 @@ export function boardSections(o, { esc, pdot, projectName, actions, actionLabel,
     return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}">${id(t)}<span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)}</span></span>
       ${rail(t)}<span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span></a></li>`;
   }).join("");
-  const landed = [...(o.landed || []).map(t => ({ ...t, at: t.landed_at })), ...(o.landed_releases || [])]
-    .sort((a, b) => String(b.at).localeCompare(String(a.at)));
   return `<h1>Board</h1>
     ${waiting}
     <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>
       ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>
     <section class="card" data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
       ${needed || '<p class="empty">No other items are waiting for you.</p>'}</section>
-    <section data-key="landed-today"><div class="sec-head"><h2>Landed today</h2></div>
-      ${landed.length ? `<div class="board-landed">${landed.map(t => {
-        const target = t.id ? href(t) : "/p/" + encodeURIComponent(t.project) + "/release";
-        return `<a class="card board-landed-card" href="${target}"><span>${id(t)} <time class="tnum" datetime="${esc(t.at)}">${esc(clock(t.at))}</time></span>
-          <strong>${t.id ? esc(t.title) : `Build ${esc(t.build || "with no number")} went out`}</strong><span class="hint">${project(t.project)}</span>
-          ${rail(t)}${t.stage_time ? `<span class="hint">${Math.round(t.stage_time.working_ms / 60000)} min working, ${Math.round(t.stage_time.waiting_ms / 60000)} min waiting</span>` : ""}</a>`;
-      }).join("")}</div>` : '<p class="empty">Nothing has landed today. Finished work and releases will appear here.</p>'}</section>
     <p class="hint board-legend">Stage rail: Plan, Build, Verify, You, Ship. Solid means done, a line means in progress, a dot means waiting for you, dashed means skipped, outline means not started, and a cross marks a stuck stage. Research uses Research, You, Done.</p>`;
+}
+
+function landedTodayOpen() {
+  try { return localStorage.getItem("foreman-landed-today-open") === "true"; } catch { return false; }
+}
+
+export function landedToday(o, projectName, open = false, showAll = false) {
+  const tasks = [...(o.landed || [])].sort((a, b) => time(b.landed_at) - time(a.landed_at));
+  const groups = new Map();
+  for (const [index, task] of tasks.entries()) {
+    if (!groups.has(task.project)) groups.set(task.project, []);
+    groups.get(task.project).push({ task, extra: index >= 10 });
+  }
+  const counts = [...groups].sort(([, a], [, b]) => b.length - a.length)
+    .map(([project, rows]) => `${esc(projectName(project))} ${rows.length}`).join(", ");
+  const rows = [...groups].map(([project, entries]) => `<div class="board-landed-group${entries[0].extra ? " board-landed-extra" : ""}">
+    <h3>${esc(projectName(project))}</h3><ul class="rows">${entries.map(({ task, extra }) =>
+      `<li${extra ? ' class="board-landed-extra"' : ""}><a href="${esc(task.href || "/t/" + encodeURIComponent(task.id))}"><span class="tnum">${esc(task.id)}</span> ${esc(task.title)}</a>
+        <time class="meta" datetime="${esc(task.landed_at)}">${esc(clock(task.landed_at))}</time></li>`).join("")}</ul></div>`).join("");
+  const releases = [...(o.landed_releases || [])].sort((a, b) => time(b.at) - time(a.at));
+  return `<details class="adv" id="landed-today"${open ? " open" : ""}><summary>Landed today: ${tasks.length}${counts ? ` <span class="hint">${counts}</span>` : ""}</summary>
+    <div id="landed-tasks">${rows || '<p class="empty">No tasks have landed today. Finished work will appear here.</p>'}</div>
+    ${tasks.length > 10 ? `<button class="quiet" id="landed-all" type="button" aria-controls="landed-tasks" aria-expanded="${showAll}"><span class="board-landed-show">Show all ${tasks.length}</span><span class="board-landed-hide">Show first 10</span></button>` : ""}
+    ${releases.length ? `<div class="board-landed-group"><h3>Releases</h3><ul class="rows">${releases.map(release =>
+      `<li><a href="/p/${encodeURIComponent(release.project)}/release">${esc(projectName(release.project))}: Build ${esc(release.build || "with no number")} went out</a>
+        <time class="meta" datetime="${esc(release.at)}">${esc(clock(release.at))}</time></li>`).join("")}</ul></div>` : ""}</details>`;
 }
