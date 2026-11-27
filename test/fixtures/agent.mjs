@@ -18,6 +18,11 @@ const done = value => {
   if (step === 'code' || step === 'fix') {
     if (!request.includes('missing-check-steps') || prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) Object.assign(value, { check_steps: ['Open the answer screen. Expect 42.'], watch_for: ['Other answers still open.'] });
   }
+  if (step === 'review' && value.blocking && prompt.includes('This is a fix review.')) {
+    const earlier = prompt.split(/Previous blocking findings at [^\n]+:\n/).at(-1).split('This is a fix review.')[0];
+    value.resolved = [...earlier.matchAll(/^(\d+)\. (.+)$/gm)].filter(([, , line]) =>
+      !value.blocking.some(f => line.endsWith(typeof f === 'string' ? f : f.text))).map(([, number]) => Number(number));
+  }
   const result = step === 'improve' ? '```json\n' + JSON.stringify(value) + '\n```\nI updated the note.' : request.includes('wrapped-code') && step === 'code' ? '```json\n' + JSON.stringify(value) + '\n```' : JSON.stringify(value);
   if (claude) emit({ type: 'result', subtype: 'success', num_turns: 2, duration_ms: 1234, session_id: `claude-${Date.now()}`, result, total_cost_usd: 0.012, modelUsage: { 'claude-fixture': { inputTokens: 80, outputTokens: 10, cacheReadInputTokens: 20, cacheCreationInputTokens: 0, costUSD: 0.012 } }, usage: { input_tokens: 80, cache_read_input_tokens: 20, output_tokens: 10 }, is_error: false });
   else { emit({ type: 'item.completed', item: { type: 'agent_message', text: result } }); emit({ type: 'turn.completed', usage }); }
@@ -168,7 +173,9 @@ if (step === 'research') {
       else if (request.includes('fix-skip') || request.includes('db-0008')) {
         for (const [, key] of prompt.matchAll(/^([US]\d+) \{/gm)) notes.push(key + ' agreed: the change matches the approved plan.');
       }
-      done({ blocking: blocking ? ['Please finish the requested edge case.'] : [], notes });
+      const minor = request.includes('fix-review-minor') && prompt.includes('This is a fix review.')
+        ? [{ priority: 'P2', file: 'answer.js:2', text: 'Clarify the new edge-case comment.' }] : [];
+      done({ blocking: blocking ? ['Please finish the requested edge case.'] : minor, notes });
     }
   }
 } else if (prompt.includes('FOREMAN_MERGE_RESOLVE')) {

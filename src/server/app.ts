@@ -824,9 +824,13 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const task_features = features.map(({ name, branch, state }) => ({
         name, branch, open: can_move_to_feature && state === 'open' && !featureFinish(projectTasks, branch),
       }));
-      const rounds = checks || active ? reviewView(events, runs) : {};
+      const showReviewRounds = view === 'overview' || view === 'history';
+      const rounds = checks || active || showReviewRounds ? reviewView(events, runs) : {};
       const latest = rounds[gate]?.at(-1);
-      const review_rounds = checks ? rounds : active && rounds[gate] ? { [gate]: rounds[gate] } : {};
+      const review_rounds = checks ? rounds : {
+        ...(showReviewRounds ? { review: rounds.review } : {}),
+        ...(active && rounds[gate] ? { [gate]: rounds[gate] } : {}),
+      };
       const activity = events.filter(event => !isStageTelemetry(event));
       const visibleEvents = history ? activity : activity.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
       const visibleReviews = history || checks ? reviews : reviews.filter(r => r.gate === 'report');

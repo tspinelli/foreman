@@ -5,6 +5,7 @@ import { parseRulings, rulingCounts, scopedFix } from '../core/arbitration.ts';
 import { safePath } from '../core/files.ts';
 import type { Agent, Arbitration, ForemanStore, Project, ReviewGate, ReviewRecord, RunReceipt, Task } from '../core/index.ts';
 import { modelCatalog } from '../core/models.ts';
+import { fixReviewInstructions } from '../core/review-finish-line.ts';
 import { classify, formatFindings, missingTestVerdict, normalizeReview } from '../core/review-rounds.ts';
 import { taskCategory } from '../core/task-kinds.ts';
 import { assignTrialArm, modelRule, reviewRule } from './config.ts';
@@ -258,8 +259,10 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const identity = { commit: stamp.commit, content_hash: contentHash, context_hash: material.hash };
     const records = await host.store.readReviews(task.id);
     const history = records.filter(r => r.gate === gate && !r.reused_from);
-    const match = history.findLast(r => r.content_hash === identity.content_hash && r.context_hash === material.hash);
     const previous = history.at(-1);
+    const fixReview = gate === 'review' && previous?.result === 'failed';
+    const match = history.findLast(r => (gate !== 'review' || r === previous)
+      && r.content_hash === identity.content_hash && r.context_hash === material.hash);
     const wrong = (match ?? previous)?.findings.filter(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner') ?? [];
     const prior = previous && previous.commit !== stamp.commit ? previous : undefined;
     const changes = prior && gate !== 'report' ? await reviewRoundChanges(task, project, prior.commit, stamp.commit, stamp.fork, signal) : undefined;
@@ -276,6 +279,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     let receipt: RunReceipt | ReviewRecord | undefined = reused;
     let verdicts = reused?.test_verdicts ?? (reused ? testVerdicts(versions, {}, reused.notes, reused.findings.map(f => f.text), agreedKeys) : {});
     let review;
+    const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
     if (reused?.result === 'plan-problem') review = { plan_wrong: { reason: reused.findings[0].text, corrected_plan: reused.notes[0] } };
     else if (reused?.classified) review = { blocking: reused.classified.blocking.map(f => ({ ...f, previous: undefined })), notes: reused.classified.notes };
     else if (reused) review = { blocking: reused.findings.map(f => f.text), notes: reused.notes };
@@ -283,8 +287,8 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       let guidance = '';
       if (wrong.length) guidance += '\nThe owner marked these findings wrong. Cite the exact lines that establish a finding before repeating it:\n' + wrong.map(f => f.text).join('\n');
       const since = changes?.guidance ?? 'What changed since then:\n' + (prior ? await diffBetween(task, project, prior.commit, signal, stamp.commit) : 'No lines changed.');
-      if (previous) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => missingTestVerdict(f.text) ? '' : (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).filter(Boolean).join('\n') +
-        '\nCheck each previous finding against the scope for this round, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\n' + since;
+      if (previous && previous.result !== 'plan-problem' && (gate !== 'review' || fixReview)) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => missingTestVerdict(f.text) || (fixReview && f.correction) ? '' : (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).filter(Boolean).join('\n') +
+        (fixReview ? '\n' + fixReviewInstructions + '\n' : '\nCheck each previous finding against the scope for this round, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\n') + since;
       const extra = gate === 'report' ? '' : 'Diff against the base commit:\n' + await diffBetween(task, project, stamp.fork, signal, stamp.commit) + material.extra;
       try {
         review = await host.agent(ctx, project, step, cwd, extra + guidance);
@@ -327,7 +331,9 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     if (review?.plan_wrong) {
       const problem = review.plan_wrong;
       if (![problem.reason, problem.corrected_plan].every(item => typeof item === 'string' && item.trim())) throw new Error('The reviewer did not explain the plan problem and its correction.');
-      review = { blocking: [problem.reason], notes: [problem.corrected_plan], plan_wrong: problem };
+      review = fixReview && !reused
+        ? { blocking: [], notes: [problem.reason + ' Suggested plan change: ' + problem.corrected_plan] }
+        : { blocking: [problem.reason], notes: [problem.corrected_plan], plan_wrong: problem };
     }
     if (gate === 'report') review = { ...review, notes: review?.notes ?? [] };
     if (gate !== 'report' && !review?.plan_wrong) {
@@ -352,11 +358,13 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
           raw.blocking.push(...normalizeReview({ blocking: [{ file, text }], notes: [] }).blocking);
         }
       }
-      const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
       const worktreeRoots = previous ? [task.worktree!, await realpath(task.worktree!)] : [];
       const scope = task.review_scope?.[gate];
       const arbitration = task.arbitration?.[gate];
       const waived = [...(scope?.waived ?? [])];
+      if (fixReview && !reused) previous.findings.forEach((f, i) => {
+        if ((f.correction || missingTestVerdict(f.text)) && open[i]) waived.push(open[i].id);
+      });
       if (arbitration && ['scoped', 'final', 'accepted'].includes(arbitration.phase)) {
         const ruled = records.find(r => r.id === arbitration.review_id);
         const deferred = new Set(arbitration.rulings.filter(r => r.kind !== 'must-fix').map(r => r.id));
@@ -368,7 +376,15 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
           }
         });
       }
-      const classified = classify(raw.blocking, open, changes?.lines ?? new Map(), !previous, waived, scope?.block_only, worktreeRoots);
+      const lines = changes?.lines ?? new Map();
+      const classified = classify(raw.blocking, open, lines, (gate === 'review' && !fixReview) || !previous || previous.result === 'plan-problem' || !!(fixReview && reused), waived, scope?.block_only, worktreeRoots, fixReview);
+      if (fixReview && !reused) {
+        const closed = [...(Array.isArray(review.resolved) ? review.resolved : []), ...(Array.isArray(review.withdrawn) ? review.withdrawn : [])];
+        const stillOpen = open.flatMap((finding, i) =>
+          previous?.findings[i]?.correction || missingTestVerdict(finding.text) || closed.includes(i + 1)
+            || classified.blocking.some(f => f.id === finding.id) ? [] : [{ ...finding, previous: i + 1 }]);
+        classified.blocking.push(...classify(stillOpen, open, lines, false, waived, scope?.block_only, worktreeRoots, true).blocking);
+      }
       classified.notes.push(...raw.notes);
       record.classified = classified;
       review = { ...review, blocking: classified.blocking.map(f => f.text), notes: classified.notes.map(f => f.text) };
@@ -400,7 +416,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       return { id: record.id + '-' + i, text, ...(original ? { same_as: original.id } : {}) };
     });
     if (reused) record.reused_from = reused.id;
-    if (prior && !reused) record.previous_id = prior.id;
+    if (previous && !reused && (prior || fixReview)) record.previous_id = previous.id;
     for (const key of ['resolved', 'withdrawn'] as const) {
       if (review[key] === undefined) continue;
       if (!Array.isArray(review[key]) || !review[key].every((n: number) => Number.isInteger(n) && n >= 1 && n <= (previous?.findings.length ?? 0))) throw new Error('Invalid previous finding numbers.');

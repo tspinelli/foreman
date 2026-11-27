@@ -1,7 +1,9 @@
+import { seriousFixFinding } from './review-finish-line.ts';
 import type { TaskEvent } from './types.ts';
 
 export interface ReviewFinding {
   id: string; priority: 'P1' | 'P2' | 'P3'; text: string; file?: string; previous?: number; preexisting?: boolean;
+  introduced_by_fix?: string;
   order_reason?: string; alternative?: boolean; feature_name?: string; suggestion_note?: string;
 }
 function finding(value: unknown): ReviewFinding {
@@ -11,6 +13,7 @@ function finding(value: unknown): ReviewFinding {
   const text = item.text.trim();
   const id = ((file ?? '') + ' ' + text).trim().toLowerCase().replace(/\s+/g, ' ');
   return { id, text, file, priority: item.priority === 'P1' || item.priority === 'P3' ? item.priority : 'P2',
+    ...(typeof item.introduced_by_fix === 'string' && item.introduced_by_fix.trim() ? { introduced_by_fix: item.introduced_by_fix.trim() } : {}),
     ...(Number.isInteger(item.previous) ? { previous: item.previous } : {}), ...(item.preexisting === true ? { preexisting: true } : {}) };
 }
 export function normalizeReview(raw: { blocking?: unknown; notes?: unknown }) {
@@ -63,7 +66,7 @@ export function changedLines(diff: string) {
   }
   return files;
 }
-export function classify(items: ReviewFinding[], previous: ReviewFinding[], changed: ReturnType<typeof changedLines>, firstRound: boolean, waived: string[] = [], blockOnly?: string, worktreeRoots: string[] = []) {
+export function classify(items: ReviewFinding[], previous: ReviewFinding[], changed: ReturnType<typeof changedLines>, firstRound: boolean, waived: string[] = [], blockOnly?: string, worktreeRoots: string[] = [], fixReview = false) {
   const blocking: ReviewFinding[] = [], notes: ReviewFinding[] = [];
   for (const raw of items) {
     const item = { ...raw };
@@ -79,9 +82,9 @@ export function classify(items: ReviewFinding[], previous: ReviewFinding[], chan
     const prefixed = !root && /^[ab]\//.test(file) ? changed.get(file.slice(2)) : undefined;
     // A missing or ambiguous match cannot establish that the line is outside the changes.
     const ranges = exact && prefixed ? undefined : exact ?? prefixed;
-    const touches = !ref?.[2] || !ranges || ranges.some(([start, end]) => start <= Number(ref[3] ?? ref[2]) && end >= Number(ref[2]));
+    const changedLine = !!ref?.[2] && !!ranges?.some(([start, end]) => start <= Number(ref[3] ?? ref[2]) && end >= Number(ref[2]));
     (item.priority !== 'P3' && !item.preexisting && !waived.includes(item.id) && (!blockOnly || item.priority === blockOnly) &&
-      (firstRound || prior || touches || item.priority === 'P1') ? blocking : notes).push(item);
+      (firstRound || prior || (fixReview ? seriousFixFinding(item, changedLine) : !ref?.[2] || !ranges || changedLine || item.priority === 'P1')) ? blocking : notes).push(item);
   }
   return { blocking, notes };
 }
@@ -107,7 +110,7 @@ export function suggestSplit(round?: Round) {
   return !!round && round.findings.length >= 5 && new Set(round.findings.map(f => f.file?.split(':')[0]).filter(Boolean)).size >= 3;
 }
 export function formatFindings(items: ReviewFinding[]) {
-  return items.map(f => '[' + f.priority + '] ' + (f.file ? f.file + ' — ' : '') + f.text).join('\n');
+  return items.map(f => '[' + f.priority + '] ' + (f.file ? f.file + ' — ' : '') + f.text + (f.introduced_by_fix ? ' Why it appeared after the fix: ' + f.introduced_by_fix : '')).join('\n');
 }
 export const reviewChoices = [
   { label: 'Fix only the P1s', effect: 'Keep only the highest-priority defects blocking.' },

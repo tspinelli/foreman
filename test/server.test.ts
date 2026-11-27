@@ -422,6 +422,8 @@ test('task overview reuses stage receipts and leaves review files for Checks or 
   const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
   store.close();
   const task = await store.createTask('ibird-react', { title: 'Task history', request: '', lane: 'full' });
+  await store.appendEvent(task.id, { t: task.created, type: 'gate-finished', text: 'Review failed',
+    data: { gate: 'review', findings: [{ id: 'finding', priority: 'P2', text: 'Save the changes.' }], notes: [] } });
   await store.appendEvent(task.id, { t: new Date().toISOString(), type: 'activity', text: 'Reading task history.', data: {} });
   await store.writeRun(task.id, { run: 1, agent: 'codex', model: '', step: 'plan', started: task.created, ended: task.created,
     exit: 0, tokens: { input: 0, output: 0, cached: 0 }, commits: [], session_id: '' });
@@ -431,6 +433,7 @@ test('task overview reuses stage receipts and leaves review files for Checks or 
   const overview = await json(path + '?view=overview');
   assert.equal(overview.status, 200);
   assert.equal(overview.data.events.length, 0);
+  assert.equal(overview.data.review_rounds.review[0].findings[0].text, 'Save the changes.');
   assert.ok(overview.data.latest_events.some(event => event.text === 'Reading task history.'));
   assert.equal(overview.data.task.current_stage, 'Plan');
   assert.equal(overview.data.task.stages[0].name, 'Plan');
@@ -439,6 +442,7 @@ test('task overview reuses stage receipts and leaves review files for Checks or 
   assert.equal(runs.mock.callCount(), 1);
   assert.equal(reviews.mock.callCount(), 0);
   const history = await json(path + '?view=history');
+  assert.deepEqual(history.data.review_rounds.review, overview.data.review_rounds.review);
   assert.ok(history.data.events.some(event => event.text === 'Reading task history.'));
   assert.equal(runs.mock.callCount(), 1);
   assert.equal(reviews.mock.callCount(), 1);

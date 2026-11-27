@@ -66,13 +66,17 @@ test('retry reuses an unchanged failure until the owner marks the finding wrong'
 });
 
 test('blocking review gets a fix, worker checks, and a second review', async t => {
-  const f = await fixture(t, 'review-needed blocking-review'); await f.start(); await f.state('ready');
+  const f = await fixture(t, 'review-needed blocking-review fix-review-minor'); await f.start(); await f.state('ready');
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'code', 'review', 'code', 'review']);
   const [failed, passed] = await f.store.readReviews(f.task.id);
   assert.equal(passed.previous_id, failed.id);
+  assert.deepEqual(passed.resolved, [1]);
+  assert.ok(passed.notes.includes('Clarify the new edge-case comment.'));
+  assert.deepEqual(passed.findings, []);
   assert.notEqual(passed.commit, failed.commit);
   const prompt = (await f.store.readRunFiles(f.task.id, 5)).prompt;
   assert.ok(prompt.includes(failed.findings[0].text));
+  assert.match(prompt, /This is a fix review.*introduced_by_fix/);
   assert.match(prompt, /What changed since then[\s\S]*\+.*Reviewed edge case/);
   assert.equal((await f.store.readEvents(f.task.id)).filter(e => e.type === 'check-passed').length, 2);
   // A new untracked binary is committed before rechecking a previously passed gate.
@@ -83,6 +87,10 @@ test('blocking review gets a fix, worker checks, and a second review', async t =
   assert.equal(latest.reused_from, undefined);
   assert.notEqual(latest.content_hash, passed.content_hash);
   assert.equal(changed.gates.find((g: Gate) => g.key === 'review').commit, latest.commit);
+  const latestRun = (await f.store.readRuns(f.task.id)).findLast(run => run.step === 'review')!;
+  const latestPrompt = (await f.store.readRunFiles(f.task.id, latestRun.run)).prompt;
+  assert.match(latestPrompt, /Diff against the base commit/);
+  assert.doesNotMatch(latestPrompt, /This is a fix review|Do not restart the review from scratch/);
 });
 
 test('scenario: imported task work stops the gate before a reviewer runs', async t => {

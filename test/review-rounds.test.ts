@@ -41,6 +41,24 @@ test('fix checks distinguish changed lines, previous findings, priority and owne
   assert.deepEqual(classify(items, previous, delta, false, [items[2].id], 'P1').blocking, []);
 });
 
+test('adversarial fix reviews only block on old findings or explained serious faults on fix lines', () => {
+  const explanation = 'The fix removed the write guard on this line, allowing overwrites that the original code prevented.';
+  const items = normalizeReview({ blocking: [
+    { text: 'Still open', previous: 1 },
+    { text: 'Minor issue on the fix line', file: 'a:7', priority: 'P2' },
+    { text: 'Serious unrelated issue', file: 'a:3', priority: 'P1', introduced_by_fix: explanation },
+    { text: 'Unexplained serious issue', file: 'a:7', priority: 'P1' },
+    { text: 'Unverified location', file: 'b:7', priority: 'P1', introduced_by_fix: explanation },
+    { text: 'Fix can overwrite data', file: 'a:7', priority: 'P1', introduced_by_fix: explanation },
+  ], notes: [] }).blocking;
+  const previous = normalizeReview({ blocking: ['Original'], notes: [] }).blocking;
+  const delta = changedLines('diff --git a/a b/a\n+++ b/a\n@@ -7 +7 @@');
+  const result = classify(items, previous, delta, false, [], undefined, [], true);
+  assert.deepEqual(result.blocking.map(f => f.text), [items[0].text, items[5].text]);
+  assert.deepEqual(result.notes, items.slice(1, 5));
+  assert.ok(formatFindings(result.blocking).includes(explanation));
+});
+
 test('fix checks keep P2s with missing locations or changed file-only references blocking', () => {
   const items = normalizeReview({ blocking: [
     { priority: 'P2', text: 'file only', file: 'a' },
