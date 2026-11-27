@@ -4,10 +4,11 @@ import { promisify } from 'node:util';
 import { isAbsolute, relative, resolve } from 'node:path';
 import type { ForemanStore } from '../core/store.ts';
 import type { Task } from '../core/types.ts';
+import { taskCategory } from '../core/task-kinds.ts';
 import { listSkills, repoPath } from '../core/context.ts';
 import { frontMatter, jsonLines, textFile } from '../core/files.ts';
 
-interface Item { id: string; kind: 'note' | 'skill' | 'rules' | 'task' | 'file'; label: string; href?: string; detail?: string; state?: Task['state'] | 'waiting'; created?: string; started?: string; updated?: string; landed?: string; landed_work?: boolean; unlanded?: boolean; weight: number }
+interface Item { id: string; kind: 'note' | 'skill' | 'rules' | 'task' | 'file'; label: string; href?: string; detail?: string; state?: Task['state'] | 'waiting'; created?: string; started?: string; updated?: string; landed?: string; landed_work?: boolean; unlanded?: boolean; category?: Task['category']; reviewRounds?: number; extraReviewRounds?: number; stuckStops?: number; weight: number }
 interface Graph { nodes: Item[]; edges: { from: string; to: string; why: string }[] }
 const run = promisify(execFile);
 const cache = new WeakMap<ForemanStore, Map<string, { until: number; value: Promise<Graph> }>>();
@@ -48,7 +49,7 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
   if (project.rules.trim()) add({ id: 'rules:owner', kind: 'rules', label: 'Rules for agents', href: `${home}/context`, detail: 'Rules from the project owner' }, project.rules);
   const taskItems = new Map<string, Item>();
   for (const task of tasks) {
-    add({ id: `task:${task.id}`, kind: 'task', label: task.title, href: `/t/${encodeURIComponent(task.id)}`, detail: `Task · ${task.state}`, created: task.created, started: task.started_at, updated: task.updated, unlanded: !!task.unlanded, state: task.state === 'stuck' || task.state === 'done' || task.state === 'cancelled' ? task.state : task.needs_you ? 'waiting' : task.state }, `${task.plan}\n${task.result}`, [task.id, task.jira_key ?? '']);
+    add({ id: `task:${task.id}`, kind: 'task', label: task.title, href: `/t/${encodeURIComponent(task.id)}`, category: taskCategory(task).category, created: task.created, started: task.started_at, updated: task.updated, unlanded: !!task.unlanded, state: task.state === 'stuck' || task.state === 'done' || task.state === 'cancelled' ? task.state : task.needs_you ? 'waiting' : task.state }, `${task.plan}\n${task.result}`, [task.id, task.jira_key ?? '']);
     taskItems.set(task.id, nodes.at(-1)!);
   }
   const pathLinks = new Map<string, Set<string>>(), changed = new Set<string>();
@@ -87,6 +88,10 @@ async function buildGraph(store: ForemanStore, id: string): Promise<Graph> {
   for (const task of tasks) {
     const from = `task:${task.id}`, events = await store.readEvents(task.id);
     const item = taskItems.get(task.id)!;
+    const reviews = (await store.readReviews(task.id)).filter(review => !review.reused_from);
+    item.reviewRounds = reviews.length;
+    item.extraReviewRounds = reviews.length - new Set(reviews.map(review => review.gate)).size;
+    item.stuckStops = events.filter(event => event.data.action === 'stuck' || event.type === 'stuck').length;
     if (task.state === 'done' && !task.unlanded) {
       const finish = events.findLast(event => event.data.to === 'done' && typeof event.data.action === 'string');
       item.landed_work = finish ? finish.data.action === 'landed' : !!task.landed_commit || (!task.kind && !task.outcome);

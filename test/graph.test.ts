@@ -1,83 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { layoutMap } from '../src/ui/living-layout.js';
-import { graphState } from '../src/ui/living-map.js';
-import { livingMapData } from '../scripts/living-map-data.ts';
-
-test('living map fills desktop and phone stages at all tested file counts', () => {
-  const measure = (label: string) => label.length * 8;
-  for (const count of [10, 150, 1500, 5000]) {
-    const { files, tasks } = livingMapData(count);
-    assert.equal(files.length, count);
-    assert.equal(new Set(tasks.flatMap(task => task.files)).size, count);
-    for (const stage of [{ width: 1280, height: 720 }, { width: 340, height: 493 }]) {
-      const map = layoutMap(files, tasks, stage, measure);
-      const context = `${count} files at ${stage.width}px`;
-      assert.equal(map.areas.length, Math.min(count, 40));
-      const fit = Math.min(stage.width / map.bounds.width, stage.height / map.bounds.height);
-      assert.ok(map.labelSize * fit >= 12, context);
-      const marks = [...map.positions.values(), ...map.points];
-      const labelExtents = map.areas.map(area => {
-        const halfWidth = Math.max(...area.lines.map(measure)) / 2;
-        return { left: area.x - halfWidth, right: area.x + halfWidth, top: area.labelBox.top, bottom: area.labelBox.bottom };
-      });
-      const left = Math.min(...marks.map(point => point.x), ...labelExtents.map(label => label.left));
-      const right = Math.max(...marks.map(point => point.x), ...labelExtents.map(label => label.right));
-      const top = Math.min(...marks.map(point => point.y), ...labelExtents.map(label => label.top));
-      const labelBottom = Math.max(...labelExtents.map(label => label.bottom));
-      const bottom = Math.max(...marks.map(point => point.y), labelBottom);
-      const ratio = ((right - left) / (bottom - top)) / (stage.width / stage.height);
-      assert.ok(ratio > .75 && ratio < 1.3, `${context}, relative drawing ratio ${ratio}`);
-      for (const area of map.areas) {
-        assert.equal(area.lines.join(''), area.name);
-        assert.ok(area.lines.every(line => measure(line) <= area.labelBox.right - area.labelBox.left), context);
-      }
-      for (const [index, point] of map.points.entries()) {
-        if (!tasks[index].files.length) assert.ok(point.y > labelBottom, context);
-        for (let other = 0; other < index; other++) {
-          assert.ok(Math.hypot(point.x - map.points[other].x, point.y - map.points[other].y) >= 2 * map.ringRadius, context);
-        }
-      }
-    }
-  }
-});
-
-test('the dark map gives each task state its own colour and label', async () => {
-  const css = await readFile(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
-  for (const [state, label, hex] of [
-    ['done', 'Landed', '#0b5f51'],
-    ['running', 'In progress', '#4c9e8d'],
-    ['waiting', 'Waiting on you', '#c97a00'],
-    ['stuck', 'Stuck', '#b3261e'],
-  ]) {
-    const tone = graphState({ state });
-    assert.equal(tone.label, label);
-    assert.ok(css.includes(`${tone.color}: ${hex};`));
-  }
-  assert.equal(graphState({ state: 'done', unlanded: true }).key, 'quiet');
-  assert.equal(graphState({ state: 'done', landed_work: false }).key, 'quiet');
-});
-
-test('the original graph groups 1,500 files and stops all layout and canvas work at rest', async () => {
-  const { files, tasks } = livingMapData();
+import { posix } from 'node:path';
+test('Graph keeps idle canvas work constant for 400 visible items and stops after input or when showing 1,500 files', async () => {
+  const tasks = Array.from({ length: 300 }, (_, n) => ({
+    id: `task:${n}`, kind: 'task', label: `Task ${n}`, state: n === 0 ? 'running' : n === 1 ? 'waiting' : 'done',
+    category: 'ui', reviewRounds: 2, extraReviewRounds: 1,
+  }));
+  const notes = Array.from({ length: 100 }, (_, n) => ({ id: `note:${n}`, kind: 'note', label: `Note ${n}` }));
+  const folderAreas = ['src/ui', ...Array(7).fill('app'), 'src/ui', ...Array(4).fill('components'),
+    ...Array(3).fill('src/core'), ...Array(2).fill('src/server'), 'docs', 'tools'];
+  const files = Array.from({ length: 1500 }, (_, n) => {
+    const folder = n % folderAreas.length;
+    const label = `${folderAreas[folder]}/folder-${folder}/file-${n}.js`;
+    return { id: `file:${label}`, kind: 'file', label };
+  });
   const data = {
-    nodes: [...files.map(file => ({ ...file, kind: 'file' })),
-      ...tasks.map(task => ({ ...task, label: task.title, kind: 'task' }))],
-    edges: tasks.flatMap(task => task.files.map(to => ({ from: task.id, to, why: 'Changed this file' }))),
+    nodes: [...tasks, ...notes, ...files],
+    edges: [
+      ...files.map((file, n) => ({ from: tasks[n === 1 ? 0 : n % 300].id, to: file.id, why: 'Changed this file' })),
+      ...tasks.map((task, n) => ({ from: task.id, to: notes[n % 100].id, why: 'Mentions this item' })),
+    ],
   };
   const { groupGraphFiles, groupedGraphSize } = await import('../src/ui/graph-folders.js');
   const grouped = groupGraphFiles(data, null);
-  const folderCount = new Set(files.map(file => file.label.split('/')[0])).size;
-  assert.equal(grouped.nodes.length, tasks.length + folderCount);
-  assert.equal(grouped.nodes.reduce((total, node) => total + (node.fileCount ?? 0), 0), files.length);
-  for (const edge of data.edges) {
-    const folder = 'folder:' + edge.to.slice(5).split('/')[0];
-    assert.ok(grouped.edges.some(link => link.from === edge.from && link.to === folder));
+  assert.equal(grouped.nodes.length, 420);
+  assert.equal(grouped.nodes.reduce((total, node) => total + (node.fileCount ?? 0), 0), 1500);
+  const groupedChanges = new Set(grouped.edges.filter(edge => edge.why === 'Changed this file')
+    .map(edge => `${edge.from} → ${edge.to}`));
+  for (const edge of data.edges.filter(edge => edge.why === 'Changed this file')) {
+    const expected = `${edge.from} → folder:${posix.dirname(edge.to.slice(5))}`;
+    assert.ok(groupedChanges.has(expected), expected);
   }
-  const expanded = groupGraphFiles(data, 'folder:accounts');
-  assert.deepEqual(expanded.nodes.filter(node => node.id.startsWith('file:')).map(node => node.id),
-    files.filter(file => file.label.startsWith('accounts/')).map(file => file.id));
+  assert.equal(groupGraphFiles(data, 'folder:src/ui/folder-0').nodes.filter(node => node.id.startsWith('file:')).length, 75);
 
   // Run the real render loop with virtual frames and timers. Wrap the simulation
   // entry in the test so the count does not depend on drawing or machine speed.
@@ -86,19 +41,27 @@ test('the original graph groups 1,500 files and stops all layout and canvas work
   let now = 0, sequence = 0, steps = 0, draws = 0;
   const frames = new Map<number, (time: number) => void>();
   const timers = new Map<number, { run: () => void; at: number }>();
-  const gradient = { addColorStop() {} };
+  let paintCalls = 0, idle = false, saved: string | null = null;
+  const idleDraws: number[] = [];
   const context = new Proxy({
-    clearRect() { draws++; },
+    clearRect() { draws++; paintCalls = 0; },
     measureText(label: string) { return { width: label.length * 8 }; },
-    createLinearGradient: () => gradient,
-    createRadialGradient: () => gradient,
+    fill() { paintCalls++; },
+    stroke() { paintCalls++; },
+    fillText() { paintCalls++; },
   }, { get(target, prop) { return Reflect.get(target, prop) ?? (() => {}); } });
   class Element {
     isConnected = true;
     textContent = '';
     elements = new Map<string, Element>();
     listeners = new Map<string, (event: any) => void>();
-    classList = { toggle() {} };
+    style = {};
+    innerHTML = '';
+    classList = { toggle(name: string, on: boolean) {
+      if (name === 'graph-is-idle') { idle = on; if (idle) idleDraws.push(paintCalls); }
+    } };
+    append() {}
+    remove() {}
     querySelector(selector: string) {
       if (!this.elements.has(selector)) this.elements.set(selector, new Element());
       return this.elements.get(selector)!;
@@ -114,6 +77,7 @@ test('the original graph groups 1,500 files and stops all layout and canvas work
   }
   class Observer { observe() {} disconnect() {} }
   const host = new Element();
+  const motion = Object.assign(new Element(), { matches: false });
   const document = Object.assign(new Element(), { hidden: false, documentElement: new Element(), createElement: () => new Element() });
   const mount = runInNewContext(source
     .replace(/^import .*\n/, '')
@@ -122,8 +86,8 @@ test('the original graph groups 1,500 files and stops all layout and canvas work
     groupedGraphSize, groupGraphFiles, AbortController, document, window: new Element(),
     MutationObserver: Observer, IntersectionObserver: Observer, ResizeObserver: Observer,
     performance: { now: () => now }, countStep: () => steps++,
-    matchMedia: () => new Element(), getComputedStyle: () => ({ getPropertyValue: () => '#123456' }),
-    localStorage: { getItem: () => null, setItem() {} },
+    matchMedia: (query: string) => query.includes('reduced-motion') ? motion : new Element(), getComputedStyle: () => ({ getPropertyValue: () => '#123456', color: '#123456' }),
+    localStorage: { getItem: () => saved, setItem(_key: string, value: string) { saved = value; } },
     requestAnimationFrame(run: (time: number) => void) { frames.set(++sequence, run); return sequence; },
     cancelAnimationFrame: (id: number) => frames.delete(id),
     setTimeout(run: () => void, delay: number) { timers.set(++sequence, { run, at: now + delay }); return sequence; },
@@ -143,21 +107,79 @@ test('the original graph groups 1,500 files and stops all layout and canvas work
     await graph.reload();
     const root = host.querySelector('.project-graph');
     const status = root.querySelector('[data-status]');
-    assert.match(status.textContent, new RegExp(`^${folderCount + tasks.length} of ${folderCount + tasks.length} items`));
-    advance(3500);
+    assert.match(status.textContent, /^400 of 400 items, 300 connections/);
+    const legend = root.querySelector('[data-task-legend]');
+    assert.deepEqual([...legend.innerHTML.matchAll(/>([^<]+)<\/span>/g)].map(match => match[1]),
+      ['app', 'components', 'core', 'server', 'ui', 'Other']);
+    advance(3900);
     assert.ok(steps > 0 && draws > 0);
-    const settled = { steps, draws };
-    advance(1000); // Cross the old four-second idle animation timer.
-    assert.deepEqual({ steps, draws }, settled);
+    // Layout cooling can outlast the inactivity delay. Sample at the first idle draw.
+    while (!idle && now < 6000) advance(Math.min(16, 6000 - now));
+    assert.ok(idle, 'the graph starts idle drawing after the layout settles');
+    const settledSteps = steps;
+    advance(6000 - now);
+    assert.equal(steps, settledSteps);
+    assert.ok(idleDraws.length > 10);
+    assert.equal(new Set(idleDraws).size, 1, 'every idle redraw has the same number of canvas paint calls');
+    assert.ok(idleDraws[0] >= 1100 && idleDraws[0] <= 1902, `idle paint calls: ${idleDraws[0]}`);
+
+    root.listeners.get('pointermove')!({});
+    const afterInput = idleDraws.length;
+    advance(16);
+    assert.equal(idle, false);
+    assert.equal(frames.size, 0);
+    advance(3900);
+    assert.equal(idleDraws.length, afterInput);
+    advance(200);
+    assert.ok(idleDraws.length > afterInput);
+
+    motion.matches = true;
+    motion.listeners.get('change')!({});
+    advance(16);
+    assert.equal(idle, false);
+    const reducedDraws = draws;
+    advance(4200);
+    assert.equal(draws, reducedDraws);
+    motion.matches = false;
+    motion.listeners.get('change')!({});
+    advance(4200);
+    assert.equal(idle, true);
+
+    document.hidden = true;
+    document.listeners.get('visibilitychange')!({});
+    const hiddenDraws = draws;
+    advance(5000);
+    assert.equal(draws, hiddenDraws);
+    document.hidden = false;
+    document.listeners.get('visibilitychange')!({});
+
+    root.querySelector('[data-colour]').listeners.get('change')!({ target: { value: 'Trouble' } });
+    assert.match(root.querySelector('[data-task-legend]').innerHTML, /Went straight through/);
+    const click = root.listeners.get('click')!;
+    const button = (dataset: object) => ({ target: { closest: () => ({ dataset, closest: () => null, hasAttribute: () => false, setAttribute() {} }) } });
+    await click(button({ item: 'task:0' }));
+    const panel = root.querySelector('.graph-panel');
+    assert.match(panel.innerHTML, /In progress.*ui area.*UI and styling.*2 review rounds/);
+    await click(button({ kind: 'file' }));
+    assert.match(status.textContent, /^420 of 420 items/);
+    const beforeFilesSettle = idleDraws.length;
+    advance(3500);
+    const atRest = { steps, draws };
+    advance(4200);
+    assert.deepEqual({ steps, draws }, atRest);
+    assert.equal(idleDraws.length, beforeFilesSettle);
     assert.equal(frames.size, 0);
 
-    const click = root.listeners.get('click')!;
-    await click({ target: { closest: () => ({ dataset: { item: 'folder:accounts' }, closest: () => null, hasAttribute: () => false }) } });
-    const expandedCount = expanded.nodes.length;
-    assert.match(status.textContent, new RegExp(`^${expandedCount} of ${expandedCount} items`));
+    await click(button({ item: 'folder:src/ui/folder-0' }));
+    assert.match(status.textContent, /^494 of 494 items/);
     advance(2500);
-    assert.ok(steps > settled.steps && draws > settled.draws);
+    assert.ok(steps > atRest.steps && draws > atRest.draws);
+    assert.equal(idleDraws.length, beforeFilesSettle);
+    root.querySelector('[data-idle]').listeners.get('change')!({ target: { checked: true } });
   } finally {
     graph.unmount();
   }
+  assert.ok(saved);
+  const { files: showFiles, colour, idle: motionEnabled } = JSON.parse(saved);
+  assert.deepEqual([showFiles, colour, motionEnabled], [true, 'Trouble', false]);
 });

@@ -11,9 +11,15 @@ test('graph connects a note and a finished task to a changed file, without writi
   const project = await store.getProject('ibird-react');
   await store.writeProject({ ...project, repo, subdir: '', rules: 'Read src/bird.ts.' });
   const task = await store.createTask(project.id, { title: 'Fix bird', request: 'Fix bird.' });
-  await store.updateTask(task.id, task => ({ ...task, state: 'done', result: 'Changed `src/bird.ts`.', needs_you: false }));
+  await store.updateTask(task.id, task => ({ ...task, state: 'done', category: 'ui', result: 'Changed `src/bird.ts`.', needs_you: false }));
   const landed = new Date().toISOString();
   await store.appendEvent(task.id, { t: landed, type: 'done', text: 'Landed the accepted work.', data: { action: 'landed', from: 'landing', to: 'done' } });
+  for (const round of [1, 2]) await store.appendReview(task.id, {
+    id: `review-${round}`, gate: 'review', step: 'review', round, at: landed,
+    agent: 'codex', model: 'test', effort: 'low', commit: 'test', content_hash: 'test', context_hash: 'test',
+    result: round === 1 ? 'failed' : 'passed', findings: [], notes: [],
+  });
+  await store.appendEvent(task.id, { t: landed, type: 'stuck', text: 'Stopped once before landing.', data: { action: 'stuck' } });
   await store.writeNote(project.id, 'birds.md', `# Birds\nSee src/bird.ts and ${task.id}.`);
   const snapshot = async (folder: string): Promise<Record<string, string>> => {
     const result: Record<string, string> = {};
@@ -37,6 +43,7 @@ test('graph connects a note and a finished task to a changed file, without writi
   const note = nodes.find((n: any) => n.kind === 'note');
   const item = nodes.find((n: any) => n.id === `task:${task.id}`);
   assert.equal(item.state, 'done');
+  assert.deepEqual([item.category, item.reviewRounds, item.extraReviewRounds, item.stuckStops], ['ui', 2, 1, 1]);
   assert.equal(item.created, task.created);
   assert.equal(item.landed, landed);
   assert.equal(nodes.find((n: any) => n.label === 'running-false').state, 'running');
