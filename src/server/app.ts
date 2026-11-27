@@ -280,7 +280,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (method === 'GET' && path === '/api/knowledge') {
       const q = url.searchParams.get('q')?.trim();
       if (!q) throw new ForemanError('Enter a word or phrase to search for.');
-      const results = await searchKnowledge(store, { q, project: url.searchParams.get('project') || undefined });
+      const results = await searchKnowledge(store, { q, project: url.searchParams.get('project') || undefined, includeStuck: url.searchParams.get('include_stuck') === '1' });
       return send(res, { groups: Object.groupBy(results, item => item.project) });
     }
     if (method === 'GET' && path === '/api/projects') return send(res, { projects: await store.listProjects() });

@@ -38,6 +38,13 @@ const stageKeys = {
   skipped: "idle", "not started": "idle",
 };
 
+const stuckWord = "Stuck";
+
+export function stageStatePill(state) {
+  return state === "stuck" ? `<span class="state bad">${stuckWord}</span>`
+    : `<span class="state good">${stageWords.done}</span>`;
+}
+
 function taskHeading(task, breadcrumb, { esc, clock, featureName }) {
   const { id, title, lane, started_at, stage_time } = task;
   return `<header class="page-head task-heading">${breadcrumb}<h1>${esc(title)}</h1>
@@ -88,7 +95,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
   return `<section class="task-stages stack" aria-label="${esc(subject)} progress" data-stage-rail${compact ? " data-plan-rail" : ""}>
     <div class="stage-track" role="group" aria-label="${esc(subject)} stages">
       ${stages.map(stage => {
-        const status = failed(stage) ? stuck ? "Stuck" : "Failed" : present(stage) && stop ? "Needs your decision" : stageWords[stage.state];
+        const status = failed(stage) ? (stuck ? stuckWord : statusWords.failed) : present(stage) && stop ? "Needs your decision" : stageWords[stage.state];
         const line = present(stage) && stop ? `${status}. ${stop.reason}`
           : labelFor ? labelFor(stage, status) : compact && present(stage) ? "Waiting for your approval"
           : compact && stage.state === "not started" && stage.expected_ms != null ? `About ${duration(stage.expected_ms)}` : stageLine(stage, status);

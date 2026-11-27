@@ -104,6 +104,7 @@ p { margin: 0; }
 }
 .knowledge-results { overflow-wrap: anywhere; }
 .knowledge-results p { max-width: 52rem; }
+.search-match { color: var(--accent); text-decoration: underline; }
 .wordmark { font: 600 1.2rem/1 var(--font-ui); color: var(--rail-ink); display: inline-flex; align-items: center; gap: 0.5rem; letter-spacing: -0.02em; flex: none; }
 .wordmark:hover { color: var(--rail-ink); text-decoration: none; }
 .wordmark::before { content: ""; width: 1.3rem; height: 1.3rem; border-radius: var(--r-sm); background: var(--rail-ink); }
@@ -241,6 +242,9 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--font-mono); }
 @media (max-width: 36rem) { .form .two { grid-template-columns: 1fr; } }
 .field-row { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: stretch; }
 .field-row :is(input, select) { flex: 1 1 12rem; min-width: 0; }
+.knowledge-fields { align-items: end; }
+.knowledge-fields label { flex: 1 1 12rem; min-width: 0; }
+.knowledge-fields :is(input, select) { display: block; width: 100%; }
 
 /* Rows */
 .rows { list-style: none; margin: 0; padding: 0 var(--s5); }

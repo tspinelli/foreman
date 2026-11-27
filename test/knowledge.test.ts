@@ -18,3 +18,14 @@ test('knowledge ranks exact phrases, links finished tasks and refreshes edited n
   assert.deepEqual((await search('snow')).map(item => item.doc), ['research/weather.md']);
   assert.deepEqual((await search('eclipse')).map(item => item.kind), ['map']);
 });
+
+test('knowledge search can include stuck tasks with titles, states and matching snippet offsets', async t => {
+  const { store } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Fix the calendar', request: 'Handle repeated eclipses.' });
+  await store.updateTask(task.id, current => ({ ...current, state: 'stuck' }));
+  assert.deepEqual(await searchKnowledge(store, { q: 'eclipse', project: 'trial' }), []);
+  const [match] = await searchKnowledge(store, { q: 'eclipse', project: 'trial', includeStuck: true });
+  assert.equal(match.title, task.title);
+  assert.equal(match.state, 'stuck');
+  assert.deepEqual(match.matches.map(([start, end]) => match.snippet.slice(start, end)), ['eclipses']);
+});

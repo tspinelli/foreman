@@ -9,6 +9,7 @@ import { suggestionList } from '../src/ui/suggested-tasks.js';
 import { taskFeatureControls, bindTaskFeature, taskFeatureName, taskFeatureStatus } from '../src/ui/features.js';
 import { backlogHtml, bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
+import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
 import { compactStageRail, duration, releaseRail, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
@@ -205,6 +206,23 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
   ));
   assert.equal((landed.match(/data-stage-state="done"/g) || []).length, 5);
   assert.match(landed, /id="task-stage-ship-panel" aria-labelledby="task-stage-ship">[\s\S]*?1 min working/);
+});
+
+test('knowledge results group tasks first, render safe matches and disclose overflow', () => {
+  const note = { kind: 'note', title: 'Reading notes', doc: 'reading.md', project: 'trial',
+    href: '/p/trial/notes/reading.md', snippet: '<bird> guide', matches: [[1, 5]] };
+  const task = { ...note, kind: 'task', title: 'Repair the guide', doc: 'task:trial-0001',
+    href: '/t/trial-0001', state: 'stuck' };
+  const html = searchResults([note, task, ...Array(5).fill(note)], {
+    esc: (value: string) => value.replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+    projectName: () => 'Trial',
+    pdot: () => '<span class="pdot" aria-hidden="true"></span>',
+  });
+
+  assert.match(html, /<h2>Tasks<\/h2>[\s\S]*trial-0001 Repair the guide[\s\S]*class="state bad">Stuck[\s\S]*<h2>Notes and research<\/h2>/);
+  assert.match(html, /&lt;<strong class="search-match">bird<\/strong>&gt; guide/);
+  assert.match(html, /class="pdot" aria-hidden="true"><\/span> Trial/);
+  assert.match(html, /<details class="adv"><summary>Show 1 more<\/summary>[\s\S]*Reading notes/);
 });
 
 test('task stops explain the failure or question and fill only a recommendation backed by history', async () => {

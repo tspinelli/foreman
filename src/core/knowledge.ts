@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { atomicWrite, missing, withLock } from './files.ts';
+import type { Task } from './types.ts';
 import type { ForemanStore } from './store.ts';
 
 type Kind = 'note' | 'research' | 'map' | 'task';
-type Doc = { doc: string; kind: Kind; title: string; content: string; updated: string };
-type Passage = { doc: string; kind: Kind; heading: string; text: string; length: number; terms: Record<string, number> };
+type SearchState = Extract<Task['state'], 'done' | 'stuck'>;
+type Doc = { state?: SearchState; doc: string; kind: Kind; title: string; content: string; updated: string };
+type Passage = { title: string; state?: SearchState; doc: string; kind: Kind; heading: string; text: string; length: number; terms: Record<string, number> };
 type Index = { fingerprint: string; passages: Passage[]; frequencies: Record<string, number>; length: number };
 
 async function collectDocs(store: ForemanStore, project: string): Promise<Doc[]> {
@@ -14,8 +16,10 @@ async function collectDocs(store: ForemanStore, project: string): Promise<Doc[]>
     doc: n.file, kind: n.file.startsWith('map/') ? 'map' : n.file.startsWith('research/') ? 'research' : 'note',
     title: /^#\s+(.+)$/m.exec(n.content)?.[1] || n.file.replace(/\.md$/, ''), content: n.content, updated: n.updated,
   }));
-  for (const task of tasks) if (task.state === 'done' && task.result.trim()) {
-    docs.push({ doc: 'task:' + task.id, kind: 'task', title: task.title, content: task.result, updated: task.updated });
+  for (const task of tasks) {
+    if (task.state !== 'stuck' && (task.state !== 'done' || !task.result.trim())) continue;
+    const content = task.state === 'stuck' ? [task.needs_you_reason, task.request, task.result].filter(Boolean).join('\n\n') : task.result;
+    docs.push({ doc: 'task:' + task.id, kind: 'task', title: task.title, content, updated: task.updated, state: task.state });
   }
   return docs;
 }
@@ -23,6 +27,8 @@ async function collectDocs(store: ForemanStore, project: string): Promise<Doc[]>
 const stop = new Set('a an and are as at be by do for from how i in is it of on or that the this to was what with'.split(' '));
 const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
 function stem(word: string) {
+  // Keep the singular e in plurals such as eclipses and collapses.
+  if (word.endsWith('pses')) return word.slice(0, -1);
   return word.length > 3 ? word.replace(/(?<=.{3})(?:ing|ed|es|s)$/, '') : word;
 }
 const tokens = (text: string) => words(text).filter(w => !stop.has(w)).map(stem);
@@ -40,7 +46,7 @@ function passages(doc: Doc): Passage[] {
       const terms: Record<string, number> = Object.create(null);
       const termsList = tokens([doc.doc, doc.title === heading ? '' : doc.title, heading, text].join(' '));
       for (const term of termsList) terms[term] = (terms[term] || 0) + 1;
-      result.push({ doc: doc.doc, kind: doc.kind, heading, text, terms, length: termsList.length });
+      result.push({ doc: doc.doc, kind: doc.kind, title: doc.title, state: doc.state, heading, text, terms, length: termsList.length });
       rest = rest.slice(end).trimStart();
     }
     paragraph = '';
@@ -61,7 +67,7 @@ export async function knowledgeIndex(store: ForemanStore, project: string, rebui
   const path = await store.path('projects', project, 'knowledge.json');
   return withLock(path, async () => {
     const docs = await collectDocs(store, project);
-    const fingerprint = createHash('sha256').update(JSON.stringify(docs)).digest('hex');
+    const fingerprint = createHash('sha256').update('titles-and-states:v2:').update(JSON.stringify(docs)).digest('hex');
     if (!rebuild) {
       try {
         const saved: Index = JSON.parse(await readFile(path, 'utf8'));
@@ -81,8 +87,9 @@ export async function knowledgeIndex(store: ForemanStore, project: string, rebui
   });
 }
 
-export async function searchKnowledge(store: ForemanStore, { q, project, limit = 50, documents }: { q: string; project?: string; limit?: number; documents?: Set<string> }) {
+export async function searchKnowledge(store: ForemanStore, { q, project, limit = 50, documents, includeStuck = false }: { q: string; project?: string; limit?: number; documents?: Set<string>; includeStuck?: boolean }) {
   const projects = project ? [project] : (await store.listProjects()).map(p => p.id);
+  const queryWords = new Set(words(q));
   const terms = [...new Set(tokens(q))];
   const phrases = [...new Set([q, ...Array.from(q.matchAll(/"([^"]+)"/g), m => m[1])].map(normalized).filter(p => p.trim()))];
   const collections = await Promise.all(projects.map(async project => ({ project, index: await knowledgeIndex(store, project) })));
@@ -94,6 +101,7 @@ export async function searchKnowledge(store: ForemanStore, { q, project, limit =
   });
   const results = [];
   for (const { project, index } of collections) for (const p of index.passages) {
+    if (!includeStuck && p.state === 'stuck') continue;
     if (documents && !documents.has(p.doc)) continue;
     let score = 0;
     terms.forEach((term, i) => {
@@ -112,7 +120,10 @@ export async function searchKnowledge(store: ForemanStore, { q, project, limit =
     const start = Math.max(0, Math.min(offset - 60, p.text.length - 240));
     const snippet = (start ? '…' : '') + p.text.slice(start, start + 240) + (start + 240 < p.text.length ? '…' : '');
     const href = p.kind === 'task' ? '/t/' + p.doc.slice(5) : '/p/' + encodeURIComponent(project) + '/notes/' + encodeURIComponent(p.doc);
-    results.push({ project, kind: p.kind, doc: p.doc, heading: p.heading, snippet, href, score });
+    const matches = Array.from(snippet.matchAll(/[\p{L}\p{N}]+/gu))
+      .filter(match => terms.includes(stem(match[0].toLowerCase())) || queryWords.has(match[0].toLowerCase()))
+      .map(match => [match.index, match.index + match[0].length]);
+    results.push({ project, kind: p.kind, doc: p.doc, title: p.title, state: p.state, heading: p.heading, snippet, matches, href, score });
   }
   results.sort((a, b) => b.score - a.score);
   if (!documents) return results.slice(0, limit);

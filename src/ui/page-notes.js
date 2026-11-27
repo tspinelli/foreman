@@ -1,5 +1,6 @@
-import { view, patch, projectName, trail, current, pollWhenVisible, showKnowledge, go } from "./app.js";
+import { view, patch, projectName, trail, current, pollWhenVisible, go } from "./app.js";
 import { api, esc, when, md } from "./view-helpers.js";
+import { showKnowledge } from "./page-search.js";
 
 const filters = [["All", "all"], ["Topics", "Topic"], ["Task facts", "Task facts"], ["Research", "Research"], ["Retiring soon", "soon"]];
 const title = note => note.source?.title || note.content.match(/^# ([^\r\n]+)/m)?.[1].trim() || note.file.replace(/^(research|map)\//, "").replace(/\.md$/, "");
@@ -63,7 +64,7 @@ export const notes = {
     };
     document.getElementById("knowledge-notes").onsubmit = e => {
       e.preventDefault();
-      showKnowledge(document.getElementById("notes-results"), e.currentTarget.elements.q.value.trim(), p);
+      showKnowledge(document.getElementById("notes-results"), e.currentTarget.elements.q.value.trim(), p, { api, esc, projectName });
     };
     document.title = "Notes — " + projectName(p);
     const form = document.getElementById("source-add"), picker = form.querySelector("input");
