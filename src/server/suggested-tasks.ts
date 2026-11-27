@@ -13,6 +13,7 @@ type Mode = 'ordered' | 'parallel' | 'backlog';
 type Suggestion = {
   index: number; title: string; request: string; alternative?: boolean;
   order_reason?: string; feature_name?: string; suggestion_note?: string; size?: Task['size']; finding?: number;
+  evidence?: { title: string; detail: string };
   kind?: 'research'; project?: string; reason?: string; after?: number[]; done?: string;
 };
 type Source = {
@@ -34,7 +35,10 @@ async function sourceFor(store: ForemanStore, scope: Scope, id: string, kind: So
     const { report, note } = task.research;
     const revision = createHash('sha256').update(JSON.stringify([note, report])).digest('hex');
     return { project, task, research: true, key: `research:${id}:${revision}`,
-      feature_name: report.feature_name, suggestion_note: report.suggestion_note, rows: report.proposals.map((p, index) => ({ ...p, index })) };
+      feature_name: report.feature_name, suggestion_note: report.suggestion_note, rows: report.proposals.map((p, index) => {
+        const { title, detail } = report.findings[p.finding - 1];
+        return { ...p, index, evidence: { title, detail } };
+      }) };
   }
   if (kind === 'options' && task?.options?.length) return {
     project, task, key: `options:${id}`,

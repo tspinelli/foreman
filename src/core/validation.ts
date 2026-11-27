@@ -258,6 +258,9 @@ export function researchReport(value: any): import('./types.ts').ResearchReport 
   const text = (v: any) => typeof v === 'string' && Boolean(v.trim());
   const list = (v: any, check: (x: any) => boolean) => Array.isArray(v) && v.every(check);
   if (!object(value) || !['question', 'short_answer', 'recommendation'].every(k => text(value[k])) ||
+      value.confidence !== undefined && (!object(value.confidence) || !['High', 'Medium', 'Low'].includes(value.confidence.level) || !text(value.confidence.basis)) ||
+      value.method !== undefined && !text(value.method) ||
+      value.looked_at !== undefined && !list(value.looked_at, text) ||
       !list(value.findings, f => object(f) && text(f.title) && text(f.detail) && list(f.sources, s => object(s) && text(s.title) && (text(s.path) || text(s.url) && /^https?:\/\//.test(s.url) && text(s.accessed) && Number.isFinite(Date.parse(s.accessed))))) ||
       !list(value.options, o => object(o) && text(o.name) && text(o.tradeoffs)) || !strings(value.uncertain) || !strings(value.flags) ||
       value.feature_name !== undefined && (!text(value.feature_name) || value.feature_name.length > 100) ||

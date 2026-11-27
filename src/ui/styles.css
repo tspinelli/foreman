@@ -515,6 +515,8 @@ main:has(.dv table.split:not(.wrap)) { max-width: none; }
 .log span, .rows .sub, .ticket .why, .panel p { overflow-wrap: anywhere; min-width: 0; }
 /* Wide screens get wide sheets, but sentences keep a readable length */
 .prose > p, .prose > ul, .prose > ol, .lede { max-width: 52rem; }
+.research-answer { font-size: 1.25rem; }
+.research-findings > li { grid-template-columns: minmax(0, 1fr); }
 
 /* Long gate findings fold to a couple of lines */
 details.more { background: transparent; border: 0; border-radius: 0; padding: 0; display: inline; }

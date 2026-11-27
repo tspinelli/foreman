@@ -9,8 +9,19 @@ export function renderResearch(report: ResearchReport, meta: { date: string; mod
 ## Question as understood
 ${report.question}
 
-## Short answer
+## The short answer
 ${report.short_answer}
+${report.confidence ? `
+**Confidence:** ${report.confidence.level}. ${report.confidence.basis}
+` : ""}
+${report.method ? `
+## How it was found
+${report.method}
+` : ""}
+${report.looked_at?.length ? `
+## Looked at
+${report.looked_at.map(item => `- ${item}`).join('\n')}
+` : ""}
 
 ## Findings
 ${report.findings.map((f, i) => `### ${i + 1}. ${f.title}\n${f.detail}\n\n${f.sources.map(s => `- ${s.path ? `File: ${s.path}` : `${s.title}: ${s.url} (accessed ${s.accessed})`}`).join('\n')}`).join('\n\n')}

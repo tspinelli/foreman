@@ -76,7 +76,7 @@ if (step === 'research') {
     if (!claude && !/^Previous report: .*"short_answer":"It returns zero\."/m.test(prompt)) throw new Error('Follow-up did not include the previous research report');
   }
   if (claude && args[args.indexOf('--tools') + 1] !== (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep')) throw new Error('Wrong research tools');
-  done({ question: 'How does answer.js work?', short_answer: 'It returns zero.', findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: prompt.includes('missing-sources') ? [] : [{ title: 'Answer source', path: 'answer.js' }] }], options: [{ name: 'Change it', tradeoffs: 'Would satisfy the test.' }], recommendation: 'Return 42.', uncertain: web ? [] : ['Web access is disabled.'], proposals: [{ title: 'Fix answer', request: 'Return 42 from answer.js.', size: 'small', finding: 1 }], flags: [] });
+  done({ question: 'How does answer.js work?', short_answer: 'It returns zero.', confidence: { level: 'High', basis: 'The export is explicit.' }, method: 'Read the answer module.', looked_at: ['answer.js, line 1'], findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: prompt.includes('missing-sources') ? [] : [{ title: 'Answer source', path: 'answer.js' }] }], options: [{ name: 'Change it', tradeoffs: 'Would satisfy the test.' }], recommendation: 'Return 42.', uncertain: web ? [] : ['Web access is disabled.'], proposals: [{ title: 'Fix answer', request: 'Return 42 from answer.js.', size: 'small', finding: 1 }], flags: [] });
 } else if (step === 'map') {
   done({ summary: 'Fixture map description.', proposals: [] });
 } else if (step === 'proposal') {

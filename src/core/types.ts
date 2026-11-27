@@ -120,6 +120,8 @@ export interface Attachment { name: string; url: string }
 export interface AttachmentInput { name: string; base64: string }
 export interface ResearchReport {
   question: string; short_answer: string;
+  confidence?: { level: 'High' | 'Medium' | 'Low'; basis: string };
+  method?: string; looked_at?: string[];
   findings: { title: string; detail: string; sources: { title: string; url?: string; path?: string; accessed?: string }[] }[];
   options: { name: string; tradeoffs: string }[];
   recommendation: string; uncertain: string[];

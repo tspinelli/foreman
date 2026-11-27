@@ -5,13 +5,13 @@ import { runInNewContext } from 'node:vm';
 import { taskSummary } from '../src/server/task-summary.ts';
 import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
-import { suggestionList } from '../src/ui/suggested-tasks.js';
-import { taskFeatureControls, bindTaskFeature, taskFeatureName, taskFeatureStatus } from '../src/ui/features.js';
+import { researchPage } from '../src/ui/page-research.js';
+import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
 import { backlogHtml, bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
-import { compactStageRail, duration, releaseRail, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
+import { bindStageRail, compactStageRail, duration, releaseRail, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { taskStop } from '../src/ui/page-task-stop.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
@@ -1167,19 +1167,25 @@ test('research page uses task styling, live history and usage without note metad
   const start = source.indexOf('    paint() {', source.indexOf('export const task'));
   const elements = Object.fromEntries(['task', 'task-rest', 'conversation', 'diff-host'].map(id => [id, { innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] }]));
   const paint = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n({' + source.slice(start, source.lastIndexOf('\n  };')) + '}).paint', {
-    bind() {}, api() {}, suggestionList, featuresModule: { taskFeatureControls, bindTaskFeature, taskFeatureName, taskFeatureStatus }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
+    bind() {}, api() {}, researchModule: { researchPage }, bindStageRail, taskStop, imagePreview, featuresModule: { bindTaskFeature }, document: { getElementById: (id: string) => elements[id], querySelector: () => null },
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: unknown) => String(s ?? ''), clock: (s: string) => s,
     LIVE: new Set(['running']), store: { activity: new Map([['r', 'Reading official docs']]) },
     cacheUsage, tokens: (n: number) => String(n), section: (name: string, _count: unknown, body: string) => name + body,
-    trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
-    stateClass: () => 'tone-info', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => 'Investigating', actionsHtml: () => '', backlogControls: () => '',
+    trail: ([href, name]: string[]) => `<nav><a href="${href}">${name}</a></nav>`, projectName: () => 'Trial',
+    stateClass: () => 'tone-info', stateWord: (t: { state: string }) => t.state === 'ready' ? 'Report ready' : 'Researching', agentNote: () => '', statusSentence: () => 'Investigating', actionsHtml: () => '', backlogControls: () => '',
     md: (s: string) => s, patch: (el: { innerHTML: string }, html: string) => { el.innerHTML = html; },
   });
-  const page = { data: { task: { id: 'r', kind: 'research', project: 'trial', title: 'Question', state: 'ready', result: '---\ndescription: private metadata\n---\n## Short answer\nAnswer\n## Sources\nDuplicate URL\n\n## Follow-up: More\nMore answer\n## Sources\nOther duplicate', research: { report: { flags: [], findings: [], proposals: [{ title: 'Next', request: 'Do it', size: 'small', finding: 1 }] } } }, events: [{ t: 'today', text: 'Started' }], runs: [{ step: 'research', tokens: { input: 10 } }] } };
+  const page = { data: { task: { id: 'r', kind: 'research', project: 'trial', title: 'Question', state: 'ready', result: '---\ndescription: private metadata\n---\n## Short answer\nAnswer\n## Sources\nDuplicate URL\n\n## Follow-up: More\nMore answer\n## Sources\nOther duplicate', research: { note: 'research/answer.md', report: { short_answer: 'Answer', flags: [], findings: [], proposals: [{ title: 'Next', request: 'Do it', size: 'small', finding: 1 }] } } }, events: [{ t: 'today', text: 'Started' }], runs: [{ step: 'research', tokens: { input: 10 } }] } };
+  Object.assign(page.data, {
+    category_info: { category: 'research', source: 'research' }, categories: { research: 'Research and reports' },
+    can_move_to_feature: true, task_features: [{ name: 'Offline reading', branch: 'feature/offline', open: true }],
+  });
   paint.call(page);
-  assert.match(elements.task.innerHTML, /status-panel tone-card tone-info/);
-  assert.match(elements.task.innerHTML, /class="page-head pinned task-bar"[^>]*><button.*Copy task number.*task-bar-title.*Researching<\/span><\/div>/);
-  assert.match(elements.task.innerHTML, /class="page-head"[^>]*><h1[^>]*>Question<\/h1><div class="meta-line"/);
+  assert.match(elements.task.innerHTML, /<h1[^>]*>Question<\/h1>\s*<div class="task-meta soft">\s*<button[^>]*data-copy-id="r"[^>]*>r<\/button>\s*<span>Research<\/span><span class="state tone-info">Report ready<\/span>\s*<\/div><\/header>\s*<section class="card stack prose"><h2>The short answer<\/h2>/);
+  assert.equal((elements.task.innerHTML.match(/>Trial<\/a>/g) || []).length, 1);
+  assert.equal((elements.task.innerHTML.match(/>Question</g) || []).length, 1);
+  assert.doesNotMatch(elements.task.innerHTML, /task-bar|pchip/);
+  assert.match(elements.task.innerHTML, /Looked at[\s\S]*<summary>Add to a feature<\/summary>[\s\S]*<label for="task-category">Kind of task<\/label>/);
   assert.match(elements.task.innerHTML, /<foreman-suggestions data-key="\/api\/tasks\/r\/suggested-tasks\/research">/);
   assert.doesNotMatch(elements.task.innerHTML, /private metadata|Duplicate URL|Other duplicate/);
   assert.match(elements.task.innerHTML, /More answer/);
@@ -1190,24 +1196,73 @@ test('research page uses task styling, live history and usage without note metad
   assert.match(elements['task-rest'].innerHTML, /id="usage-detail"/);
 });
 
+test('research report renders findings, empty suggestions and older reports', () => {
+  const page = { data: { task: { id: 'r', kind: 'research', project: 'trial', title: 'Question', state: 'ready', result: '---\ndescription: private metadata\n---\n## Short answer\nAnswer\n## Sources\nDuplicate URL\n\n## Follow-up: More\nMore answer\n## Sources\nOther duplicate', current_stage: 'You', stages: [
+    { name: 'Research', state: 'done', label: 'Research complete' },
+    { name: 'You', state: 'waiting on you', label: 'Report ready' },
+    { name: 'Done', state: 'not started', label: 'Not started' },
+  ], research: { note: 'research/answer.md', report: {
+    short_answer: 'Answer', flags: [], findings: [{ title: 'Finding', detail: 'Evidence', sources: [{ title: 'Code', path: 'answer.js' }] }],
+    proposals: [{ title: 'Next', request: 'Do it', size: 'small', finding: 1 }],
+  } } } } };
+  const empty = () => '';
+  const render = () => researchPage(page, {
+    esc: String, md: String, trail: empty, projectName: () => 'Trial',
+    categoryControls: '', trialBadge: '', statusSentence: () => 'Investigating', stateClass: empty, agentNote: empty,
+    actionsHtml: empty, backlogControls: empty, taskLinks: empty, taskEditor: empty, imagePreview, tnum: String, stateWord: empty,
+  });
+  let html = render();
+  assert.match(html, /The short answer<\/h2>\s*<p class="research-answer">Answer/);
+  assert.match(html, /data-task-stage="Research"[\s\S]+data-task-stage="You"[\s\S]+data-task-stage="Done"/);
+  assert.match(html, /This report did not record a confidence rating/);
+  assert.match(html, /<foreman-suggestions data-key="\/api\/tasks\/r\/suggested-tasks\/research">/);
+  assert.doesNotMatch(html, /private metadata|Duplicate URL|Other duplicate/);
+  assert.match(html, /More answer/);
+
+  const { report } = page.data.task.research;
+  Object.assign(report, {
+    confidence: { level: 'High', basis: 'The evidence agrees.' },
+    method: 'Compared the code with the sample output.',
+    looked_at: ['answer.js, lines 1–3', 'sample.txt'],
+  });
+  page.data.task.state = 'done';
+  page.data.task.current_stage = 'Done';
+  html = render();
+  assert.match(html, /High\. The evidence agrees\./);
+  assert.match(html, /Compared the code with the sample output/);
+  assert.match(html, /href="\/p\/trial\/notes\/research%2Fanswer.md">Read the full report/);
+  assert.match(html, /Looked at[\s\S]+answer.js, lines 1–3[\s\S]+sample.txt/);
+  report.findings = [];
+  report.proposals = [];
+  html = render();
+  assert.match(html, /This report suggests no tasks to create/);
+  assert.doesNotMatch(html, /foreman-suggestions/);
+});
+
 test('suggestion controls default dependent work to ordered and offer alternatives individually', async () => {
   const source = await readFile(new URL('../src/ui/suggested-tasks.js', import.meta.url), 'utf8');
-  class Element { innerHTML = ''; }
+  class Element { innerHTML = ''; dataset = { key: '/api/tasks/r/suggested-tasks/research' }; }
   let List: any;
   runInNewContext(source.replace(/^export /gm, '') + '\ninstallSuggestionLists(() => {}, () => "Queued");', {
     HTMLElement: Element, customElements: { define: (_name: string, constructor: unknown) => { List = constructor; } },
   });
   const list = new List();
   list.data = { project: 'trial', source_project: 'trial', feature_name: 'Offline reading', features: [] };
-  list.rows = [{ index: 0, title: 'Save' }, { index: 1, title: 'Open', order_reason: '2 builds on 1.' }];
+  list.rows = [{ index: 0, title: 'Save', size: 'small', evidence: { title: 'Offline copy', detail: 'No local copy exists.' } }, { index: 1, title: 'Open', order_reason: '2 builds on 1.' }];
   list.paint();
+  assert.match(list.innerHTML, /<ul class="rows flat"><li class="suggestion-row"/);
+  assert.doesNotMatch(list.innerHTML, /class="card/);
   assert.match(list.innerHTML, /value="ordered" selected/);
   assert.match(list.innerHTML, /Make all 2 tasks/);
+  assert.match(list.innerHTML, /Small[\s\S]+Offline copy[\s\S]+Make this a task/);
   assert.match(list.innerHTML, /A new feature: Offline reading/);
   list.rows.forEach(row => { row.alternative = true; });
   list.paint();
   assert.doesNotMatch(list.innerHTML, /data-batch|data-mode|data-feature/);
   assert.equal((list.innerHTML.match(/Make this a task/g) ?? []).length, 2);
+  list.dataset.key = '/api/tasks/r/suggested-tasks/options';
+  list.paint();
+  assert.match(list.innerHTML, /<ul class="rows"><li class="card suggestion-row"/);
 });
 
 test('task history keeps the same row keys when the oldest visible event rolls off', async () => {
@@ -1241,19 +1296,33 @@ test('research model picker uses shared labels and disables the inherited model'
   assert.match(explicit, /GPT-6.1 Sol/);
 });
 
-test('research pages keep the original question, details and attachments visible before a report', async () => {
+test('stuck research shows the reason and recommendation alongside the original request', async () => {
   const source = await readFile(new URL('../src/ui/page-task.js', import.meta.url), 'utf8');
   const start = source.indexOf('      if (t.kind === "research") {');
   const end = source.indexOf('        patch(document.getElementById("task-rest"), history);', start);
+  const reason = 'The research source could not be reached.';
+  const recommendation = { key: 'retry', recovered: 2, total: 3 };
+  const task = {
+    kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial',
+    attachments: [{ name: 'context.txt', url: '/attachment' }], state: 'stuck', current_stage: 'Research',
+    stages: [{ name: 'Research', state: 'in progress', label: 'Researching' }],
+  };
   let rendered = '';
-  runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n' + source.slice(start, end) + '\n}', {
-    t: { kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial', attachments: [{ name: 'context.txt', url: '/attachment' }] },
-    categoryControls: '', trialBadge: '', taskBar: '', stopRail: '', wireTaskControls() {},
-    root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
-    stateClass: () => '', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => '', actionsHtml: () => '', backlogControls: () => '',
-    section: (title: string, _count: unknown, body: string) => `${title}:${body}`,
+  const render = runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n(function () {\n' + source.slice(start, end) + '\n}})', {
+    t: task, stop: taskStop(task, recommendation, reason), researchModule: { researchPage }, imagePreview,
+    tnum: (id: string) => id + ' ',
+    categoryControls: '', trialBadge: '', stateClass: () => 'tone-bad', wireTaskControls() {}, bindStageRail() {},
+    root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial',
+    stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => reason, backlogControls: () => '',
+    actionsHtml: (_task: unknown, { stagePart, stop }: { stagePart: string, stop: ReturnType<typeof taskStop> }) =>
+      stagePart === 'main' ? stop?.hint({ label: 'Try again' }, String) : '',
     patch: (_element: unknown, html: string) => { rendered = html; },
   });
+  render.call({ data: { task } });
+  assert.match(rendered, /data-stage-state="failed"/);
+  assert.match(rendered, /The research source could not be reached/);
+  assert.match(rendered, /Foreman stopped here and needs you to choose what happens next/);
+  assert.match(rendered, /Try again is recommended/);
   assert.match(rendered, /Your question and details/);
   assert.match(rendered, /Which version\?/);
   assert.match(rendered, /Compare support dates\./);

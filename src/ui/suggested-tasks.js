@@ -59,17 +59,19 @@ export function installSuggestionLists(api, stateWord) {
       const together = this.rows.filter(row => !row.alternative && !row.task);
       const batch = !pending && together.length >= 2;
       const ordered = together.some(row => row.order_reason || row.after?.length);
-      this.innerHTML = `${suggestion_note ? `<p class="hint">${esc(suggestion_note)}</p>` : ""}<ul class="rows">${this.rows.map(row => {
+      const flat = this.path.endsWith("/suggested-tasks/research");
+      this.innerHTML = `${suggestion_note ? `<p class="hint">${esc(suggestion_note)}</p>` : ""}<ul class="rows${flat ? " flat" : ""}">${this.rows.map(row => {
         const position = together.indexOf(row);
         const draggable = batch && position >= 0;
         const destination = row.project && row.project !== source_project;
         const earlier = row.after?.map(index => this.rows.find(r => r.index === index)).filter(Boolean) || [];
-        return `<li class="card suggestion-row" data-index="${row.index}" ${draggable ? 'draggable="true"' : ""}>
+        return `<li class="${flat ? "" : "card "}suggestion-row" data-index="${row.index}" ${draggable ? 'draggable="true"' : ""}>
           <strong>${esc(row.title)}</strong>
           ${row.alternative ? '<p class="hint">Alternative. Pick one option.</p>' : ""}
           ${row.order_reason ? `<p class="hint"><span class="actions flush"><span>Agent’s order</span><span>${esc(row.order_reason)}</span></span></p>` : ""}
-          ${row.size ? `<p class="hint"><span class="actions flush"><span>${esc(row.size)}</span>${row.finding ? `<span>Finding ${esc(row.finding)}</span>` : ""}</span></p>` : ""}
-          <details class="adv"><summary>Task details</summary><p>${esc(row.request)}</p></details>
+          ${row.size ? `<p class="hint"><span class="actions flush"><span>${esc(row.size[0].toUpperCase() + row.size.slice(1))}</span>${row.finding ? `<span>Finding ${esc(row.finding)}</span>` : ""}</span></p>` : ""}
+          <details class="adv"><summary>${row.evidence ? "Finding and task details" : "Task details"}</summary>
+            ${row.evidence ? `<p><strong>${esc(row.evidence.title)}</strong><br>${esc(row.evidence.detail)}</p>` : ""}<p>${esc(row.request)}</p></details>
           ${earlier.length && !row.task ? `<p class="hint">When making this task individually, create ${esc(earlier.map(r => r.title).join(", "))} first.</p>` : ""}
           ${destination ? `<p class="hint"><span class="actions flush"><span>Suggested project: ${esc(row.project)}</span>${row.reason ? `<span>${esc(row.reason)}</span>` : ""}</span></p>` : ""}
           <div class="actions compact">

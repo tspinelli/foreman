@@ -168,7 +168,12 @@ else {
       const report: ResearchReport = {
         question: title, short_answer: recommendation, recommendation, uncertain: [], options: [], flags: [], proposals,
         findings: names.map(name => ({ title: name, detail: name + '.', sources: [{ title: 'Guide notes', path: 'offline.md' }] })),
-        ...(alternatives ? {} : { feature_name: 'Offline Field Guide', suggestion_note: 'These tasks build the same offline reading flow.' }),
+        ...(!alternatives ? {
+          confidence: { level: 'Medium', basis: 'The download flow is documented. Offline reading still needs a test.' },
+          method: 'Compared the documented download flow with what the reader needs to open a guide without a connection.',
+          looked_at: ['offline.md, line 2'],
+          feature_name: 'Offline Field Guide', suggestion_note: 'These tasks build the same offline reading flow.',
+        } : {}),
       };
       const note = `research/${task.id}.md`;
       const content = renderResearch(report, { date: new Date().toISOString().slice(0, 10), model: 'Demo', task: task.id });

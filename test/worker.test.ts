@@ -12,6 +12,16 @@ import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { unlandedFiles } from '../src/worker/git.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
 
+test('research saves its confidence, method and files alongside its sources', async t => {
+  const f = await fixture(t);
+  await f.store.updateTask(f.task.id, task => ({ ...task, kind: 'research', steps: ['research'], request: 'How does answer.js work?' }));
+  await f.start();
+  const ready = await f.state('ready');
+  const notes = await f.store.listNotes('trial');
+  const saved = notes.find(n => n.file === ready.research.note);
+  assert.match(saved?.content ?? '', /Confidence.*High\. The export is explicit\.[\s\S]+How it was found[\s\S]+Looked at[\s\S]+answer.js, line 1[\s\S]+Sources/);
+});
+
 test('scenario: an idle worker skips task scans and remembers settled proposals', async t => {
   const { saveProposal } = await import('../src/core/proposals.ts');
   const { store, task, start } = await fixture(t);

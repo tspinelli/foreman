@@ -83,7 +83,7 @@ function checkTime(check) {
   return elapsed || (estimate ? estimate[0].toUpperCase() + estimate.slice(1) : "");
 }
 
-export function stageRail(task, selected, { esc, reason, controls = "", side = "", stop, subject = "Task", labelFor, showHolder = true, showExplanation = true, compact = false }) {
+export function stageRail(task, selected, { esc, reason, controls = "", side = "", stop = task.kind === "research" && taskStop(task, undefined, reason || ""), subject = "Task", labelFor, showHolder = true, showExplanation = true, compact = false }) {
   const stages = task.stages || [];
   if (!stages.length) return "";
   const current = task.current_stage;
@@ -188,11 +188,12 @@ export function bindStageRail(root, page, currentStage = page.data.task?.current
   const fullHistory = root.querySelector("[data-task-history]");
   if (fullHistory) fullHistory.onclick = event => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const button = root.querySelector('.tabs [data-tab="history"]');
+    if (!button) return;
     event.preventDefault();
     event.stopPropagation();
-    const button = root.querySelector('.tabs [data-tab="history"]');
-    button?.click();
-    button?.focus();
+    button.click();
+    button.focus();
   };
   root.querySelectorAll("[data-task-open]").forEach(button => {
     button.onclick = () => {

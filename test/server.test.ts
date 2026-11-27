@@ -383,6 +383,7 @@ test('suggested research tasks respect display order, run mode and pick-one alte
     const path = `/api/tasks/${source.id}/suggested-tasks/research`;
     const list = (await json(path)).data;
     assert.equal(list.rows[1].alternative, mode === 'alternative' ? true : undefined);
+    assert.deepEqual(list.rows[1].evidence, { title: 'Related changes', detail: 'The changes share the same starting point.' });
     const input = { indexes: [2, 0, 1], mode: mode === 'alternative' ? 'ordered' : mode, feature: '', revision: list.revision };
     if (mode === 'alternative') {
       assert.equal((await json(path, 'POST', input)).status, 400);
