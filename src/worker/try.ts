@@ -73,7 +73,7 @@ export class TryManager {
         if (value.mode === 'full') {
           const project = await this.store.getProject(task.project);
           ctx.release = await queueBuild(task.id, ctx.controller.signal, value.pid, {
-            kind: 'try-owner', label: 'a build for ' + task.id, resource: await buildDirectory(this.store, project), capacity: (await this.store.readSettings()).heavy_at_once,
+            shadow: tryJob(this.store, project.id, value, true), kind: 'try-owner', label: 'a build for ' + task.id, resource: await buildDirectory(this.store, project), capacity: (await this.store.readSettings()).heavy_at_once,
           }).ready;
           await markBuildPid(value.pid!, value.identity, ctx.release);
         } else ctx.untrack = trackLight('try', 'Try it for ' + task.id).untrack;
@@ -211,7 +211,7 @@ export class TryManager {
       const folder = await buildDirectory(this.store, project);
       if (ctx.value.mode === 'full') {
         ctx.release = await queueBuild(ctx.id, signal, undefined, {
-          kind: owner ? 'try-owner' : 'task-check', label: 'a build for ' + ctx.id, resource: folder,
+          shadow: tryJob(this.store, project.id, ctx.value, owner), kind: owner ? 'try-owner' : 'task-check', label: 'a build for ' + ctx.id, resource: folder,
           capacity: (await this.store.readSettings()).heavy_at_once, onWait,
         }).ready;
         acceptingWait = false;
@@ -271,7 +271,7 @@ export class TryManager {
       if (ctx.value.mode === 'full' && !command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
       ctx.value.command = command;
       if (ctx.value.mode === 'fast') {
-        ctx.untrack = await admitLight('try', 'Try it for ' + ctx.id, signal, onWait);
+        ctx.untrack = await admitLight('try', 'Try it for ' + ctx.id, signal, onWait, undefined, tryJob(this.store, project.id, ctx.value, owner));
         acceptingWait = false;
         resume();
       }

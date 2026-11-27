@@ -6,11 +6,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { ForemanError } from '../core/types.ts';
 import { processGroupAlive, processIdentity } from './runner.ts';
 import { ownsCommand, stopCommand } from './command.ts';
+import { shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
 import { MachineStillBusy, maxMachineWait, waitForMachine, weight, type HeavyKind } from './machine.ts';
 
 type TestSlot = { cores: number; budget: number; scope: string; isolated: boolean };
 
 export interface BuildOptions {
+  shadow?: JobNeeds;
   tests?: TestSlot;
   refreshTests?: () => Promise<{ tests?: TestSlot } | undefined>;
   kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
@@ -332,12 +334,23 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: numb
   const waitingFor = ahead?.job.id;
   if (waitingFor) resolveWaiting(waitingFor);
   let reported: { holder?: string; reason: string } | undefined;
-  const ready = machineSlot(base, job, signal, opts, async (holder, reason) => {
+  const observe = opts.shadow && shadowJobNeeds(opts.shadow, label(job), {
+    ...(job.resource ? { exclusive: job.resource } : {}),
+  }, () => job.tests?.cores);
+  const admission = machineSlot(base, job, signal, opts, async (holder, reason) => {
     resolveWaiting(holder ?? 'the Mac');
     if (reported?.reason === reason && reported.holder === holder) return;
     reported = { holder, reason };
+    observe?.('wait', reason);
     await opts.onWait?.(reason, holder);
   });
+  const ready = observe ? admission.then(release => {
+    observe('start', 'The heavy lane granted a slot.');
+    return Object.assign(async () => {
+      await release();
+      observe('finish', 'The heavy lane released the slot.');
+    }, { token: release.token });
+  }, error => { observe('withdraw', 'The heavy lane wait ended.'); throw error; }) : admission;
   return { waitingFor, waiting, ready };
 }
 

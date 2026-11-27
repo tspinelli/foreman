@@ -39,6 +39,7 @@ import { mapState, startMap, approveMap } from '../worker/project-map.ts';
 import { usageInsights } from './insights.ts';
 import { proposeReviewRule } from './review-suggestions.ts';
 import { machineCosts } from '../worker/job-needs.ts';
+import { shadowReport } from '../worker/scheduler-shadow.ts';
 import { machineReport } from '../worker/machine.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
 import { summary, MorningSummary } from './summary.ts';
@@ -284,6 +285,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
     if (path === '/api/projects/setup-draft' && method === 'POST') return send(res, await draftSetup(store, await body(req)));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
+    if (path === '/api/machine/shadow' && method === 'GET') return send(res, await shadowReport(store));
     if (path === '/api/machine/costs' && method === 'GET') return send(res, await machineCosts(store));
     if (path === '/api/machine' && method === 'GET') return send(res, await machineReport(store));
     if (path === '/api/settings' && method === 'GET') {

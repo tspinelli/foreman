@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { availableParallelism, totalmem } from 'node:os';
 import type { ChildProcess } from 'node:child_process';
-import type { ForemanStore } from '../core/store.ts';
 import { atomicWrite, textFile, withLock } from '../core/files.ts';
 import { watchProcessTree } from './machine-readings.ts';
+import { shadowJob, type ShadowStore } from './scheduler-shadow.ts';
 import type { SchedulerJob } from './scheduler.ts';
 
 const gb = 1024 ** 3;
@@ -17,7 +17,7 @@ const defaults = {
 
 type Kind = keyof typeof defaults;
 export type Job = {
-  store: Pick<ForemanStore, 'path'>;
+  store: ShadowStore;
   project: string | null;
   kind: Kind;
   resource?: string;
@@ -50,6 +50,14 @@ function measuredNeeds(samples: Sample[], mac = { cores: availableParallelism(),
   };
 }
 
+const recentCosts = new WeakMap<Job['store'], Map<string, ReturnType<typeof measuredNeeds>>>();
+const key = (job: Job) => JSON.stringify([job.project, job.kind]);
+export function shadowJobNeeds(job: Job, label: string, options: { exclusive?: string; front?: boolean } = {}, parallelFiles = () => job.parallelFiles) {
+  return shadowJob(job.store, label, () => ({
+    ...declaredNeeds({ ...job, parallelFiles: parallelFiles() }), ...recentCosts.get(job.store)?.get(key(job)), ...options,
+  }));
+}
+
 const costPath = (store: Job['store']) => store.path('cache', 'job-costs.json');
 async function readRows(path: string): Promise<Row[]> {
   return JSON.parse(await textFile(path, '[]'));
@@ -71,6 +79,8 @@ export async function recordJobCost(job: Job, sample: Sample) {
     row.declared = declaredNeeds(job);
     row.samples = [...row.samples.slice(-19), sample];
     await atomicWrite(path, JSON.stringify(rows));
+    if (!recentCosts.has(job.store)) recentCosts.set(job.store, new Map());
+    for (const row of rows) recentCosts.get(job.store)!.set(JSON.stringify([row.project, row.kind]), measuredNeeds(row.samples));
   });
 }
 

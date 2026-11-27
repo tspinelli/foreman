@@ -475,7 +475,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       options.onSlotWait?.(true);
       try {
         release = await acquireBuildSlot(options.taskId ?? project.id, signal, undefined, {
-          kind: options.kind ?? 'prepare', label: 'preparation for ' + (options.taskId ?? project.name),
+          shadow: { store, project: project.id, kind: prepared === 'Running project setup' ? 'prepare' : 'install', rank: options.kind === 'try-owner' ? 0 : 3 }, kind: options.kind ?? 'prepare', label: 'preparation for ' + (options.taskId ?? project.name),
           preparing: prepared,
           project: options.kind ? undefined : project.id, resource: 'prepare:' + project.id,
           capacity: (await store.readSettings()).heavy_at_once, onWait: options.onWait ?? log,

@@ -136,7 +136,7 @@ export async function repairBuild(store: ForemanStore, trying: TryManager, id: s
     const gate = task.gates?.find(gate => gate.key === 'build' && gate.status === 'failed');
     if (gate && task.needs_you_reason.startsWith("Foreman's check failed at Build:")) {
       const signal = AbortSignal.timeout(20 * 60000);
-      const release = await acquireBuildSlot(id, signal, undefined, { kind: 'task-check', label: 'Build gate repair for ' + id, capacity: 1, checkScope: store.root, rejectOnRestart: true });
+      const release = await acquireBuildSlot(id, signal, undefined, { shadow: { store, project: project.id, kind: 'build' }, kind: 'task-check', label: 'Build gate repair for ' + id, capacity: 1, checkScope: store.root, rejectOnRestart: true });
       try {
         await beforeAutomaticRepair?.();
         const snapshot = await syncBuildCopy(store, project, task, signal);
@@ -189,7 +189,7 @@ export async function finishAgentBuild(store: ForemanStore, id: string) {
 export async function clearBuildArtifacts(store: ForemanStore, trying: TryManager, project: Project) {
   if (buildSlotBusy() || trying.alive || (await store.listTasks()).some(other => other.trying?.running || other.state === 'checking')) throw new ForemanError('Wait for running builds to finish before clearing this folder.', 409);
   const folder = await buildDirectory(store, project);
-  const release = await acquireBuildSlot(`clear:${project.id}`, new AbortController().signal, undefined, { kind: 'prepare', label: 'build folder cleanup for ' + project.name, resource: folder, capacity: (await store.readSettings()).heavy_at_once });
+  const release = await acquireBuildSlot(`clear:${project.id}`, new AbortController().signal, undefined, { shadow: { store, project: project.id, kind: 'prepare' }, kind: 'prepare', label: 'build folder cleanup for ' + project.name, resource: folder, capacity: (await store.readSettings()).heavy_at_once });
   const signal = AbortSignal.timeout(20000);
   try {
     const copy = await buildCopyPath(store, project);

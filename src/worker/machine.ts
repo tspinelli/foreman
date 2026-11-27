@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { appendFile } from 'node:fs/promises';
 import type { ForemanStore } from '../core/store.ts';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
-import { jobScope } from './job-needs.ts';
+import { jobScope, shadowJobNeeds, type Job } from './job-needs.ts';
 import { runProcess } from './runner.ts';
 import { acquireBuildSlot, heavyLane, type BuildRelease } from './build-queue.ts';
 
@@ -16,7 +16,7 @@ export function weight(kind: HeavyKind | LightKind) {
   return { lane: priority === undefined ? 'light' : 'heavy', priority: priority ?? 0, background: priority === 4 };
 }
 export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: string, signal: AbortSignal, work: (slot: BuildRelease) => Promise<T>, onWait?: (reason: string) => Promise<void>, check?: 'wait' | 'reject') {
-  const release = await acquireBuildSlot(label, signal, undefined, { kind, label, capacity: (await store.readSettings()).heavy_at_once, onWait, checkScope: check ? store.root : undefined, rejectOnRestart: check === 'reject' });
+  const release = await acquireBuildSlot(label, signal, undefined, { shadow: { store, project: null, kind: kind === 'release' ? 'release' : kind === 'task-check' ? 'test' : 'background', ...(kind === 'release' ? { resource: 'machine' } : {}) }, kind, label, capacity: (await store.readSettings()).heavy_at_once, onWait, checkScope: check ? store.root : undefined, rejectOnRestart: check === 'reject' });
   try {
     signal.throwIfAborted();
     return await (kind === 'health' || kind === 'maintenance'
@@ -129,14 +129,16 @@ export function trackLight(kind: LightKind, label: string, waiting = false) {
   light.add(entry);
   return { start() { entry.waiting = false; }, untrack() { light.delete(entry); } };
 }
-export async function admitLight(kind: LightKind, label: string, signal: AbortSignal, onWait?: (reason: string) => unknown, maxWaitMs?: number) {
+export async function admitLight(kind: LightKind, label: string, signal: AbortSignal, onWait?: (reason: string) => unknown, maxWaitMs?: number, job?: Job) {
+  const observe = job && shadowJobNeeds(job, label);
   const entry = trackLight(kind, label, true);
   try {
-    if (kind !== 'chat') await waitForMachine(signal, { onWait, maxWaitMs });
+    if (kind !== 'chat') await waitForMachine(signal, { onWait: reason => { observe?.('wait', reason); return onWait?.(reason); }, maxWaitMs });
     signal.throwIfAborted();
     entry.start();
-    return entry.untrack;
-  } catch (error) { entry.untrack(); throw error; }
+    observe?.('start', 'The light lane admitted the job.');
+    return () => { entry.untrack(); observe?.('finish', 'The light job ended.'); };
+  } catch (error) { entry.untrack(); observe?.('withdraw', 'The light lane wait ended.'); throw error; }
 }
 function lightLane() {
   const entries = [...light];

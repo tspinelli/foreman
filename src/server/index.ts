@@ -11,6 +11,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from './app.ts';
 import { readMachineReading } from '../worker/machine-readings.ts';
+import { flushShadow } from '../worker/scheduler-shadow.ts';
 import { TryManager } from '../worker/try.ts';
 import { Worker } from '../worker/index.ts';
 
@@ -49,7 +50,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
     const server = createServer(store, { jira, telegram, trying, worker, workerEnabled: process.env.FOREMAN_WORKER !== 'off', selfUpdate, loginItem: { exit: () => { void stop().finally(() => process.exit(0)); } } });
     let readingsTimer: ReturnType<typeof setInterval> | undefined;
     let stopping: Promise<void> | undefined;
-    const stop = () => stopping ??= (async () => { clearInterval(readingsTimer); selfUpdate?.stop(); server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); store?.close(); })();
+    const stop = () => stopping ??= (async () => { clearInterval(readingsTimer); selfUpdate?.stop(); server.close(); server.closeAllConnections(); await trying?.close(); await telegram?.stop(); await worker?.stop(); jira?.stop(); await jira?.idle(); if (store) await flushShadow(store); store?.close(); })();
     shutdown = stop;
     server.on('error', () => { console.error('Foreman could not listen on its local port.'); void stop(); process.exitCode = 1; });
     process.once('SIGINT', () => { void stop(); }); process.once('SIGTERM', () => { void stop(); });

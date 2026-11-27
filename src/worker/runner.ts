@@ -249,10 +249,15 @@ async function changedFilesPrompt(root: string, withheld: string[], signal: Abor
   return '\nPending changes Foreman found, relative to the task copy root (up to 30 paths): ' + JSON.stringify(files.slice(0, 30));
 }
 
+function agentJob(options: Parameters<typeof executeAgent>[0]): Job | undefined {
+  return options.costStore && { store: options.costStore, project: options.costProject ?? options.project?.id ?? null,
+    kind: options.background ? 'background' : options.lightKind === 'plan' ? 'plan' : options.lightKind === 'review' ? 'review' : options.lightKind === 'chat' ? 'chat' : options.readonly ? 'plan' : 'code' };
+}
+
 export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
   const kind = options.lightKind ?? 'agent';
   const admissionSignal = options.interrupt ? AbortSignal.any([options.signal, options.interrupt]) : options.signal;
-  const untrack = options.background ? undefined : await admitLight(kind, options.label ?? (options.agent + ' in ' + basename(options.cwd)), admissionSignal, options.onWait, options.admitWaitMs);
+  const untrack = options.background ? undefined : await admitLight(kind, options.label ?? (options.agent + ' in ' + basename(options.cwd)), admissionSignal, options.onWait, options.admitWaitMs, options.slot ? undefined : agentJob(options));
   activeRuns++;
   try {
     options.onAdmitted?.();
@@ -361,8 +366,7 @@ async function executeAgent(options: {
   let result;
   try {
     result = await runProcess(options.executable?.command ?? options.agent, [...options.executable?.args ?? [], ...args], {
-      job: options.costStore && { store: options.costStore, project: options.costProject ?? options.project?.id ?? null,
-        kind: options.background ? 'background' : options.lightKind === 'plan' ? 'plan' : options.lightKind === 'review' ? 'review' : options.lightKind === 'chat' ? 'chat' : options.readonly ? 'plan' : 'code' },
+      job: agentJob(options),
       cwd: options.cwd, background: options.background, slot: options.slot, signal: AbortSignal.any([options.signal, interrupted.signal]), input: prompt, onSpawn: options.onSpawn, onRunning: options.onRunning,
       stdout: chunk => { pending += chunk; let end; while ((end = pending.indexOf('\n')) >= 0) { const text = pending.slice(0, end); writer.write(text + '\n'); line(text); pending = pending.slice(end + 1); } },
       stderr: chunk => { stderr = (stderr + chunk).slice(-16384); writer.write(JSON.stringify({ type: 'foreman.stderr', text: chunk }) + '\n'); },

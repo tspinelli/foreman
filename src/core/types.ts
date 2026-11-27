@@ -25,6 +25,7 @@ export interface Settings {
   map_stale_commits?: number;
   map_stale_days?: number;
   auto_tune?: boolean;
+  scheduler_shadow?: boolean;
   providers?: Partial<Record<Agent, { off?: boolean }>>;
   escalation?: { off?: boolean; ceiling?: Partial<Record<Agent, string>> };
   ceilings?: Partial<Record<Agent, number | null>>;

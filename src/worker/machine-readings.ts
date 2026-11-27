@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, statfs } from 'node:fs/promises';
 import { cpus, totalmem } from 'node:os';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
+import { shadowReading, type ShadowStore } from './scheduler-shadow.ts';
 import type { ForemanStore } from '../core/store.ts';
 
 type Usage = { jobs: number; server: number; other: number; total: number };
@@ -20,7 +21,7 @@ type Reading = {
 const day = 24 * 60 * 60 * 1000;
 const diskRetention = day + 60 * 60 * 1000;
 const historyFile = 'machine-readings.jsonl';
-type Store = Pick<ForemanStore, 'path' | 'root'>;
+type Store = ShadowStore & Pick<ForemanStore, 'root'>;
 type State = {
   at?: number;
   pending?: Promise<Reading>;
@@ -157,6 +158,7 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     history.push(reading);
     state.cpu = ticks;
     state.latest = reading;
+    shadowReading(store, { cores: reading.allowed.cores, memory: reading.allowed.memoryBytes / 1024 ** 3 }, probes.now());
     return reading;
   })();
   try { return await state.pending; }

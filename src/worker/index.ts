@@ -25,6 +25,7 @@ import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
 import { podLine, podsToMove, readPodFacts } from './pods.ts';
 import { prepareCopy, buildDirectory, PreparationError, inspectPreparation } from './preparation.ts';
+import { taskShadow, pruneShadowTasks } from './task-shadow.ts';
 import { MachineStillBusy, busyReason, maxMachineWait, observeCheck, overloaded, readMachine, retryBusyCheck, sample, trackLight } from './machine.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
@@ -417,7 +418,7 @@ export class Worker {
       const capacity = settings.concurrency ?? 3;
       const working = () => [...this.#active.values()].filter(ctx => ctx.building === undefined).length;
       const scheduled = tasks.map(task => task.state === 'queued' && this.#active.has(task.id) ? { ...task, state: 'running' as const } : task);
-      const eligible = new Set<string>();
+      const eligible = new Set<string>(), shadowEligible = new Set<string>();
       const nextLanding = new Map<string, string>();
       for (const task of tasks.filter(task => task.state === 'landing').sort(landingOrder)) {
         if (!nextLanding.has(landingKey(task))) nextLanding.set(landingKey(task), task.id);
@@ -427,7 +428,7 @@ export class Worker {
         if (this.#closed || this.#paused) break;
         if (task.backlog && ['inbox', 'queued'].includes(task.state) || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
         if (waitingForFeatureUpdate(task, tasks)) continue;
-        if (task.state === 'landing' && (this.#landings.has(landingKey(task)) || nextLanding.get(landingKey(task)) !== task.id)) continue;
+        if (task.state === 'landing' && (this.#landings.has(landingKey(task)) || nextLanding.get(landingKey(task)) !== task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for another landing on this branch.'); continue; }
         if (task.after?.length && ['inbox', 'queued'].includes(task.state)) {
           const dependencies = task.after.map(id => tasks.find(other => other.id === id));
           const states = dependencies.map(dependencyState);
@@ -453,7 +454,7 @@ export class Worker {
         }
         const project = task.state === 'queued' && task.files?.length ? await this.store.getProject(task.project) : undefined;
         const hold = overlapHold(task, scheduled, project);
-        if (hold) {
+        if (hold) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', `Waiting for shared files with ${hold.task}.`);
           if (task.overlap?.task !== hold.task || task.overlap.why !== hold.why || JSON.stringify(task.overlap.files) !== JSON.stringify(hold.files)) {
             const blocker = scheduled.find(other => other.id === hold.task)!;
             const recent = tasks.filter(other => other.project === task.project && other.state === 'done')
@@ -472,7 +473,7 @@ export class Worker {
           await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
           await this.#event(task.id, 'overlap-clear', 'The shared files no longer require a wait.');
         }
-        if (task.state !== 'landing' && Date.now() < this.#nextStart) { this.#pass.keepPolling(); eligible.add(task.id); continue; }
+        if (task.state !== 'landing' && Date.now() < this.#nextStart) { this.#pass.keepPolling(); eligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the next task start interval.'); continue; }
         const pause = task.worker?.pause;
         if (pause && pause.until > Date.now()) {
           this.#pass.keepPolling();
@@ -485,7 +486,7 @@ export class Worker {
           if (availability.codex.problem === 'ceiling' && !availability.codex.until)
             availability = await routingState(this.store, settings, preferred, true, availability);
           const choice = usableRule(settings, project, step, task.size, preferred, availability, Date.now(), this.#authGraceMs);
-          if (!('use' in choice) || pause.reason?.includes('retry model limit') && availability[pause.agent].problem) continue;
+          if (!('use' in choice) || pause.reason?.includes('retry model limit') && availability[pause.agent].problem) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the agent provider.'); continue; }
         }
         if (this.#closed || this.#paused) break;
         if (task.state === 'landing') {
@@ -498,7 +499,7 @@ export class Worker {
         const reading = full ? undefined : await readMachine();
         const busy = reading && overloaded(reading);
         const since = held?.since || Date.now();
-        if (full || busy && Date.now() - since < maxMachineWait) {
+        if (full || busy && Date.now() - since < maxMachineWait) { taskShadow(this.store, task, 'wait', full ? 'Task slots are full.' : 'Waiting for the Mac to be less busy.');
           const reason = full ? 'capacity' : 'pressure';
           if (held?.reason !== reason) {
             const entry = held ?? { untrack: trackLight('agent', 'task ' + task.id, true).untrack, since: 0 };
@@ -515,6 +516,7 @@ export class Worker {
         this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
       }
       for (const [id, held] of this.#taskWaits) if (!eligible.has(id)) { held.untrack(); this.#taskWaits.delete(id); }
+      pruneShadowTasks(this.store, eligible, shadowEligible, this.#active);
       if (!this.#closed && !this.#paused) await this.#improvements.pump(capacity - working());
       this.#nightly.pump(this.store, tasks, () => !this.#closed && !this.#paused && !this.#active.size && !this.#chats.size && !this.#improvements.active.size && !this.releasing?.() && !tasks.some(task => task.trying?.running || task.state !== 'inbox' && activeStates.includes(task.state) && !task.backlog));
     } catch (error) {
@@ -802,7 +804,7 @@ export class Worker {
       await this.#event(task.id, 'overlap-parallel', 'Started alongside ' + parallel.join(', ') + ' with shared files.');
     }
     const ctx: Context = { id: task.id, admitWaitMs, epoch: checkpoint.epoch, controller: new AbortController(), spent: checkpoint.spent_ms, tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
-    this.#active.set(task.id, ctx);
+    this.#active.set(task.id, ctx); taskShadow(this.store, current, 'start', 'The worker admitted the task.');
     ctx.promise = this.#flow(ctx).catch(async error => {
       if (error instanceof Paused || error instanceof Interrupted) return;
       try {
@@ -846,7 +848,7 @@ export class Worker {
       } catch (failure) { this.store.changes.emit('warning', `Could not save the task outcome: ${firstLine(failure)}.`); }
     }).finally(async () => {
       try { if (activeStates.includes((await this.store.getTask(ctx.id)).state)) await this.#save(ctx, task => task); } catch {}
-      this.#active.delete(ctx.id);
+      this.#active.delete(ctx.id); taskShadow(this.store, task, 'finish', 'The worker released the task.');
       this.#pass.request();
     });
   }
@@ -1384,7 +1386,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       ctx.building ??= Date.now();
       let waited = false;
       release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
-        kind: origin, clearBy, checkScope: this.store.root, recovery: ctx.epoch, preserveOnAbort: () => this.#closed, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
+        shadow: { store: this.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, clearBy, checkScope: this.store.root, recovery: ctx.epoch, preserveOnAbort: () => this.#closed, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
         project: native ? undefined : project.id,
         tests: testSlotInfo, refreshTests, capacity: native || isolate ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
         onWait: reason => { waited = true; return this.store.activity(ctx.id, landingCheckWait(origin, task.landing?.checks_pending) ?? reason, true); },
