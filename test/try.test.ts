@@ -9,6 +9,7 @@ import childProcess from 'node:child_process';
 import { promisify } from 'node:util';
 import { syncBuiltinESMExports } from 'node:module';
 import { fixture } from './server-fixture.ts';
+import { confirmTaskBundle, simulatorStatus, simulatorTarget } from '../src/worker/try-simulator.ts';
 import { shareFiles } from '../src/core/shared.ts';
 
 async function repoFixture(t: any) {
@@ -266,7 +267,7 @@ test('Fixed build copies preserve task trees, reuse preparation, fingerprint ins
   };
   const first = await makeTask(f.tree), second = await makeTask(tree2);
   const run = async (id: string, force = true) => {
-    await manager.start(id, { target: 'phone', mode: 'full', force });
+    await manager.start(id, { target: 'phone', mode: force ? 'full' : undefined, force });
     for (let i = 0; i < 2400 && (manager.alive || (await store.getTask(id)).trying?.running); i++) await new Promise(resolve => setTimeout(resolve, 25));
     const result = (await store.getTask(id)).trying!;
     assert.equal(result.running, false, result.output); assert.equal(result.exit, 0, result.output);
@@ -303,4 +304,45 @@ test('Fixed build copies preserve task trees, reuse preparation, fingerprint ins
   assert.equal(await lstat(copy).catch(() => undefined), undefined);
   assert.deepEqual(await nativeBuilds(store, project), {});
   assert.equal((await buildSpeed(store, project)).next.clean, true);
+});
+
+
+test('simulator status distinguishes installed development, missing, changed native inputs and release', () => {
+  assert.equal(simulatorStatus('development').status, 'ready');
+  assert.equal(simulatorStatus('missing').status, 'build');
+  assert.equal(simulatorStatus('development', 'Native files changed.').reason, 'Native files changed.');
+  assert.equal(simulatorStatus('development', 'Native files changed.').status, 'build');
+  assert.equal(simulatorStatus('release').status, 'blocked');
+});
+
+test('simulator selection uses exact device names in wrapped full and fast commands', async t => {
+  const tree = await mkdtemp(join(tmpdir(), 'foreman-try-target-'));
+  t.after(() => rm(tree, { recursive: true, force: true }));
+  await writeFile(join(tree, 'app.json'), JSON.stringify({ expo: { ios: { bundleIdentifier: 'test.app' } } }));
+  await writeFile(join(tree, 'justfile'), 'sim-phone:\n    npm run ios:phone\n');
+  await writeFile(join(tree, 'package.json'), JSON.stringify({ scripts: { 'ios:phone': 'bash scripts/run-ios-device.sh "iPhone 17 Pro Max"' } }));
+  const list = async () => JSON.stringify({ devices: { 'runtime.iOS-26': [
+    'iPhone 17 Pro Max', 'iPhone 17', 'iPad Pro 11-inch (M5)', 'iPad Air',
+  ].map((name, i) => ({ name, dataPath: join(tree, String(i)) })) } });
+  assert.equal((await simulatorTarget({ name: 'iPhone', full: "zsh -lc 'just sim-phone'" }, tree, list))?.installed, 'missing');
+  assert.equal((await simulatorTarget({ name: 'iPad', full: "zsh -lic 'just sim-ipad'",
+    fast: 'zsh -lic \'./try-fast.sh "iPad Pro 11-inch (M5)"\'' }, tree, list))?.installed, 'missing');
+});
+
+test('opening the simulator app does not confirm a task until Metro serves its iOS bundle', async () => {
+  const target = { device: { udid: 'test', state: 'Booted' }, scheme: 'exp+test', port: 8123 };
+  const session = new AbortController();
+  let opened = false, output = '';
+  const services = {
+    fetch: async (url: string) => {
+      assert.equal(url, 'http://127.0.0.1:8123/status');
+      return new Response('packager-status:running');
+    },
+    open: async (_device: unknown, _scheme: string, _port: number, _signal: AbortSignal, opening: () => void) => opening(),
+    delay: async () => { throw new Error('No bundle was served'); },
+  };
+  await assert.rejects(confirmTaskBundle(target, session.signal, () => { opened = true; }, () => output, services), /No bundle was served/);
+  assert.ok(opened);
+  const confirmed = await confirmTaskBundle(target, session.signal, () => { output = 'iOS Bundled 42ms index.js (3 modules)\n'; }, () => output, services);
+  assert.ok(Number.isFinite(Date.parse(confirmed)));
 });

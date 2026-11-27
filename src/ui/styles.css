@@ -955,6 +955,14 @@ html { overflow-anchor: none; }
   .setting-row { grid-template-columns: minmax(0, 1fr); }
 }
 
+.try-targets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--s3);
+}
+.try-targets .card { min-width: 0; overflow-wrap: anywhere; }
+.try-targets button[aria-pressed="true"] { border-color: var(--accent); }
+
 /* Board */
 .rail-mac { flex: 0 1 auto; font-size: 0.8125rem; }
 .rail-mac:empty { display: none; }
@@ -1016,6 +1024,7 @@ html { overflow-anchor: none; }
 .stage-button[data-stage-stop] .stage-label { white-space: normal; }
 .stage-stop-detail { white-space: pre-line; }
 .stage-button[data-stage-stop] .stage-label, .stage-stop-detail, .stage-detail section > p { overflow-wrap: anywhere; }
+
 .living-graph {
   /* The same state colours apply in either theme on the fixed dark map. */
   --map-landed: #0b5f51;

@@ -9,7 +9,7 @@ import { repairNames } from './build-errors.ts';
 export async function taskButtons(store: ForemanStore, task: Task, project: Project) {
   const ui = await readFile(new URL('../ui/app.js', import.meta.url), 'utf8');
   const start = ui.indexOf('function actionsFor(');
-  const end = ui.indexOf('// Try it:', start);
+  const end = ui.indexOf('// End of task actions (read by worker/chat-context.ts).', start);
   if (start < 0 || end < 0) throw new Error('Could not read the current task actions.');
   const actions: { key: string; label: string }[] = runInNewContext(ui.slice(start, end) + '\nactionsFor(task)', { task, planApprovalActions, buildBox: () => ({}) });
   const buttons = actions.map(({ key, label }) => ({ label, ownerOnly: ['accept', 'accept-anyway', 'approve', 'approve-later', 'use-resolution'].includes(key) || key === 'retry' && label === 'Push again' }));

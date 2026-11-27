@@ -1,0 +1,133 @@
+const state = new Map();
+const statusWords = {
+  ready: ["Ready, a few seconds", "good"],
+  build: ["Needs a full build", "wait"],
+  blocked: ["Cannot show this task", "bad"],
+  test: ["Test copy", "quiet"],
+};
+const visible = task => task && !task.kind && !["done", "cancelled"].includes(task.state) && (["ready", "stuck"].includes(task.state) || task.trying?.running);
+
+function session(id) {
+  if (!state.has(id)) state.set(id, { checked: new Set() });
+  return state.get(id);
+}
+
+export function loadTryTargets(task, project, { api, paint }, reload) {
+  if (!visible(task) || !project?.try?.length || task.trying?.running) return;
+  const local = session(task.id);
+  const key = JSON.stringify([task.worktree, task.base, task.trying?.since, project.try]);
+  if (local.loading === key || (!reload && local.key === key)) return;
+  local.key = local.loading = key;
+  void api(`/api/tasks/${encodeURIComponent(task.id)}/try`).then(({ targets }) => {
+    if (local.key === key) { local.targets = targets; delete local.statusError; }
+  }, () => {
+    if (local.key === key) local.statusError = "Could not check the targets. Reload the page to try again.";
+  }).finally(() => {
+    if (local.loading === key) { delete local.loading; paint(); }
+  });
+}
+
+const duration = ms => ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`;
+
+export function sendBackNote(note, steps, checked) {
+  const remaining = steps.filter(step => !checked.has(step));
+  return [note.trim(), remaining.length ? "Checks still to do\n" + remaining.map(step => "- " + step).join("\n") : ""].filter(Boolean).join("\n\n");
+}
+
+function trySteps(target, run) {
+  const fast = target.status === "ready", web = target.testCopy;
+  const full = !fast && target.status !== "test";
+  if (!run) return [
+    ["Build", full ? "Next" : "Not needed"],
+    ["Install and launch", web ? "Open the test copy" : fast ? "Launch installed app" : "After the build"],
+    ["Load this task’s code", full ? "Included in the build" : "After launch"],
+    ["Confirm the app loaded it", fast ? "Wait for the bundle request" : web ? "Open the test copy and check the change" : "Check it yourself"],
+  ];
+  return [
+    ["Build", run.mode === "fast" ? "Not needed" : run.queued ? "Waiting" : run.running ? "Running" : run.exit === 0 ? "Finished" : run.exit ? "Failed" : "Stopped"],
+    ["Install and launch", run.launch_requested_at ? "Launch requested" : run.running ? "Waiting" : "See build output"],
+    ["Load this task’s code", run.confirmed_at ? "Loaded" : run.verification === "failed" ? "Failed" : run.verification === "waiting" ? "Waiting" : "Check it yourself"],
+    ["Confirm the app loaded it", run.confirmed_at ? "Confirmed" : run.verification === "failed" ? "Failed" : run.verification === "waiting" ? "Waiting for the bundle request" : "Check it yourself"],
+  ];
+}
+
+export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
+  if (!visible(task)) return "";
+  const local = session(task.id);
+  const id = esc(task.id), run = task.trying;
+  const targets = project?.try || [];
+  const selected = targets.find(t => t.name === (run?.running ? run.target : local.target || run?.target)) || targets[0];
+  const statuses = new Map((local.targets || []).map(target => [target.name, target]));
+  const info = selected && statuses.get(selected.name);
+  const active = selected && run?.target === selected.name ? run : undefined;
+  const disabled = local.busy || pending ? "disabled" : "";
+  const button = (target, label, mode, cls = "quiet") => `<button class="${cls}" data-try-start="${esc(target)}" data-mode="${mode}" ${disabled}>${label}</button>`;
+  const steps = task.check_steps || [];
+  return `<section id="try-it" data-try-task="${id}" class="stack">
+    <h2>Try it</h2>
+    ${targets.length ? `<div class="try-targets">${targets.map(({ name }) => {
+      const target = statuses.get(name);
+      const [label, tone] = statusWords[target?.status] || ["Checking availability", "quiet"];
+      return `<div class="card"><button class="quiet" data-keep="try-target-${esc(name)}" aria-pressed="${selected?.name === name}" data-try-select="${esc(name)}" ${run?.running ? "disabled" : ""}>${esc(name)}</button>
+        <p><span class="state tone-${tone}">${label}</span></p>
+        <p class="hint">${esc(target ? target.installed + ". " + target.reason : local.statusError || "Checking what this target can run.")}</p></div>`;
+    }).join("")}</div>` : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
+    ${selected ? `<div class="card">
+      <h3>${esc(selected.name)}</h3>
+      ${local.busy ? '<p class="hint" role="status">Updating Try it…</p>' : ""}
+      ${info || active ? `<ol>${trySteps(info || {}, active).map(([step, value]) => `<li>${step}. <strong>${value}.</strong></li>`).join("")}</ol>` : ""}
+      ${run?.running ? `<p class="hint">${esc(run.reason)}</p>` : `<p class="hint">${info?.status === "ready" ? "Usually a few seconds." : info?.status === "test" ? "Startup time depends on the test command." : project?.build_speed?.last ? "Last full build took " + duration(project.build_speed.last.ms) + "." : "Foreman has no full-build time for this project yet."}
+        ${project?.build_speed?.next && project.build_speed.next.why !== "nothing built yet" ? "Next full build: " + esc(project.build_speed.next.why) + "." : ""}</p>`}
+      ${active?.verification === "failed" ? '<p class="inline-error" role="alert">The app did not load this task’s code. Build and try to install a fresh copy.</p>' : ""}
+      ${active?.confirmed_at ? `<p role="status"><span class="state tone-good">Confirmed</span> The app loaded this task’s code at <time datetime="${esc(active.confirmed_at)}">${esc(new Date(active.confirmed_at).toLocaleString())}</time>.</p>` : ""}
+      <div class="actions">${run?.running ? `<button class="quiet" data-try-stop ${disabled}>Stop</button>${run.mode === "fast" ? button(run.target, active?.verification === "failed" ? "Build and try" : "Do a full build instead", "full", active?.verification === "failed" ? "primary" : "quiet") : ""}`
+        : !info && !local.statusError ? "" : info && ["ready", "test"].includes(info.status) && active?.verification !== "failed"
+          ? button(selected.name, "Try it now", "", "primary") + button(selected.name, "Full build", "full")
+          : button(selected.name, "Build and try", "full", "primary")}</div>
+    </div>` : run?.running ? `<p class="hint">${esc(run.reason)}</p><button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
+    ${run?.log || run?.output ? `<details class="adv" id="try-build-log"><summary>Watch the build</summary><p class="hint">Shows output from the current or last run.</p><pre class="log" data-log="try-${id}"><code>${webLinks(esc(run.output || "Waiting for output…"))}</code></pre></details>` : ""}
+    ${local.error ? `<p class="inline-error" role="alert">${esc(local.error)}</p>` : ""}
+    ${steps.length || task.watch_for?.length ? `<div class="card"><h3>What to check</h3><p class="hint">Tick each item after checking it on the target.</p>
+      ${steps.map((step, i) => `<p><label class="pick"><input type="checkbox" data-try-check="${i}" data-keep="try-check-${id}-${i}" ${local.checked.has(step) ? "checked" : ""}> ${esc(step)}</label></p>`).join("")}
+      ${task.watch_for?.length ? `<details class="adv" id="try-watch-for"><summary>Also watch for</summary><ul>${task.watch_for.map(item => `<li>${esc(item)}</li>`).join("")}</ul></details>` : ""}</div>` : ""}
+    ${task.state === "ready" && !task.feature_work ? `<div class="card form"><h3>Then</h3><div><label for="try-note-${id}">Note for changes</label><textarea id="try-note-${id}" data-keep="try-note-${id}" rows="3"></textarea><p class="hint">Accept when you’re happy with the result, or send back the note and any unticked checks.</p></div>
+      <div class="actions"><button class="quiet" data-act="accept" data-task="${id}" ${disabled}>Accept and land</button><button class="quiet" data-try-send ${disabled}>Send back with this note</button></div></div>` : ""}
+    ${task.worktree ? `<details class="adv" id="try-command"><summary>Run a command in this task’s copy</summary><div class="form">
+      <div><label for="try-cmd-${id}">Command</label><div class="field-row"><input id="try-cmd-${id}" class="path" data-keep="try-cmd-${id}" placeholder="for example: just sim-package" ${run?.running ? "disabled" : ""}><button class="quiet" data-try-run ${run?.running ? "disabled" : disabled}>Run it</button></div>
+      <p class="hint">Runs in this working folder. Open Watch the build to see the output.</p>${folderPath(task.worktree)}</div></div></details>` : ""}
+  </section>`;
+}
+
+export function handleTryClick(event, { api, current, refreshAll, act }) {
+  const button = event.target.closest("[data-try-select], [data-try-check], [data-try-start], [data-try-stop], [data-try-run], [data-try-send]");
+  if (!button) return false;
+  const id = button.closest("[data-try-task]").dataset.tryTask;
+  const local = session(id), task = current.data.task;
+  if (button.hasAttribute("data-try-check")) {
+    const step = task.check_steps[button.dataset.tryCheck];
+    if (button.checked) local.checked.add(step);
+    else local.checked.delete(step);
+  } else if (button.hasAttribute("data-try-select")) {
+    local.target = button.dataset.trySelect;
+    current.paint();
+  } else if (button.hasAttribute("data-try-send")) {
+    const note = document.getElementById("try-note-" + id).value;
+    delete local.error;
+    const message = sendBackNote(note, task.check_steps || [], local.checked);
+    if (message) void act(id, "request-changes", message);
+    else { local.error = "Write a short note about what should change."; current.paint(); }
+  } else {
+    const stop = button.hasAttribute("data-try-stop");
+    const custom = button.hasAttribute("data-try-run");
+    const command = custom && document.getElementById("try-cmd-" + id).value.trim();
+    if (custom && !command) { local.error = "Enter a command to run in this task’s copy."; current.paint(); return true; }
+    const body = stop ? {} : custom ? { command } : { target: button.dataset.tryStart, ...(button.dataset.mode ? { mode: button.dataset.mode } : {}) };
+    local.busy = true;
+    delete local.error;
+    current.paint();
+    void api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : ""}`, { method: "POST", body })
+      .catch(error => { local.error = error.message; })
+      .finally(() => { local.busy = false; void refreshAll(); });
+  }
+  return true;
+}

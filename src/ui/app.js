@@ -6,7 +6,7 @@ import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
 import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
 
-let chatModule, setupModule, buildErrors, insightsModule, featuresModule, mergeReviewModule, researchModule;
+let chatModule, setupModule, buildErrors, insightsModule, featuresModule, mergeReviewModule, researchModule, tryPage;
 
 const view = document.getElementById("view");
 const nav = document.getElementById("nav");
@@ -571,40 +571,11 @@ function actionsFor(t) {
   if (t.state === "cancelled") return [];
   return [{ key: "cancel", action: "cancel", label: "Cancel and clean up", busy: "Cancelling…", quiet: true }];
 }
-
-// Try it: run the task's code the way the owner normally runs the app. One button per target.
-const tryState = { busy: null, error: new Map() };
-const formatDuration = ms => { const s = Math.round(ms / 1000); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
-function tryHtml(t, project) {
-  if (t.kind) return "";
-  const can = ["ready", "stuck"].includes(t.state), tr = t.trying, targets = project?.try || [];
-  if (!can && !tr?.running) return "";
-  if (["done", "cancelled"].includes(t.state)) return "";
-  const err = tryState.error.get(t.id);
-  let body;
-  if (tr?.running) body = `<p><strong>${esc(tr.target ? "Trying on " + tr.target : "Trying it")}.</strong> ${esc(tr.reason || "")}</p>
-      <div class="actions"><button data-try-stop="${esc(t.id)}" ${tryState.busy ? "disabled" : ""}>Stop</button>${tr.mode === "fast" ? `<button class="quiet" data-try="${esc(t.id)}" data-target="${esc(tr.target || "")}" data-mode="full" data-force="1" ${tryState.busy ? "disabled" : ""}>Do a full build instead</button>` : ""}</div>`;
-  else if (!targets.length) body = `<p class="soft">No way to try this project is set up yet. <a href="/p/${esc(t.project)}/settings?section=release">Add a Try-it command in Project settings</a>.</p>`;
-  else body = `<p class="soft">Runs this task's copy of the code. Loads into the app already installed when it can; builds when the task changed native files.</p>
-      <div class="actions">${targets.map((x) => `<button data-try="${esc(t.id)}" data-target="${esc(x.name)}" ${tryState.busy ? "disabled" : ""}>${tryState.busy === t.id + x.name ? "Starting…" : "Try on " + esc(x.name)}</button><button class="quiet" data-try="${esc(t.id)}" data-target="${esc(x.name)}" data-mode="full" ${tryState.busy ? "disabled" : ""}>Full build${targets.length > 1 ? " on " + esc(x.name) : ""}</button>`).join("")}</div>`;
-  if (tr && !tr.running && tr.mode === 'fast') body += `<p class="hint">${esc(tr.reason)}</p><button class="quiet" data-try="${esc(t.id)}" data-target="${esc(tr.target || '')}" data-mode="full" data-force="1" ${tryState.busy ? 'disabled' : ''}>Do a full build instead</button>`;
-  if (project?.build_speed) {
-    const { last, next } = project.build_speed;
-    body += `<p class="hint">${last ? `Last full build ${formatDuration(last.ms)} (${last.clean ? 'clean' : 'incremental'}). ` : ''}Next full build: ${next.clean ? 'clean' : 'incremental'} — ${esc(next.why)}.</p>`;
-  }
-  if (tr?.output) body += `<div class="prose inset-top"><pre class="log" data-log="try-${esc(t.id)}"><code>${webLinks(esc(tr.output))}</code></pre></div>`;
-  if (err) body += `<p class="inline-error" role="alert">${esc(err)}</p>`;
-  // Always say where this task's code is and give a way to run something there.
-  if (t.worktree) body += `<div class="form inset-top"><div><label for="try-cmd-${esc(t.id)}">Run a command in this task's copy of the code</label>
-      <div class="field-row"><input id="try-cmd-${esc(t.id)}" class="path" type="text" data-keep="try-cmd-${esc(t.id)}" placeholder="for example: just sim-package" ${tr?.running ? "disabled" : ""}><button data-try-run="${esc(t.id)}" ${tr?.running || tryState.busy ? "disabled" : ""}>Run it</button></div>
-      <p class="hint">The output appears above. Run commands in this task’s working folder.</p>${folderPath(t.worktree)}</div></div>`;
-  return section("Try it", null, `<div class="card">${body}</div>`);
-}
-async function tryTask(id, target, mode, stop, force) {
-  tryState.busy = id + (target || ""); tryState.error.delete(id); current.paint();
-  try { await api(`/api/tasks/${encodeURIComponent(id)}/try${stop ? "/stop" : ""}`, { method: "POST", body: stop ? {} : mode === "command" ? { command: target } : { target, ...(mode ? { mode } : {}), ...(force ? { force: true } : {}) } }); }
-  catch (e) { tryState.error.set(id, e.message); }
-  tryState.busy = null; await refreshAll();
+// End of task actions (read by worker/chat-context.ts).
+function tryHtml(task, project) {
+  tryPage.loadTryTargets(task, project, { api, paint: () => { if (current.data?.task?.id === task.id) current.paint(); } });
+  const html = tryPage.tryHtml(task, project, { esc, webLinks, folderPath, pending: store.pending.has(task.id) });
+  return project?.try?.length ? html : html.replace(`href="/p/${esc(task.project)}/settings"`, `href="/p/${esc(task.project)}/settings?section=release"`);
 }
 
 // Jira tasks ask for the build number at Accept; it is the only thing written to the ticket.
@@ -901,6 +872,7 @@ async function sendAnswers(taskId) {
 }
 
 function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, stop } = {}) {
+  const quietPrimary = stagePart && !t.kind && !t.merge_review && ["ready", "stuck"].includes(t.state) && Boolean(current?.project?.try?.length);
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
   const list = actionsFor(t).filter(a => (showCancelOnly || t.needs_you) &&
     (t.merge_review && ["use-resolution", "resolve-myself", "retry-note"].includes(a.key)
@@ -923,6 +895,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
     for (const action of list) action.primary = action === primary;
   }
   const busy = store.pending.get(t.id), recommended = stop && list.find(a => a.key === stop.recommendation?.key);
+  const isPrimary = a => stop ? a === recommended : a.primary;
   const draft = store.drafts.get(t.id);
   const open = draft && list.find((a) => a.key === draft.key);
   let html = stop?.hint?.(recommended, esc) || "";
@@ -933,13 +906,13 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
           <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.</p>
           <div class="files">${(draft.files || []).map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? imagePreview(f.preview, f.label) : esc(f.label)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</div>`}</div>
       <div class="actions">
-        <button class="${!stop || open === recommended ? "primary" : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>
+        <button class="${!stop || open === recommended ? (quietPrimary ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
       </div>`;
   } else {
     html += `<div class="actions">` + list.map((a) =>
-      `<button class="${(stop ? a === recommended : a.primary) ? "primary" : a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && (stop ? a === recommended : a.primary) ? busy : label ? label(a) : a.label)}</button>`).join("") +
-      (busy && stagePart !== "side" && !(stop ? recommended : list.some((a) => a.primary)) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
+      `<button class="${isPrimary(a) && !quietPrimary ? "primary" : isPrimary(a) || a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>`).join("") +
+      (busy && stagePart !== "side" && !list.some(isPrimary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
     for (const a of list.filter(a => a.effect)) html += `<p class="hint"><strong>${esc(a.label)}</strong> — ${esc(a.effect)}</p>`;
     if (list[0].hint) html += `<p class="hint">${esc(list[0].hint)}</p>`;
   }
@@ -995,14 +968,14 @@ async function rememberDependencies(tasks, loaded) {
   }));
 }
 
-async function act(taskId, key) {
+async function act(taskId, key, note) {
   const t = knownTasks.get(taskId);
   if (!t) return;
   const a = actionsFor(t).find((x) => x.key === key);
   if (!a) return;
   if (key === "finish-unlanded" && !confirm(`Finish without landing the code? ${t.unlanded ? t.unlanded + (t.unlanded === 1 ? " changed file stays" : " changed files stay") : "The changed files stay"} on branch ${t.branch} without being merged into the base. You can land them later from this task with Land it now.`)) return;
   if (key === "cancel" && !confirm(`Cancel and clean up this task? Foreman stops all its work, then permanently deletes its working folder${t.worktree ? ` (${t.worktree}) and its branch (${t.branch})` : " and its branch"} with any code you haven't accepted. The task's history and usage are kept.`)) return;
-  const draft = store.drafts.get(taskId);
+  const draft = note === undefined ? store.drafts.get(taskId) : { key, text: note, files: store.drafts.get(taskId)?.key === key ? store.drafts.get(taskId).files : [] };
   const gate = t.decision?.gate || t.gates?.find(g => g.status === "failed")?.key;
   let selection;
   if (["review", "security"].includes(gate) && !t.merge_review && (key === "retry-note" || t.decision?.gate && a.answer)) {
@@ -1069,6 +1042,7 @@ document.addEventListener("click", async (e) => {
     finally { backlog.disabled = false; await refreshAll(); }
     return;
   }
+  if (tryPage?.handleTryClick(e, { api, current, refreshAll, act })) return;
   const actBtn = e.target.closest("[data-act]");
   if (actBtn) { act(actBtn.dataset.task, actBtn.dataset.act); return; }
   const tabBtn = e.target.closest("[data-tab]");
@@ -1119,8 +1093,6 @@ document.addEventListener("click", async (e) => {
   }
   const clearPrepared = e.target.closest("[data-clear-prepared]");
   if (clearPrepared) { if (!confirm("Clear prepared files? Foreman reinstalls them before the next task, which makes it slower.")) return; clearPrepared.disabled = true; api(`/api/projects/${encodeURIComponent(clearPrepared.dataset.clearPrepared)}/prepared`, { method: "DELETE" }).then(() => { clearPrepared.textContent = "Prepared files cleared"; }).catch(error => { clearPrepared.disabled = false; clearPrepared.textContent = error.message; }); return; }
-  const tryBtn = e.target.closest("[data-try]"), tryStop = e.target.closest("[data-try-stop]");
-  if (tryBtn) { tryTask(tryBtn.dataset.try, tryBtn.dataset.target, tryBtn.dataset.mode, false, tryBtn.dataset.force === "1"); return; }
   const copyId = e.target.closest("[data-copy-id]");
   if (copyId) {
     const id = copyId.dataset.copyId;
@@ -1131,8 +1103,7 @@ document.addEventListener("click", async (e) => {
     setTimeout(() => { copyId.textContent = id; }, 1500);
     return;
   }
-  const tryRun = e.target.closest("[data-try-run]"), copyBtn = e.target.closest("[data-copy]");
-  if (tryRun) { const cmd = document.getElementById("try-cmd-" + tryRun.dataset.tryRun)?.value.trim(); if (cmd) tryTask(tryRun.dataset.tryRun, cmd, "command"); return; }
+  const copyBtn = e.target.closest("[data-copy]");
   if (copyBtn) {
     try { await navigator.clipboard.writeText(copyBtn.dataset.copy); copyBtn.textContent = "Copied"; }
     catch { if (copyBtn.closest("#console-detail")) { current.watchError = "Could not copy the command. Use Watch in Terminal or allow clipboard access and try again."; current.paint(); } }
@@ -1157,7 +1128,6 @@ document.addEventListener("click", async (e) => {
     }
     return;
   }
-  if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
   const nextB = e.target.closest("[data-next-build]");
   if (nextB) { document.getElementById("jira-build").value = nextB.dataset.nextBuild; return; }
   if (current === views.release && current.releaseClick?.(e.target, current)) return;
@@ -1625,6 +1595,7 @@ async function render() {
     if (name !== "home") await Promise.all([
       /^(task|projectChat)$/.test(name) && (chatModule || import("./chat.js").then(module => chatModule = module)),
       /^(projectNew|projectEdit|settings|release)$/.test(name) && (setupModule || import("./setup.js").then(module => setupModule = module)),
+      name === "task" && (tryPage || import("./page-try.js").then(module => tryPage = module)),
       name === "task" && (buildErrors || import("./build-errors.js").then(module => buildErrors = module)),
       name === "task" && (mergeReviewModule || import("./page-merge-review.js").then(module => mergeReviewModule = module)),
       name === "task" && (researchModule || import("./page-research.js").then(module => researchModule = module)),

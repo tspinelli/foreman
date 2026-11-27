@@ -50,6 +50,12 @@ else {
       disabled_skills: ['check-offline-reading'],
       test_isolation: [{ file: 'test/offline.test.ts', at: Date.now(), task: 'field-guide-0001',
         test: 'opens a saved guide', failure: 'The temporary folder was already in use.', learned: true }] });
+    const bird = await store.getProject('ibird-react');
+    await store.writeProject({ ...bird, repo: '/private/tmp/foreman-demo-ibird-react', try: [
+      { name: 'iPhone', full: 'just sim-iphone', fast: 'npx expo start --dev-client' },
+      { name: 'iPad', full: 'just sim-ipad', fast: 'npx expo start --dev-client' },
+      { name: 'iPhone Duo', full: 'just sim-duo', fast: 'npx expo start --dev-client' },
+    ] });
     const skill = '---\nname: check-offline-reading\ndescription: Checks saved pages when offline reading changes.\n---\n## Goal\nKeep downloaded pages readable.\n\n## Steps\nOpen a saved guide in airplane mode.\n\n## Verify\nThe saved pages and headings are still visible.\n\n## Gotchas\nStart with a completed download.\n';
     await atomicWrite(await store.path('skills', 'check-offline-reading', 'SKILL.md'), skill);
     await propose(store, 'field-guide', { kind: 'skill-update', name: 'check-offline-reading',
@@ -99,6 +105,8 @@ else {
       const task = await store.createTask(project, { title, request, attachments: [{ name: 'reproduction.txt', base64: Buffer.from('Open a species page, rotate the phone, then tap the section heading.\n').toString('base64') }] });
       const changes = state === 'ready' ? await demoChanges(store.root, task.id) : undefined;
       await store.updateTask(task.id, current => ({ ...current, ...changes,
+        ...(state === 'ready' ? { check_steps: ['Open a species page.', 'Read the label for the photo with VoiceOver.'],
+          watch_for: ['Move to the next photo and listen for its label.'] } : {}),
         ...(state === 'plan-ready' ? { files: ['src/maps/RangeLegend.tsx', 'ios/RangeMapRenderer.swift'] } : {}),
         plan: state === 'plan-ready'
           ? '## Steps\n\n1. Check the current range legend in light and dark mode.\n2. Adjust the range outlines and their labels for contrast.\n3. Check the map with both themes on a phone.\n\n## Testing notes\n\n- Try it needs a native rebuild because the map renderer changes. Allow about 12 minutes.\n\n## Left out\n\n- Add a pattern to distinguish overlapping ranges.\n\n## Done when\n\nThe map legend and range boundaries are readable in both themes.'

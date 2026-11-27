@@ -83,9 +83,9 @@ test('the merge review offers manual resolution and the task then shows its fold
   const take = (from: string, to: string) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
   const store = { pending: new Map(), drafts: new Map(), errors: new Map() };
   const { actionsFor, actionsHtml, folderPath } = runInNewContext(
-    take('function actionsFor(', '// Try it:') + take('function actionsHtml(', 'function agentNote(') +
+    take('function actionsFor(', 'function tryHtml(') + take('function actionsHtml(', 'function agentNote(') +
     helpers.slice(helpers.indexOf('function folderPath('), helpers.indexOf('\nfunction ', helpers.indexOf('function folderPath(') + 1)) + '\n({ actionsFor, actionsHtml, folderPath })',
-    { store, esc: String },
+    { store, esc: String, current: {} },
   );
   const review = mergeReviewHtml(task, actionsHtml);
   assert.match(review, /data-act="use-resolution"[^>]*>Approve this result and land/);

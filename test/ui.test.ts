@@ -228,7 +228,7 @@ test('knowledge results group tasks first, render safe matches and disclose over
 test('task stops explain the failure or question and fill only a recommendation backed by history', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
-  const actions = runInNewContext(part('function actionsFor(', '// Try it:') +
+  const actions = runInNewContext(part('function actionsFor(', 'function tryHtml(') +
     part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
     esc: String, current: null, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
@@ -645,7 +645,7 @@ test('board and project render statuses, actions and backlog from task summaries
   };
   runInNewContext([
     part('const hasPlan', '// Re-render a region'),
-    part('function actionsFor(', '// Try it:'),
+    part('function actionsFor(', '// Jira tasks ask'),
     part('function actionsHtml(', 'function backlogWaits('),
     part('function backlogWaits(', 'async function rememberDependencies('),
     part('function ticket(', 'function waitingRow('),
@@ -787,7 +787,7 @@ test('live task changes update the shared overview without refreshing unrelated 
 
 test('cancel buttons resolve to a runnable action', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
-  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Try it:')) + '; actionsFor', { buildBox: () => ({}) });
+  const actionsFor = runInNewContext(source.slice(source.indexOf('function actionsFor('), source.indexOf('// Jira tasks ask')) + '; actionsFor', { buildBox: () => ({}) });
   assert.deepEqual(Array.from(actionsFor({ state: 'done' }), (action: { key: string }) => action.key), ['reopen']);
   assert.equal(actionsFor({ state: 'done', unlanded: 2 })[0].key, 'land');
   assert.ok(actionsFor({ state: 'decision', branch: 'task', decision: { choices: [] } }).some((action: { key: string }) => action.key === 'finish-unlanded'));

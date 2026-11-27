@@ -777,6 +777,9 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       }
       return send(res, { command });
     }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try$/)) && method === 'GET') {
+      return send(res, { targets: await trying.targets(match[1]) });
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/try(\/stop)?$/)) && method === 'POST') {
       const input = await body(req);
       if (changingLoginItem) throw new ForemanError('Foreman is restarting. Try again in a moment.', 409);

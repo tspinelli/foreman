@@ -7,6 +7,8 @@ import { createWriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
 import { ForemanError } from '../core/index.ts';
 import type { ForemanStore, Task, Action, Project } from '../core/index.ts';
+import type { TryTarget } from '../core/types.ts';
+import { simulatorTarget, simulatorStatus, expoCommand, confirmTaskBundle, bundleServed, bundleWaitMs } from './try-simulator.ts';
 import { tryPort } from '../core/repositories.ts';
 import { shareFiles } from '../core/shared.ts';
 import { workdir, git, featureHead, ensureWorktree } from './git.ts';
@@ -78,6 +80,7 @@ export class TryManager {
           await markBuildPid(value.pid!, value.identity, ctx.release);
         } else ctx.untrack = trackLight('try', 'Try it for ' + task.id).untrack;
         this.#commands.set(task.id, ctx);
+        if (ctx.value.verification === 'waiting') ctx.value.verification = 'failed';
         ctx.value.reason = 'Still running from before Foreman restarted';
         await this.#save(ctx);
         ctx.done = (async () => {
@@ -90,7 +93,7 @@ export class TryManager {
         })();
       } else if (owned === undefined) {
         throw new ForemanError('Foreman could not verify the Try-it command. It may still be running.', 409);
-      } else await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, running: false, output: t.trying!.output + '\nThe previous Try-it command is no longer running. Press Try again.' } }));
+      } else await this.store.updateTask(task.id, t => ({ ...t, trying: { ...t.trying!, running: false, verification: value.verification === 'waiting' ? 'failed' : value.verification, output: t.trying!.output + '\nThe previous Try-it command is no longer running. Press Try again.' } }));
     }
   }
   get alive() { return Boolean(this.#starting || this.#commands.size); }
@@ -117,6 +120,50 @@ export class TryManager {
       if (event) await this.#event(ctx.id, event);
     });
     return ctx.pending;
+  }
+  async #targetStatus(project: Project, task: Task, cwd: string, target: TryTarget) {
+    const signal = AbortSignal.timeout(30_000);
+    const simulator = await simulatorTarget(target, cwd);
+    if (simulator?.installed === 'release' || simulator?.installed === 'missing') {
+      return { ...simulatorStatus(simulator.installed), simulator, expo: undefined };
+    }
+    let native: string | undefined;
+    let matchingBuild = false;
+    if (task.base && target.fast) {
+      native = await nativeChange(project, task, cwd, target.native, signal);
+      const previous = (await nativeBuilds(this.store, project))[target.name];
+      if (previous) {
+        const current = await nativeFingerprint(project, target, task.worktree!, signal);
+        matchingBuild = previous.hash === current.hash;
+        if (!matchingBuild) {
+          const paths = fingerprintDifferences(previous, current);
+          native = `Native inputs differ from the last build: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` (+${paths.length - 3} more)` : ''}.`;
+        } else if (!simulator || simulator.installed === 'development') native = undefined;
+      }
+    }
+    const reason = native && (!native.endsWith('.') ? `This task changed native files (${native}).` : native);
+    if (!simulator) return {
+      status: target.fast && task.base && !native ? 'test' : 'build',
+      installed: 'Runs in the test copy',
+      testCopy: true,
+      reason: reason || (matchingBuild ? 'This task changes nothing native since the last build.'
+        : target.fast ? 'Loading this task from the test copy.' : 'Open the test copy to check this task.'),
+    };
+    const expo = target.fast && await expoCommand(target.fast, cwd);
+    const unavailable = !task.base ? 'The native changes could not be checked.' :
+      !target.fast ? 'This target has no fast command.' : undefined;
+    return { ...simulatorStatus(simulator.installed, reason || unavailable), simulator, expo };
+  }
+  async targets(id: string) {
+    const task = await this.store.getTask(id);
+    const project = await this.store.getProject(task.project);
+    const cwd = task.worktree && await workdir(task.worktree, project.subdir).catch(() => undefined);
+    return Promise.all((project.try ?? []).map(async target => {
+      const result = cwd
+        ? await this.#targetStatus(project, task, cwd, target).catch(() => simulatorStatus('unknown', 'Check the task copy or try a full build.'))
+        : simulatorStatus('unknown', 'This task needs a working copy before you can try it.');
+      return { name: target.name, status: result.status, installed: result.installed, reason: result.reason, testCopy: 'testCopy' in result };
+    }));
   }
   async start(id: string, input: any, owner = true): Promise<Task> {
     this.#starting++;
@@ -158,23 +205,15 @@ export class TryManager {
         const tree = task.worktree!;
         let cwd: string;
         try { cwd = await workdir(tree, project.subdir); } catch { throw new ForemanError('This task needs an existing worktree before you can try it.', 409); }
-        let native: string | undefined;
-        if (input.mode !== 'full' && target.fast) {
-          if (!task.base) throw new ForemanError('This task needs its base revision before choosing a Try-it mode.', 409);
-          native = await nativeChange(project, task, cwd, target.native, AbortSignal.timeout(20000));
-        }
-        let mode: 'fast' | 'full' = input.force === true || input.mode === 'full' ? 'full' : target.fast && !native ? 'fast' : 'full';
-        let reason = own ? `Running "${own.length > 80 ? own.slice(0, 77) + '…' : own}" in this task's copy of the code.` : mode === 'fast' ? "Loading this task's code into the app already on the simulator." : input.mode === 'full' ? 'Building the app because you asked for a full build.' : native ? `Building the app because this task changed native files (${native}).` : 'Building the app because this target has no fast command.';
-        if (!own && target.fast && input.mode !== 'fast' && input.force !== true) {
-          const fingerprint = await nativeFingerprint(project, target, tree, AbortSignal.timeout(30000));
-          const installed = (await nativeBuilds(this.store, project))[target.name];
-          if (installed?.hash === fingerprint.hash) {
-            mode = 'fast'; reason = `This task changes nothing native since the app on ${target.name} was built; loading its code into that app`;
-          } else if (installed) {
-            mode = 'full'; const paths = fingerprintDifferences(installed, fingerprint);
-            reason = `Building because native inputs differ from the app on ${target.name}: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` (+${paths.length - 3} more)` : ''}`;
-          }
-        }
+        const full = own || input.force === true || input.mode === 'full';
+        const preview = full ? undefined : await this.#targetStatus(project, task, cwd, target);
+        const mode = preview && (preview.status === 'ready' || preview.status === 'test') ? 'fast' : 'full';
+        const reason = own ? "Running your command in this task's copy of the code." :
+          preview?.reason || 'Building the app because you asked for a full build.';
+        const simulator = preview && 'simulator' in preview ? preview.simulator : undefined;
+        const expo = preview && 'expo' in preview ? preview.expo : undefined;
+        const verification = mode === 'fast' && simulator?.device && simulator.scheme
+          ? { device: simulator.device, scheme: simulator.scheme, port: await tryPort(), command: expo } : undefined;
         await shareFiles(project, tree, text => this.#event(id, text));
         for (const ctx of this.#commands.values()) {
           if (ctx.id === id || ctx.value.mode === 'fast') {
@@ -182,19 +221,20 @@ export class TryManager {
           }
         }
         let command = mode === 'fast' ? target.fast! : target.full;
-        if (command.includes('{port}')) command = command.replaceAll('{port}', String(await tryPort()));
+        if (verification?.command) command = verification.command + ' --port ' + verification.port;
+        if (command.includes('{port}')) command = command.replaceAll('{port}', String(verification?.port ?? await tryPort()));
         const log = join(dirname(await this.store.taskFile(id)), 'try.log');
-        const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
+        const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, verification: verification ? 'waiting' : undefined, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
         ctx.dispose = dispose; dispose = undefined;
         this.#commands.set(id, ctx);
         const waiting = Promise.withResolvers<void>();
-        ctx.launching = this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve);
+        ctx.launching = this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve, verification);
         // Return the first persisted wait or the started command, outside the manager lock.
         return { response: Promise.race([waiting.promise, ctx.launching]) };
       } finally { await dispose?.(); }
     }).then(async ({ response }) => { await response; return this.store.getTask(id); }).finally(() => { this.#starting--; });
   }
-  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void) {
+  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void, verification?: Parameters<typeof confirmTaskBundle>[0] & { command?: string | false }) {
     const reason = ctx.value.reason, signal = ctx.controller.signal;
     let acceptingWait = true;
     const onWait = async (text: string, holder = 'the Mac') => {
@@ -279,10 +319,23 @@ export class TryManager {
       const writer = createWriteStream(ctx.value.log!, { flags: 'a' });
       const written = finished(writer); written.catch(() => {});
       const started = Date.now();
-      const child = heldCommand(command, cwd, { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: folder, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
+      const child = heldCommand(command, cwd, { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: folder,
+        ...(verification ? { FOREMAN_TRY_PORT: String(verification.port) } : {}),
+        GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
       const measured = trackJob(child, tryJob(this.store, project.id, ctx.value, owner));
       ctx.pid = child.pid;
+      // A custom fast command owns the simulator launch and serves Metro on the assigned port.
+      let launched = Boolean(verification && !verification.command);
+      let bundleOutput = '';
       const output = (chunk: string) => {
+        if (verification && launched && !signal.aborted && ctx.value.verification !== 'confirmed') {
+          bundleOutput = (bundleOutput + chunk).slice(-8192);
+          if ((!verification.command || ctx.value.verification === 'failed') &&
+            bundleOutput.split(/[\r\n]/).slice(0, -1).some(line => bundleServed(line, true))) {
+            ctx.value.verification = 'confirmed';
+            ctx.value.confirmed_at = new Date().toISOString();
+          }
+        }
         writer.write(chunk);
         ctx.buffer = (ctx.buffer + chunk).slice(-262144);
         if (!ctx.timer && !ctx.stopping) ctx.timer = setTimeout(() => { ctx.timer = undefined; void this.#save(ctx).catch(() => {}); }, 1000);
@@ -292,8 +345,10 @@ export class TryManager {
       child.on('error', error => output(error.message));
       ctx.done = new Promise<void>(resolve => child.once('close', code => {
         clearTimeout(ctx.timer); writer.end();
+        if (verification) ctx.controller.abort();
         ctx.value.running = false; ctx.value.exit = code ?? 1;
         ctx.value.duration_ms = Date.now() - started;
+        if (ctx.value.verification === 'waiting') ctx.value.verification = ctx.stopping ? undefined : 'failed';
         void written.then(async () => {
           await this.#save(ctx);
           if (code === 0 && fingerprint) await saveBuild(this.store, project, ctx.value.target!, ctx.value.duration_ms!, clean, fingerprint);
@@ -311,6 +366,22 @@ export class TryManager {
         await this.#save(ctx);
         signal.throwIfAborted();
         child.stdin.end('start\n');
+        const saveConfirmation = async (confirmed?: string) => {
+          if (signal.aborted || !ctx.value.running || ctx.value.verification !== 'waiting') return;
+          ctx.value.verification = confirmed ? 'confirmed' : 'failed';
+          ctx.value.confirmed_at = confirmed;
+          await this.#save(ctx);
+        };
+        if (verification?.command) void confirmTaskBundle(verification, signal, () => {
+          launched = true;
+          ctx.value.launch_requested_at = new Date().toISOString();
+          void this.#save(ctx).catch(() => {});
+        }, () => bundleOutput)
+          .catch(() => undefined).then(saveConfirmation).catch(() => {});
+        else if (verification) {
+          const timer = setTimeout(() => { void saveConfirmation().catch(() => {}); }, bundleWaitMs).unref();
+          signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+        }
       } catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await ctx.done; throw error; }
     } catch (error) {
       acceptingWait = false;
@@ -319,6 +390,7 @@ export class TryManager {
           resume();
           ctx.buffer += (ctx.buffer ? '\n' : '') + (error instanceof Error ? error.message : String(error));
           ctx.value.running = false; ctx.value.exit = 1;
+          if (ctx.value.verification === 'waiting') ctx.value.verification = 'failed';
           await appendFile(ctx.value.log!, ctx.buffer);
           await this.#save(ctx);
         }
@@ -328,6 +400,7 @@ export class TryManager {
   async #stop(ctx: Trying, text: string) {
     ctx.stopping = true; clearTimeout(ctx.timer);
     ctx.controller.abort();
+    if (ctx.value.verification === 'waiting') delete ctx.value.verification;
     await ctx.launching;
     if (ctx.pid && processGroupAlive(ctx.pid)) await stopCommand(ctx.pid);
     await ctx.done;
