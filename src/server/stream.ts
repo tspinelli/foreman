@@ -94,6 +94,7 @@ export class LiveStream {
     this.#providerNotices = fingerprint;
     this.#broadcast('provider-notices', notices);
   }
+  refreshOverview() { this.#broadcast('overview', {}); }
   uiUpdated(ui_version: string): void {
     this.#broadcast('overview', { ui_version });
   }

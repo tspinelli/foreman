@@ -19,6 +19,7 @@ import { checkProvider, providerLines, providerNotices, providerView } from './p
 import { providerState } from '../worker/providers.ts';
 import { mapReviewState } from '../core/map-usage.ts';
 import { waitingItems } from './waiting.ts';
+import { CacheHealth } from './cache-health.ts';
 import { HealthCheck } from './health.ts';
 import { CliUpdates } from './cli-updates.ts';
 import { commandsActive, agentRunsActive, cliAdmission } from '../worker/runner.ts';
@@ -31,7 +32,7 @@ import { clearBuildArtifacts } from './builds.ts';
 import { buildSpeed } from '../worker/build-copy.ts';
 import { speedHints } from './speed-hints.ts';
 import { StuckOperator } from './operator.ts';
-import { buildStorage, CleanupSweep, sweep } from '../worker/cleanup.ts';
+import { buildStorage, CleanupSweep, preparedPruneReport, sweep } from '../worker/cleanup.ts';
 import { applyChatSuggestion } from './chat-suggestions.ts';
 import { selectionAfter, selectionFeature, suggestedTasks } from './suggested-tasks.ts';
 import { withLock } from '../core/files.ts';
@@ -43,7 +44,7 @@ import { usageInsights } from './insights.ts';
 import { proposeReviewRule } from './review-suggestions.ts';
 import { machineCosts } from '../worker/job-needs.ts';
 import { shadowReport } from '../worker/scheduler-shadow.ts';
-import { machineReport } from '../worker/machine.ts';
+import { machineReport, readMachine } from '../worker/machine.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
 import { summary, latestRelease, MorningSummary } from './summary.ts';
 import { projectContext, listSkills, readSkill, improvementStatus, appendLesson } from '../core/context.ts';
@@ -133,6 +134,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   let ui = uiSnapshot(uiDir);
   const uiVersions = new Map([[ui.version, ui.files]]);
   const stream = new LiveStream(store);
+  const cacheHealth = new CacheHealth(store, telegram, () => stream.refreshOverview());
   const contextCache = new Map<string, { value: ReturnType<typeof projectContext>; expires: number }>();
   const onStoreChange = (change: Change) => {
     stages.changed(change);
@@ -173,6 +175,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     refresh: () => models.get(true),
   });
   const health = new HealthCheck(store, {
+    cache: () => cacheHealth.report,
     enabled: options.workerEnabled === true && process.env.FOREMAN_WORKER !== 'off' && !process.env.NODE_TEST_CONTEXT,
     idle: async () => !cliMaintenance && !cliReserved && !agentRunsActive() && !trying.alive && !releases.alive &&
       !(await store.listTaskSummaries(undefined, ({ state }) => state)).some(state => ['planning', 'running', 'checking', 'landing'].includes(state)),
@@ -222,7 +225,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     ]);
     const landedReleases = cuts.filter(cut => cut && Date.parse(cut.at) >= today && Date.parse(cut.at) <= now);
     const { checked_at, items } = healthView;
-    return { ...overview, ...staged, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
+    return { ...overview, ...staged, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...cacheHealth.notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -293,7 +296,14 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
     if (path === '/api/projects/setup-draft' && method === 'POST') return send(res, await draftSetup(store, await body(req)));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
-    if (path === '/api/machine/page' && method === 'GET') return send(res, await machinePage(store));
+    if (path === '/api/machine/page' && method === 'GET') {
+      const [page, reading] = await Promise.all([machinePage(store), readMachine()]);
+      const prepared_pruning = await Promise.all(page.projects.map(async project => ({
+        project: project.name, ...await preparedPruneReport(store, project.id).catch(() => undefined),
+      })));
+      return send(res, { ...page, top_process: reading.topProcess, cache: cacheHealth.report,
+        prepared_pruning: prepared_pruning.filter(row => row.at) });
+    }
     if (path === '/api/machine/front' && method === 'POST') {
       const { id } = await body(req);
       await store.readSettings();
@@ -1067,7 +1077,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
-  server.on('listening', () => { if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
-  server.on('close', () => { if (checkAdmission.get(store.root) === holdsChecks && !holdsChecks()) checkAdmission.delete(store.root); stages.stop(); health.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
+  server.on('listening', () => { if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); if (!process.env.NODE_TEST_CONTEXT) cacheHealth.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
+  server.on('close', () => { if (checkAdmission.get(store.root) === holdsChecks && !holdsChecks()) checkAdmission.delete(store.root); stages.stop(); health.stop(); cacheHealth.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;
 }

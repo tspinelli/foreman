@@ -1,7 +1,6 @@
 import { stageCommand } from './stage-command.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { defaultGeneratedPairs, packageLocks } from '../core/repositories.ts';
-import { prunePrepared } from './cleanup.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { missingLocalSpecs, podChanges, podConflict, podTable, podsToMove, readPodFacts, validPod, withoutGemNoise } from './pods.ts';
 import { createHash } from 'node:crypto';
@@ -268,7 +267,6 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       let cache = join(cacheRoot, key);
       let previous: any; try { previous = JSON.parse(await readFile(state, 'utf8')); } catch {}
       const readyHere = !force && previous?.key === key && !(await missingFiles(root, info)).length;
-      await prunePrepared(store, project.id, key);
       if (readyHere) {
         if (await exists(cache)) await utimes(cache, new Date(), new Date());
         return { ...info, key, log: logFile, redone };

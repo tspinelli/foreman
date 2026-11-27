@@ -307,13 +307,38 @@ export async function releaseLeftovers(store: ForemanStore, project: Project, co
     return removed;
   });
 }
-export async function prunePrepared(store: ForemanStore, project: string, keep?: string): Promise<Removal[]> {
-  const root = await store.path('cache', 'prepared', project), removed: Removal[] = [];
-  for (const folder of await children(root)) if (basename(folder) !== keep && Date.now() - (await lstat(folder)).mtimeMs > 14 * day) {
-    if (await protectedOwner(store, folder)) continue;
-    const entry = await erase(store.root, folder); if (entry) { removed.push(entry); await record(store, project, entry, 'unused prepared cache'); }
-  }
-  return removed;
+// Keep the current dependency set and one alternate for tasks still based on the previous set.
+const preparedCopiesKept = 2;
+type PreparedPrune = { at: string; before: number; after: number };
+export async function preparedPruneReport(store: ForemanStore, project: string): Promise<PreparedPrune | undefined> {
+  const path = await store.path('cache', 'prepared-cleanup', project + '.json');
+  return JSON.parse(await readFile(path, 'utf8').catch(error => { if (error.code === 'ENOENT') return 'null'; throw error; })) ?? undefined;
+}
+
+export async function prunePrepared(store: ForemanStore, project: string): Promise<Removal[]> {
+  const root = await store.path('cache', 'prepared', project);
+  // Preparation copies from and publishes snapshots under this same lock.
+  return withLock(root, async () => {
+    const candidates = await Promise.all((await children(root)).map(async path => ({ path, age: (await lstat(path)).mtimeMs })));
+    candidates.sort((a, b) => b.age - a.age || a.path.localeCompare(b.path));
+    const usable = candidates.filter(({ path, age }) => !basename(path).endsWith('.tmp') && Date.now() - age <= 14 * day);
+    const retained = new Set(usable.slice(0, preparedCopiesKept));
+    const obsolete = candidates.filter(candidate => !retained.has(candidate));
+    const removed: Removal[] = [];
+    if (!obsolete.length) return removed;
+    const before = await measuredBytes(root, true).catch(() => undefined);
+    for (const { path } of obsolete) {
+      if (await protectedOwner(store, path)) continue;
+      const entry = await erase(store.root, path);
+      if (entry) { removed.push(entry); await record(store, project, entry, 'unused prepared cache'); }
+    }
+    if (removed.length && before !== undefined) {
+      const after = await measuredBytes(root, true).catch(() => undefined);
+      if (after !== undefined) await atomicWrite(await store.path('cache', 'prepared-cleanup', project + '.json'),
+        JSON.stringify({ at: new Date().toISOString(), before, after } satisfies PreparedPrune));
+    }
+    return removed;
+  });
 }
 export class CleanupSweep {
   #timer?: ReturnType<typeof setInterval>;
@@ -478,7 +503,7 @@ async function inventory(store: ForemanStore, id: string, project?: Project): Pr
   for (const path of await children(prepared)) {
     const expired = async () => Date.now() - (await lstat(path)).mtimeMs > 14 * day && !await protectedOwner(store, path);
     const unused = await expired();
-    items.push({ item: 'prepared/' + basename(path), name: 'Prepared cache · ' + basename(path), paths: [path], why: unused ? 'Unused for 14 days' : 'Kept for faster preparation', clean: unused ? () => withLock(prepared, async () => {
+    items.push({ item: 'prepared/' + basename(path), name: 'Prepared cache · ' + basename(path), paths: [path], manual: true, why: unused ? 'Unused for 14 days' : 'Kept for faster preparation', clean: unused ? () => withLock(prepared, async () => {
       const entry = await expired() && await erase(store.root, path); return entry ? [entry] : [];
     }) : undefined });
   }
@@ -517,6 +542,7 @@ export async function sweep(store: ForemanStore, projectId?: string, selected?: 
     for (const id of ids) {
       if (!selected || !failures[id]) failures[id] = Object.create(null);
       try {
+        if (!selected) for (const entry of await prunePrepared(store, id)) totals[id] = (totals[id] ?? 0) + entry.bytes;
         const items = await inventory(store, id, projects.find(p => p.id === id));
         if (selected && !items.some(i => i.item === selected && i.clean)) throw new ForemanError('This item is no longer available for cleanup. Refresh storage.', 409);
         for (const item of items) {

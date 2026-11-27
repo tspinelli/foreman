@@ -66,7 +66,27 @@ function compare(shadow) {
       issue => `<strong class="machine-failed">Unsafe decision</strong><span>${esc(issue.reason)} ${time(issue.at)}</span>`, "No unsafe decisions recorded for these days.")}</details>`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, costs = [], projects = [] }) {
+function cachePanel(cache, pruning, topProcess) {
+  const size = bytes => bytes >= 1024 ** 3 ? memory(bytes)
+    : bytes >= 1024 ** 2 ? number(bytes / 1024 ** 2) + " MB" : number(bytes / 1024) + " KB";
+  const names = ["fseventsd", "mds", "backupd", "photoanalysisd"];
+  return `<p>Cache files ${cache?.files?.toLocaleString() ?? "are still being counted or unavailable on this machine"}.</p>
+    ${cache?.warning ? `<p role="status">${esc(cache.warning)}</p>` : ""}
+    ${topProcess ? `<p>Top process while the Mac is busy is <strong>${esc(topProcess.name)}</strong>.</p>` : ""}
+    <details class="adv"><summary>System process readings</summary>
+      <p class="hint">Foreman warns after ten minutes at 80% of one CPU core, 2 GB of memory for a monitored process, or 500,000 cache files.</p>
+      ${list(names, name => {
+        const reading = cache?.processes?.find(row => row.name === name);
+        return `<strong>${name}</strong><span>${reading ? `${number(reading.cpu)}% of one CPU core, ${memory(reading.bytes)} of memory` : cache?.processes ? "Not running at the last sample" : "No reading yet"}</span>`;
+      }, "")}
+    </details>
+    <details class="adv"><summary>Last prepared cache cleanup by project</summary>
+      ${list(pruning, row => `<strong>${esc(row.project)}</strong><span>${size(row.before)} before and ${size(row.after)} after. ${esc(new Date(row.at).toLocaleString())}</span>`,
+      "No cleanup sizes recorded yet. Check here after Foreman removes unused prepared copies.")}
+    </details>`;
+}
+
+export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, costs = [], projects = [], cache, prepared_pruning = [], top_process }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
@@ -74,6 +94,7 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
     : `<strong>${esc(job.label)}</strong>`;
   const card = (title, content) => `<section class="card stack"><h2>${title}</h2>${content}</section>`;
   return `${card("Now", nowPanel(reading))}
+    ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
     ${card("Running", list(running, job => {
       const usual = costs.find(cost => cost.project === job.project && cost.kind === job.kind)?.usualSeconds;
       return `<div>${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><span>${duration(now - job.at)} running. Usual time: ${duration(usual == null ? null : usual * 1000)}.</span>`;

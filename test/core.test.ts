@@ -106,15 +106,20 @@ test('a warm watched scan skips task and chat I/O and refreshes changed paths', 
   const chat = { id: 'test-message', t: first.created, role: 'you', text: 'Please continue.', state: 'sent' } as const;
   await store.saveChat('task', first.id, chat);
   // Deliver watch events explicitly so OS event batching cannot invalidate the warm scan.
-  let listener!: (event: 'rename', name: string) => void;
-  const watcher = t.mock.method(syncFs, 'watch', (_root, _options, onChange) => {
-    listener = onChange;
+  const listeners = new Map<string, (event: 'rename', name: string) => void>();
+  const watcher = t.mock.method(syncFs, 'watch', (path, _options, onChange) => {
+    listeners.set(String(path), onChange);
     return Object.assign(new EventEmitter(), { close() {} });
   });
   syncBuiltinESMExports();
-  try { store.startWatching(); }
-  finally { watcher.mock.restore(); syncBuiltinESMExports(); }
-  const changed = (path: string) => listener('rename', relative(store.root, path));
+  try {
+    store.startWatching();
+    assert.deepEqual(watcher.mock.calls.map(({ arguments: [path, options] }) => [relative(store.root, String(path)), options]), [
+      ['projects', { recursive: true }], ['features', { recursive: true }],
+    ]);
+  } finally { watcher.mock.restore(); syncBuiltinESMExports(); }
+  const projects = join(store.root, 'projects');
+  const changed = (path: string) => listeners.get(projects)!('rename', relative(projects, path));
 
   const scan = async () => {
     const tasks = await store.listTasks(project);

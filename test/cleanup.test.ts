@@ -3,12 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, realpath, symlink, utimes } from 'node:fs/promises';
+import fs, { mkdtemp, mkdir, writeFile, readFile, rm, lstat, realpath, symlink, utimes } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { ForemanStore } from '../src/core/index.ts';
+import { ForemanStore, withLock } from '../src/core/index.ts';
 import { Worker } from '../src/worker/index.ts';
-import { removeCopy, sweep, buildStorage, temporaryCopy } from '../src/worker/cleanup.ts';
+import { removeCopy, sweep, buildStorage, temporaryCopy, prunePrepared, preparedPruneReport } from '../src/worker/cleanup.ts';
 
 async function fixture(t: any) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-cleanup-')));
@@ -139,6 +140,38 @@ test('sweep respects finished retention and removes expired prepared keys and lo
   assert.equal(await present(recent.worktree!), true); assert.equal(await present(old.worktree!), false);
   assert.equal(await present(oldBuild), false); assert.equal(await present(cache), false); assert.equal(await present(log), false);
   assert.notEqual(f.git('branch', '--list', old.branch!), ''); // Unpushed accepted work stays recoverable.
+});
+
+test('prepared pruning waits for a held snapshot and keeps the two recent copies', async t => {
+  const f = await fixture(t), root = await f.store.path('cache', 'prepared', f.project.id);
+  const snapshots = ['held', 'alternate', 'current'];
+  const now = Date.now();
+  for (const [index, name] of snapshots.entries()) {
+    const copy = join(root, name);
+    await mkdir(copy, { recursive: true });
+    await writeFile(join(copy, 'fixture'), name);
+    const used = new Date(now - (snapshots.length - index) * 60_000);
+    await utimes(copy, used, used);
+  }
+  let held = true;
+  const readdir = fs.readdir;
+  const spy = t.mock.method(fs, 'readdir', (path, options) => {
+    if (path === root) assert.equal(held, false, 'Pruning must take the preparation lock before reading candidates');
+    return readdir(path, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    let pruning!: ReturnType<typeof prunePrepared>;
+    await withLock(root, async () => {
+      pruning = prunePrepared(f.store, f.project.id);
+      assert.equal(await readFile(join(root, 'held', 'fixture'), 'utf8'), 'held');
+      held = false;
+    });
+    assert.deepEqual((await pruning).map(entry => entry.path), [join(root, 'held')]);
+  } finally { spy.mock.restore(); syncBuiltinESMExports(); }
+  for (const name of snapshots.slice(1)) assert.equal(await present(join(root, name)), true);
+  const report = await preparedPruneReport(f.store, f.project.id);
+  assert.ok(report && report.before >= report.after);
 });
 
 test('sweep cannot claim another data folder’s copies or orphan builds, even with a matching task name', async t => {

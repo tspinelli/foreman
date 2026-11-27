@@ -18,7 +18,7 @@ import { relatedTestCommands, validateRepo } from './repositories.ts';
 import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess } from './validation.ts';
 import { modelCatalog, type ModelCatalog } from './models.ts';
 import { EventEmitter } from 'node:events';
-import { watch } from 'node:fs';
+import { lstatSync, watch } from 'node:fs';
 import type { FSWatcher } from 'node:fs';
 import { mkdir, readdir, readFile, stat, lstat, realpath, rm } from 'node:fs/promises';
 import { stripVTControlCharacters } from 'node:util';
@@ -51,11 +51,16 @@ export function usagePeriod(filters: { from?: string; to?: string }) {
   return { from, to };
 }
 
+const watchedTrees = ['projects', 'features'];
+const watchedFiles = new Set(['foreman.json', 'usage.jsonl', 'models.json', 'health.json',
+  'map.json', 'cli-updates.json', 'self-update.json', 'build-speed.json']);
+
 export class ForemanStore {
   root: string;
   changes = new EventEmitter();
-  #watcher?: FSWatcher;
+  #watcher?: FSWatcher[];
   #watchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  #rootStatTimer?: ReturnType<typeof setInterval>;
   #pollTimer?: ReturnType<typeof setInterval>;
   #polling = false;
   #fileStats = new Map<string, string>();
@@ -101,6 +106,7 @@ export class ForemanStore {
         });
       }
     });
+    for (const tree of watchedTrees) await mkdir(await this.path(tree), { recursive: true });
   }
   async path(...parts: string[]): Promise<string> { return safePath(this.root, ...parts); }
   #readPath(...parts: string[]): Promise<string> {
@@ -185,18 +191,48 @@ export class ForemanStore {
   async #write(path: string, content: string | Uint8Array, extra: Partial<Change> = {}) { await atomicWrite(path, content); this.#notify(path, extra); }
   startWatching(): void {
     if (this.#watcher || this.#pollTimer) return;
-    try { this.#watcher = watch(this.root, { recursive: true }, (_event, name) => {
-      const file = name?.toString() ?? '';
-      if (file.startsWith('.git/') || file === '.git' || file.startsWith('cache/') || file === 'cache' || /(?:^|\/)\.[a-f0-9-]{36}\.tmp$/.test(file)) return;
+    const changed = (file: string) => {
+      if (file.split('/').some(part => part.startsWith('.'))) return;
       this.#invalidateReads(join(this.root, file), true);
       clearTimeout(this.#watchTimers.get(file));
       this.#watchTimers.set(file, setTimeout(() => { this.#watchTimers.delete(file); this.#notify(join(this.root, file), { external: true }); }, 35));
-    });
-    this.#watcher.on('error', () => this.#startPolling());
+    };
+    this.#watcher = [];
+    try {
+      const info = (name: string) => lstatSync(join(this.root, name), { throwIfNoEntry: false });
+      const treeIdentity = (name: string) => {
+        const entry = info(name);
+        return entry?.isDirectory() ? `${entry.dev}:${entry.ino}` : undefined;
+      };
+      const fileFingerprint = (name: string) => {
+        const entry = info(name);
+        return entry && `${entry.dev}:${entry.ino}:${entry.mtimeMs}:${entry.ctimeMs}:${entry.size}`;
+      };
+      const trees = new Map(watchedTrees.map(name => [name, treeIdentity(name)]));
+      const files = new Map([...watchedFiles].map(name => [name, fileFingerprint(name)]));
+      for (const [tree, identity] of trees) {
+        if (!identity) throw new Error('Expected a data directory');
+        const watcher = watch(join(this.root, tree), { recursive: true }, (_event, name) => changed(name ? join(tree, name) : tree));
+        this.#watcher.push(watcher);
+        watcher.on('error', () => this.#startPolling());
+      }
+      // A watch on the data root would subscribe to cache events on macOS.
+      this.#rootStatTimer = setInterval(() => {
+        try {
+          for (const [tree, identity] of trees) {
+            if (treeIdentity(tree) !== identity) { this.#startPolling(); return; }
+          }
+          for (const [file, previous] of files) {
+            const current = fileFingerprint(file);
+            if (current !== previous) { files.set(file, current); changed(file); }
+          }
+        } catch { this.#startPolling(); }
+      }, 1000).unref();
     } catch { this.#startPolling(); }
   }
   #startPolling(): void {
-    this.#watcher?.close(); this.#watcher = undefined;
+    clearInterval(this.#rootStatTimer); this.#rootStatTimer = undefined;
+    this.#watcher?.forEach(watcher => watcher.close()); this.#watcher = undefined;
     this.#clearWatchedReads();
     if (this.#pollTimer) return;
     this.changes.emit('warning', 'The file watcher is unavailable; checking the data folder for edits instead.');
@@ -207,7 +243,7 @@ export class ForemanStore {
         const next = new Map<string, string>();
         const visit = async (dir: string) => {
           for (const entry of await entries(dir)) {
-            if (entry.name.startsWith('.') || dir === this.root && entry.name === 'cache') continue;
+            if (entry.name.startsWith('.') || dir === this.root && !(entry.isDirectory() ? watchedTrees.includes(entry.name) : watchedFiles.has(entry.name))) continue;
             const path = await this.path(relative(this.root, dir), entry.name);
             if (entry.isDirectory()) await visit(path);
             else if (entry.isFile()) {
@@ -226,7 +262,7 @@ export class ForemanStore {
     this.#pollTimer = setInterval(() => { void scan(); }, 250); this.#pollTimer.unref();
     void scan();
   }
-  close(): void { this.#watcher?.close(); this.#watcher = undefined; clearInterval(this.#pollTimer); this.#pollTimer = undefined; for (const timer of this.#watchTimers.values()) clearTimeout(timer); this.#watchTimers.clear(); this.#clearWatchedReads(); }
+  close(): void { clearInterval(this.#rootStatTimer); this.#rootStatTimer = undefined; this.#watcher?.forEach(watcher => watcher.close()); this.#watcher = undefined; clearInterval(this.#pollTimer); this.#pollTimer = undefined; for (const timer of this.#watchTimers.values()) clearTimeout(timer); this.#watchTimers.clear(); this.#clearWatchedReads(); }
 
   schedulerShadowEnabled = true;
 

@@ -4,6 +4,7 @@ import { appendFile } from 'node:fs/promises';
 import type { ForemanStore } from '../core/store.ts';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
 import { jobScope, shadowJobNeeds, type Job } from './job-needs.ts';
+import { machineProcesses, type ProcessReading } from './machine-processes.ts';
 import { runProcess } from './runner.ts';
 import { acquireBuildSlot, heavyLane, type BuildRelease } from './build-queue.ts';
 
@@ -29,6 +30,7 @@ export interface Reading {
   cores: number; memory: number; load: number[];
   swapUsed?: number; swapTotal?: number; pressure?: 'normal' | 'warn' | 'critical';
   freePercent?: number;
+  topProcess?: ProcessReading;
 }
 const minute = 60000, week = 7 * 24 * 60 * minute;
 const loadPerCore = 1.5, lowFreePercent = 25;
@@ -52,6 +54,12 @@ async function systemReading(): Promise<Reading> {
   reading.swapTotal = bytes('total'); reading.swapUsed = bytes('used');
   reading.pressure = level === '4' ? 'critical' : level === '2' ? 'warn' : level === '1' ? 'normal' : undefined;
   if (free !== undefined && /^\d+$/.test(free)) reading.freePercent = Number(free);
+  if (overloaded(reading)) {
+    const processes = await machineProcesses().catch(() => undefined);
+    reading.topProcess = reading.load[0] > reading.cores * loadPerCore
+      ? processes?.cpuTop ?? (reading.pressure === 'warn' || reading.pressure === 'critical' ? processes?.memoryTop : undefined)
+      : processes?.memoryTop;
+  }
   return reading;
 }
 let reader: ((fresh: boolean) => Reading | Promise<Reading>) | undefined;
@@ -72,6 +80,7 @@ export function busyReason(r: Reading) {
   const metrics = [`load ${Number(r.load[0].toFixed(1))} on ${r.cores} cores`];
   if (r.freePercent !== undefined) metrics.push(`${r.freePercent}% of memory free`);
   if (r.pressure) metrics.push(`${r.pressure} memory pressure`);
+  if (r.topProcess) metrics.push(`top process: ${r.topProcess.name}`);
   return `The Mac is busy (${metrics.join(', ')}); starting when it calms down`;
 }
 export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachineWait, pollMs = 15000, onWait, criticalOnly = false }: {
