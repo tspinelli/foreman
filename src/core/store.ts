@@ -855,23 +855,58 @@ export class ForemanStore {
       pending(await this.#readChat(await this.#readPath(relative(this.root, dir), 'chat.jsonl'))));
     return structuredClone(messages.find(message => message.id !== currentId));
   }
-  async clearProjectChat(id: string): Promise<void> {
-    for (const name of ['chat.jsonl', 'chat-session.json', 'chat-runs', 'chat-attachments']) {
-      const path = await this.chatPath('project', id, name);
-      await rm(path, { recursive: true, force: true });
-      if (name === 'chat.jsonl') this.#pendingChats.delete(dirname(path));
+  async #chatArchives(scope: 'task' | 'project', id: string) {
+    return jsonLines<{ id: string; messages: ChatMessage[] }>(await textFile(await this.chatPath(scope, id, 'chat-archives.jsonl'), ''));
+  }
+  async chatConversation(scope: 'task' | 'project', id: string, earlier?: string) {
+    const archives = await this.#chatArchives(scope, id);
+    let messages = await this.readChat(scope, id);
+    const owners = new Map(archives.flatMap(archive => archive.messages.map(message => [message.id, archive.id] as const)));
+    if (scope === 'task') {
+      const belongsTo = (message: ChatMessage) => owners.get(message.id) ?? owners.get(message.reply_to ?? '');
+      messages = messages.filter(message => belongsTo(message) === earlier);
+    } else if (earlier) {
+      messages = archives.find(archive => archive.id === earlier)?.messages ?? [];
     }
+    if (earlier && !archives.some(archive => archive.id === earlier)) throw new ForemanError('That conversation could not be found. Choose another conversation.', 404);
+    const conversations = archives.map(archive => {
+      const first = archive.messages.find(message => message.role === 'you') ?? archive.messages[0];
+      return { id: archive.id, title: first.text.trim().split('\n')[0].slice(0, 90) || 'Conversation with images', t: first.t };
+    }).reverse();
+    return { messages, conversations };
+  }
+  async archiveChat(scope: 'task' | 'project', id: string) {
+    const path = await this.chatPath(scope, id, 'chat-archives.jsonl');
+    await withLock(await this.chatPath(scope, id, 'chat-suggestions'), async () => {
+      const { messages } = await this.chatConversation(scope, id);
+      if (scope === 'task' && messages.some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) {
+        throw new ForemanError('Wait for Foreman to finish before starting a new conversation.', 409);
+      }
+      if (messages.length && !(await this.#chatArchives(scope, id)).some(archive => archive.id === messages[0].id)) {
+        await this.#write(path, await textFile(path, '') + JSON.stringify({ id: messages[0].id, messages }) + '\n');
+      }
+      if (scope === 'project') {
+        // Attachment URLs in saved transcripts still point to the original images.
+        for (const name of ['chat.jsonl', 'chat-session.json', 'chat-runs']) {
+          const file = await this.chatPath(scope, id, name);
+          await rm(file, { recursive: true, force: true });
+          if (name === 'chat.jsonl') this.#pendingChats.delete(dirname(file));
+        }
+      }
+    });
+  }
+  async clearProjectChat(id: string): Promise<void> {
+    await this.archiveChat('project', id);
   }
   async saveChat(scope: 'task' | 'project', id: string, message: ChatMessage): Promise<ChatMessage> {
     const path = await this.chatPath(scope, id, 'chat.jsonl');
     await withLock(path, async () => { await this.#write(path, await textFile(path, '') + JSON.stringify(message) + '\n', { chat: { scope, id, message } }); });
     return message;
   }
-  async sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[] = [], beforeSave?: (message: ChatMessage) => Promise<unknown>): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
-    if (scope === 'project') return withLock(await this.chatPath(scope, id, 'chat-control'), () => this.#sendChat(scope, id, text, attachments, beforeSave));
-    return this.#sendChat(scope, id, text, attachments, beforeSave);
+  async sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[] = [], source?: ChatMessage['source'], beforeSave?: (message: ChatMessage) => Promise<unknown>): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
+    return withLock(await this.chatPath(scope, id, 'chat-control'), () => this.#sendChat(scope, id, text, attachments, source, beforeSave));
   }
-  async #sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[] = [], beforeSave?: (message: ChatMessage) => Promise<unknown>): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
+  async #sendChat(scope: 'task' | 'project', id: string, text: string, attachments: AttachmentInput[], source?: ChatMessage['source'], beforeSave?: (message: ChatMessage) => Promise<unknown>): Promise<{ message: ChatMessage; suggest_action?: ChatMessage['suggest_action'] }> {
     if (!Array.isArray(attachments) || attachments.length > 5) throw new ForemanError('Attach at most 5 images.');
     const files = this.#attachments(attachments);
     if (files.some(f => !/\.(png|jpe?g|gif|webp)$/i.test(f.name))) throw new ForemanError('Attach PNG, JPEG, GIF or WebP images.');
@@ -892,7 +927,7 @@ export class ForemanStore {
       else await this.#write(await this.chatPath(scope, id, 'chat-attachments', name), file.bytes);
       images.push({ name, url: `/api/${scope === 'task' ? 'tasks' : 'projects'}/${id}/${scope === 'project' ? 'chat/' : ''}attachments/${encodeURIComponent(name)}` });
     }
-    const message: ChatMessage = { id: randomUUID(), t: new Date().toISOString(), role: 'you', text: text.trim(), attachments: images, state: note ? 'answered' : 'sent', ...(suggest_action ? { suggest_action } : {}) };
+    const message: ChatMessage = { id: randomUUID(), t: new Date().toISOString(), role: 'you', text: text.trim(), attachments: images, ...(source ? { source } : {}), state: note ? 'answered' : 'sent', ...(suggest_action ? { suggest_action } : {}) };
     await beforeSave?.(message);
     await this.saveChat(scope, id, message);
     if (task) await this.appendEvent(id, { t: message.t, type: 'owner-chat', text: `You: ${text.trim()}`, data: {} });

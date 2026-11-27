@@ -38,6 +38,15 @@ const stageKeys = {
   skipped: "idle", "not started": "idle",
 };
 
+export function stageReceipt(task, label, esc) {
+  const stage = task.backlog ? "idle" : {
+    planning: "progress", running: "progress", checking: "progress", landing: "progress",
+    questions: "wait", "plan-ready": "wait", ready: "wait", decision: "wait",
+    stuck: "failed", done: "done",
+  }[task.state] || "idle";
+  return `<span class="stage-receipt" data-created-state data-stage-state="${stage}">${esc(label)}</span>`;
+}
+
 const stuckWord = "Stuck";
 
 export function stageStatePill(state) {

@@ -261,7 +261,7 @@ export type ChatSuggestion = (
 export interface ChatMessage {
   id: string; t: string; role: 'you' | 'agent'; text: string;
   state: 'sent' | 'waiting' | 'answered' | 'failed'; run?: number;
-  attachments?: Attachment[]; suggestions?: ChatSuggestion[];
+  attachments?: Attachment[]; suggestions?: ChatSuggestion[]; source?: 'telegram';
   suggest_action?: 'change-plan' | 'request-changes' | 'retry'; waiting_reason?: string; reply_to?: string;
 }
 export interface ChatSession {

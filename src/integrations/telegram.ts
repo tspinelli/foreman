@@ -633,14 +633,14 @@ export class Telegram {
           await this.#send(connection, 'Received. Foreman has your note.', reply.thread, { reply_parameters: { message_id: message.message_id } }, '').catch(() => {});
           await this.#apply(connection, reply, reply.note, text);
         } else if (!reply.note) {
-          await this.store.sendChat('task', reply.task, text, [], sent =>
+          await this.store.sendChat('task', reply.task, text, [], 'telegram', sent =>
             this.#updateRouting(state => state.messages.push({ ...reply, id: randomBytes(5).toString('hex'), message: message.message_id, incoming: true, intake: undefined, note: undefined, chatMessage: sent.id, chatNoticeAt: undefined, chatNoticeReason: undefined, chatFollowedUp: undefined, active: true })));
         }
       } catch (error) { await this.#send(connection, `<b>${html(error instanceof ForemanError ? error.message : 'Could not send that message.')}</b>`, message.message_thread_id); }
     } else if (!message.reply_to_message) {
       const project = connection.project;
       if (project) {
-        await this.store.sendChat('project', project, text, [], sent =>
+        await this.store.sendChat('project', project, text, [], 'telegram', sent =>
           this.#updateRouting(state => state.messages.push({ id: randomBytes(5).toString('hex'), bot: connection.bot, chat: connection.chat_id!, message: message.message_id, thread: message.message_thread_id, project, chatMessage: sent.id, incoming: true, active: true })));
       }
     }

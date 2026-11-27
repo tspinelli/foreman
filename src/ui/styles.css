@@ -521,11 +521,25 @@ section > .attachments { margin-top: var(--s3); }
 main:has(.dv:not(.task-changes) table.split:not(.wrap)) { max-width: none; }
 
 /* Conversations with agents */
-#chat-host:empty, #pc-actions:empty, #pc-diff:empty { display: none; }
+#chat-host:empty, #pc-diff:empty { display: none; }
+.chat-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
+@media (min-width: 58rem) {
+  .chat-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 17rem); }
+}
+.chat, .chat-side { min-width: 0; overflow-wrap: anywhere; }
+.chat-side :is(button, time) { max-width: 100%; text-align: start; }
+.chat-side .rows li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); }
 .chat-log { list-style: none; margin: 0 0 var(--s4); padding: 0; display: grid; gap: var(--s3); }
-.chat-log li { max-width: 46rem; }
-.chat-log li.me { justify-self: end; background: var(--bg); border-radius: var(--r-lg) var(--r-lg) var(--r-sm) var(--r-lg); padding: var(--s3) var(--s4); }
-.chat-log li.agent { justify-self: start; background: var(--code-bg); border-radius: var(--r-lg) var(--r-lg) var(--r-lg) var(--r-sm); padding: var(--s3) var(--s4); }
+.chat-log > li { max-width: min(100%, 46rem); }
+.chat-log > li.me, .chat-log > li.agent { padding: var(--s3) var(--s4); }
+.chat-log > li.me { justify-self: end; color: var(--ink); }
+.chat-log > li.agent { justify-self: start; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.stage-receipt { display: inline-flex; align-items: center; gap: var(--s2); }
+.stage-receipt::before { content: ""; width: var(--s3); height: var(--s1); border-radius: var(--r-sm); background: var(--stage-bar, var(--line)); }
+.chat-receipt { margin-top: var(--s2); }
+.chat-receipt.working::before { content: ""; display: inline-block; width: var(--s2); height: var(--s2); border-radius: 50%; margin-inline-end: var(--s2); background: var(--progress); }
+.chat .suggestion-row { padding-inline: 0; border-radius: 0; box-shadow: none; }
+.chat form button.quiet { cursor: pointer; }
 .chat-log .who { display: flex; flex-wrap: wrap; gap: var(--s3); font-size: 0.82rem; font-weight: 600; color: var(--soft); margin-bottom: 0.15rem; }
 .chat-log .who time { font-weight: 400; }
 .chat-form textarea { min-height: 3.4rem; }
@@ -623,7 +637,7 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 #queue-rows .rows { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-md); }
 #queue-bar:empty, #queue-message:empty { margin-top: 0; }
 .chat-body { margin-top: var(--s4); }
-.chat-log li { min-width: 0; width: fit-content; }
+.chat-log > li { min-width: 0; width: fit-content; }
 .ins-bars, .ins-track, .dv-stat { font-variant-numeric: tabular-nums; }
 .card > h2 + p, .card > h2 + .actions { margin-top: var(--s3); }
 .card.form > h2 + p { margin-top: 0; }
@@ -889,10 +903,10 @@ html { overflow-anchor: none; }
 .stage-button { --stage-bar: var(--button-line); display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--s1); min-width: 0;
   padding: var(--s2) var(--s3); text-align: start; border-radius: var(--r-card-small); }
 .stage-button::before { content: ""; height: var(--r-sm); border-radius: var(--r-sm); background: var(--stage-bar); margin-bottom: var(--s1); }
-.stage-button[data-stage-state="done"] { --stage-bar: var(--accent); }
-.stage-button[data-stage-state="progress"] { --stage-bar: var(--progress); }
-.stage-button[data-stage-state="wait"] { --stage-bar: var(--wait-line); }
-.stage-button[data-stage-state="failed"] { --stage-bar: var(--bad-line); }
+:is(.stage-button, .stage-receipt)[data-stage-state="done"] { --stage-bar: var(--accent); }
+:is(.stage-button, .stage-receipt)[data-stage-state="progress"] { --stage-bar: var(--progress); }
+:is(.stage-button, .stage-receipt)[data-stage-state="wait"] { --stage-bar: var(--wait-line); }
+:is(.stage-button, .stage-receipt)[data-stage-state="failed"] { --stage-bar: var(--bad-line); }
 .stage-button[aria-pressed="true"] { border-color: var(--ink); }
 .stage-button[aria-pressed="true"] strong { text-decoration: underline; text-underline-offset: var(--s1); }
 .stage-label { color: var(--soft); font-size: 0.8125rem; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

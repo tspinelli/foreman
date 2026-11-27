@@ -447,9 +447,13 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       res.writeHead(200, { 'Content-Type': contentType(match[2]), 'Content-Length': bytes.length, 'Cache-Control': 'no-cache', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(match[2])}` });
       return res.end(bytes);
     }
+    if ((match = path.match(/^\/api\/(tasks|projects)\/([^/]+)\/chat\/earlier(?:\/([^/]+))?$/)) && method === 'GET') {
+      return send(res, await store.chatConversation(match[1] === 'tasks' ? 'task' : 'project', match[2], match[3]));
+    }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/chat$/))) {
-      if (method === 'GET') return send(res, { messages: await store.readChat('task', match[1]) });
+      if (method === 'GET') return send(res, await store.chatConversation('task', match[1]));
       if (method === 'POST') { const input = await body(req); return send(res, await store.sendChat('task', match[1], input.text, input.attachments)); }
+      if (method === 'DELETE') { await withLock(await store.chatPath('task', match[1], 'chat-control'), () => store.archiveChat('task', match![1])); return send(res, await store.chatConversation('task', match[1])); }
       throw new ForemanError('That request method is not supported here.', 405);
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/chat(?:\/(diff|task))?$/))) {

@@ -1,3 +1,5 @@
+import { stageReceipt } from "./stage-rail.js";
+
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const choices = [
   ["ordered", "One after another, in this order"],
@@ -42,7 +44,7 @@ export function installSuggestionLists(api, stateWord) {
       if (!this.busy) void this.load();
     }
 
-    get path() { return this.dataset.key; }
+    get path() { return this.dataset?.key; }
 
     async load() {
       try {
@@ -58,6 +60,7 @@ export function installSuggestionLists(api, stateWord) {
       const { project, source_project, feature_name, features, suggestion_note, pending } = this.data;
       const together = this.rows.filter(row => !row.alternative && !row.task);
       const batch = !pending && together.length >= 2;
+      const actionClass = this.path?.includes("/suggested-tasks/chat/") ? "quiet" : "primary";
       const ordered = together.some(row => row.order_reason || row.after?.length);
       const flat = this.path.endsWith("/suggested-tasks/research");
       this.innerHTML = `${suggestion_note ? `<p class="hint">${esc(suggestion_note)}</p>` : ""}<ul class="rows${flat ? " flat" : ""}">${this.rows.map(row => {
@@ -85,16 +88,16 @@ export function installSuggestionLists(api, stateWord) {
         <div class="actions compact suggestion-options">
           <label>Run them <select data-mode>${choices.map(([value, label]) => `<option value="${value}" ${value === (this.mode ?? (ordered ? "ordered" : "parallel")) ? "selected" : ""}>${label}</option>`).join("")}</select></label>
           <label>Land on <select data-feature><option value="">Project base</option>${features.map(f => `<option value="${esc(f.branch)}">${esc(f.name)}</option>`).join("")}${feature_name ? `<option value="new">A new feature: ${esc(feature_name)}</option>` : ""}</select></label>
-          <button type="button" class="primary" data-batch>Make all ${together.length} tasks</button>
+          <button type="button" class="${actionClass}" data-batch>Make all ${together.length} tasks</button>
         </div><p class="hint">Queued coding tasks will ask you to approve their plans before coding starts.</p>` : ""}
-      ${pending ? '<p class="hint">Making this set was interrupted. Finish making it to keep the chosen order and destination.</p><button type="button" class="primary" data-resume>Finish making the tasks</button>' : ""}
+      ${pending ? `<p class="hint">Making this set was interrupted. Finish making it to keep the chosen order and destination.</p><button type="button" class="${actionClass}" data-resume>Finish making the tasks</button>` : ""}
       <p class="hint" role="status" data-status></p>`;
       if (batch && this.feature !== undefined) this.querySelector("[data-feature]").value = this.feature;
     }
 
     result(task) {
       const state = task.backlog ? "In the backlog" : stateWord(task);
-      return `<span class="hint actions flush" data-created="${esc(task.id)}"><a href="/t/${encodeURIComponent(task.id)}">${esc(task.id)}</a>${task.position ? `<span>${task.position} of ${task.total}</span>` : ""}<span data-created-state>${esc(state)}</span></span>`;
+      return `<span class="hint actions flush" data-created="${esc(task.id)}"><a href="/t/${encodeURIComponent(task.id)}">${esc(task.id)}</a>${task.position ? `<span>${task.position} of ${task.total}</span>` : ""}${this.path?.includes("/suggested-tasks/chat/") ? stageReceipt(task, state, esc) : `<span data-created-state>${esc(state)}</span>`}</span>`;
     }
 
     async updateState(id) {
@@ -103,7 +106,11 @@ export function installSuggestionLists(api, stateWord) {
         const { task } = await api(`/api/tasks/${encodeURIComponent(id)}?summary=related`);
         for (const row of this.rows.filter(row => row.task?.id === id)) Object.assign(row.task, task);
         const status = [...this.querySelectorAll("[data-created]")].find(el => el.dataset.created === id)?.querySelector("[data-created-state]");
-        if (status) status.textContent = task.backlog ? "In the backlog" : stateWord(task);
+        if (status) {
+          const state = task.backlog ? "In the backlog" : stateWord(task);
+          if (status.dataset.stageState) status.outerHTML = stageReceipt(task, state, esc);
+          else status.textContent = state;
+        }
       } catch {}
     }
 
@@ -152,6 +159,7 @@ export function installSuggestionLists(api, stateWord) {
       }
       const controls = [...this.querySelectorAll("button:enabled, select:enabled")];
       this.busy = true;
+      this.setAttribute("aria-busy", "true");
       controls.forEach(control => { control.disabled = true; });
       const status = this.querySelector("[data-status]");
       status.textContent = "Making tasks…";
@@ -171,7 +179,7 @@ export function installSuggestionLists(api, stateWord) {
         status.textContent = error.message;
         controls.forEach(control => { control.disabled = false; });
         button.focus();
-      } finally { this.busy = false; }
+      } finally { this.busy = false; this.removeAttribute("aria-busy"); }
     }
   });
 }

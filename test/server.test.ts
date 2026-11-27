@@ -270,7 +270,7 @@ test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a tas
   assert.equal((await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Unsafe', request: 'No', attachments: [{ name: '../escape', base64: 'aGk=' }] })).status, 400);
   assert.equal((await json('/api/projects/ibird-react/tasks', 'POST', { title: '' })).status, 400);
   assert.equal((await json(`/api/tasks/${id}/actions/start`, 'POST', {})).status, 400);
-  assert.deepEqual((await json('/api/projects/ibird-react/chat')).data, { messages: [], changes: false });
+  assert.deepEqual((await json('/api/projects/ibird-react/chat')).data, { messages: [], conversations: [], changes: false });
   const chat = await json('/api/projects/ibird-react/chat', 'POST', { text: 'Fix the heading.' });
   assert.equal(chat.data.message.state, 'sent');
   assert.equal((await json('/api/projects/ibird-react/chat/task', 'POST', {})).status, 409);

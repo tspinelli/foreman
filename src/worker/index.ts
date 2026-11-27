@@ -589,7 +589,7 @@ export class Worker {
     // Checks and Try it may still be using shared files in an existing task copy.
     if (!readCurrent && !task?.worktree) await shareFiles(project, root, undefined, true);
     const cwd = await workdir(root, project.subdir);
-    const history = (await this.store.readChat(scope, id)).filter(m => m.state === 'answered' || m.id === message.id).map(m => `${m.role}: ${m.text}`).join('\n\n');
+    const history = (await this.store.chatConversation(scope, id)).messages.filter(m => m.state === 'answered' || m.id === message.id).map(m => `${m.role}: ${m.text}`).join('\n\n');
     const actionLabel = message.suggest_action === 'change-plan' ? 'Change the plan' : message.suggest_action === 'request-changes' ? 'Request changes' : 'Try again';
     const buttons = task ? await taskButtons(this.store, task, project) : [];
     const suggestAction = message.suggest_action && buttons.some(button => button.label === actionLabel && !button.ownerOnly) ? message.suggest_action : undefined;
@@ -1643,7 +1643,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     }
     let prompt = followUp ? extra : await promptFor(this.store, project, promptTask, step, extra, extraRead, context_bytes, independence);
     if (continuation && independence !== 'fresh-session') {
-      prompt += `\nConversation history:\n${(await this.store.readChat('task', ctx.id)).map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
+      prompt += `\nConversation history:\n${(await this.store.chatConversation('task', ctx.id)).messages.map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
     const effort = followUp ? { requested: 'low' as const, source: 'auto' as const, reason: 'A short follow-up for missing test verdicts.' } : escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : !trialRule && !categoryRule && step === 'review' && task.state === 'running' && task.decision
@@ -2556,9 +2556,9 @@ async function idleProjectChat(store: ForemanStore, id: string) {
 async function chatCopyPresent(session: ChatSession) {
   return session.prepared !== false || await lstat(session.worktree).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
 }
-export async function projectChatInfo(store: ForemanStore, id: string): Promise<{ messages: ChatMessage[]; changes: boolean }> {
-  const messages = await store.readChat('project', id), session = await store.readChatSession(id);
-  return { messages, changes: session && await chatCopyPresent(session) ? await hasChanges(session as Task, AbortSignal.timeout(20000)) : false };
+export async function projectChatInfo(store: ForemanStore, id: string) {
+  const conversation = await store.chatConversation('project', id), session = await store.readChatSession(id);
+  return { ...conversation, changes: session && await chatCopyPresent(session) ? await hasChanges(session as Task, AbortSignal.timeout(20000)) : false };
 }
 export async function projectChatDiff(store: ForemanStore, id: string, full = false): Promise<{ diff: string; head?: string }> {
   const session = await store.readChatSession(id);

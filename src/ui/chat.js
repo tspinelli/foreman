@@ -13,17 +13,17 @@ const mounted = new Set();
 // Called by the board for every `chat` event from the server.
 export function chatEvent(data) { for (const m of mounted) if (m.scope === data.scope && m.id === data.id) m.receive(data.message); }
 
-export function isOpen(scope, id) { return [...mounted].some((m) => m.scope === scope && m.id === id && m.host.isConnected && !m.host.closest?.("details:not([open]), details[hidden]")); }
+export function isOpen(scope, id) { return [...mounted].some((m) => m.scope === scope && m.id === id && m.current() && m.host.isConnected && !m.host.closest?.("details:not([open]), details[hidden]")); }
 
-export function mountChat(host, { scope, id, project, api, title, hint, md, onSuggest, onChange, onSeen, patch = (el, html) => { el.innerHTML = html; } }) {
+export function mountChat(host, { scope, id, project, api, title, hint, md, onSuggest, onChange, onSeen, onConvert, patch = (el, html) => { el.innerHTML = html; } }) {
   const base = scope === "task" ? `/api/tasks/${encodeURIComponent(id)}/chat` : `/api/projects/${encodeURIComponent(id)}/chat`;
   // Another page may leave a message ready to send here (for example a failed release's output).
   let handed = ""; try { const k = "foreman-chat-draft-" + scope + "-" + id; handed = sessionStorage.getItem(k) || ""; sessionStorage.removeItem(k); } catch {}
-  const state = { messages: null, error: null, sending: false, draft: handed, files: [], applying: null };
-  const self = { scope, id, host, receive };
+  const state = { messages: null, error: null, sending: false, draft: handed, files: [], applying: null, conversations: [], earlier: null, switching: false, changes: false };
+  const self = { scope, id, host, receive, current: () => !state.earlier };
 
   const pending = [];
-  let fresh = null, jump = null, freshTimer;
+  let fresh = null, jump = null, freshTimer, disposed = false;
   const target = () => [...host.querySelectorAll("[data-reply]")].find((el) => el.dataset.reply === jump);
   function jumpToReply(focus = true) {
     const el = target();
@@ -36,31 +36,72 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   }
   function receive(message) {
     if (!state.messages) { pending.push(message); return; }
+    if (message.reply_to && !state.messages.some(m => m.id === message.reply_to)) return;
+    if (disposed) return;
     const i = state.messages.findIndex((m) => m.id === message.id);
     const reply = message.role === "agent" && message.state === "answered" && (i < 0 || state.messages[i].state !== "answered");
     const nearBottom = innerHeight + scrollY >= document.body.scrollHeight - 120;
-    if (reply) {
+    if (reply && !state.earlier) {
       fresh = message.id; jump = message.id;
       clearTimeout(freshTimer); freshTimer = setTimeout(() => { fresh = null; host.querySelectorAll(".fresh").forEach((el) => el.classList.remove("fresh")); }, 4000);
     }
     if (i >= 0) state.messages[i] = message; else state.messages.push(message);
     paint();
-    if (i >= 0 && message.suggestions?.some(createsTask)) {
+    if (!state.earlier && i >= 0 && message.suggestions?.some(createsTask)) {
       const element = [...host.querySelectorAll("[data-reply]")].find(el => el.dataset.reply === message.id);
       element?.querySelector("foreman-suggestions")?.reload();
     }
-    if (reply && nearBottom) jumpToReply(false); if (message.role === "agent") onChange?.();
+    if (reply && !state.earlier && nearBottom) jumpToReply(false);
+    if (message.role === "agent") onChange?.(undefined, !!state.earlier);
   }
   async function load() {
-    try { const d = await api(base); state.messages = d.messages || []; state.error = null; onChange?.(d); } catch (e) { state.error = e.message; }
+    try {
+      const d = await api(base);
+      if (disposed) return;
+      state.messages = d.messages || [];
+      state.conversations = d.conversations || [];
+      state.changes = d.changes;
+      state.error = null;
+      onChange?.(d, !!state.earlier);
+    } catch (e) { state.error = e.message; }
+    if (disposed) return;
     paint();
     if (state.messages) for (const message of pending.splice(0)) receive(message);
-    if (host.isConnected) onSeen?.(scope, id, state.messages);
+    if (host.isConnected && !state.earlier) onSeen?.(scope, id, state.messages);
+  }
+  async function switchConversation(choice) {
+    if (state.switching || state.sending || state.applying || host.querySelector("foreman-suggestions[aria-busy=true]")) return;
+    if (choice === "new" && scope === "project" && state.changes &&
+      !confirm("Start a new conversation and discard the unconverted code changes? Your messages will be saved.")) return;
+    state.switching = true; state.error = null; paint();
+    try {
+      if (choice === "new") {
+        await api(base, { method: "DELETE" });
+        state.earlier = null; jump = null;
+        await load();
+      } else if (choice === "current") {
+        state.earlier = null;
+        await load();
+      } else {
+        const { messages } = await api(`${base}/earlier/${encodeURIComponent(choice)}`);
+        state.earlier = { id: choice, messages };
+        onChange?.(undefined, true);
+        jump = null;
+      }
+    } catch (e) { state.error = e.message; }
+    state.switching = false;
+    if (disposed) return;
+    paint();
+    host.querySelector(state.earlier ? "[data-conversation-title]" : "textarea")?.focus();
   }
   async function send() {
-    const text = state.draft.trim(); if ((!text && !state.files.length) || state.sending) return;
+    const text = state.draft.trim(); if ((!text && !state.files.length) || state.sending || state.switching || state.earlier) return;
     state.sending = true; state.error = null; host.querySelector("textarea").disabled = true; paint();
-    try { const { message } = await api(base, { method: "POST", body: { text, attachments: state.files.map(({ name, base64 }) => ({ name, base64 })) } }); state.draft = ""; const field = host.querySelector("textarea"); field.value = ""; fitText(field); state.files = []; if (!state.messages?.some(m => m.id === message.id)) receive(message); }
+    try {
+      const { message } = await api(base, { method: "POST", body: { text, attachments: state.files.map(({ name, base64 }) => ({ name, base64 })) } });
+      state.draft = ""; const field = host.querySelector("textarea"); field.value = ""; fitText(field); state.files = [];
+      if (!state.messages?.some(m => m.id === message.id)) receive(message);
+    }
     catch (e) { state.error = e.message; }
     state.sending = false; paint(); host.querySelector("textarea")?.focus();
   }
@@ -80,34 +121,69 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   const labels = { amend: 'Add to this task', 'project-setting': 'Apply project setting', setting: 'Apply setting', rule: 'Apply rule', skill: 'Apply skill', agent: 'Apply agent' };
   function suggestionCard(s, message, index) {
     const summary = s.title || s.text || s.name || JSON.stringify(s.changes);
-    return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? `: <a class="tnum" href="/t/${encodeURIComponent(s.done)}">${esc(s.done)}</a>` : ''}</p>` : `<button type="button" class="primary" data-apply="${esc(message.id)}" data-index="${index}" ${state.applying ? 'disabled' : ''}>${esc(labels[s.type] || 'Apply')}</button>`}</div>`;
+    return `<div class="card"><p>${esc(summary)}</p>${s.content ? `<details class="adv"><summary>Proposed content</summary><pre>${esc(s.content)}</pre></details>` : ''}${s.done ? `<p class="hint">Done${s.done !== 'Done' ? `: <a class="tnum" href="/t/${encodeURIComponent(s.done)}">${esc(s.done)}</a>` : ''}</p>` : `<button type="button" class="quiet" data-apply="${esc(message.id)}" data-index="${index}" ${state.applying ? 'disabled' : ''}>${esc(labels[s.type] || 'Apply')}</button>`}</div>`;
   }
   const createsTask = s => s.type === "task" || s.type === "research";
+  function archivedSuggestions(message) {
+    const suggestions = (message.suggestions || []).filter(createsTask);
+    return suggestions.length ? `<ul class="rows">${suggestions.map(s => `<li>${esc(s.title)}${s.done ? ` (created as <a href="/t/${encodeURIComponent(s.done)}">${esc(s.done)}</a>)` : ""}</li>`).join("")}</ul>` : "";
+  }
+  function receipt(message, replies) {
+    if (message.role !== "you") return "";
+    const pending = !state.earlier && !replies.has(message.id) && (message.state === "sent" || message.state === "waiting");
+    const working = pending && (message.state === "sent" || message.waiting_reason === "Answering now.");
+    const text = pending ? `Received. ${message.waiting_reason || "Waiting for the worker to start."}`
+      : !replies.has(message.id) && message.state === "answered" ? "Received. Your message was saved."
+      : "Received.";
+    return `<p class="hint chat-receipt${working ? " working" : ""}" role="status">${esc(text)}</p>`;
+  }
+  function conversationSide(list) {
+    const created = [...new Set(list.flatMap(m => (m.suggestions || []).filter(s => createsTask(s) && s.done).map(s => s.done)))];
+    const pendingTask = scope === "task" && state.messages?.some(m => m.role === "you" && ["sent", "waiting"].includes(m.state));
+    const disabled = state.switching || state.sending || state.applying;
+    return `<aside class="chat-side stack" aria-label="Conversation controls">
+      <section class="card stack"><h3>What this conversation can do</h3>
+        <p class="hint">${scope === "project" ? "Foreman can read the project’s main code and make small changes in its own copy." : "Foreman can read this task’s plan, changes and results. Use the task’s controls to change the work."}</p>
+        <p class="hint">${created.length ? `Tasks created so far ${created.map(id => `<a href="/t/${encodeURIComponent(id)}">${esc(id)}</a>`).join(", ")}` : "No tasks have been created in this conversation yet."}</p>
+        ${onConvert && !state.earlier && list.length ? `<button type="button" class="quiet" data-convert ${disabled ? "disabled" : ""}>${state.changes ? "Turn these changes into a task" : "Turn this into a task"}</button>` : ""}
+        <button type="button" class="quiet" data-conversation="new" ${disabled || pendingTask || !state.messages?.length ? "disabled" : ""}>Start a new conversation</button>
+        <p class="hint">${pendingTask ? "Wait for Foreman to finish before starting fresh." : "Starting fresh saves the current messages under Earlier conversations."}</p>
+      </section>
+      <details class="adv card" data-key="earlier-conversations"><summary>Earlier conversations</summary>
+        ${state.conversations.length ? `<ul class="rows"><li><button type="button" class="quiet" data-conversation="current" aria-pressed="${!state.earlier}" ${disabled ? "disabled" : ""}>Current conversation</button></li>
+          ${state.conversations.map(c => `<li><button type="button" class="quiet" data-conversation="${esc(c.id)}" aria-pressed="${state.earlier?.id === c.id}" ${disabled ? "disabled" : ""}>${esc(c.title)}</button><time class="hint" datetime="${esc(c.t)}">${esc(new Date(c.t).toLocaleDateString())}</time></li>`).join("")}</ul>`
+          : `<p class="empty">Earlier conversations will appear here after you start a new one.</p>`}
+      </details>
+    </aside>`;
+  }
   function paint() {
     const previous = host.querySelector("textarea");
     const hadFocus = previous && previous === document.activeElement;
     const selection = hadFocus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd, document.activeElement.scrollTop] : null;
-    const list = state.messages || [];
-    patch(host, `<section class="chat card"><div class="sec-head"><h2>${esc(typeof title === "function" ? title() : title)}</h2></div>
+    const list = state.earlier?.messages || state.messages || [];
+    const replies = new Set(list.filter(m => m.role === "agent").map(m => m.reply_to));
+    const currentTitle = typeof title === "function" ? title() : title;
+    patch(host, `<section class="chat-layout"><section class="chat"><div class="sec-head"><h2 tabindex="-1" data-conversation-title>${esc(state.earlier ? "Earlier conversation" : currentTitle)}</h2></div>
       <div class="chat-body">
-        ${list.length ? `<ol class="chat-log">${list.map((m) => `<li tabindex="-1" data-reply="${esc(m.id)}" class="${m.role === "you" ? "me" : "agent"}${fresh === m.id ? " fresh" : ""}"><div class="who"><span>${m.role === "you" ? "You" : "Agent"}</span><time>${esc(clock(m.t))}</time></div>
+        ${list.length ? `<ol class="chat-log">${list.map((m) => `<li tabindex="-1" data-reply="${esc(m.id)}" class="${m.role === "you" ? "me" : "agent"}${fresh === m.id ? " fresh" : ""}"><div class="who"><span>${m.role === "you" ? "You" : "Foreman"}</span>${m.source === "telegram" ? "<span>from Telegram</span>" : ""}<time datetime="${esc(m.t)}">${esc(clock(m.t))}</time></div>
           <div class="prose">${m.role === "agent" && md ? md(m.text) : `<p>${esc(m.text)}</p>`}</div>
           ${m.attachments?.length ? `<div class="attachments">${m.attachments.map(a => imagePreview(a.url, a.name)).join('')}</div>` : ''}
+          ${receipt(m, replies)}
+          ${state.earlier ? archivedSuggestions(m) : `
           ${(m.suggestions || []).map((s, i) => createsTask(s) ? "" : suggestionCard(s, m, i)).join('')}
           ${m.suggestions?.some(createsTask) ? suggestionList(scope === "task" ? "tasks" : "projects", id, "chat", m.id) : ""}
           <div class="actions compact"><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="task">New task from this</button><button type="button" class="quiet" data-message="${esc(m.id)}" data-work="research">Research this</button>${scope === 'task' ? `<button type="button" class="quiet" data-message="${esc(m.id)}" data-work="amend">Add to this task</button>` : ''}</div>
-          ${m.role === "you" && (m.state === "sent" || m.state === "waiting") ? `<p class="hint" role="status">Received. ${esc(m.waiting_reason || "Waiting for the worker to start.")}</p>` : ""}
-          ${m.state === "failed" ? `<p class="inline-error">This message didn't go through.</p>` : ""}
-          ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions compact"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}</li>`).join("")}
-          </ol>` : `<p class="empty">Send a message to start a conversation about this project or task.</p>`}
+          ${m.suggest_action && SUGGEST[m.suggest_action] && onSuggest ? `<div class="actions compact"><button type="button" data-suggest="${esc(m.suggest_action)}" data-text="${esc(list.find((x) => x.id === m.reply_to)?.text || "")}">${SUGGEST[m.suggest_action]}</button></div>` : ""}`}
+          ${m.role === "you" && m.state === "failed" ? `<p class="inline-error">Foreman could not answer this message. Try sending it again.</p>` : ""}</li>`).join("")}</ol>` : `<p class="empty">Send a message to start a conversation about this project or task.</p>`}
         ${jump ? `<button type="button" class="chat-jump">New reply</button>` : ""}
-        <form class="chat-form"><label class="soft" for="chat-${esc(scope)}-text">${esc(typeof hint === "function" ? hint() : hint)}</label>
-          <textarea id="chat-${esc(scope)}-text" rows="2" ${state.sending ? "disabled" : ""}>${esc(state.draft)}</textarea>
-          <p><button type="button" class="quiet" data-attach ${state.sending ? 'disabled' : ''}>Attach an image</button><input type="file" accept="image/*" multiple hidden ${state.sending ? 'disabled' : ''}> or paste or drop one here</p>
-          <div class="files">${state.files.map((f, i) => `<span class="thumb">${imagePreview(f.preview, f.label)} <button type="button" class="thumb-remove" data-remove="${i}" ${state.sending ? 'disabled' : ''} aria-label="Remove ${esc(f.label)}">×</button></span>`).join('')}</div>
-          <div class="actions compact"><button class="primary" ${state.sending ? "disabled" : ""}>${state.sending ? "Sending…" : "Send"}</button><span class="hint">⌘ Return to send</span></div>
-          ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}</form>
-      </div></section>`, paint);
+        ${state.earlier ? `<p class="hint">This is a saved transcript. Choose Current conversation to send a message.</p>` : `<form class="chat-form card"><label for="chat-${esc(scope)}-text">Message</label><p class="hint" id="chat-${esc(scope)}-hint">${esc(typeof hint === "function" ? hint() : hint)}</p>
+          <textarea id="chat-${esc(scope)}-text" rows="2" aria-describedby="chat-${esc(scope)}-hint" ${state.sending || state.switching ? "disabled" : ""}>${esc(state.draft)}</textarea>
+          <p><button type="button" class="quiet" data-attach ${state.sending || state.switching ? 'disabled' : ''}>Attach an image</button><input type="file" accept="image/*" multiple hidden ${state.sending || state.switching ? 'disabled' : ''}> or paste or drop one here</p>
+          <div class="files">${state.files.map((f, i) => `<span class="thumb">${imagePreview(f.preview, f.label)} <button type="button" class="thumb-remove" data-remove="${i}" ${state.sending || state.switching ? 'disabled' : ''} aria-label="Remove ${esc(f.label)}">×</button></span>`).join('')}</div>
+          <div class="actions compact"><button class="primary" ${state.sending || state.switching ? "disabled" : ""}>${state.sending ? "Sending…" : "Send"}</button><span class="hint">⌘ Return to send</span></div>
+          </form>`}
+          ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}
+      </div></section>${conversationSide(list)}</section>`, paint);
     const t = host.querySelector("textarea");
     if (!t) return;
     if (t !== previous || !t.style.height) fitText(t);
@@ -115,32 +191,41 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
   }
   host.addEventListener("input", (e) => { if (e.target.tagName === "TEXTAREA") { state.draft = e.target.value; fitText(e.target); } });
   host.addEventListener("submit", (e) => { e.preventDefault(); send(); });
-  host.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } });
+  host.addEventListener("keydown", (e) => { if (e.target.closest(".chat-form") && e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } });
   host.addEventListener("click", (e) => { if (e.target.closest(".chat-jump")) jumpToReply(); const b = e.target.closest("[data-suggest]"); if (b) onSuggest(b.dataset.suggest, b.dataset.text); });
 
   host.addEventListener('change', e => { if (e.target.type === 'file') addFiles([...e.target.files]); });
   host.addEventListener('paste', e => {
-    if (!e.target.closest('.chat-form') || state.sending) return;
+    if (!e.target.closest('.chat-form') || state.sending || state.switching) return;
     const files = [...(e.clipboardData?.files || [])];
     if (!files.length) files.push(...[...(e.clipboardData?.items || [])].filter(i => i.kind === 'file' && i.type.startsWith('image/')).map(i => i.getAsFile()).filter(Boolean));
     if (files.length) { e.preventDefault(); addFiles(files); }
   });
   host.addEventListener('dragover', e => { if (e.target.closest('.chat-form')) e.preventDefault(); });
-  host.addEventListener('drop', e => { if (!e.target.closest('.chat-form') || state.sending) return; e.preventDefault(); addFiles([...e.dataTransfer.files]); });
+  host.addEventListener('drop', e => { if (!e.target.closest('.chat-form') || state.sending || state.switching) return; e.preventDefault(); addFiles([...e.dataTransfer.files]); });
   host.addEventListener('click', async e => {
+    const conversation = e.target.closest("[data-conversation]");
+    if (conversation) { await switchConversation(conversation.dataset.conversation); return; }
+    if (e.target.closest("[data-convert]") && onConvert) {
+      state.switching = true; state.error = null; paint();
+      try { await onConvert(); } catch (error) { state.error = error.message; }
+      state.switching = false;
+      if (!disposed) paint();
+      return;
+    }
     if (e.target.closest('[data-attach]')) { host.querySelector('input[type=file]').click(); return; }
     const remove = e.target.closest('[data-remove]');
     if (remove) { state.files.splice(Number(remove.dataset.remove), 1); paint(); return; }
     const apply = e.target.closest('[data-apply]'), work = e.target.closest('[data-work]');
-    if (!apply && !work) return;
+    if ((!apply && !work) || state.switching || state.earlier) return;
     state.error = null;
     try {
       if (apply) {
         state.applying = apply.dataset.apply; paint();
-        const result = await api(`${base}/suggestions/${encodeURIComponent(apply.dataset.apply)}/${apply.dataset.index}`, { method: 'POST', body: apply.dataset.project ? { project: apply.dataset.project } : {} }); receive(result.message); onChange?.();
+        const result = await api(`${base}/suggestions/${encodeURIComponent(apply.dataset.apply)}/${apply.dataset.index}`, { method: 'POST', body: apply.dataset.project ? { project: apply.dataset.project } : {} }); receive(result.message);
       } else {
         const message = state.messages.find(m => m.id === work.dataset.message);
-        if (work.dataset.work === 'amend') { await api(`/api/tasks/${encodeURIComponent(id)}/amend`, { method: 'POST', body: { text: message.text } }); work.textContent = 'Added'; work.disabled = true; onChange?.(); return; }
+        if (work.dataset.work === 'amend') { await api(`/api/tasks/${encodeURIComponent(id)}/amend`, { method: 'POST', body: { text: message.text } }); work.textContent = 'Added'; work.disabled = true; return; }
         const p = project || id;
         sessionStorage.setItem('foreman-new-task-draft-' + p, JSON.stringify({ title: message.text.split('\n')[0].slice(0, 100), request: message.text, kind: work.dataset.work }));
         location.href = `/p/${encodeURIComponent(p)}`;
@@ -151,5 +236,5 @@ export function mountChat(host, { scope, id, project, api, title, hint, md, onSu
 
   addEventListener("scroll", checkJump, { passive: true });
   mounted.add(self); load();
-  return { reload: load, repaint: paint, unmount: () => { mounted.delete(self); clearTimeout(freshTimer); removeEventListener("scroll", checkJump); }, count: () => (state.messages || []).length };
+  return { reload: load, repaint: paint, setChanges: changes => { if (state.changes !== changes) { state.changes = changes; paint(); } }, unmount: () => { disposed = true; mounted.delete(self); clearTimeout(freshTimer); removeEventListener("scroll", checkJump); }, count: () => (state.messages || []).length };
 }

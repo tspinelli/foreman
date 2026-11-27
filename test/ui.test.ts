@@ -11,7 +11,7 @@ import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
-import { bindStageRail, compactStageRail, duration, releaseRail, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
+import { bindStageRail, compactStageRail, duration, releaseRail, stageRail, stageReceipt, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { taskStop } from '../src/ui/page-task-stop.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
@@ -1261,14 +1261,19 @@ test('research report renders findings, empty suggestions and older reports', ()
   assert.doesNotMatch(html, /foreman-suggestions/);
 });
 
-test('suggestion controls default dependent work to ordered and offer alternatives individually', async () => {
+async function loadSuggestionList(api: Function = () => {}) {
   const source = await readFile(new URL('../src/ui/suggested-tasks.js', import.meta.url), 'utf8');
   class Element { innerHTML = ''; dataset = { key: '/api/tasks/r/suggested-tasks/research' }; }
   let List: any;
-  runInNewContext(source.replace(/^export /gm, '') + '\ninstallSuggestionLists(() => {}, () => "Queued");', {
+  runInNewContext(source.replace(/^import .*\n/gm, '').replace(/^export /gm, '') + '\ninstallSuggestionLists(api, () => "Queued");', {
+    api, stageReceipt,
     HTMLElement: Element, customElements: { define: (_name: string, constructor: unknown) => { List = constructor; } },
   });
-  const list = new List();
+  return new List();
+}
+
+test('suggestion controls default dependent work to ordered and offer alternatives individually', async () => {
+  const list = await loadSuggestionList();
   list.data = { project: 'trial', source_project: 'trial', feature_name: 'Offline reading', features: [] };
   list.rows = [{ index: 0, title: 'Save', size: 'small', evidence: { title: 'Offline copy', detail: 'No local copy exists.' } }, { index: 1, title: 'Open', order_reason: '2 builds on 1.' }];
   list.paint();
@@ -1285,6 +1290,32 @@ test('suggestion controls default dependent work to ordered and offer alternativ
   list.dataset.key = '/api/tasks/r/suggested-tasks/options';
   list.paint();
   assert.match(list.innerHTML, /<ul class="rows"><li class="card suggestion-row"/);
+});
+
+test('making a chat suggestion replaces the button with the linked task and its stage', async () => {
+  const posts: string[] = [];
+  const list = await loadSuggestionList(async (path: string, options?: { method: string }) => {
+    if (options?.method === 'POST') posts.push(path);
+    return { task: { id: 'trial-0001', state: 'queued' } };
+  });
+  const status = { textContent: '' };
+  list.dataset = { key: '/api/projects/trial/suggested-tasks/chat/reply' };
+  list.data = { project: 'trial', source_project: 'trial', features: [] };
+  list.rows = [{ index: 0, title: 'Save the guide' }];
+  list.querySelectorAll = () => [];
+  list.querySelector = (selector: string) => selector === '[data-status]' ? status : null;
+  list.setAttribute = list.removeAttribute = () => {};
+  list.paint();
+  assert.match(list.innerHTML, /Make this a task/);
+  const button = {
+    dataset: {}, closest: () => ({ dataset: { index: '0' } }),
+    hasAttribute: (name: string) => name === 'data-single',
+  };
+  await list.choose({ target: { closest: () => button } });
+  assert.deepEqual(posts, ['/api/projects/trial/chat/suggestions/reply/0']);
+  assert.match(list.innerHTML, /href="\/t\/trial-0001">trial-0001<\/a>.*data-stage-state="idle">Queued/);
+  assert.doesNotMatch(list.innerHTML, /Make this a task/);
+  assert.equal(status.textContent, 'Task created.');
 });
 
 test('task history keeps the same row keys when the oldest visible event rolls off', async () => {
@@ -1353,9 +1384,74 @@ test('stuck research shows the reason and recommendation alongside the original 
 
 async function loadChatInSandbox(globals: Record<string, unknown>) {
   const source = await readFile(new URL('../src/ui/chat.js', import.meta.url), 'utf8');
+  const { suggestionList } = await import('../src/ui/suggested-tasks.js');
   const script = source.replace(/^(?:import |export \{).*\n/gm, '').replace(/^export (?=function )/gm, '');
-  return runInNewContext(script + '\nmountChat', { ...globals, fitText, imagePreview });
+  return runInNewContext(script + '\nObject.assign(mountChat, { chatEvent })', { ...globals, fitText, imagePreview, suggestionList });
 }
+
+test('chat shows the receipt before the reply and switches to and from a saved conversation', async () => {
+  const listeners = new Map<string, Function[]>();
+  const textarea = { value: '', style: {}, scrollHeight: 60, offsetHeight: 62, clientHeight: 60, focus() {} };
+  const host = {
+    innerHTML: '', isConnected: true,
+    querySelector: (selector: string) => selector === 'textarea' && host.innerHTML.includes('<textarea') ? textarea : null,
+    querySelectorAll: () => [],
+    addEventListener(event: string, callback: Function) { listeners.set(event, [...(listeners.get(event) || []), callback]); },
+  };
+  const t = '2026-11-22T14:00:00Z';
+  const message = { id: 'current', t, role: 'you', state: 'sent', text: 'Where is the guide?' };
+  const current: object[] = [];
+  const mount = await loadChatInSandbox({
+    document: { activeElement: null, body: { scrollHeight: 300 } }, innerHeight: 100, scrollY: 0,
+    sessionStorage: { getItem: () => '', removeItem() {} },
+    addEventListener() {}, removeEventListener() {}, clearTimeout() {}, setTimeout: () => 1,
+  });
+  const chat = mount(host, {
+    scope: 'project', id: 'trial', title: 'Chat', hint: 'Message',
+    async api(path: string, options?: { method: string }) {
+      if (options?.method === 'POST') {
+        current.push(message);
+        return { message };
+      }
+      if (path.endsWith('/earlier/previous')) return {
+        messages: [
+          { id: 'previous', t, role: 'you', state: 'answered', text: 'Previous question', source: 'telegram' },
+          { id: 'previous-reply', t, role: 'agent', state: 'answered', text: 'Try this.', reply_to: 'previous',
+            suggestions: [{ type: 'task', title: 'Save the guide', done: 'trial-0001' }] },
+        ],
+      };
+      return { messages: [...current], conversations: [{ id: 'previous', title: 'Previous question', t }] };
+    },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  listeners.get('input')![0]({ target: Object.assign(textarea, { tagName: 'TEXTAREA', value: message.text }) });
+  listeners.get('submit')![0]({ preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(host.innerHTML, /chat-receipt working" role="status">Received\. Waiting for the worker to start\./);
+  assert.doesNotMatch(host.innerHTML, /In the Saved tab/);
+
+  mount.chatEvent({ scope: 'project', id: 'trial', message: { ...message, state: 'waiting', waiting_reason: 'Waiting for a test run to finish.' } });
+  assert.match(host.innerHTML, /chat-receipt" role="status">Received\. Waiting for a test run to finish\./);
+  mount.chatEvent({ scope: 'project', id: 'trial', message: { ...message, state: 'waiting', waiting_reason: 'Answering now.' } });
+  assert.match(host.innerHTML, /chat-receipt working" role="status">Received\. Answering now\./);
+
+  current.splice(0, 1, { ...message, state: 'answered' }, { id: 'reply', t, role: 'agent', state: 'answered', text: 'In the Saved tab.', reply_to: message.id });
+  for (const message of current) mount.chatEvent({ scope: 'project', id: 'trial', message });
+  assert.match(host.innerHTML, /chat-receipt" role="status">Received\.<[\s\S]*In the Saved tab/);
+
+  const choose = async (conversation: string) => {
+    for (const click of listeners.get('click')!) {
+      await click({ target: { closest: (selector: string) => selector === '[data-conversation]' ? { dataset: { conversation } } : null } });
+    }
+  };
+  await choose('previous');
+  assert.match(host.innerHTML, /Earlier conversation<\/h2>[\s\S]*<span>You<\/span><span>from Telegram<\/span><time/);
+  assert.match(host.innerHTML, /<li>Save the guide \(created as <a href="\/t\/trial-0001">trial-0001<\/a>\)<\/li>/);
+  assert.doesNotMatch(host.innerHTML, /Where is the guide|<textarea/);
+  await choose('current');
+  assert.match(host.innerHTML, /Where is the guide[\s\S]*<textarea/);
+  chat.unmount();
+});
 
 test('chat repaint preserves a long draft, focus, selection and internal scroll', async () => {
   const listeners = new Map<string, Function>();

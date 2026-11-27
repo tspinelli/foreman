@@ -60,6 +60,18 @@ else {
       disabled_skills: ['check-offline-reading'],
       test_isolation: [{ file: 'test/offline.test.ts', at: Date.now(), task: 'field-guide-0001',
         test: 'opens a saved guide', failure: 'The temporary folder was already in use.', learned: true }] });
+    const earlier = new Date(Date.now() - 86400000).toISOString();
+    await store.saveChat('project', 'field-guide', { id: 'demo-earlier', t: earlier, role: 'you', state: 'answered',
+      text: 'Which pages work offline?', source: 'telegram' });
+    await store.saveChat('project', 'field-guide', { id: 'demo-earlier-reply', t: earlier, role: 'agent', state: 'answered',
+      text: 'The pages in Saved work offline after their download finishes.', reply_to: 'demo-earlier' });
+    await store.archiveChat('project', 'field-guide');
+    const now = new Date().toISOString();
+    await store.saveChat('project', 'field-guide', { id: 'demo-chat', t: now, role: 'you', state: 'answered',
+      text: 'How could we make downloads easier to find?' });
+    await store.saveChat('project', 'field-guide', { id: 'demo-chat-reply', t: now, role: 'agent', state: 'answered',
+      reply_to: 'demo-chat', text: 'The Saved screen is a good place to show which guides are ready to read offline.',
+      suggestions: [{ type: 'task', title: 'Show download status on saved guides', request: 'Show a short download status on each saved guide. Check that it remains visible offline.' }] });
     const bird = await store.getProject('ibird-react');
     await store.writeProject({ ...bird, repo: '/private/tmp/foreman-demo-ibird-react', try: [
       { name: 'iPhone', full: 'just sim-iphone', fast: 'npx expo start --dev-client' },

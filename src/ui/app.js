@@ -465,7 +465,7 @@ function visibleInsertions(parent, order, used, top, bottom, alreadyWaiting = fa
 
 const blockedPaint = Symbol();
 let paintingPage;
-function patch(el, html, repaint) {
+function patch(el, html, repaint, immediate = false) {
   if (!el) return;
   const template = document.createElement("template");
   template.innerHTML = html;
@@ -485,7 +485,7 @@ function patch(el, html, repaint) {
   const logs = [...el.querySelectorAll("pre[data-log]")].map(p => [p, p.scrollTop, p.scrollTop + p.clientHeight >= p.scrollHeight - 4]);
   const reveal = revealItems.delete(el);
   const waitingItems = new Map();
-  const deferCards = !userTurn && !reveal && scrollY && view.contains(el) && el.childElementCount;
+  const deferCards = !immediate && !userTurn && !reveal && scrollY && view.contains(el) && el.childElementCount;
   const top = deferCards ? readingTop() : 0;
   const deferInsert = deferCards ? (parent, order, used) => {
     const count = visibleInsertions(parent, order, used, top, innerHeight, newItems.get(el)?.has(parent));
@@ -493,7 +493,7 @@ function patch(el, html, repaint) {
     return count > 0;
   } : undefined;
   holdAnchor(() => {
-    const result = protectedNodes.includes(el) ? null : morph(el, template.content, protectedNodes, userTurn, reading, deferInsert);
+    const result = protectedNodes.includes(el) ? null : morph(el, template.content, protectedNodes, immediate || userTurn, reading, deferInsert);
     if (waitingItems.size) newItems.set(el, waitingItems);
     else if (result !== null || !scrollY) newItems.delete(el);
     else if (reveal) revealItems.add(el);
@@ -1550,7 +1550,7 @@ function readProjectFields(prepare) {
 
 // Chats mounted on the current page; unmounted when the page changes.
 const openChats = [];
-function openChat(host, options) { const c = chatModule.mountChat(host, { ...options, patch, onSeen: (scope, id, messages) => { if (chatFocused()) markSeen(scope, id, messages); } }); openChats.push(c); return c; }
+function openChat(host, options) { const c = chatModule.mountChat(host, { ...options, patch: (el, html, repaint) => patch(el, html, repaint, true), onSeen: (scope, id, messages) => { if (chatFocused()) markSeen(scope, id, messages); } }); openChats.push(c); return c; }
 
 // ---------- routing ----------
 const routes = [
