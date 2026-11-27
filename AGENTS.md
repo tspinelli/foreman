@@ -32,4 +32,6 @@
 - Agents cannot start Try it, open local ports or run the read-isolation canary. Put those under how to check it as owner steps. Do not make them a condition for passing review or landing.
 - Add or update a focused test for changed behaviour before handing off the task.
 - For every UI change, list owner steps under how to check it: the page path to open on that demo board, what to look for, and a check in both light and dark themes.
+- In the UI, use the system font stacks in `src/ui/styles.css` (`--font-ui`, `--font-mono`). Do not bundle, download or reference web fonts, even when a mock-up names them.
+- In UI text, do not chain items with middle dots (`·`). Use separate quiet items or a short sentence.
 <!-- foreman:end -->
