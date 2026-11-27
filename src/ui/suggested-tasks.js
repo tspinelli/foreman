@@ -155,8 +155,9 @@ export function installSuggestionLists(api, stateWord) {
       status.textContent = "Making tasks…";
       try {
         const result = await api(path, { method: "POST", body });
-        for (const { index, task } of result.rows || [{ index: Number(index), task: result.task }]) {
-          this.rows.find(row => row.index === index).task = task;
+        for (const made of result.rows || [{ index: Number(index), task: result.task }]) {
+          const { task } = made;
+          this.rows.find(row => row.index === made.index).task = task;
           void this.updateState(task.id);
         }
         this.data.pending = undefined;
