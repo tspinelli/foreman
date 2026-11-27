@@ -92,7 +92,7 @@ function cachePanel(cache, pruning, topProcess) {
     </details>`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, scheduler = "old", scheduler_notice, costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one }) {
+export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, scheduler = "old", scheduler_notice, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
@@ -106,6 +106,9 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
       return `<div>${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><span>${duration(now - job.at)} running. Usual time: ${duration(usual == null ? null : usual * 1000)}.</span>`;
     }, "Nothing is running. Jobs will appear here as they start."))}
     ${scheduler_notice ? `<p class="hint" role="status">${esc(scheduler_notice)}</p>` : ""}
+    ${scheduler === "new" ? card("Agent turns", list(provider_levels, ({ agent, level, running, until }) =>
+      `<strong>${agent === "claude" ? "Claude" : "Codex"}</strong><span>${esc(running)} running. ${level === null ? "No learned limit for this hour." : `Current level is ${esc(level)} at once.`}${until > now ? " Waiting for the provider to accept new turns." : ""}</span>`,
+      "Agent levels will appear when the scheduler loads them.")) : ""}
     ${card("Waiting", `${waiting.length ? `<p class="hint">${scheduler === "new" ? "Move one waiting job to the front of the queue. It starts when its resources are free." : shadow ? "Move one waiting job to the front of the shadow comparison." : "Turn on shadow mode to move a waiting job to the front of the comparison."}</p>` : ""}
       ${list(waiting, job => `<div>${jobLabel(job)}</div><span>${esc(job.reason)}</span>
         ${job.front ? `<span class="hint">At the front${scheduler === "new" ? "" : " in shadow mode"}</span>` : `<button type="button" class="quiet" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}" ${shadow || scheduler === "new" ? "" : "disabled"}>Move to front</button>`}`,

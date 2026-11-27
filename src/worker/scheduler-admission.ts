@@ -224,11 +224,13 @@ export function registerJob(store: ForemanStore, id: string, label: string, job:
   } };
 }
 
-export async function awaitLightAdmission(admission: ReturnType<typeof registerJob>, signal: AbortSignal, onWait?: (reason: string) => unknown) {
+export async function awaitLightAdmission(admission: ReturnType<typeof registerJob>, signal: AbortSignal, onWait?: (reason: string) => unknown, hold?: () => string | undefined) {
   let last: string | undefined;
   while (await admission.poll() === 'new') {
     signal.throwIfAborted();
-    if (admission.claim()) return true;
+    const blocked = hold?.();
+    admission.block(blocked);
+    if (!blocked && admission.claim()) return true;
     const reason = admission.reason();
     if (last !== reason) { last = reason; await onWait?.(reason); }
     await sleep(250, undefined, { signal });

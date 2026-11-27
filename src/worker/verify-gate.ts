@@ -1,0 +1,175 @@
+import { realpath } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { Agent, ForemanStore, Gate, Project, Task, ReviewRecord } from '../core/index.ts';
+import type { Context, CheckOrigin } from './index.ts';
+import { nativeFingerprint, nativeBuilds, nativeChange, buildGatePatterns } from './build-copy.ts';
+import { buildProblems } from './build-errors.ts';
+import { gateCommand } from './config.ts';
+import { planTests, failedTestFiles, cleanTree, passedTree, parallelFiles, testDetails, type TestRun } from './related-tests.ts';
+import { cannotRun, fullSuitePassed, problemLines, sortedFix, unknownBaseline } from './checks.ts';
+import { busyTestDetail, type Confirmation } from './test-isolation.ts';
+import { formatFindings } from '../core/review-rounds.ts';
+import { independenceText } from './reviews.ts';
+import { firstLine } from './landing.ts';
+import { releaseBlocksNewWork } from './task-shadow.ts';
+import { releaseTaskSlotWait } from './task-budget.ts';
+import { taskForkPoint } from './feature-updates.ts';
+import { sortFailures, updateCommands, uiFile } from './snapshots.ts';
+
+type VerifyHost = {
+  store: ForemanStore;
+  releasing?: () => unknown;
+  gateSave(ctx: Context, key: string, update: Partial<Gate>): Promise<Task>;
+  event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<unknown>;
+  runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'review' | 'security', round: number): Promise<ReviewRecord | undefined>;
+  shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, build?: boolean): Promise<{ exit: number; output: string; ms?: number; at?: string; commit?: string; releaseInterrupted: boolean }>;
+  runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>): Promise<{ exit: number; output: string; busy: boolean; detail: string; load_related?: Gate['load_related'] }>;
+  stopScreenshots(ctx: Context, gate: string, reason: string, log?: string): Promise<never>;
+  baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[]): Promise<{ problems: string[]; unusable?: string }>;
+  confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean): Promise<Confirmation>;
+  buildCommand(command: string, project: Project): unknown;
+  updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, matches: ReturnType<typeof sortFailures>, tests?: TestRun): Promise<{ detail: string; output: string }>;
+};
+
+export async function evaluateGate(host: VerifyHost, ctx: Context, project: Project, task: Task, cwd: string, files: string[], gate: Gate,
+  prepare: (ctx: Context) => Promise<unknown>, fail: () => Promise<void> = async () => {}) {
+  const model = gate.key === 'review' || gate.key === 'security';
+  let { command, reason } = model ? {} : gateCommand(project, gate, files);
+  const tests = gate.key === 'tests' ? await planTests(host.store, project, cwd, files, ctx.controller.signal, Boolean(gate.landing_tests), task.base) : undefined;
+  if (tests) command = tests.command || undefined;
+  const event = { gate: gate.key, ...(tests ? { selected: true } : {}), ...(gate.key === 'tests' ? { test_speedup: true, narrow_tests: Boolean(tests), landing: Boolean(gate.landing_tests) } : {}) };
+  if (gate.key === 'build' && command) {
+    const signal = ctx.controller.signal;
+    const fingerprint = await nativeFingerprint(project, { name: 'build gate', full: command, native: buildGatePatterns }, task.worktree!, signal);
+    if (fingerprint.hash === (await nativeBuilds(host.store, project))['build gate']?.hash) {
+      reason = 'Native inputs match the last good build, so no build is needed.';
+    } else if (!await nativeChange(project, task, cwd, buildGatePatterns, signal, files)) {
+      reason = 'This task changes only JavaScript or other non-native files, so no build is needed.';
+    }
+    if (reason) command = undefined;
+  }
+  ctx.controller.signal.throwIfAborted();
+  await host.gateSave(ctx, gate.key, { status: 'running', command });
+  await host.event(ctx.id, 'gate-started', `Running ${gate.name.toLowerCase()}.`, event);
+  let testFields: Partial<Gate> = {};
+  let detail = ''; let failure = ''; let sorted = ''; let log: string | undefined; let projectProblem = false; let unrelated = false; let loadRelated: Gate['load_related'];
+  let reviewed: ReviewRecord | undefined;
+  if (model) {
+    await host.store.activity(ctx.id, gate.key === 'review' ? 'Looking for bugs and missed requirements.' : 'Checking permissions, data handling and dependencies.', true);
+    const record = await host.runReview(ctx, project, task, cwd, gate.key as 'review' | 'security', gate.rounds);
+    if (!record) return;
+    reviewed = record;
+    await host.gateSave(ctx, gate.key, { commit: record.commit, content_hash: record.content_hash, context_hash: record.context_hash, independence: record.independence });
+    const blocking = record.findings.map(f => f.text);
+    detail = blocking.length ? `${blocking.length} blocking finding${blocking.length === 1 ? '' : 's'}: ${blocking.join('; ')}` : ['No blocking findings.', ...record.notes].join(' ');
+    if (record.independence) detail += ' ' + independenceText(record.independence, record.agent as Agent);
+    failure = record.classified ? formatFindings(record.classified.blocking) : blocking.join('\n');
+  } else if (!command && tests) {
+    ({ detail, ...testFields } = testDetails(tests, ''));
+  } else if (!command) detail = reason!;
+  else if (gate.key === 'build') {
+    const runs = await host.store.readRuns(ctx.id);
+    log = `${Math.max(0, ...runs.map(run => run.run))}/gate-build-${task.build_runs?.length ?? 0}.log`;
+    const waitForRelease = async () => {
+      const blocked = releaseBlocksNewWork(host.store, host.releasing); if (!await blocked()) return;
+      ctx.building ??= Date.now();
+      try {
+        await host.store.activity(ctx.id, 'Waiting for the release to finish', true, 'release');
+        while (await blocked()) await sleep(2000, undefined, { signal: ctx.controller.signal });
+      } finally { releaseTaskSlotWait(ctx); }
+    };
+    const path = join(dirname(await host.store.taskFile(ctx.id)), 'runs', log);
+    let result;
+    do {
+      await waitForRelease();
+      result = await host.shell(ctx, command, cwd, path, 'task-check', undefined, true);
+    } while (result.releaseInterrupted);
+    await host.gateSave(ctx, gate.key, { ms: result.ms, built_at: result.exit ? undefined : result.at, commit: result.exit ? undefined : result.commit });
+    if (result.exit) {
+      await fail();
+      ctx.controller.signal.throwIfAborted();
+      const { errors, diagnoses } = buildProblems(result.output, command);
+      const cause = diagnoses.find(d => ['pods', 'podfile-lock', 'pod-pinned', 'pods-not-installed', 'dependencies', 'leftover', 'disk', 'simulator', 'offline', 'locale', 'path'].includes(d.id));
+      failure = errors.join('\n') || `Build exited with status ${result.exit}.`;
+      projectProblem = Boolean(cause) || cannotRun(result.output);
+      const next = cause?.id === 'simulator' ? ' Press Restart the simulator service, then Run check again.' : ' Use the repair shown on this task or press Run check again.';
+      detail = projectProblem ? `Foreman's check failed at Build: ${cause?.meaning ?? firstLine(failure)}${next}` : firstLine(failure);
+    } else {
+      const seconds = Math.round(result.ms! / 1000);
+      detail = `Built in ${Math.floor(seconds / 60)}m ${seconds % 60}s.`;
+    }
+  } else {
+    const runs = await host.store.readRuns(ctx.id);
+    log = `${Math.max(0, ...runs.map(run => run.run))}/gate-${gate.key}-${gate.rounds}.log`;
+    await prepare(ctx);
+    ctx.controller.signal.throwIfAborted();
+    let tree = tests && await cleanTree(cwd, ctx.controller.signal);
+    let output = await host.runCheck(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), 'task-check', undefined, tests, true, ctx.parallelParent ? fail : undefined);
+    ctx.controller.signal.throwIfAborted();
+    command = tests?.command ?? command;
+    loadRelated = output.load_related;
+    if (output.exit && task.snapshot_update?.gate === gate.key && task.snapshot_update.state === 'stopped') {
+      await host.stopScreenshots(ctx, gate.key, 'the check still fails after the previous attempt: ' + firstLine(problemLines(output.output, [cwd]).join('\n') || output.output), log);
+    }
+    if (loadRelated?.retried === false) {
+      failure = firstLine(output.output) || output.detail;
+      detail = failure;
+      projectProblem = cannotRun(output.output);
+    } else if (output.exit) {
+      const roots = [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)];
+      if (cannotRun(output.output)) {
+        projectProblem = true;
+        detail = `The check itself couldn't run: ${firstLine(problemLines(output.output, roots).join('\n'))}.`;
+        failure = detail;
+      } else {
+        const problems = problemLines(output.output, roots);
+        const baseline = await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check', await taskForkPoint(project, task, ctx.controller.signal), tests, failedTestFiles(tests, output.output, cwd));
+        const added = problems.filter(line => !baseline.problems.includes(line));
+        unrelated ||= problems.length > added.length;
+        if (baseline.unusable) {
+          detail = unknownBaseline(problems.length, baseline.unusable);
+          failure = detail + '\n' + problems.join('\n');
+          sorted = sortedFix(output.output, failure, []);
+        } else if (added.length || !problems.length || (tests?.node && output.busy) || parallelFiles(tests).length) {
+          const rerun = await host.confirmProblems(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests, output.busy);
+          projectProblem = Boolean(rerun.cannotRun);
+          unrelated ||= rerun.flaky.length > 0;
+          failure = rerun.confirmed.join('\n');
+          detail = failure ? `${rerun.confirmed.length} new problem${rerun.confirmed.length === 1 ? '' : 's'}: ${firstLine(failure)}` : `No new problems (${problems.length - added.length} were already there before this change).`;
+          if (rerun.flaky.length) detail += ` ${rerun.flaky.length} flaky, passed on re-run: ${firstLine(rerun.flaky[0])}.`;
+          if (rerun.busy) detail += busyTestDetail;
+          if (rerun.learned?.length) detail += ' Will run alone: ' + rerun.learned.join(', ') + '.';
+          if (projectProblem) detail = "The check itself couldn't run: " + failure;
+          if (failure && !projectProblem) {
+            const confirmed = rerun.output ?? output.output;
+            sorted = sortedFix(confirmed, failure, [...problems.filter(line => baseline.problems.includes(line)), ...rerun.flaky]);
+            if (!task.snapshot_update && files.some(uiFile) && !host.buildCommand(command, project) && rerun.output && !baseline.problems.length) {
+              const initial = sortFailures(output.output);
+              const matches = sortFailures(confirmed);
+              if (updateCommands(command, initial, cwd) && updateCommands(command, matches, cwd) &&
+                  matches.snapshots.every(f => initial.snapshots.some(i => i.file === f.file && i.line === f.line && i.project === f.project && i.title === f.title))) {
+                const updated = await host.updateScreenshots(ctx, task, gate, cwd, command, log, matches, tests);
+                detail = updated.detail;
+                output = { ...output, exit: 0, output: updated.output, detail: '', load_related: undefined };
+                loadRelated = undefined;
+                log = log.replace('.log', '-full.log');
+                tree = tests && await cleanTree(cwd, ctx.controller.signal);
+                failure = '';
+              }
+            }
+          }
+        } else detail = `No new problems (${problems.length} were already there before this change).`;
+      }
+    } else detail = 'No new problems (0 were already there before this change).';
+    if (loadRelated?.retried) log = log.replace('.log', '-rerun.log');
+    if (output.detail) detail = output.detail + ' ' + detail;
+    if (tests) {
+      const { detail: summary, ...fields } = testDetails(tests, output.output);
+      testFields = projectProblem ? { tests_ran: [], tests_skipped: undefined, tests_reason: tests.reason } : fields;
+      if (!projectProblem) detail += ' ' + summary;
+      if (tree && fullSuitePassed(output) && tree === await cleanTree(cwd, ctx.controller.signal)) await passedTree(host.store, project, tree, true, task.id);
+    }
+  }
+  return { gate, model, command, event, testFields, detail, failure, sorted, log, projectProblem, unrelated, loadRelated, reviewed };
+}

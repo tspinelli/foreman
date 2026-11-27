@@ -3,6 +3,7 @@ import { cachedMachineHistory, cachedMachineReading } from '../worker/machine-re
 import { machineJobs } from '../worker/machine-jobs.ts';
 import { machineCosts, runningProcesses } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
+import { providerLevels } from '../worker/provider-levels.ts';
 import { shadowReport } from '../worker/scheduler-shadow.ts';
 
 function currentJobs(store: ForemanStore) {
@@ -99,11 +100,13 @@ export async function machinePage(store: ForemanStore) {
   const now = Date.now();
   // Read settings first so the current shadow toggle is reflected even with the worker off.
   const { scheduler = 'old' } = await store.readSettings();
-  const [costs, shadow, projects] = await Promise.all([
+  const [costs, shadow, projects, levels] = await Promise.all([
     machineCosts(store), store.schedulerShadowEnabled ? machineShadow(store, now) : null, store.listProjects(),
+    scheduler === 'new' ? providerLevels(store) : undefined,
   ]);
   const jobs = currentJobs(store);
   if (scheduler === 'new') jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
   return { now, scheduler, scheduler_notice: schedulerNotice(store), reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
-    ...costs, shadow, projects: projects.map(({ id, name }) => ({ id, name })) };
+    ...costs, shadow, provider_levels: levels && (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
+    projects: projects.map(({ id, name }) => ({ id, name })) };
 }

@@ -1,3 +1,5 @@
+import type { ForemanStore } from '../core/index.ts';
+import { providerLevels, providerQueued, providerWaitReason } from './provider-levels.ts';
 import { randomUUID } from 'node:crypto';
 import { markBuildPid, type BuildRelease } from './build-queue.ts';
 import { admitLight, trackLight, type LightKind } from './machine.ts';
@@ -257,13 +259,31 @@ function agentJob(options: Parameters<typeof executeAgent>[0]): Job | undefined 
 export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
   const kind = options.lightKind ?? 'agent';
   const admissionSignal = options.interrupt ? AbortSignal.any([options.signal, options.interrupt]) : options.signal;
-  const untrack = options.background ? undefined : await admitLight(kind, options.label ?? (options.agent + ' in ' + basename(options.cwd)), admissionSignal, options.onWait, options.admitWaitMs, options.slot ? undefined : agentJob(options), false, options.slot?.modern);
+  const store = options.costStore && 'readSettings' in options.costStore ? options.costStore as ForemanStore : undefined;
+  const levels = store && (await store.readSettings()).scheduler === 'new' ? await providerLevels(store) : undefined;
+  const hold = levels && (() => {
+    const { blocked, until } = levels.view(options.agent);
+    if (!blocked) return;
+    providerQueued(store!, options.agent, until);
+    return providerWaitReason(options.agent);
+  });
+  let untrack, finish;
+  do {
+    untrack = options.background && !levels ? undefined : await admitLight(kind, options.label ?? (options.agent + ' in ' + basename(options.cwd)), admissionSignal, options.onWait, options.admitWaitMs, options.slot || options.background ? undefined : agentJob(options), false, options.slot?.modern || options.background, hold);
+    finish = levels?.start(options.agent);
+    if (levels && !finish) untrack?.();
+  } while (levels && !finish);
   activeRuns++;
   try {
     options.onAdmitted?.();
     await cliAdmission.check?.(options.agent);
-    return await executeAgent(options);
-  } finally { activeRuns--; untrack?.(); }
+    const result = await executeAgent(options);
+    if (!admissionSignal.aborted) await finish?.({
+      limit: result.parser.pause?.kind === 'limit' ? result.parser.pause : undefined,
+      succeeded: !result.exit && !result.parser.error && !result.parser.pause,
+    });
+    return result;
+  } finally { activeRuns--; untrack?.(); await finish?.(); }
 }
 async function executeAgent(options: {
   costStore?: Job['store']; costProject?: string | null;

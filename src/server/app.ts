@@ -44,6 +44,7 @@ import { usageInsights } from './insights.ts';
 import { proposeReviewRule } from './review-suggestions.ts';
 import { machineCosts } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
+import { providerQueueNotices } from '../worker/provider-levels.ts';
 import { providerNoticeDestinations } from '../core/settings.ts';
 import { shadowReport } from '../worker/scheduler-shadow.ts';
 import { machineReport, readMachine } from '../worker/machine.ts';
@@ -227,8 +228,9 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         .then(([settings, tasks]) => providerState(store, settings, false, tasks)),
       records,
     ]);
-    const schedulerWarning = schedulerNotice(store);
-    const schedulerWaiting = (await store.readSettings()).scheduler === 'new' ? liveScheduler(store).waitingTasks() : [];
+    const modern = (await store.readSettings()).scheduler === 'new';
+    const schedulerWarnings = [schedulerNotice(store), ...(modern ? providerQueueNotices(store) : [])].filter(Boolean).map(text => ({ kind: 'machine', text, href: '/machine' }));
+    const schedulerWaiting = modern ? liveScheduler(store).waitingTasks() : [];
     const now = Date.now(), today = new Date(now).setHours(0, 0, 0, 0);
     const [healthView, staged, cuts] = await Promise.all([
       health.view(waiting), stages.board(overview, taskSummary, tasks, today, now),
@@ -236,7 +238,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     ]);
     const landedReleases = cuts.filter(cut => cut && Date.parse(cut.at) >= today && Date.parse(cut.at) <= now);
     const { checked_at, items } = healthView;
-    return { ...overview, ...staged, scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...cacheHealth.notices, ...(schedulerWarning ? [{ kind: 'machine', text: schedulerWarning, href: '/machine' }] : []), ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
+    return { ...overview, ...staged, scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...cacheHealth.notices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
   async function route(req: IncomingMessage, res: ServerResponse) {

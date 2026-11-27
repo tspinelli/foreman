@@ -199,7 +199,7 @@ export function trackLight(kind: LightKind, label: string, waiting = false) {
   light.add(entry);
   return { start() { entry.waiting = false; }, untrack() { light.delete(entry); } };
 }
-export async function admitLight(kind: LightKind, label: string, signal: AbortSignal, onWait?: (reason: string) => unknown, maxWaitMs?: number, job?: Job, criticalOnly = false, alreadyAdmitted = false) {
+export async function admitLight(kind: LightKind, label: string, signal: AbortSignal, onWait?: (reason: string) => unknown, maxWaitMs?: number, job?: Job, criticalOnly = false, alreadyAdmitted = false, providerHold?: () => string | undefined) {
   const observe = job && shadowJobNeeds(job, label, {
     pressure: kind === 'chat' ? 'ignore' : criticalOnly ? 'critical-only' : undefined,
   });
@@ -210,7 +210,12 @@ export async function admitLight(kind: LightKind, label: string, signal: AbortSi
   try {
     if (admission) observe?.('wait', 'Waiting for available resources.');
     for (;;) {
-      if (!alreadyAdmitted && admission && await awaitLightAdmission(admission, signal, waiting)) break;
+      if (!alreadyAdmitted && admission && await awaitLightAdmission(admission, signal, waiting, providerHold)) break;
+      for (let reason = providerHold?.(), last: string | undefined; reason; reason = providerHold?.()) {
+        signal.throwIfAborted();
+        if (reason !== last) { last = reason; await waiting(reason); }
+        await sleep(250, undefined, { signal });
+      }
       if (!alreadyAdmitted && kind !== 'chat' && (await waitForMachine(signal, { onWait: waiting, maxWaitMs: criticalOnly ? Infinity : maxWaitMs, criticalOnly,
         changed: admission && (async () => await admission.poll() === 'new') })).changed) continue;
       admission?.start();

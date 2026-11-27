@@ -1,3 +1,4 @@
+import { providerLevels, providerWaitReason } from './provider-levels.ts';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { atomicWrite, textFile, withLock } from '../core/files.ts';
@@ -14,7 +15,7 @@ type Saved = Probe & { key: string; checked: number; since?: number; problem?: '
 export interface ProviderAvailability {
   on: boolean; usable: boolean; installed?: boolean; version?: string; signed_in?: boolean;
   problem?: 'off' | 'auth' | 'missing' | 'upgrade' | 'limit' | 'ceiling';
-  since?: number; until?: number; percent?: number; ceiling?: number; why: string;
+  since?: number; until?: number; percent?: number; ceiling?: number; why: string; atCapacity?: boolean;
 }
 export type ProviderState = Record<Agent, ProviderAvailability>;
 const keyFor = (settings: Settings, agent: Agent) => createHash('sha256').update(JSON.stringify(settings.worker?.executables?.[agent] ?? agent)).digest('hex');
@@ -58,6 +59,7 @@ export async function providerState(store: ForemanStore, settings: Settings, ref
   const [saved, pauses, tasks, readings] = await Promise.all([
     readSaved(await store.path('providers-state.json')), store.chatPauses(), knownTasks ?? store.listTasks(), store.readAllowance(),
   ]);
+  const levels = settings.scheduler === 'new' ? await providerLevels(store) : undefined;
   const state = {} as ProviderState;
   await Promise.all(agents.map(async agent => {
     const on = !settings.providers?.[agent]?.off, key = keyFor(settings, agent);
@@ -81,6 +83,11 @@ export async function providerState(store: ForemanStore, settings: Settings, ref
     else if (pause) Object.assign(status, { problem: 'limit', until: pause.until, why: providerName(agent) + ' reached its subscription limit.' });
     else if (ceiling !== null && reading?.percent !== undefined && reading.percent >= ceiling) Object.assign(status, { problem: 'ceiling', percent: reading.percent, ceiling, until: reading.resets_at, why: providerName(agent) + ' has used ' + reading.percent + '% of its allowance (your limit is ' + ceiling + '%).' });
     else Object.assign(status, { usable: true, why: providerName(agent) + ' is available.' });
+    const level = levels?.view(agent);
+    if (!status.problem && level) {
+      if (level.until > Date.now()) Object.assign(status, { problem: 'limit', usable: false, until: level.until, why: providerWaitReason(agent) });
+      else status.atCapacity = level.blocked;
+    }
     state[agent] = status;
   }));
   return state;
@@ -98,9 +105,11 @@ export async function routingState(store: ForemanStore, settings: Settings, pref
 
 export function usableRule(settings: Settings, project: Project, step: Step, size: Task['size'], rule: ModelRule, state: ProviderState, now = Date.now(), graceMs = grace): { use: ModelRule; why?: string } | { wait: number; why: string } | { none: true; why: string } {
   const first = state[rule.agent];
-  if (!first.problem) return { use: rule };
+  if (!first.problem && !first.atCapacity) return { use: rule };
   // Apply per-step recommendations here when foreman-0166 makes them available.
   const alternate = fallbackRule(settings, project, step, size, rule), other = state[alternate.agent];
+  if (!first.problem) return first.atCapacity && !other.problem && !other.atCapacity
+    ? { use: alternate, why: providerWaitReason(rule.agent) } : { use: rule };
   if (other.problem) return { none: true, why: 'No AI provider is available for this step. ' + (first.problem === 'ceiling' && other.problem === 'ceiling' ? 'Both Codex and Claude are above the usage limits you set. ' : '') + first.why + ' ' + other.why };
   if (first.problem === 'auth' && first.since !== undefined && now < first.since + graceMs) return { wait: first.since + graceMs, why: first.why + ' Foreman will use ' + providerName(alternate.agent) + ' if sign-in has not recovered within five minutes.' };
   return { use: alternate, why: first.why };

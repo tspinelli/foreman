@@ -79,4 +79,10 @@ test('Machine page reuses the shadow comparison between live polls', async t => 
   assert.equal((await page()).shadow.days.at(-1).decisions, 1);
   await store.writeSettings({ ...await store.readSettings(), scheduler_shadow: false });
   assert.equal((await page()).shadow, null);
+  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
+  const modern = await page();
+  assert.deepEqual(modern.provider_levels.map(({ agent, level }) => ({ agent, level })), [
+    { agent: 'claude', level: null }, { agent: 'codex', level: null },
+  ]);
+  assert.match(renderMachine(modern), /Agent turns[\s\S]*Claude[\s\S]*No learned limit for this hour[\s\S]*Codex/);
 });

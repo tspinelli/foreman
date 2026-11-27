@@ -117,6 +117,7 @@ export interface WorkerCheckpoint {
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
   pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string; weak_before?: string[]; before_commit?: string };
   process?: { pid: number; identity?: string };
+  verify_processes?: { pid: number; identity?: string }[];
 }
 export interface Attachment { name: string; url: string }
 export interface AttachmentInput { name: string; base64: string }
