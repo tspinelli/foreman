@@ -23,12 +23,12 @@ function serialCommand(command: string) {
 
 const documentFile = (file: string) => /\.(?:md|mdx|rst|adoc)$/i.test(file);
 const extensions = ['.ts', '.js', '.mts', '.mjs', '.cts', '.cjs', '.tsx', '.jsx'];
-const sourceFile = (file: string) => extensions.some(ext => file.endsWith(ext));
+export const sourceFile = (file: string) => extensions.some(ext => file.endsWith(ext));
 type Imports = { edges: string[]; modules?: string[]; unresolved: string[] };
 type TestMap = { tests: string[]; imports: Record<string, Imports>; alias?: string; words?: Record<string, string[]>; sizes?: Record<string, number> };
 type Selection = { files: string[]; skipped: number; reason?: string; scripts?: string[]; full: boolean; unresolved: string[] };
 
-function importsOf(file: string, source: string, known: Set<string>, map: TestMap): Imports {
+function importsOf(file: string, source: string, known: Set<string>, map: Pick<TestMap, 'alias'>): Imports {
   const edges = new Set<string>(), unresolved: string[] = [];
   // Skip comments and quoted text, including import examples inside test fixtures.
   const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:import|require)\s*\(\s*(?:(['"])([^'"\n]+)\1\s*(?=[,)])|())|\b(?:import\s*(?:type\s+)?|export\s+(?:type\s+)?)(?:(?:[\w$]+(?:\s*,\s*)?)?\s*(?:\{[^{};]*\}|\*\s*(?:as\s+[\w$]+)?)?\s*from\s*)?(['"])([^'"\n]+)\4/g;
@@ -175,10 +175,10 @@ function localRename(hunks: string[]) {
   return false;
 }
 
-function changedExports(source: string, hunks: string[], side: '+' | '-') {
+function listedExports(source: string, reexports = false) {
   const listed = new Map<string, string[]>();
   for (const [, entries, from] of source.matchAll(/^export\s+(?:type\s+)?\{([^}]*)\}(\s*from\b)?/gm)) {
-    if (from) continue;
+    if (from && !reexports) continue;
     for (const entry of entries.split(',')) {
       const match = /^\s*(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(entry);
       if (!match) continue;
@@ -188,6 +188,20 @@ function changedExports(source: string, hunks: string[], side: '+' | '-') {
       listed.set(local, names);
     }
   }
+  return listed;
+}
+
+export function scanModule(file: string, source: string, known: Set<string>) {
+  const code = source.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/[^\n]*/gm, '');
+  const names = new Set([...listedExports(code, true).values()].flat());
+  for (const [, name] of code.matchAll(/^\s*export\s+(?:(?:declare|abstract|async)\s+)*(?:function\s*\*?|class|interface|type|const\s+enum|const|let|var|enum|namespace)\s+([\w$]+)/gm)) names.add(name);
+  if (/^\s*export\s+default\b/m.test(code)) names.add('default');
+  for (const [, name] of code.matchAll(/^\s*export\s*\*\s*(?:as\s+([\w$]+)\s+)?from\b/gm)) names.add(name ?? '*');
+  return { exports: [...names].sort(), imports: importsOf(file, source, known, {}).edges };
+}
+
+function changedExports(source: string, hunks: string[], side: '+' | '-') {
+  const listed = listedExports(source);
   const changed = new Set<number>();
   for (const hunk of hunks) {
     const [header, ...lines] = hunk.split('\n');

@@ -19,8 +19,19 @@ const areaLabels: Record<string, string> = {
 };
 const entryNames = ['index', 'main', 'app', 'server', 'mod', '__init__'];
 
+export async function observedMapBase(project: Project) {
+  const git = async (...args: string[]) => (await run('git', ['-C', project.repo, ...args], { timeout: 5000 })).stdout.trim();
+  const local = await contextBase(project);
+  const branch = project.base || await git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD').then(ref => ref.replace(/^origin\//, '')).catch(async () =>
+    await git('rev-parse', '--verify', 'refs/heads/main').then(() => 'main').catch(() => 'master'));
+  const remote = await git('config', '--get', `branch.${branch}.remote`).catch(() => 'origin');
+  const tracked = await git('rev-parse', '--verify', `refs/remotes/${remote}/${branch}^{commit}`).catch(() => '');
+  if (tracked && tracked !== local && await git('merge-base', local, tracked).catch(() => '') === local) return tracked;
+  return local;
+}
+
 async function committedPaths(project: Project, root?: string, commit?: string) {
-  const base = commit ?? await contextBase(project, root);
+  const base = commit ?? (root ? await contextBase(project, root) : await observedMapBase(project));
   const dir = await mkdtemp(join(tmpdir(), 'foreman-map-index-'));
   const git = (...args: string[]) => run('git', ['-C', root ?? project.repo, ...args], {
     env: { ...process.env, GIT_INDEX_FILE: join(dir, 'index') },
@@ -100,6 +111,14 @@ export function renderMapIndex(paths: string[], notes: Note[], notesDir: string)
   const more = notes.find(n => n.file === 'map/layout.md') ?? notes.find(isMapNote);
   if (!more || !paths.length) return '';
   const lines = [mapIndexHeading, 'More in ' + join(notesDir, more.file)];
+  for (const { folder, label, files, entry } of mapAreas(paths)) {
+    const line = `${folder} — ${label}, ${files.length} ${files.length === 1 ? 'file' : 'files'}${entry ? ', entry ' + entry : ', no conventional entry'}`;
+    if (Buffer.byteLength([...lines, line].join('\n')) <= mapIndexBytes) lines.push(line);
+  }
+  return lines.length > 2 ? lines.join('\n') : '';
+}
+
+export function mapAreas(paths: string[]) {
   const areas = new Map<string, string[]>();
   for (const path of paths) {
     const parts = path.split('/');
@@ -109,11 +128,9 @@ export function renderMapIndex(paths: string[], notes: Note[], notesDir: string)
     files.push(path);
     areas.set(folder, files);
   }
-  for (const [folder, files] of [...areas].sort(([a], [b]) => a.localeCompare(b))) {
+  return [...areas].sort(([a], [b]) => a.localeCompare(b)).map(([folder, files]) => {
     const label = Object.hasOwn(areaLabels, basename(folder)) ? areaLabels[basename(folder)] : basename(folder).replace(/[-_]/g, ' ');
     const entry = entryNames.flatMap(name => files.filter(path => posix.dirname(path) === folder && basename(path, posix.extname(path)) === name))[0];
-    const line = `${folder} — ${label}, ${files.length} ${files.length === 1 ? 'file' : 'files'}${entry ? ', entry ' + entry : ', no conventional entry'}`;
-    if (Buffer.byteLength([...lines, line].join('\n')) <= mapIndexBytes) lines.push(line);
-  }
-  return lines.length > 2 ? lines.join('\n') : '';
+    return { folder, files, label, entry };
+  });
 }

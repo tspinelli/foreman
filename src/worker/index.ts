@@ -40,6 +40,7 @@ import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { blockedGitRead, runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
+import { pollProjectMaps, stopProjectMaps } from './map-refresh.ts';
 import { BaseMoved, freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
 import { busyStop, restartStop } from '../core/task-stop.ts';
 import { confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
@@ -188,7 +189,6 @@ const codeResult = (value: any, requireSteps = true): CodeResult => {
   const change_report = parseChangeReport(value.change_report);
   return { ...(change_report ? { change_report } : {}), ...(typeof value.screenshot_path === 'string' ? { screenshot_path: value.screenshot_path } : {}), ...(updates?.length ? { test_updates: updates } : {}), summary: value.summary, how_to_test: value.how_to_test, learned: value.learned, check_steps: value.check_steps, watch_for: value.watch_for };
 };
-
 /** The server owns this worker and store. No HTTP request waits on its work. */
 export class Worker {
   async #troubleshootDirectories(project: Project): Promise<string[]> {
@@ -199,7 +199,6 @@ export class Worker {
     const roots = await Promise.all(paths.map(path => realpath(path).catch(() => undefined)));
     return [...new Set(roots.filter((path): path is string => path !== undefined && path !== source))];
   }
-
   store: ForemanStore;
   #improvements: ImprovementRunner;
   #nightly = new NightlySuite();
@@ -270,7 +269,7 @@ export class Worker {
     this.#taskWaits.clear();
     await this.#cleanup; await this.#nightly.stop();
     for (const chat of this.#chats.values()) chat.controller.abort();
-    await Promise.allSettled([...this.#active.values()].map(ctx => ctx.promise).concat([...this.#chats.values()].map(chat => chat.promise)));
+    await Promise.allSettled([...this.#active.values()].map(ctx => ctx.promise).concat([...this.#chats.values()].map(chat => chat.promise))); await stopProjectMaps(this.store);
   }
   #chatEnded = (id: string) => { this.#endingChats.delete(id); };
   #stopChat = (id: string, pending: Promise<void>[]) => { this.#endingChats.add(id); const chat = this.#chats.get(`project:${id}`); if (chat) { chat.controller.abort(); pending.push(chat.promise); } };
@@ -302,6 +301,7 @@ export class Worker {
         this.#nextSample = Date.now() + 60000;
         await sample(this.store).catch(error => this.store.changes.emit('warning', firstLine(error)));
       }
+      pollProjectMaps(this.store, tasks);
       const featurePoll = this.#featureUpdates.poll(this.store, tasks, settings);
       if (featurePoll) tasks = await featurePoll;
       const waiting = new Set<string>();

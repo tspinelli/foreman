@@ -343,6 +343,12 @@ export async function projectContext(store: ForemanStore, id: string) {
       retired: (!noteHistory.pending || Object.hasOwn(notePrefs.pins, n.file)) && retiredNote(n.updated, last, pin, now),
       retiring_soon: !noteHistory.pending && noteRetiringSoon(n.updated, last, pin, now) };
   });
-  return { map_stale, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
+  const map_refreshes = mapOn(project) ? allNotes.filter(n => isMapNote(n) && enabledNote(project, n)).map(note => {
+    let header: Record<string, any> = {};
+    try { header = frontMatter(note.content).header; } catch { /* Older notes can be plain Markdown. */ }
+    return { file: note.file, title: header.description || note.file, refreshed: header.refreshed ?? note.updated,
+      reason: header.reason, description_stale: header.description_stale === true };
+  }) : [];
+  return { map_stale, map_refreshes, mapIndex: map_index, note_activity, note_metrics: noteHistory.metrics, note_history_pending: noteHistory.pending,
     can_fold_notes: !notePrefs.folded && allNotes.some(n => taskNote(n.file)), receives, rule_files: files.slice(1).map(({ path, note }) => ({ path, note })), notesIndex, shared_rules, rules_review, rules: rulesData, agents, skills: skills.map(({ content, ...s }) => s), other_skills: [...other.values()].sort((x, y) => y.used - x.used), other_runs: recent.length, lessons_since_pass: since.length, last_pass: state.last_pass ?? null, next_pass_reason: state.pending ? 'requested' : reason, scorecard };
 }

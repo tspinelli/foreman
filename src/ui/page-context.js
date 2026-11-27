@@ -241,7 +241,7 @@ export const context = {
         "Project rules": projectDetails,
         "Shared rules": sharedDetails,
         "Notes index": `<details class="adv context-row-detail" id="context-notes-preview"><summary>Preview frequently opened notes</summary><div class="source-text">${esc(this.data.notesIndex || "No frequently opened notes yet. Planning and coding can still receive notes matched to the task.")}</div></details>`,
-        "Map index": this.data.map_stale?.length ? `<details class="adv context-row-detail" id="context-stale-map"><summary>Stale map notes (${this.data.map_stale.length})</summary><p class="hint">Agents get the checked copy. To refresh the saved notes, open Project settings, expand Project map and select Map this project.</p><ul class="rows flat">${this.data.map_stale.map(note => `<li><strong>${esc(note.file)}</strong><span class="sub source-text">${esc(note.reason)}</span></li>`).join("")}</ul></details>` : "",
+        "Map index": this.mapDetails(),
         "Skills index": enabledSkills,
       };
       return `${receives.length ? "" : '<p class="empty">Prompt costs are unavailable. Refresh Context to try again.</p>'}
@@ -285,6 +285,16 @@ export const context = {
     },
     scorecard(scorecard) {
       return scorecard.length ? `<div class="table-wrap" tabindex="0" role="region" aria-label="Weekly project scores"><table><thead><tr><th>Week starting</th><th class="num">Finished tasks</th><th class="num">Tokens per task, median</th><th class="num">Retries per task</th><th class="num">Sent back</th><th class="num">Got stuck</th></tr></thead><tbody>${scorecard.map(w => `<tr><td>${esc(w.week)}</td><td class="num">${esc(w.tasks)}</td><td class="num">${tokens(w.tokens_per_task)}</td><td class="num">${esc(w.retries_per_task.toFixed(1))}</td><td class="num">${Math.round(w.sent_back * 100)}%</td><td class="num">${Math.round(w.stuck * 100)}%</td></tr>`).join("")}</tbody></table></div><p class="hint">Weeks start on Monday in UTC. Each row follows tasks created that week. Tokens and retries use finished tasks. Percentages use all tasks in that week.</p>` : '<p class="empty">The scorecard will appear after this project has tasks.</p>';
+    },
+    mapDetails() {
+      const { mapIndex, map_refreshes = [], map_stale = [] } = this.data;
+      const saved = map_refreshes.map(note => `<li class="source-text">${esc(note.title)} refreshed ${esc(new Date(note.refreshed).toLocaleString())}. ${esc(note.reason ? note.reason + "." : "Reason unavailable.")}${note.description_stale ? " Description may be old." : ""}</li>`).join("");
+      const stale = map_stale.map(note => `<li><strong>${esc(note.file)}</strong><span class="sub source-text">${esc(note.reason)}</span></li>`).join("");
+      return `<details class="adv context-row-detail" id="context-map-preview"><summary>Project map and refresh dates</summary>
+        ${mapIndex ? `<div class="source-text">${esc(mapIndex)}</div>` : '<p class="empty">No map preview. To make the first map, open Project settings and expand Project map.</p>'}
+        ${saved ? `<ul class="rows flat">${saved}</ul>` : ""}
+        ${stale ? `<p class="hint">Foreman hides missing paths from the copy agents see. Saved map notes refresh in the background when the base branch changes.</p><ul class="rows flat">${stale}</ul>` : ""}
+      </details>`;
     },
     companionFiles(files, key, url) {
       if (!files?.length) return "";

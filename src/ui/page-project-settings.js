@@ -75,7 +75,7 @@ export const projectSettings = {
             <p class="hint">${!enabled ? "Turn on Keep a project map to enable mapping."
               : state.status === "running" ? "Mapping is running in the background. You can leave this page. Come back here to review the map when it finishes."
               : state.status === "review" ? "Open each section below to read it, then choose Use this map so agents can use it."
-              : "Map this project has an agent describe the project's layout, assets, database and how to work in it. It runs in the background, so you can leave this page and come back."}</p>
+              : "The first map needs your approval. After that, Foreman refreshes it in the background when the base branch changes."}</p>
             ${state.error ? `<p class="inline-error" role="alert">${esc(state.error)}</p>` : ""}
             ${Object.entries(state.notes || {}).map(([key, note]) => `<p>${esc(titles[key])}${note.refreshed ? `, ${esc(when(note.refreshed))}, <code>${esc(note.commit.slice(0, 9))}</code>` : ""}${note.error ? ` <span class="inline-error">${esc(note.error)}</span>` : ""}</p>`).join("")}
             ${Object.entries(state.drafts || {}).map(([key, body]) => `<details class="adv" id="map-draft-${esc(key)}"><summary>${esc(titles[key])}</summary><div class="prose">${md(body)}</div></details>`).join("")}

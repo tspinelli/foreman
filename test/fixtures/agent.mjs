@@ -83,7 +83,8 @@ if (step === 'research') {
   if (claude && args[args.indexOf('--tools') + 1] !== (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep')) throw new Error('Wrong research tools');
   done({ question: 'How does answer.js work?', short_answer: 'It returns zero.', confidence: { level: 'High', basis: 'The export is explicit.' }, method: 'Read the answer module.', looked_at: ['answer.js, line 1'], findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: prompt.includes('missing-sources') ? [] : [{ title: 'Answer source', path: 'answer.js' }] }], options: [{ name: 'Change it', tradeoffs: 'Would satisfy the test.' }], recommendation: 'Return 42.', uncertain: web ? [] : ['Web access is disabled.'], proposals: [{ title: 'Fix answer', request: 'Return 42 from answer.js.', size: 'small', finding: 1 }], flags: [] });
 } else if (step === 'map') {
-  done({ summary: 'Fixture map description.', proposals: [] });
+  const folders = JSON.parse(prompt.match(/Describe only these folders: (\[[^\n]*\])\. Return an areas object/)?.[1] ?? '[]');
+  done({ summary: 'Fixture map description.', proposals: [], areas: Object.fromEntries(folders.map(folder => [folder, 'Fixture area description for ' + folder + '.'])) });
 } else if (step === 'proposal') {
   if (claude ? args[args.indexOf('--tools') + 1] !== 'Read,Glob,Grep' : !args.includes('sandbox_mode="read-only"')) throw new Error('Proposal comparison needs read-only access.');
   const { approved, current } = JSON.parse(prompt.split('Evidence: ').at(-1));

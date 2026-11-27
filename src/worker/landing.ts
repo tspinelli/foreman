@@ -7,7 +7,7 @@ import { removeCopy, temporaryCopy } from './cleanup.ts';
 import { changedFilesFrom, ensureWorktree, featureHead, git, resolveBase, workdir } from './git.ts';
 import type { Context } from './index.ts';
 import { keepLocalBase } from './local-base.ts';
-import { refreshNativeNote } from './project-map.ts';
+import { landedProjectMap } from './map-refresh.ts';
 import { appendLesson } from '../core/context.ts';
 import { shareFiles } from '../core/shared.ts';
 import { pushProblem } from './build-errors.ts';
@@ -205,11 +205,11 @@ export async function finishBatchLanding(host: LandingHost, project: Project, ta
     if (local?.status === 'updated' || local?.status === 'skipped') await host.event(task.id, 'landing-local', local.reason ?? `Your local ${base} now includes this.`);
   }
   const others = batch.members.filter(id => id !== task.id);
-  await refreshNativeNote(host.store, project, { ...task, landed_commit: batch.commit }).catch(error => host.store.changes.emit('warning', firstLine(error)));
   await host.store.transition(task.id, 'landed', undefined, { state: 'landing' }, { landed: {
     commit: batch.commit, members: batch.members, test_ms: batch.test_ms,
     text: `Landed together with ${others.join(' and ')}. ${batch.checked ? `Checks ran once (${(batch.test_ms / 60000).toFixed(1)} min).` : 'This project had no checks to run.'}`,
   } });
+  if (last) void landedProjectMap(host.store, project, task, batch.tip, batch.members);
 }
 
 export interface Check { gate: string; sorted?: string; command: string; exit: number; output: string }
@@ -448,8 +448,8 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
     } catch { /* Recording plan accuracy cannot block a landing. */ }
     const landed = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
     task = await host.save(ctx, task => ({ ...task, landed_commit: landed }));
-    if (!syncing) await refreshNativeNote(host.store, project, task).catch(error => host.store.changes.emit('warning', `Could not refresh Native dependencies for ${project.name}: ${firstLine(error)}`));
     await host.move(ctx, 'landed');
+    if (remote && !syncing) void landedProjectMap(host.store, project, task, landed);
     host.featureUpdates.landed(task, syncing);
   } catch (error) {
     if (signal.aborted) throw signal.reason;

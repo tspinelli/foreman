@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { writeFile, readFile, rm, chmod } from 'node:fs/promises';
+import { writeFile, readFile, rm, chmod, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Gate } from '../src/core/types.ts';
@@ -12,6 +12,64 @@ import { pushProblem } from '../src/worker/build-errors.ts';
 import { problemLines } from '../src/worker/index.ts';
 import { buildDetails } from '../src/server/builds.ts';
 import { fixture, until } from './worker-fixture.ts';
+
+import { frontMatter } from '../src/core/files.ts';
+import { taskNoteIndex } from '../src/core/context.ts';
+import { approveMap, mapState, startMap } from '../src/worker/project-map.ts';
+
+test('landing a one-to-three file split refreshes the saved layout and served index', async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'), base: 'main', project_map: true, checks: [] };
+  await f.store.writeProject(project);
+  await mkdir(join(f.repo, 'src', 'ui'), { recursive: true });
+  await writeFile(join(f.repo, 'src/ui/app.js'), 'export const app = 1;\n');
+  f.git('add', 'src'); f.git('commit', '-qm', 'Add one UI file');
+  const base = f.git('rev-parse', 'main'), remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await startMap(f.store, project);
+  await until(async () => (await mapState(f.store, project)).status === 'review');
+  await approveMap(f.store, project);
+  const note = () => f.store.readNote(project.id, 'map/layout.md');
+  assert.match((await note()).content, /src\/ui — 1 file,/);
+
+  const branch = f.task.id, worktree = join(f.root, 'worktrees', 'trial', branch);
+  f.git('worktree', 'add', '-qb', branch, worktree, base);
+  await writeFile(join(worktree, 'src/ui/app.js'), "import { page } from './page.js';\nexport const app = page;\n");
+  await writeFile(join(worktree, 'src/ui/page.js'), "export { menu as page } from './menu.js';\n");
+  await writeFile(join(worktree, 'src/ui/menu.js'), 'export const menu = 1;\n');
+  f.git('-C', worktree, 'add', 'src'); f.git('-C', worktree, 'commit', '-qm', 'Split the UI');
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  await f.start();
+  const done = await f.state('done');
+  const layout = await until(async () => {
+    const parsed = frontMatter((await note()).content);
+    return parsed.header.commit === done.landed_commit && !parsed.header.description_stale && parsed;
+  });
+  assert.equal(layout.header.reason, 'Landed ' + f.task.id);
+  assert.match(layout.body, /src\/ui — 3 files, entry src\/ui\/app.js/);
+  assert.match(layout.body, /Exports:.*page \(src\/ui\/page.js\)/);
+  assert.match(layout.body, /Imported by:.*src\/ui\/app.js/);
+  const notesDir = join(f.store.root, 'projects', project.id, 'notes');
+  const { index } = await taskNoteIndex(f.store, project, notesDir, [], undefined, {});
+  assert.match(index, /Project map index.*[\s\S]*src\/ui — User interface, 3 files, entry src\/ui\/app.js/);
+
+  const usage = async () => (await f.store.readUsage({ project: project.id })).filter(run => run.task.startsWith('map:')).length;
+  const runs = await usage();
+  await writeFile(join(f.repo, 'src/ui/menu.js'), 'export const menu = 2;\n');
+  f.git('add', 'src/ui/menu.js'); f.git('commit', '-qm', 'Edit implementation on the base');
+  const head = f.git('rev-parse', 'main');
+  const edited = await until(async () => {
+    const state = await mapState(f.store, project);
+    return state.commit === head && state.notes.layout;
+  });
+  assert.equal(edited.reason, 'Base branch changed');
+  assert.notEqual(edited.fingerprint, layout.header.fingerprint);
+  assert.equal(edited.surface_fingerprint, layout.header.surface_fingerprint);
+  assert.equal(edited.summary, layout.header.summary);
+  assert.equal(await usage(), runs);
+});
 
 test('landing merges newer work, checks and pushes to a bare remote without changing the owner checkout', async t => {
   const f = await fixture(t);
