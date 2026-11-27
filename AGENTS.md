@@ -31,4 +31,5 @@
 - When a retry says the work is already on the branch (fixed or merged with main by hand), change no code. Return the result for the branch as it is, and list test_updates for every existing test the task edited.
 - Agents cannot start Try it, open local ports or run the read-isolation canary. Put those under how to check it as owner steps. Do not make them a condition for passing review or landing.
 - Add or update a focused test for changed behaviour before handing off the task.
+- For every UI change, list owner steps under how to check it: the page path to open on that demo board, what to look for, and a check in both light and dark themes.
 <!-- foreman:end -->
