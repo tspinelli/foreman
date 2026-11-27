@@ -419,9 +419,8 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     if (previous && !reused && (prior || fixReview)) record.previous_id = previous.id;
     for (const key of ['resolved', 'withdrawn'] as const) {
       if (review[key] === undefined) continue;
-      if (!Array.isArray(review[key]) || !review[key].every((n: number) => Number.isInteger(n) && n >= 1 && n <= (previous?.findings.length ?? 0))) throw new Error('Invalid previous finding numbers.');
-      record[key] = [...new Set<number>(review[key])];
-      if (record[key].length !== review[key].length) throw new Error('A previous finding number was repeated.');
+      // A reviewer's slip in numbering earlier findings must not stop the task: keep the numbers that exist, once each.
+      record[key] = [...new Set<number>((Array.isArray(review[key]) ? review[key] : []).filter((n: number) => Number.isInteger(n) && n >= 1 && n <= (previous?.findings.length ?? 0)))];
     }
     if (record.resolved?.some(n => record.withdrawn?.includes(n))) throw new Error('A previous finding cannot be both resolved and withdrawn.');
     await host.store.appendReview(task.id, record);
