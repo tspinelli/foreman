@@ -1,3 +1,4 @@
+import { appStoreRelease, releasedBuilds, releaseOutputStage, releaseProgress } from './release-stages.ts';
 import { checkSuite, reportSuiteFailure } from './suite-check.ts';
 import { featuresFor, featureFinish, waitingForBase } from '../core/features.ts';
 import { withHeavy } from './machine.ts';
@@ -18,7 +19,8 @@ import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 import type { Jira } from '../integrations/jira.ts';
 
-export interface ReleaseState { branch?: string; feature?: string; cleanup_error?: string; disk_used?: number; running: boolean; since: string; command_started?: string; command_finished?: string; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
+interface EarlierBuild { build: string; at: string; tasks: string[] }
+export interface ReleaseState { output_stage?: number; earlier_builds?: EarlierBuild[]; branch?: string; feature?: string; cleanup_error?: string; disk_used?: number; running: boolean; since: string; command_started?: string; command_finished?: string; command_succeeded?: boolean; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
 const signal = () => AbortSignal.timeout(120000);
 export interface MadeFile { name: string; file: string; build: string; at: string }
 /** Cuts one release at a time: runs the project's release command in Foreman's own copy of the base branch. */
@@ -194,7 +196,17 @@ export class ReleaseManager {
     const project = await this.store.getProject(id);
     await this.#recover();
     const tasks = await this.store.listTasks(id);
-    return { exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()), next_build: await this.nextBuild(id), feature_state: this.#feature.get(id), features: (await featuresFor(this.store, id)).filter(feature => feature.state === 'open' && featureFinish(tasks, feature.branch)?.state !== 'done'), waiting: waitingForBase(tasks), jira_pending: tasks.filter(task => task.jira_pending), state: this.#state.get(id) };
+    const state = this.#state.get(id);
+    const appStore = await appStoreRelease(project.release ?? '', resolve(project.repo, project.subdir));
+    const tasksById = new Map(tasks.map(task => [task.id, task]));
+    const earlier_builds = releasedBuilds(state).map(build => ({ ...build, tasks: build.tasks.map(id => {
+      const task = tasksById.get(id);
+      return { id, title: task?.title, jira_key: task?.jira_key };
+    }) }));
+    const feature_state = this.#feature.get(id);
+    return { progress: releaseProgress(appStore, state),
+      feature_progress: feature_state?.running || feature_state?.ok === false ? releaseProgress(appStore, feature_state) : undefined,
+      earlier_builds, exports: (project.exports ?? []).map(item => item.name), made: this.#made.get(id), base: project.base, command: Boolean(project.release?.trim()), next_build: await this.nextBuild(id), feature_state, features: (await featuresFor(this.store, id)).filter(feature => feature.state === 'open' && featureFinish(tasks, feature.branch)?.state !== 'done'), waiting: waitingForBase(tasks), jira_pending: tasks.filter(task => task.jira_pending), state };
   }
   async start(id: string, notes = '', branch?: string): Promise<ReleaseState> {
     if (this.alive) throw new ForemanError('A release is already being cut.', 409);
@@ -224,7 +236,7 @@ export class ReleaseManager {
     const state: ReleaseState = { running: true, disk_used: previous?.disk_used, since: new Date().toISOString(), build: '',
       branch: feature?.branch ?? project.base, ...(feature ? { feature: feature.name } : {}),
       sent_build: (feature ? this.#sentBuild(this.#feature.get(id)) : this.#sentBuild(previous))?.toString(),
-      tasks, commits, output: 'Getting a clean copy of ' + (feature?.branch ?? project.base) + '…' };
+      ...(!feature && { earlier_builds: releasedBuilds(previous) }), tasks, commits, output: 'Getting a clean copy of ' + (feature?.branch ?? project.base) + '…' };
     this.#checkStopped();
     await this.#record(id, state); // reserve durably before running the command
     (feature ? this.#feature : this.#state).set(id, state);
@@ -268,7 +280,12 @@ export class ReleaseManager {
     const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BRANCH: base, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' });
     this.#pid = child.pid;
     let buffer = '';
-    const output = (chunk: string) => { buffer = (buffer + chunk).slice(-262144); state.output = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-300).join('\n'); };
+    const output = (chunk: string) => {
+      const stage = releaseOutputStage(stripVTControlCharacters(buffer.slice(-512) + chunk));
+      if (stage > (state.output_stage ?? 0)) state.output_stage = stage;
+      buffer = (buffer + chunk).slice(-262144);
+      state.output = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-300).join('\n');
+    };
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); child.stdout.on('data', output); child.stderr.on('data', output); child.on('error', error => output(error.message));
     const closed = new Promise<number | null>(done => child.once('close', done));
     state.pid = child.pid; state.identity = child.identity;
@@ -278,6 +295,7 @@ export class ReleaseManager {
     state.command_finished = new Date().toISOString();
     this.#pid = undefined;
     if (code !== 0 || this.#stopped) { state.running = false; state.ok = false; state.result = this.#stopped ? 'You stopped this release.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.'; return; }
+    state.command_succeeded = true;
     const endBytes = await available();
     if (startBytes !== undefined && endBytes !== undefined) state.disk_used = Math.max(0, startBytes - endBytes);
     const builtCommit = await git(copy, ['rev-parse', 'HEAD'], signal());

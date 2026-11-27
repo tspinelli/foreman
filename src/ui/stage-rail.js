@@ -66,26 +66,26 @@ function checkTime(check) {
   return elapsed || (estimate ? estimate[0].toUpperCase() + estimate.slice(1) : "");
 }
 
-export function stageRail(task, selected, { esc, reason, controls = "", side = "", stop, compact = false }) {
+export function stageRail(task, selected, { esc, reason, controls = "", side = "", stop, subject = "Task", labelFor, showHolder = true, showExplanation = true, compact = false }) {
   const stages = task.stages || [];
   if (!stages.length) return "";
   const current = task.current_stage;
   const active = stages.some(stage => stage.name === selected) ? selected : compact ? null : current || stages[0].name;
   const stuck = task.state === "stuck";
   const present = stage => stage.name === current;
-  const failed = stage => stuck && present(stage);
-  const id = stage => "task-stage-" + stage.name.toLowerCase();
-  return `<section class="task-stages stack" aria-label="Task progress" data-stage-rail${compact ? " data-plan-rail" : ""}>
-    <div class="stage-track" role="group" aria-label="Task stages">
+  const failed = stage => stage.state === "failed" || stuck && present(stage);
+  const id = stage => subject.toLowerCase() + "-stage-" + stage.name.toLowerCase().replaceAll(" ", "-");
+  return `<section class="task-stages stack" aria-label="${esc(subject)} progress" data-stage-rail${compact ? " data-plan-rail" : ""}>
+    <div class="stage-track" role="group" aria-label="${esc(subject)} stages">
       ${stages.map(stage => {
-        const status = failed(stage) ? "Stuck" : present(stage) && stop ? "Needs your decision" : stageWords[stage.state];
+        const status = failed(stage) ? stuck ? "Stuck" : "Failed" : present(stage) && stop ? "Needs your decision" : stageWords[stage.state];
         const line = present(stage) && stop ? `${status}. ${stop.reason}`
-          : compact && present(stage) ? "Waiting for your approval"
+          : labelFor ? labelFor(stage, status) : compact && present(stage) ? "Waiting for your approval"
           : compact && stage.state === "not started" && stage.expected_ms != null ? `About ${duration(stage.expected_ms)}` : stageLine(stage, status);
         return `<button type="button" id="${id(stage)}" class="stage-button" data-task-stage="${esc(stage.name)}"
           data-stage-state="${failed(stage) ? "failed" : present(stage) && stop ? "wait" : stageKeys[stage.state]}" aria-pressed="${stage.name === active}"
           aria-controls="${id(stage)}-panel"${present(stage) && stop ? " data-stage-stop" : ""}${present(stage) ? ' aria-current="step"' : ""}
-          title="${esc(`${line.replace(/\.$/, "")}. ${/\bleft\b/.test(line) ? measured(stage) + "." : stageTime(stage)}`)}">
+          title="${esc(labelFor ? line : `${line.replace(/\.$/, "")}. ${/\bleft\b/.test(line) ? measured(stage) + "." : stageTime(stage)}`)}">
           <strong>${esc(stage.name)}</strong>
           <span class="stage-label">${esc(line)}</span>
         </button>`;
@@ -113,8 +113,8 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         }
         return `<section class="stack" id="${id(stage)}-panel" aria-labelledby="${id(stage)}"${selected ? "" : " hidden"}>
           <h2${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(stage.name)}</h2>
-          ${activeStop ? "" : `<p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>`}
-          <p${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>
+          ${showHolder && !activeStop ? `<p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>` : ""}
+          ${showExplanation || activeStop || (present(stage) && reason) ? `<p${failed(stage) ? ' class="stage-failure"' : activeStop ? ' class="stage-decision"' : ""}>${esc(explanation)}${/[.!?…]$/.test(explanation) ? "" : "."}</p>` : ""}
           ${activeStop ? `<p>${esc(stop.explanation)}</p>${stop.fullReason ? `<details class="adv"><summary>Read the full reason</summary><p class="stage-stop-detail">${esc(stop.fullReason)}</p></details>` : ""}<p class="hint">Held by ${esc(holder)}. ${esc(stageTime(stage))}</p>` : ""}
           <ul class="rows stage-checks">${checks.map(check => `<li data-key="${esc(check.key)}">
             <span class="state stage-check-status" data-check-status="${esc(check.status)}">${esc(statusWords[check.status] || "Next")}</span>
@@ -129,6 +129,23 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
   </section>`;
 }
 
+export function releaseRail(progress, selected, reason, side, esc) {
+  if (!progress) return "";
+  const stages = progress.stages.map(stage => ({
+    ...stage,
+    label: stage.step,
+    checks: [{
+      key: stage.name, name: stage.step, status: ({
+        done: "passed", failed: "failed", "in progress": "running", "not started": "next",
+      })[stage.state],
+    }],
+  }));
+  return stageRail({ stages, current_stage: progress.current_stage }, selected, {
+    esc, reason, side, subject: "Release", showHolder: false, showExplanation: false,
+    labelFor: (stage, status) => `${progress.estimated && stage.name === progress.current_stage ? "About here · " : ""}${status} · Usually about ${duration(stage.expected_ms)}`,
+  });
+}
+
 function taskBrief(request, events, id, { esc, clock }) {
   return `<div class="task-brief">
     <section class="card stack"><h2>What you asked for</h2>${request}</section>
@@ -140,14 +157,14 @@ function taskBrief(request, events, id, { esc, clock }) {
   </div>`;
 }
 
-export function bindStageRail(root, page) {
+export function bindStageRail(root, page, currentStage = page.data.task?.current_stage) {
   bindPlanApproval(root, page, api);
   root.querySelectorAll("[data-task-stage]").forEach(button => {
     button.onclick = () => {
       const stage = button.dataset.taskStage;
-      page.selectedStage = page.data.task.state === "plan-ready"
+      page.selectedStage = page.data.task?.state === "plan-ready"
         ? page.selectedStage === stage ? null : stage
-        : stage === page.data.task.current_stage ? null : stage;
+        : stage === currentStage ? null : stage;
       page.paint();
     };
   });

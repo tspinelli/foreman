@@ -883,6 +883,9 @@ html { overflow-anchor: none; }
 .stage-check-status[data-check-status="yours"] { background: var(--wait); color: var(--wait-ink); }
 .stage-check-status[data-check-status="failed"] { background: var(--bad); color: var(--bad-ink); }
 .stage-failure { color: var(--bad-ink); white-space: pre-line; }
+#rel { overflow-wrap: anywhere; }
+#rel .stage-label { white-space: normal; }
+#rel button[data-release-stop] { color: var(--bad-ink); }
 .task-brief { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--s4); }
 .task-brief .log { border: 0; border-radius: 0; padding: 0; }
 

@@ -3,15 +3,45 @@ import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath, stat } from 'node:fs/promises';
-import { join, dirname } from 'node:path';
-import { tmpdir } from 'node:os';
+import { join, dirname, relative } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { ForemanStore } from '../src/core/index.ts';
-import { ReleaseManager } from '../src/worker/release.ts';
+import { ReleaseManager, type ReleaseState } from '../src/worker/release.ts';
+import { appStoreRelease, releaseOutputStage, releaseProgress } from '../src/worker/release-stages.ts';
 import { fixture as serverFixture } from './server-fixture.ts';
 import { Jira, adfMarkdown } from '../src/integrations/jira.ts';
 
 process.env.FOREMAN_WORKER = 'off';
+
+test('release stages follow App Store output and fall back to labelled elapsed estimates', async t => {
+  const command = 'cd ios && bundle exec fastlane beta';
+  assert.equal(await appStoreRelease(command), true);
+  assert.equal(await appStoreRelease('npm run deploy'), false);
+  const root = await mkdtemp(join(tmpdir(), 'foreman-release-script-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const script = join(root, 'release.sh');
+  await writeFile(script, '#!/bin/zsh\nbundle exec fastlane beta\n');
+  const wrapped = await appStoreRelease(`zsh -lic '$HOME/${relative(homedir(), script)}'`);
+  assert.deepEqual(releaseProgress(wrapped).stages.map(stage => stage.name), ['Checks', 'Build', 'Upload', 'Apple processing', 'Out']);
+  assert.equal(releaseOutputStage('--- Step: build_app ---'), 1);
+  assert.equal(releaseOutputStage('--- Step: upload_to_testflight ---'), 2);
+  assert.equal(releaseOutputStage('Waiting for the build to show up in App Store Connect'), 3);
+  const since = '2026-01-01T00:00:00.000Z';
+  const now = Date.parse(since) + 16 * 60_000;
+  const state: ReleaseState = { running: true, since, command_started: since, build: '42', tasks: [], output: 'Uploading Sentry symbols' };
+  const estimated = releaseProgress(true, state, now);
+  assert.equal(estimated.current_stage, 'Upload');
+  assert.equal(estimated.estimated, true);
+  assert.equal(estimated.remaining_ms, 17 * 60_000);
+  const failure = releaseProgress(false, { ...state, running: false, ok: false, output_stage: 3, finished: new Date(now).toISOString() }, now);
+  assert.equal(failure.estimated, false);
+  assert.deepEqual(failure.stages.map(stage => stage.state), ['done', 'done', 'done', 'failed', 'not started']);
+  assert.equal(releaseProgress(false, { ...state, output: '--- Step: upload_to_testflight ---' }, now).current_stage, 'Upload');
+  const deploy = releaseProgress(false, state, now);
+  assert.equal(deploy.current_stage, 'Run the release command');
+  assert.equal(deploy.estimated, false);
+});
 
 async function fixture(t: test.TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-release-'))), repo = join(root, 'repo'), remote = join(root, 'remote');

@@ -1156,31 +1156,7 @@ document.addEventListener("click", async (e) => {
   if (tryStop) { tryTask(tryStop.dataset.tryStop, null, null, true); return; }
   const nextB = e.target.closest("[data-next-build]");
   if (nextB) { document.getElementById("jira-build").value = nextB.dataset.nextBuild; return; }
-  const kd = e.target.closest("[data-kept-delete]"), kc = e.target.closest("[data-kept-copy]");
-  if (kd || kc) {
-    const v = views.release; v.error = null;
-    if (kc && !kc.dataset.sure) { kc.dataset.sure = "1"; kc.textContent = "Press again to remove it for good"; return; }
-    api(`/api/projects/${encodeURIComponent(v.p)}/release/storage/${kd ? "file" : "copy"}`, { method: "DELETE", body: kd ? { file: kd.dataset.keptDelete } : {} }).then((st) => { v.storage = st; }).catch((ex) => { v.error = ex.message; }).finally(() => v.paint());
-    return;
-  }
-  const mk = e.target.closest("[data-make]"), rv = e.target.closest("[data-reveal]");
-  if (mk || rv) {
-    const v = views.release; v.error = null; v.busy = true; v.paint();
-    api(`/api/projects/${encodeURIComponent(v.p)}/release/${mk ? "make" : "reveal"}`, { method: "POST", body: mk ? { name: mk.dataset.make } : (rv.dataset.file ? { file: rv.dataset.file } : {}) }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
-    return;
-  }
-  if (e.target.closest("[data-release-push]")) {
-    const v = views.release; v.error = null; v.busy = true; v.paint();
-    api(`/api/projects/${encodeURIComponent(v.p)}/release/push`, { method: "POST", body: {} }).catch((ex) => { v.error = ex.message; }).finally(() => { v.busy = false; v.refresh(); });
-    return;
-  }
-  if (e.target.closest("[data-release-ask]")) {
-    const v = views.release, out = (v.data?.state?.output || "").split("\n").slice(-60).join("\n");
-    try { sessionStorage.setItem("foreman-chat-draft-project-" + v.p, `The release for this project failed. Work out why from the output below, look at the code if you need to, and tell me exactly what to change: a file in the project, the release command, or the git-ignored files Foreman copies into its working copies. Do not change anything yet.\n\nLast output of the release command:\n${out}`); } catch {}
-    go(`/p/${v.p}/chat`); return;
-  }
-  const relStart = e.target.closest("[data-release-start]"), relStop = e.target.closest("[data-release-stop]");
-  if (relStart || relStop) { views.release.act(Boolean(relStop), relStart?.dataset.releaseStart === "anyway"); return; }
+  if (current === views.release && current.releaseClick?.(e.target, current)) return;
   const sync = e.target.closest("[data-sync]");
   if (sync) { sync.disabled = true; sync.textContent = "Updating Jira…"; api(`/api/tasks/${encodeURIComponent(sync.dataset.sync)}/jira/sync`, { method: "POST", body: { build: (sync.dataset.build ?? document.getElementById("jira-build")?.value ?? "").trim() } }).then(() => refreshAll()).catch((ex) => { const er = document.getElementById("jira-sync-err"); if (er) { er.textContent = ex.message; er.hidden = false; } else { views.release.error = ex.message; views.release.refresh(); } sync.disabled = false; sync.textContent = "Try the Jira update again"; }); return; }
   const send = e.target.closest("[data-answer-send]");

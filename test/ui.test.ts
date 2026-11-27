@@ -10,12 +10,30 @@ import { taskFeatureControls, bindTaskFeature, taskFeatureName, taskFeatureStatu
 import { backlogHtml, bindBacklog } from '../src/ui/backlog-rows.js';
 import { fitText } from '../src/ui/ui-helpers.js';
 import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
-import { duration, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
+import { duration, releaseRail, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
+import { releaseProgress } from '../src/worker/release-stages.ts';
 import { taskStop } from '../src/ui/page-task-stop.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
 import { cacheUsage } from '../src/ui/view-helpers.js';
+
+test('release rail shows the App Store and command stages with selectable status details', () => {
+  const since = '2026-01-01T00:00:00.000Z';
+  const appStore = releaseProgress(true, {
+    running: false, ok: false, since, command_started: since, build: '42', tasks: [],
+    output: '--- Step: upload_to_testflight ---',
+  });
+  const html = releaseRail(appStore, null, 'Apple refused the upload', '', String);
+  const names = (markup: string) => [...markup.matchAll(/data-task-stage="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(names(html), ['Checks', 'Build', 'Upload', 'Apple processing', 'Out']);
+  assert.match(html, /data-task-stage="Upload"\s+data-stage-state="failed" aria-pressed="true"/);
+  assert.match(html, /class="stage-failure">Apple refused the upload\./);
+  const deploy = releaseRail(releaseProgress(false), 'Run the release command', undefined, '', String);
+  assert.deepEqual(names(deploy), ['Checks', 'Run the release command', 'Out']);
+  assert.match(deploy, /data-task-stage="Run the release command"\s+data-stage-state="idle" aria-pressed="true"/);
+  assert.match(deploy, /Run the command from Project settings/);
+});
 
 test('Usage loads demo totals through the router and switches the token breakdown', async () => {
   const source = await readFile(new URL('../src/ui/page-usage.js', import.meta.url), 'utf8');
