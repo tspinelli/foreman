@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Gate } from '../src/core/types.ts';
 import { stuckReason } from '../src/core/stuck-reasons.ts';
+import { landingNetworkRecovered, networkErrorLine, taskStop, waitingForLandingNetwork } from '../src/core/task-stop.ts';
 import { transition } from '../src/core/transitions.ts';
 import { mergeReviewDiff } from '../src/server/diff.ts';
 import { pushProblem } from '../src/worker/build-errors.ts';
@@ -16,6 +17,68 @@ import { fixture, until } from './worker-fixture.ts';
 import { frontMatter } from '../src/core/files.ts';
 import { taskNoteIndex } from '../src/core/context.ts';
 import { approveMap, mapState, startMap } from '../src/worker/project-map.ts';
+
+for (const message of [
+  'Could not resolve host: github.com',
+  'Failed to connect to github.com port 443 after 100 ms: Could not connect to server',
+  'EAI_AGAIN',
+  'Temporary failure in name resolution',
+]) test(`landing recognizes ${message} as a network hiccup`, () => {
+  const diagnostic = `fatal: ${message}`;
+  assert.equal(networkErrorLine(`To origin\n${diagnostic}\nfatal: request failed`), diagnostic);
+  assert.equal(stuckReason(`Couldn't merge: ${diagnostic}`).key, 'network');
+  assert.equal(stuckReason(`The push was rejected: ${diagnostic}`).key, 'network');
+});
+
+test('scenario: landing backs off twice on a network failure and reports recovery', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git'), upload = join(f.root, 'offline-upload-pack');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote);
+  f.git('push', '-q', '-u', 'origin', 'main');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', checks: [] });
+  const base = f.git('rev-parse', 'HEAD'), branch = f.task.id, worktree = join(f.root, 'worktrees', branch);
+  f.git('worktree', 'add', '-qb', branch, worktree, base);
+  await writeFile(join(worktree, 'answer.js'), 'export const answer = 42;\n');
+  f.git('-C', worktree, 'commit', '-qam', 'Fix answer');
+  await writeFile(upload, "#!/bin/sh\necho 'fatal: Could not resolve host: github.com' >&2\nexit 1\n", { mode: 0o755 });
+  f.git('config', 'remote.origin.uploadpack', upload);
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'ready', base, branch, worktree }));
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  await f.start();
+  for (const [index, delay] of [30_000, 180_000].entries()) {
+    const attempts = index + 1;
+    const task = await until(async () => {
+      const current = await f.store.getTask(f.task.id);
+      return current.worker?.landing_network_retry?.attempts === attempts && current;
+    }, 15_000);
+    const history = await f.store.readEvents(f.task.id);
+    const retries = history.filter(event => event.data.landing_network === true);
+    const at = task.worker.landing_network_retry.at;
+    assert.equal(retries.length, attempts);
+    assert.equal(at, Date.parse(retries.at(-1)!.t) + delay);
+    assert.equal(waitingForLandingNetwork(task, at - 1), true);
+    assert.equal(waitingForLandingNetwork(task, at), false);
+    assert.equal(task.needs_you, false);
+    assert.equal(task.worker.spent_ms, 0);
+    if (attempts === 2) {
+      const stop = transition(task, 'stuck', "Couldn't merge: Could not resolve host: github.com");
+      assert.ok(stop.ok);
+      const exhausted = taskStop(task, stop, history);
+      assert.equal(exhausted.event.type, 'stuck');
+      assert.equal(exhausted.task.needs_you, true);
+      assert.match(exhausted.task.needs_you_reason, /after two retries/);
+      f.git('config', '--unset', 'remote.origin.uploadpack');
+    }
+    await f.store.updateTask(f.task.id, current => {
+      current.worker!.landing_network_retry!.at = Date.now();
+      return current;
+    });
+  }
+  const done = await f.state('done', 15_000);
+  assert.equal(done.worker?.landing_network_retry, undefined);
+  assert.ok((await f.store.readEvents(f.task.id)).some(event => event.type === 'done' && event.text === landingNetworkRecovered));
+});
 
 test('landing a one-to-three file split refreshes the saved layout and served index', async t => {
   const f = await fixture(t);

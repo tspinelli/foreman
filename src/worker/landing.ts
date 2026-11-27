@@ -1,4 +1,4 @@
-import { movedLandingStop } from '../core/task-stop.ts';
+import { movedLandingStop, networkErrorLine } from '../core/task-stop.ts';
 import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { safePath, withLock } from '../core/files.ts';
@@ -25,12 +25,14 @@ interface LandingHost {
   chats: Map<string, unknown>;
   recovering: Set<string>;
   task(ctx: Context): Promise<Task>;
+  move(ctx: Context, action: 'stuck', note: string): Promise<Task>;
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<void>;
   checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-batch', newFiles: string[], options: { candidate: Task; strict: boolean; testBase: string }): Promise<{ exit: number }[]>;
 }
 
 export class Interrupted extends Error {}
 export const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
+const landingNetworkLine = (error: unknown) => networkErrorLine(error instanceof Error ? error.message : String(error));
 export const landingQueuedAt = (task: Task) => task.landing_queued_at ?? task.updated;
 export const landingOrder = (a: Task, b: Task) => landingQueuedAt(a).localeCompare(landingQueuedAt(b)) || a.id.localeCompare(b.id);
 export function landingCheckWait(origin: 'task-check' | 'landing-check' | 'landing-batch' | undefined, checksPending?: boolean) {
@@ -69,6 +71,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
   const repo = (args: string[]) => git(project.repo, args, signal);
   let copy: string | undefined;
   let pushed = false;
+  let pushing = false;
   try {
     const base = project.base || (await resolveBase(project.repo, signal)).name;
     const ref = 'refs/heads/' + base;
@@ -163,6 +166,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
       const member = members[index];
       if (!member) {
         await host.task(ctx);
+        pushing = true;
         await run(['push', remote, `${tip}:${ref}`]);
         pushed = true;
         return;
@@ -180,6 +184,11 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
     return members.some(member => member.task.id === first.id);
   } catch (error) {
     signal.throwIfAborted();
+    const network = landingNetworkLine(error);
+    if (!pushed && network) {
+      await host.move(ctx, 'stuck', `${pushing ? 'The push was rejected:' : "Couldn't merge:"} ${firstLine(network)}.`);
+      return true;
+    }
     // A prepared receipt is reconciled against the remote before any retry can push.
     if (pushed || (await host.store.getTask(first.id)).landing?.batch) throw new Interrupted('Rechecking the landing batch.');
     await host.event(first.id, 'landing-batch-skipped', `Landing separately: ${firstLine(error)}.`);
@@ -354,7 +363,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         try { await landingCommand(host.store, ctx.id, 'merge', () => git(task.worktree!, ['merge', '--no-edit', fetched], signal), { project: project.id, branch: project.repo + ':' + task.branch }); }
         catch (error) {
           const files = (await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U', '-z'], signal)).split('\0').filter(Boolean);
-          if (!files.length) { await stop(`Couldn't merge: ${firstLine(error)}.`); return; }
+          if (!files.length) throw error;
           if (!await host.resolveConflict(ctx, project, task, base, files)) return;
           await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). An agent merged both changes; checks are running again.`);
         }
@@ -418,6 +427,8 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           signal.throwIfAborted();
           const output = error instanceof Error ? error.message : String(error);
           await writeFile(join(dirname(await host.store.taskFile(ctx.id)), 'landing.log'), output);
+          const network = landingNetworkLine(error);
+          if (network) { await stop(`The push was rejected: ${firstLine(network)}.`); return; }
           const problem = pushProblem(output);
           await stop(problem.moved ? movedLandingStop + ' ' + problem.line : `The push was rejected: ${problem.line.replace(/\.$/, '')}. ${problem.meaning}`);
           return;
@@ -456,6 +467,6 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
   } catch (error) {
     if (signal.aborted) throw signal.reason;
     if (host.isControlError(error) || error instanceof Interrupted) throw error;
-    await stop(`Couldn't merge: ${firstLine(error)}.`);
+    await stop(`Couldn't merge: ${firstLine(landingNetworkLine(error) ?? error)}.`);
   }
 }

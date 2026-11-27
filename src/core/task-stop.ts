@@ -4,6 +4,17 @@ export const restartStop = 'Foreman restarted during this task.';
 export const busyStop = 'The Mac stayed too busy to retry the check.';
 export const movedLandingStop = 'The push was rejected: The base moved while Foreman was landing.';
 export const movedBaseStop = 'The base moved while Foreman was checking.';
+export const landingNetworkRecovered = 'The network was down; landed after it came back.';
+const landingNetworkDelays = [30_000, 180_000];
+const networkError = /\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|connection reset by peer|temporary failure in name resolution|could not resolve host:\s*\S+|failed to connect to \S+ port 443\b)/i;
+
+export function networkErrorLine(output: string) {
+  return output.split(/\r?\n/).find(line => networkError.test(line))?.trim();
+}
+
+export function waitingForLandingNetwork(task: Task | undefined, now = Date.now()) {
+  return task?.state === 'landing' && (task.worker?.landing_network_retry?.at ?? 0) > now;
+}
 
 const remedies = {
   'time-budget': 'Gave the task 45 more minutes and tried again.',
@@ -23,17 +34,32 @@ export function hiccup(reason: string): keyof typeof remedies | undefined {
   if (reason.startsWith(movedBaseStop)) return 'base-moved';
   if (reason.startsWith(movedLandingStop)) return 'push-moved';
   if (/^(Couldn't (?:finish the task|get the project ready):|Couldn't merge:(?! the latest | it conflicts with newer work)|The push was rejected:)/.test(reason) &&
-      /\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|connection reset by peer|temporary failure in name resolution)\b/i.test(reason)) return 'network';
+      networkError.test(reason)) return 'network';
 }
 
 export function taskStop(task: Task, stop: Extract<TransitionResult, { ok: true }>, history?: TaskEvent[]): Extract<TransitionResult, { ok: true }> {
   const reason = stop.task.needs_you_reason;
   const kind = hiccup(reason);
   if (!kind || !history || !task.worker || task.merge_review || task.landing?.review_head || task.resolve_files || (task.snapshot_update?.inspect || task.snapshot_update?.state === 'started')) return stop;
+  if (kind === 'network' && task.state === 'landing') {
+    const attempts = task.worker.landing_network_retry?.attempts ?? 0;
+    const delay = landingNetworkDelays[attempts];
+    if (delay === undefined) {
+      const detail = `${reason} The network still did not respond after two retries. Check your connection, then choose ${reason.startsWith('The push was rejected:') ? 'Push again' : 'Try again'}.`;
+      return { ...stop, task: { ...stop.task, needs_you_reason: detail }, event: { ...stop.event, text: detail, data: { ...stop.event.data, landing_network: 'exhausted' } } };
+    }
+    return {
+      ok: true,
+      task: { ...task, landing: task.landing ?? { checks_pending: false }, updated: stop.event.t, needs_you: false, needs_you_reason: '', circling_warning: undefined,
+        worker: { ...task.worker, landing_network_retry: { attempts: attempts + 1, at: Date.parse(stop.event.t) + delay } } },
+      event: { t: stop.event.t, type: 'hiccup-retried', text: `The network is down. Foreman will try landing again in ${attempts === 0 ? 'about 30 seconds' : 'about 3 minutes'}.`,
+        data: { hiccup: kind, auto: true, from: task.state, to: task.state, landing_network: true, note: reason } },
+    };
+  }
   const earlier = history.find(event => {
     // Older landing retries shared the final-check kind.
     const previousKind = event.type === 'landing-retry' && event.data.hiccup === 'base-moved' ? 'push-moved' : event.data.hiccup;
-    return event.data.auto && previousKind === kind;
+    return event.data.auto && !event.data.landing_network && previousKind === kind;
   });
   if (earlier) {
     const next = kind.endsWith('-budget') ? 'Give it more time' : task.landing && reason.startsWith('The push was rejected:') ? 'Push again' : 'Try again';

@@ -44,7 +44,7 @@ import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEv
 import { blockedGitRead, runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { pollProjectMaps, stopProjectMaps } from './map-refresh.ts';
 import { BaseMoved, freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
-import { busyStop, restartStop } from '../core/task-stop.ts';
+import { busyStop, restartStop, waitingForLandingNetwork } from '../core/task-stop.ts';
 import { confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { stageCommand, checkJob } from './stage-command.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
@@ -410,15 +410,16 @@ export class Worker {
       const working = () => [...this.#active.values()].filter(ctx => ctx.building === undefined).length;
       const scheduled = tasks.map(task => task.state === 'queued' && this.#active.has(task.id) ? { ...task, state: 'running' as const } : task);
       const eligible = new Set<string>(), shadowEligible = new Set<string>(), candidates: Task[] = [];
-      const nextLanding = new Map<string, string>();
+      const nextLanding = new Map<string, Task>();
       for (const task of tasks.filter(task => task.state === 'landing').sort(landingOrder)) {
-        if (!nextLanding.has(landingKey(task))) nextLanding.set(landingKey(task), task.id);
+        if (!nextLanding.has(landingKey(task))) nextLanding.set(landingKey(task), task);
       }
       for (const task of taskStartOrder(settings, tasks)) {
         if (this.#closed || this.#paused) break;
         if (task.backlog && ['inbox', 'queued'].includes(task.state) || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
         if (waitingForFeatureUpdate(task, tasks)) continue;
-        if (!modern && task.state === 'landing' && (this.#landings.has(landingKey(task)) || nextLanding.get(landingKey(task)) !== task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for another landing on this branch.'); continue; }
+        if (waitingForLandingNetwork(task)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the network before trying to land again.'); continue; }
+        if (task.state === 'landing' && (!modern || waitingForLandingNetwork(nextLanding.get(landingKey(task)))) && (this.#landings.has(landingKey(task)) || nextLanding.get(landingKey(task))?.id !== task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for another landing on this branch.'); continue; }
         if (task.after?.length && ['inbox', 'queued'].includes(task.state)) {
           const dependencies = task.after.map(id => tasks.find(other => other.id === id));
           const states = dependencies.map(dependencyState);

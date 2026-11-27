@@ -113,6 +113,7 @@ export interface ChangeReport { plain_words: string; file_reasons: { file: strin
 export interface CodeResult { change_report?: ChangeReport; screenshot_path?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
+  landing_network_retry?: { attempts: number; at: number };
   pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; since?: number; reason?: string };
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
   pending_fix?: { kind: 'check' | 'review'; extra: string; gate?: string; before?: string; weak_before?: string[]; before_commit?: string };
