@@ -7,7 +7,7 @@ import type { Task } from '../src/core/types.ts';
 import { imagePreview } from '../src/ui/chat.js';
 import { researchPage } from '../src/ui/page-research.js';
 import { taskFeatureControls, bindTaskFeature } from '../src/ui/features.js';
-import { backlogHtml, bindBacklog } from '../src/ui/backlog-rows.js';
+import { bindBacklog } from '../src/ui/backlog-rows.js';
 import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { searchResults } from '../src/ui/page-search.js';
 import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
@@ -653,10 +653,10 @@ test('board and project render statuses, actions and backlog from task summaries
     projectSource.slice(projectSource.indexOf('function projectNeedsRow('), projectSource.indexOf('export const project')),
     projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
     'home.paint();',
-    'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] }, batchPicks: new Set() }).paint();',
+    'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] } }).paint();',
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs, stuck], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
-    boardSections: readBoardSections(boardSource), backlogHtml, planApprovalActions, bindBacklog() {}, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    boardSections: readBoardSections(boardSource), planApprovalActions, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
     api() {}, installSuggestionLists() {}, bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
@@ -675,9 +675,7 @@ test('board and project render statuses, actions and backlog from task summaries
   assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 1 stuck<\/p>/);
   const html = nodes.get('p-body')!.innerHTML;
   assert.match(html, /class="btn quiet" aria-label="Review plan for Approve the plan"/);
-  assert.match(html, /Include in the plan[\s\S]*draggable="true"[\s\S]*data-batch-pick="demo-0002" aria-label="Include Backlog task in batch"[\s\S]*<span class="tnum">demo-0002<\/span>[\s\S]*href="\/t\/demo-0002" title="Backlog task">Backlog task/);
-  assert.match(html, /title="Move up" disabled/);
-  assert.match(html, /title="Move down" disabled/);
+  assert.match(html, /href="\/p\/demo\/tickets">Open Backlog and Jira/);
 });
 
 test('dropping a backlog handle sends the reordered task IDs, including hidden rows', async () => {
@@ -886,7 +884,7 @@ test('opened research reports remain reachable on the project page until finishe
     }, title: '' },
     Event, location: { hash: '' }, featureProgress() {},
     projectNeedsRow: (t: { id: string }) => t.id,
-    backlogHtml, bindBacklog() {}, api() {}, bind() {},
+    api() {}, bind() {},
     hasPlan: (t: { plan?: string }) => Boolean(t.plan?.trim()),
     tnum: (id: string) => id + ' ', remember() {}, esc: (s: string) => s, store: { overview: {} }, unreadFor: () => 0,
     section: (title: string, _count: number, body: string) => `${title}:${body}\n`,
@@ -910,17 +908,7 @@ test('opened research reports remain reachable on the project page until finishe
   assert.match(rendered, /<summary>Research reports<\/summary>\s*<ul class="rows">research-report<\/ul>/);
   assert.doesNotMatch(rendered, /In motion:<ul/);
   assert.match(afterList.innerHTML, /No open tasks to wait for/);
-  let jiraPainted = false;
-  Object.assign(page.data.project, { jira: { project: 'TRIAL' } });
-  Object.assign(page, { paintTickets() { jiraPainted = true; } });
-  page.data.tasks.push({ ...task, id: 'saved-task', title: 'Saved task', state: 'inbox', backlog: true, created: '2026-11-17' } as typeof task);
-  paint.call(page);
-  assert.match(rendered, /<summary>Backlog \(1\)<\/summary>[\s\S]*Saved task/);
-  assert.match(rendered, /data-backlog-start="saved-task"/);
-  assert.match(projectSource, /<div id="p-body" class="stack"><p class="empty">Loading…<\/p><\/div>\s*<div id="p-jira"><\/div>/, 'Jira lives outside the task refresh region');
-  assert.doesNotMatch(rendered, /id="p-jira"/, 'task refresh cannot replace Jira controls or their draft values');
-  paint.call(page);
-  assert.equal(jiraPainted, false, 'live task refresh does not rebuild Jira controls or move focus');
+
 });
 
 test('live edits retain keyed rows, open details, focused inputs and selected logs', async () => {

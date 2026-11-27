@@ -1,21 +1,23 @@
-export function backlogHtml(backlog, { backlogLimit = 20, batchPicks }, reserved, { esc, hasPlan }) {
+export function backlogHtml(backlog, { backlogLimit = 20, batchPicks, busy }, reserved, { esc, visible = backlog, meta = () => "" }) {
   if (!backlog.length) return '<p class="empty">Save tasks here to prioritize and start them later.</p>';
-  const rows = backlog.slice(0, backlogLimit).map((task, i) => {
+  if (!visible.length) return '<p class="empty">No backlog items match. Try another search.</p>';
+  const rows = visible.slice(0, backlogLimit).map(task => {
+    const i = backlog.indexOf(task);
     const id = esc(task.id), title = esc(task.title), inBatch = reserved.has(task.id);
-    const canPick = !task.kind && (!hasPlan(task) || task.lane === "fast" && !task.started_at) && !inBatch;
     return `<li data-key="${id}">
-      <span class="backlog-handle" draggable="true" aria-hidden="true" title="Drag to reorder">⠿</span>
-      ${canPick ? `<input class="backlog-pick" type="checkbox" data-batch-pick="${id}" aria-label="Include ${title} in batch" ${batchPicks.has(task.id) ? "checked" : ""}>` : ""}
+      <span class="backlog-handle" draggable="${!busy}" aria-hidden="true" title="Drag to reorder">⠿</span>
+      ${!inBatch ? `<input class="backlog-pick" type="checkbox" data-batch-pick="${id}" aria-label="Pick ${title}" ${busy ? "disabled" : ""} ${batchPicks.has(task.id) ? "checked" : ""}>` : ""}
       <span class="tnum">${id}</span>
       <a class="t backlog-title" href="/t/${id}" title="${title}">${title}</a>
       <div class="actions">
-        <button type="button" class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${title} up" title="Move up" ${i === 0 ? "disabled" : ""}>↑</button>
-        <button type="button" class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${title} down" title="Move down" ${i === backlog.length - 1 ? "disabled" : ""}>↓</button>
-        <button type="button" class="quiet" data-backlog-start="${id}" ${inBatch ? "disabled" : ""}>${inBatch ? "In a batch" : "Start"}</button>
+        <button type="button" class="quiet" data-backlog-move="${i}" data-direction="-1" aria-label="Move ${title} up" title="Move up" ${busy || i === 0 ? "disabled" : ""}>↑</button>
+        <button type="button" class="quiet" data-backlog-move="${i}" data-direction="1" aria-label="Move ${title} down" title="Move down" ${busy || i === backlog.length - 1 ? "disabled" : ""}>↓</button>
+        <button type="button" class="quiet" data-backlog-start="${id}" ${busy || inBatch ? "disabled" : ""}>${inBatch ? "In a batch" : "Start"}</button>
       </div>
+      ${meta(task, i)}
     </li>`;
   });
-  return `<p class="hint backlog-hint">Include in the plan</p><ul class="rows backlog-rows">${rows.join("")}</ul>${backlog.length > backlogLimit ? '<button class="quiet" type="button" data-more-backlog>Show more backlog tasks</button>' : ""}`;
+  return `<ul class="rows backlog-rows">${rows.join("")}</ul>${visible.length > backlogLimit ? '<button class="quiet" type="button" data-more-backlog>Show more backlog tasks</button>' : ""}`;
 }
 
 export function bindBacklog(body, backlog, page, { api, bind }) {
@@ -27,7 +29,7 @@ export function bindBacklog(body, backlog, page, { api, bind }) {
   const saveOrder = order => api(`/api/projects/${encodeURIComponent(page.p)}/backlog`, { method: "PUT", body: { order } });
   const update = async action => {
     try { await action(); await page.refresh(); }
-    catch (error) { page.error = error.message; page.paint(); }
+    catch (error) { page.actionError = error.message + " Refresh the page and try again."; page.paint(); }
   };
   list.querySelectorAll("[data-backlog-move], [data-backlog-start]").forEach(button => bind(button, "click", () => {
     button.disabled = true;
@@ -41,7 +43,7 @@ export function bindBacklog(body, backlog, page, { api, bind }) {
 
   const dragType = "application/x-foreman-backlog-task";
   bind(list, "dragstart", event => {
-    if (!event.target.matches(".backlog-handle")) return;
+    if (page.busy || !event.target.matches(".backlog-handle")) return;
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData(dragType, event.target.closest("li").dataset.key);
   });
@@ -54,7 +56,7 @@ export function bindBacklog(body, backlog, page, { api, bind }) {
     const target = event.target.closest("li")?.dataset.key;
     const order = backlog.map(t => t.id);
     const from = order.indexOf(event.dataTransfer.getData(dragType)), to = order.indexOf(target);
-    if (from < 0 || to < 0) return;
+    if (page.busy || from < 0 || to < 0) return;
     event.preventDefault();
     if (from === to) return;
     order.splice(to, 0, order.splice(from, 1)[0]);

@@ -122,13 +122,13 @@ export class Jira {
     if (!cached || cached.expires <= Date.now() || refresh) {
       const quote = (value: string) => '"' + value.replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"';
       const jql = `project in (${flows(project).map(flow => quote(flow.project)).join(', ')}) AND statusCategory != Done${query ? ` AND text ~ ${quote(query)}` : ''} ORDER BY updated DESC`;
-      const params = new URLSearchParams({ jql, maxResults: '50', fields: 'summary,status,issuetype,priority,reporter,updated' });
+      const params = new URLSearchParams({ jql, maxResults: '50', fields: 'summary,status,issuetype,priority,reporter,created,updated' });
       const response = await this.#request(credentials, '/rest/api/3/search/jql?' + params);
       cached = { expires: Date.now() + 60000, issues: (response.issues ?? []).slice(0, 50) }; this.#cache.set(cacheKey, cached);
       if (this.#cache.size > 100) this.#cache.delete(this.#cache.keys().next().value!);
     }
     const tasks = await this.store.listTasks(projectId);
-    return cached.issues.map(issue => ({ key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '', priority: issue.fields.priority?.name ?? '', reporter: issue.fields.reporter?.displayName ?? '', updated: issue.fields.updated ?? '', url: credentials.site + '/browse/' + encodeURIComponent(issue.key),
+    return cached.issues.map(issue => ({ key: issue.key, title: issue.fields.summary, status: issue.fields.status?.name ?? '', type: issue.fields.issuetype?.name ?? '', priority: issue.fields.priority?.name ?? '', reporter: issue.fields.reporter?.displayName ?? '', created: issue.fields.created ?? '', updated: issue.fields.updated ?? '', url: credentials.site + '/browse/' + encodeURIComponent(issue.key),
       ...(tasks.find(task => task.jira_key === issue.key) ? { task_id: tasks.find(task => task.jira_key === issue.key)!.id, task_state: tasks.find(task => task.jira_key === issue.key)!.state } : {}) }));
   }
   async status(taskId: string) {

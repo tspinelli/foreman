@@ -298,7 +298,16 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
         assert.ok(requests.includes('/api/usage'));
         assert.match(view.querySelector('#usage-body')!.textContent, /Test minutes per task/);
       }
-      if (name === 'tickets') assert.equal(location.pathname, project);
+      if (name === 'tickets') {
+        assert.equal(location.pathname, paths.tickets);
+        assert.equal(view.querySelector('h1')!.textContent, 'Backlog and Jira');
+        assert.match(view.querySelector('#queue-tabs')!.textContent, /Backlog .*From Jira/s);
+        assert.ok(view.querySelector('#queue-find'));
+        const jiraTab = view.querySelector('[data-queue-tab="jira"]') as Element & { onclick: () => void };
+        jiraTab.onclick();
+        assert.equal(jiraTab.getAttribute('aria-pressed'), 'true');
+        assert.match(view.querySelector('#queue-rows')!.textContent, /Connect Jira/);
+      }
       if (name === 'task') assert.equal(view.querySelector('h1')!.textContent, task.title);
       if (name === 'search') assert.match(view.textContent, /matching passages? shown/);
       if (name === 'projectChat') assert.ok(view.querySelector('.chat-form'));
@@ -310,7 +319,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
   await t.test('Project shows the release and feature cards above compact owner rows', async () => {
     await open('/p/ibird-react');
     assert.ok(view.querySelector('#c-extra')!.hasAttribute('hidden'));
-    assert.deepEqual(view.querySelectorAll('#p-tools a').map(a => a.textContent), ['Tasks', 'Chat', 'Notes', 'Context', 'Graph', 'Usage', 'Settings']);
+    assert.deepEqual(view.querySelectorAll('#p-tools a').map(a => a.textContent), ['Tasks', 'Backlog and Jira', 'Chat', 'Notes', 'Context', 'Graph', 'Usage', 'Settings']);
     const releaseCard = view.querySelector('#p-release')!;
     // The background release response queues a repaint after the initial render.
     for (const id of [...frames.keys()]) {

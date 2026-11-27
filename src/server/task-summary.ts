@@ -11,6 +11,8 @@ export function taskSummary(t: Readonly<Task>) {
   const { after, backlog, rank, lane, started_at, overlap, worker, trying, batch } = t;
   const active = {
     ...row, after, backlog, rank, lane, started_at, overlap,
+    ...(backlog ? { backlog_ordered: t.backlog_ordered, size: t.size, from_research: t.from_research, jira_key: t.jira_key,
+      follow_up: Boolean(t.suggested_from || t.links?.some(link => /^[a-z0-9]+-\d{4}$/.test(link)) || t.title.startsWith('Review follow-up for ')) } : {}),
     can_move_to_feature: !featureMoveProblem(t),
     has_plan: Boolean(t.plan?.trim()), replan: Boolean(t.replan),
     trying: trying && { running: trying.running },

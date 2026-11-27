@@ -555,7 +555,7 @@ export class ForemanStore {
     await this.assertCanMoveToBacklog(task);
     if (stopRunning === false && ['planning', 'running'].includes(task.state)) throw new ForemanError('This task has started. Open its task page to stop it and move it to the backlog.', 409);
     return { ...task, state: ['queued', 'running'].includes(task.state) ? 'queued' : 'inbox',
-      backlog: true, rank: Math.max(0, ...all.filter(t => t.project === task.project).map(t => t.rank ?? 0)) + 1,
+      backlog: true, backlog_ordered: undefined, rank: Math.max(0, ...all.filter(t => t.project === task.project).map(t => t.rank ?? 0)) + 1,
       worker: undefined, overlap: undefined, overlap_ok: undefined, questions: undefined, needs_you: false, needs_you_reason: '' };
   }
   async editTask(id: string, { stop_running, ...input }: { stop_running?: boolean; category?: Task['category']; title?: string; request?: string; after?: string[]; links?: string[]; backlog?: boolean; feature?: string; overlap_ok?: boolean }, stepRunning = () => false): Promise<Task> {
@@ -652,10 +652,53 @@ export class ForemanStore {
     await git(repo, ['fetch', '--no-tags', '--no-write-fetch-head', remote, `refs/heads/${name}:${tracking}`], signal);
     return git(repo, ['rev-parse', '--verify', tracking + '^{commit}'], signal);
   }
+  async prepareBacklogSelection(project: string, selection: { id: string; after: (task: Readonly<Task>) => string[]; auto_plan?: boolean }[], destination?: { feature?: string }) {
+    const prepare = () => withLock(join(this.root, 'task-ids'), async () => {
+      if (destination?.feature) await this.openFeature(project, destination.feature);
+      const all = await this.listTasks();
+      const byId = new Map(all.map(task => [task.id, task]));
+      for (const item of selection) {
+        const task = byId.get(item.id);
+        if (!task || task.project !== project || !task.backlog || !['inbox', 'queued'].includes(task.state)) throw new ForemanError('An item has left the backlog. Refresh the list and choose again.', 409);
+        if (destination && task.feature !== destination.feature) {
+          const problem = featureMoveProblem(task);
+          if (problem || task.base || task.worktree || task.branch) throw new ForemanError(problem || `Move ${task.title} from its task page before starting it on a different branch.`, 409);
+          task.feature = destination.feature;
+        }
+        const after = item.after(task);
+        task.after = after.length ? after : undefined;
+      }
+      for (const item of selection) {
+        const task = byId.get(item.id)!;
+        const downstream = all.filter(other => other.after?.includes(task.id));
+        const after = this.#after(task.after ?? [], all, project, task.id, task.feature);
+        for (const other of downstream) this.#after(other.after!, all, other.project, other.id, other.feature);
+        const pending = [...after], seen = new Set<string>();
+        while (pending.length) {
+          const id = pending.pop()!;
+          if (id === task.id) throw new ForemanError(`Move ${task.title} below the tasks it starts after.`, 409);
+          if (seen.has(id)) continue;
+          seen.add(id);
+          pending.push(...(byId.get(id)?.after ?? []));
+        }
+      }
+      for (const item of selection) {
+        const prepared = byId.get(item.id)!;
+        await this.updateTask(item.id, task => {
+          if (!task.backlog || !['inbox', 'queued'].includes(task.state)) throw new ForemanError('An item has already started. Refresh the list and choose again.', 409);
+          const moved = task.feature !== prepared.feature;
+          return { ...task, after: prepared.after, feature: prepared.feature,
+            ...(moved ? { after_hint: undefined, overlap: undefined, overlap_ok: undefined } : {}),
+            ...(item.auto_plan ? { auto_plan: true } : {}) };
+        });
+      }
+    });
+    return destination ? withLock(await this.path('features', project + '.json'), prepare) : prepare();
+  }
   async orderBacklog(project: string, ids: string[]): Promise<void> {
     if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length) throw new ForemanError('Choose a task order.');
     for (const id of ids) if ((await this.getTask(id)).project !== project) throw new ForemanError('Choose tasks from this project.');
-    for (const [rank, id] of ids.entries()) await this.updateTask(id, task => ({ ...task, rank }));
+    for (const [rank, id] of ids.entries()) await this.updateTask(id, task => ({ ...task, rank, backlog_ordered: true }));
   }
   #attachments(input: AttachmentInput[], maxBytes = 10 * 1024 * 1024): { name: string; bytes: Buffer }[] {
     if (!Array.isArray(input) || input.length > 20) throw new ForemanError('Attach at most 20 files.');

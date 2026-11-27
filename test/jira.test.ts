@@ -83,6 +83,55 @@ test('Jira verifies privately, caches tickets, imports once and syncs without af
   await jira.disconnect('ibird-react'); assert.equal((await json('/api/projects/ibird-react/connections')).data.jira.configured, false);
 });
 
+test('the shared start queues backlog IDs and an imported Jira ticket in order', async t => {
+  const project = 'ibird-react', path = `/api/projects/${project}/start-selection`;
+  const writes: string[] = [];
+  let jira!: Jira;
+  const { store, json } = await fixture(t, store => {
+    jira = new Jira(store, { fetch: async (url, init) => {
+      const { pathname } = new URL(url);
+      if (init?.method === 'POST') writes.push(pathname);
+      if (pathname.endsWith('/transitions')) return Response.json({ transitions: [{ id: '11', to: { name: 'In Progress' } }] });
+      if (pathname.endsWith('/HELP-71')) return Response.json({ fields: { summary: 'Fix Jira issue' } });
+      return Response.json({});
+    } });
+    jira.start();
+    return { jira };
+  });
+  await store.writeProject({ ...await store.getProject(project), jira: { project: 'HELP', start_status: 'In Progress' } });
+  await json(`/api/projects/${project}/jira/connection`, 'PUT', { site: 'https://jira.example', email: 'test@example.com', token: 'fixture-only' });
+  const first = await store.createTask(project, { title: 'First', request: '', backlog: true });
+  const second = await store.createTask(project, { title: 'Second', request: '', backlog: true, after: [first.id] });
+  const invalid = await json(path, 'POST', { mode: 'ordered', tasks: [second.id, first.id] });
+  assert.equal(invalid.status, 409);
+  assert.equal((await store.getTask(first.id)).backlog, true);
+  const started = await json(path, 'POST', { mode: 'ordered', feature: '', tasks: [first.id, second.id], jira: ['help-71'] });
+  assert.equal(started.status, 201);
+  const [one, two, three] = started.data.tasks;
+  assert.deepEqual([one.id, two.id, three.jira_key], [first.id, second.id, 'HELP-71']);
+  assert.deepEqual(two.after, [first.id]);
+  assert.deepEqual(three.after, [second.id]);
+  assert.ok(started.data.tasks.every(task => task.backlog === false));
+  assert.deepEqual(writes, []);
+  // The worker clears Starts after once the preceding task lands.
+  await store.editTask(three.id, { after: [] });
+  await store.transition(three.id, 'start-planning');
+  await store.transition(three.id, 'plan-ready');
+  await store.transition(three.id, 'approve');
+  assert.equal((await store.transition(three.id, 'start')).ok, true);
+  await jira.idle();
+  assert.deepEqual(writes, ['/rest/api/3/issue/HELP-71/transitions']);
+  const additional = await store.createTask(project, { title: 'Independent', request: '', backlog: true });
+  const parallel = await json(path, 'POST', { mode: 'parallel', tasks: [additional.id] });
+  assert.equal(parallel.status, 201);
+  assert.deepEqual(parallel.data.tasks[0].after ?? [], []);
+  const batchItems = await Promise.all(['Batch one', 'Batch two'].map(title => store.createTask(project, { title, request: '', backlog: true })));
+  const batch = await json(path, 'POST', { mode: 'batch', feature: '', tasks: batchItems.map(task => task.id) });
+  assert.equal(batch.status, 201);
+  assert.deepEqual(batch.data.task.batch.items, batchItems.map(task => task.id));
+  assert.equal((await store.getTask(batchItems[0].id)).backlog, true);
+});
+
 test('Jira HTTP endpoints and unset write settings preserve core task behavior', async t => {
   const calls: string[] = [];
   const remote = await fakeHTTP(t, (path, body, req) => {

@@ -191,6 +191,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.retry_choice === undefined || typeof value.retry_choice === 'string' && value.retry_choice.trim().length > 0, 'retry choice');
   validFile(value.agent_note === undefined || typeof value.agent_note === 'string', 'task agent note');
   validFile(value.backlog === undefined || typeof value.backlog === 'boolean', 'task backlog');
+  validFile(value.backlog_ordered === undefined || typeof value.backlog_ordered === 'boolean', 'task backlog order');
   validFile(value.rank === undefined || typeof value.rank === 'number' && Number.isFinite(value.rank), 'task rank');
   validFile(value.links === undefined || strings(value.links) && value.links.length <= 20 && value.links.every((link: string) => (/^https?:\/\//.test(link) || /^[a-z0-9]+-\d{4}$/.test(link)) && link.length <= 2000), 'task links');
   validFile(value.kind === undefined || value.kind === 'research' || value.kind === 'batch' && object(value.batch) && strings(value.batch.items), 'task kind');

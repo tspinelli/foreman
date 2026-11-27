@@ -21,6 +21,16 @@ type Source = {
   feature_name?: string; suggestion_note?: string; review?: boolean; research?: boolean;
 };
 
+export function selectionAfter(mode: string, previous: string | undefined, after: string[]) {
+  return mode === 'ordered' && previous ? [...new Set([...after, previous])] : after;
+}
+
+export async function selectionFeature(store: ForemanStore, project: string, input: { feature?: unknown; new_feature?: unknown }) {
+  if (input.feature !== undefined && (typeof input.feature !== 'string' || input.new_feature !== undefined)) throw new ForemanError('Choose one place for the tasks to land.');
+  if (input.new_feature !== undefined) return (await createFeature(store, await store.getProject(project), input.new_feature)).branch;
+  if (input.feature) return store.openFeature(project, input.feature);
+}
+
 async function sourceFor(store: ForemanStore, scope: Scope, id: string, kind: SourceKind, key: string): Promise<Source> {
   const task = scope === 'task' ? await store.getTask(id) : undefined;
   const project = task?.project ?? id;
@@ -136,14 +146,13 @@ export async function suggestedTasks(store: ForemanStore, scope: Scope, id: stri
     const existing = selected.find(row => row.task)?.task;
     let feature = existing?.feature;
     if (!existing) {
-      if (input.new_feature !== undefined) feature = (await createFeature(store, await store.getProject(project), input.new_feature)).branch;
-      else if (input.feature) feature = await store.openFeature(project, input.feature);
-      else if (!batch && input.feature === undefined && (source.research || source.review)) feature = source.task!.feature;
+      feature = await selectionFeature(store, project, input);
+      if (input.new_feature === undefined && !batch && input.feature === undefined && (source.research || source.review)) feature = source.task!.feature;
     }
     const created: Task[] = [];
     for (const [position, row] of selected.entries()) {
-      const previous = mode === 'ordered' ? created.at(-1)?.id : undefined;
-      const after = previous ? [previous] : source.review && (!batch || mode !== 'backlog') ? [id] : [];
+      const sourceAfter = source.review && (!batch || mode !== 'backlog') && (mode !== 'ordered' || position === 0) ? [id] : [];
+      const after = selectionAfter(mode, created.at(-1)?.id, sourceAfter);
       const task = row.task ?? await store.createTask(project, {
         title: source.review ? reviewTitle(source, row) : row.title.length > 70 && source.message ? fallbackTitle(row.title) : row.title,
         request: source.research ? `${row.request}\n\nFrom research: ${source.task!.title} (${id})` : row.request,

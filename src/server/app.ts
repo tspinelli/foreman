@@ -30,7 +30,7 @@ import { speedHints } from './speed-hints.ts';
 import { StuckOperator } from './operator.ts';
 import { buildStorage, CleanupSweep, sweep } from '../worker/cleanup.ts';
 import { applyChatSuggestion } from './chat-suggestions.ts';
-import { suggestedTasks } from './suggested-tasks.ts';
+import { selectionAfter, selectionFeature, suggestedTasks } from './suggested-tasks.ts';
 import { withLock } from '../core/files.ts';
 import { SelfUpdate } from './self-update.ts';
 import { projectGraph } from './graph.ts';
@@ -591,7 +591,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (view === 'branches') return send(res, { branches: await branchesFor() });
       if (view === 'project') {
         const [rows, local_base, features] = await Promise.all([projectRows(), localBaseNotice(store, project).catch(() => null), listFeatures(store, project)]);
-        return send(res, { project: { name: project.name, release: Boolean(project.release), fast_lane: project.fast_lane, checks: project.checks, gates: project.gates, jira: project.jira }, ...rows, local_base, features });
+        return send(res, { project: { name: project.name, base: project.base, release: Boolean(project.release), fast_lane: project.fast_lane, checks: project.checks, gates: project.gates, jira: project.jira }, ...rows, local_base, features });
       }
       const [branches, share_access, local_base, build_speed, shared, taskRows, next_build, features] = await Promise.all([
         view === 'settings' ? undefined : branchesFor().catch(() => []),
@@ -624,31 +624,52 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       return send(res, { task }, 201);
     }
     if (method === 'GET' && path === '/api/tasks') return send(res, { tasks: (await store.listTaskSummaries(undefined, ({ id, title, project, state }) => ({ id, title, project, state }))).filter(t => !['done', 'cancelled'].includes(t.state)) });
-    if ((match = path.match(/^\/api\/projects\/([^/]+)\/batches$/)) && method === 'POST') {
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/(batches|start-selection)$/)) && method === 'POST') {
       const project = match[1], input = await body(req);
+      const start = match[2] === 'start-selection', mode = start ? input.mode : 'batch';
+      if (!['ordered', 'parallel', 'batch'].includes(mode)) throw new ForemanError('Choose how these tasks should run.');
       return send(res, await withLock(`batch-create:${project}`, async () => {
         const tasks = await store.listTasks(project);
         const reserved = new Set(tasks.filter(t => t.kind === 'batch' && !['done', 'cancelled'].includes(t.state)).flatMap(t => t.batch!.items));
-        const eligible = (t: Task) => unplannedBacklog(t) && !reserved.has(t.id);
+        const eligible = (t: Task) => !reserved.has(t.id) && (mode === 'batch' ? unplannedBacklog(t) :
+          t.backlog && !t.declined && ['inbox', 'queued'].includes(t.state));
         let ids = input.tasks ?? [];
         const keys = input.jira ?? [];
         if (![ids, keys].every(a => Array.isArray(a) && a.every(x => typeof x === 'string'))) throw new ForemanError('Tick backlog items or Jira tickets.');
         if (input.next !== undefined) {
-          if (ids.length || keys.length || !Number.isInteger(input.next) || input.next < 2 || input.next > 10) throw new ForemanError('Choose 2 to 10 by priority, or tick items yourself.');
+          if (mode !== 'batch' || ids.length || keys.length || !Number.isInteger(input.next) || input.next < 2 || input.next > 10) throw new ForemanError('Choose 2 to 10 by priority, or tick items yourself.');
           ids = tasks.filter(eligible).sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.created.localeCompare(b.created)).slice(0, input.next).map(t => t.id);
           if (ids.length < input.next) throw new ForemanError('There are too few available backlog items. Choose a smaller batch.');
         }
         const count = ids.length + keys.length;
-        if (count < 2 || count > 10 || new Set(ids).size !== ids.length || new Set(keys.map((key: string) => key.toUpperCase())).size !== keys.length) throw new ForemanError('Choose 2 to 10 different items.');
+        const min = mode === 'batch' ? 2 : 1, max = mode === 'batch' ? 10 : 100;
+        if (count < min || count > max || new Set(ids).size !== ids.length || new Set(keys.map((key: string) => key.toUpperCase())).size !== keys.length) throw new ForemanError(`Choose ${min} to ${max} different items.`);
+        if (keys.some((key: string) => !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(key))) throw new ForemanError('Choose a valid Jira ticket.');
         const items: Task[] = [];
         function add(t?: Task) {
-          if (!t || !eligible(t) || items.some(item => item.id === t.id)) throw new ForemanError('Choose different unplanned backlog items from this project that are free of other open batches.');
+          if (!t || !eligible(t) || items.some(item => item.id === t.id)) throw new ForemanError(mode === 'batch' ? 'Choose different unplanned backlog items from this project that are free of other open batches.' : 'Choose different items that are still in this project’s backlog and free of other open batches.');
           items.push(t);
         }
         for (const id of ids) add(tasks.find(t => t.id === id));
         for (const key of keys) add(await jira.importTicket(project, key, false, true));
+        let batchFeature: string | undefined;
+        if (start) {
+          const destination = input.feature !== undefined || input.new_feature !== undefined
+            ? { feature: await selectionFeature(store, project, input) } : undefined;
+          await store.prepareBacklogSelection(project, items.map((task, index) => ({
+            id: task.id, after: current => selectionAfter(mode, items[index - 1]?.id, current.after ?? []),
+            auto_plan: mode !== 'batch' && input.auto_plan === true && Boolean(task.jira_key),
+          })), destination);
+          if (mode !== 'batch') {
+            // Stage dependencies before releasing any work. In ordered mode the first task is released last.
+            const released = new Map<string, Task>();
+            for (const task of [...items].reverse()) released.set(task.id, await store.editTask(task.id, { backlog: false }));
+            return { tasks: items.map(task => released.get(task.id)!) };
+          }
+          batchFeature = destination?.feature;
+        }
         const request = items.map(t => `${t.id}: ${t.title}\n${t.request}${t.after?.length ? '\nAlready starts after ' + t.after.join(', ') : ''}`).join('\n\n');
-        return { task: await store.createTask(project, { title: `Plan a batch: ${count} items`, request, kind: 'batch' }, t => ({ ...t, batch: { items: items.map(item => item.id) } })) };
+        return { task: await store.createTask(project, { title: `Plan a batch: ${count} items`, request, kind: 'batch' }, t => ({ ...t, feature: batchFeature, batch: { items: items.map(item => item.id) } })) };
       }), 201);
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/batch-approve$/)) && method === 'POST') {

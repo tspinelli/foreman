@@ -255,18 +255,17 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--font-mono); }
 .update-list li { display: block; padding-block: var(--s2); }
 .update-list li + li { border: 0; }
 .update-list a { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.backlog-hint { margin: 0 0 var(--s2); }
 .backlog-rows > li {
   grid-template-columns: var(--s4) var(--s5) auto minmax(0, 1fr) auto;
   gap: 0 var(--s2);
-  padding: 0;
+  padding: var(--s3) 0;
   align-items: center;
 }
 .backlog-handle { grid-column: 1; color: var(--soft); cursor: grab; }
 .backlog-pick { grid-column: 2; }
 .backlog-rows .tnum { grid-column: 3; }
 .backlog-rows .backlog-title {
-  grid-column: 4; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  grid-column: 4; color: var(--accent); overflow-wrap: anywhere;
 }
 .backlog-rows .actions { grid-column: 5; margin: 0; flex-wrap: nowrap; gap: 0; }
 .backlog-rows button.quiet { padding-inline: var(--s1); font-size: 0.8125rem; }
@@ -545,8 +544,6 @@ details.more[open] > summary { display: block; color: var(--accent); margin-bott
 details.more[open] { padding: 0; display: block; }
 
 /* Jira ticket rows open in place */
-.rows .tk { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); border: 0; background: transparent; padding: var(--s2) 0; border-radius: var(--r-sm); text-align: left; font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; }
-.rows .tk:hover { color: var(--accent); }
 .rows .tk-view { margin-top: var(--s4); padding: var(--s5); background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-md); color: var(--ink); font-size: 1rem; }
 
 /* Project settings share one submit, connections save within their own cards. */
@@ -613,7 +610,17 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
 .tool strong { flex-wrap: wrap; gap: var(--s1); }
 .tnum { font: 0.75rem/1.4 var(--font-mono); color: var(--soft); white-space: nowrap; font-weight: 400; }
 .jira-key { font: 600 0.84rem/1.5 var(--font-mono); color: var(--accent); }
-.jira-rows { background: color-mix(in srgb, var(--soft) 3%, var(--sheet)); }
+.queue-tools { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: var(--s4); }
+.queue-tools > div { min-width: 0; }
+.queue-tools input, .queue-fields select { display: block; width: 100%; min-width: 0; }
+.grid.queue-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.queue-item { display: flex; gap: var(--s2); align-items: baseline; min-width: 0; }
+.queue-ticket { min-width: 0; overflow-wrap: anywhere; }
+.queue-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s4); overflow-wrap: anywhere; }
+.backlog-rows .queue-meta { grid-column: 4 / -1; }
+.queue-row-actions { flex-wrap: wrap; }
+#queue-rows .rows { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-md); }
+#queue-bar:empty, #queue-message:empty { margin-top: 0; }
 .chat-body { margin-top: var(--s4); }
 .chat-log li { min-width: 0; width: fit-content; }
 .ins-bars, .ins-track, .dv-stat { font-variant-numeric: tabular-nums; }
@@ -635,6 +642,7 @@ details.adv[open] > summary { margin-bottom: var(--s3); }
     gap: 0 var(--s1);
     padding-bottom: var(--s2);
   }
+  .backlog-rows .queue-meta { grid-column: 1 / -1; }
   .backlog-rows .tnum { overflow: hidden; text-overflow: ellipsis; }
   .backlog-rows .actions { grid-column: 4; grid-row: 1; }
   .backlog-rows .backlog-title {
