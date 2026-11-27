@@ -3,6 +3,8 @@ import { isAbsolute, relative } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { ForemanStore } from '../core/store.ts';
 import type { TestRun } from './related-tests.ts';
+import { jobScope } from './job-needs.ts';
+export { checkJob } from './job-needs.ts';
 import { runProcess } from './runner.ts';
 
 export async function stageCommand(
@@ -55,7 +57,7 @@ export async function stageCommand(
   }
 }
 
-export async function landingCommand<T>(store: ForemanStore, task: string, operation: 'merge' | 'push' | 'fetch', run: () => Promise<T>) {
+export async function landingCommand<T>(store: ForemanStore, task: string, operation: 'merge' | 'push' | 'fetch', run: () => Promise<T>, scope?: { project: string; branch: string }) {
   const command = randomUUID(), start = new Date().toISOString();
   const record = (t: string, type: string, text: string, status?: 'passed' | 'failed') =>
     store.appendEvent(task, { t, type, text, data: { command, operation, status } })
@@ -63,7 +65,8 @@ export async function landingCommand<T>(store: ForemanStore, task: string, opera
   await record(start, 'stage-command-start', 'Started a landing command.');
   let status: 'passed' | 'failed' = 'failed';
   try {
-    const result = await run();
+    const result = operation === 'fetch' || !scope ? await run()
+      : await jobScope.run({ store, project: scope.project, kind: operation, resource: scope.branch }, run);
     status = 'passed';
     return result;
   } finally {

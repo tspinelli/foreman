@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { checkRemote, classifyGitError, errorDetail, freeGB } from './health.ts';
 import { worktreeRoot } from '../worker/cleanup.ts';
 import { buildSlotBusy } from '../worker/build-queue.ts';
+import { checkJob } from '../worker/job-needs.ts';
 import { runProcess, subscriptionEnvironment } from '../worker/runner.ts';
 import type { ReleaseManager } from '../worker/release.ts';
 import { execFile } from 'node:child_process';
@@ -129,7 +130,7 @@ export async function releaseChecks(store: ForemanStore, releases: ReleaseManage
       let commandSignal: AbortSignal;
       const result = await withHeavy(store, cutting ? 'release' : 'task-check', 'release check for ' + project.name, new AbortController().signal, slot => {
         commandSignal = AbortSignal.timeout(20000);
-        return runProcess('/bin/sh', ['-c', cmd], { cwd, slot, signal: commandSignal, env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0' } });
+        return runProcess('/bin/sh', ['-c', cmd], { cwd, slot, signal: commandSignal, job: checkJob(store, project.id, cmd, { landing: cutting }), env: { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0' } });
       });
       if (!commandSignal!.aborted && !result.exit) return { ...item, status: 'pass', detail: 'The command passed.' };
       return { ...item, status: 'fail', detail: commandSignal!.aborted ? 'The check exceeded 20 seconds.' : 'The command failed.', output: errorDetail(result.output.trim().split('\n').at(-1) || ''), fix: 'Review this extra check in Project settings and try again.' };

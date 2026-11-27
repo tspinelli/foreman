@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { appendFile } from 'node:fs/promises';
 import type { ForemanStore } from '../core/store.ts';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
+import { jobScope } from './job-needs.ts';
 import { runProcess } from './runner.ts';
 import { acquireBuildSlot, heavyLane, type BuildRelease } from './build-queue.ts';
 
@@ -16,7 +17,12 @@ export function weight(kind: HeavyKind | LightKind) {
 }
 export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: string, signal: AbortSignal, work: (slot: BuildRelease) => Promise<T>, onWait?: (reason: string) => Promise<void>, check?: 'wait' | 'reject') {
   const release = await acquireBuildSlot(label, signal, undefined, { kind, label, capacity: (await store.readSettings()).heavy_at_once, onWait, checkScope: check ? store.root : undefined, rejectOnRestart: check === 'reject' });
-  try { signal.throwIfAborted(); return await work(release); }
+  try {
+    signal.throwIfAborted();
+    return await (kind === 'health' || kind === 'maintenance'
+      ? jobScope.run({ store, project: null, kind: 'background' }, () => work(release))
+      : work(release));
+  }
   finally { await release(); }
 }
 export interface Reading {

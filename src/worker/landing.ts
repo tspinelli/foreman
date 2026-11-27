@@ -13,6 +13,7 @@ import { pushProblem } from './build-errors.ts';
 import { fullSuite } from './config.ts';
 import type { FeatureUpdates } from './feature-updates.ts';
 import { digest } from './reviews.ts';
+import { jobScope } from './job-needs.ts';
 import { landingCommand } from './stage-command.ts';
 import { applyingProposalPaths, prepareProposal } from './proposal-refresh.ts';
 
@@ -76,8 +77,15 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
     if (!remote) return false;
     // A worktree-local ref gives the checks and the push the same base even during other fetches.
     copy = await temporaryCopy(host.store, project, 'landing');
-    await repo(['worktree', 'add', '--detach', copy, first.base ?? 'HEAD']);
-    const run = (args: string[]) => git(copy!, args, signal);
+    await jobScope.run({ store: host.store, project: project.id, kind: 'prepare', rank: 1 },
+      () => repo(['worktree', 'add', '--detach', copy!, first.base ?? 'HEAD']));
+    const run = (args: string[]) => {
+      const command = () => git(copy!, args, signal);
+      const [kind] = args;
+      return kind === 'merge' || kind === 'push'
+        ? jobScope.run({ store: host.store, project: project.id, kind, resource: project.repo + ':' + base }, command)
+        : command();
+    };
     const fetchedRef = 'refs/worktree/foreman-landing-base';
     await run(['fetch', '--no-write-fetch-head', '--no-tags', remote, `${ref}:${fetchedRef}`]);
     const fetched = await run(['rev-parse', fetchedRef]);
@@ -101,7 +109,7 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
     await run(['reset', '--hard', fetched]);
     for (const task of queue.slice(0, limit)) {
       if (!batchEligible(task) || host.recovering.has(task.id) || (task.id !== first.id && host.active.has(task.id)) || host.chats.has(`task:${task.id}`)) break;
-      await ensureWorktree(project, task, signal);
+      await ensureWorktree(project, task, signal, host.store);
       const from = (args: string[]) => git(task.worktree!, args, signal);
       if (await from(['status', '--porcelain']) || await from(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) break;
       const source = await from(['rev-parse', 'HEAD']);
@@ -280,7 +288,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
     await stop(`The checks failed after merging newer work: ${firstLine(check.output || check.command)}.`);
   };
   try {
-    await ensureWorktree(project, task, signal);
+    await ensureWorktree(project, task, signal, host.store);
     await shareFiles(project, task.worktree!, text => host.event(ctx.id, 'share', text));
     if (!base) {
       try { base = (await git(task.worktree!, ['symbolic-ref', 'refs/remotes/origin/HEAD'], signal)).replace('refs/remotes/origin/', ''); } catch {}
@@ -342,7 +350,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         try { await git(task.worktree!, ['merge-base', '--is-ancestor', fetched, 'HEAD'], signal); } catch { changes = true; }
         // Persist before merging: checks must still run after a conflict or a restart.
         if (changes) task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: true, isolate } }));
-        try { await landingCommand(host.store, ctx.id, 'merge', () => git(task.worktree!, ['merge', '--no-edit', fetched], signal)); }
+        try { await landingCommand(host.store, ctx.id, 'merge', () => git(task.worktree!, ['merge', '--no-edit', fetched], signal), { project: project.id, branch: project.repo + ':' + task.branch }); }
         catch (error) {
           const files = (await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U', '-z'], signal)).split('\0').filter(Boolean);
           if (!files.length) { await stop(`Couldn't merge: ${firstLine(error)}.`); return; }
@@ -392,7 +400,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
             const commit = await run(['rev-parse', 'HEAD']);
             task = await host.save(ctx, current => ({ ...current, landed_commit: commit }));
           }
-          await landingCommand(host.store, ctx.id, 'push', () => git(task.worktree!, ['-c', 'push.followTags=false', 'push', remote, `HEAD:refs/heads/${target}`], signal));
+          await landingCommand(host.store, ctx.id, 'push', () => git(task.worktree!, ['-c', 'push.followTags=false', 'push', remote, `HEAD:refs/heads/${target}`], signal), { project: project.id, branch: project.repo + ':' + target });
         }
         catch (error) {
           signal.throwIfAborted();

@@ -11,6 +11,7 @@ import { atomicWrite, ForemanError, withLock } from '../core/index.ts';
 import type { ForemanStore, Project } from '../core/index.ts';
 import { buildCopyPath } from './build-copy.ts';
 import { git, workdir } from './git.ts';
+import type { Job } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
 export interface PreparationInfo { packages: string[]; pods: string[]; generated: string[]; locks?: string[]; key?: string; log?: string; redone?: string[] }
@@ -127,12 +128,12 @@ export async function buildDirectory(store: ForemanStore, project: Project): Pro
   return dir;
 }
 
-async function copy(source: string, destination: string, signal: AbortSignal, slot?: BuildRelease) {
+async function copy(source: string, destination: string, signal: AbortSignal, job: Job, slot?: BuildRelease) {
   await mkdir(dirname(destination), { recursive: true });
-  const result = process.platform === 'darwin' ? await runProcess('/bin/cp', ['-c', '-R', source, destination], { cwd: dirname(destination), signal, slot }) : undefined;
+  const result = process.platform === 'darwin' ? await runProcess('/bin/cp', ['-c', '-R', source, destination], { cwd: dirname(destination), signal, slot, job }) : undefined;
   if (result?.exit === 0) return;
   await rm(destination, { recursive: true, force: true });
-  const fallback = await runProcess('/bin/cp', ['-R', source, destination], { cwd: dirname(destination), signal, slot });
+  const fallback = await runProcess('/bin/cp', ['-R', source, destination], { cwd: dirname(destination), signal, slot, job });
   if (fallback.exit) throw new Error(fallback.output || 'Could not copy prepared files.');
 }
 
@@ -187,7 +188,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
     await log(`$ cd ${quote(cwd)} && ${command}`);
     let outputWrites = Promise.resolve();
     const output = (text: string) => { outputWrites = outputWrites.then(() => appendFile(logFile, text)); };
-    const result = await stageCommand(store, options.kind === 'try-owner' ? undefined : options.taskId, command, { cwd, signal, slot: options.slot ?? release, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
+    const result = await stageCommand(store, options.kind === 'try-owner' ? undefined : options.taskId, command, { cwd, signal, job: { store, project: project.id, kind: 'install', rank: options.kind === 'try-owner' ? 0 : 3 }, slot: options.slot ?? release, stdout: output, stderr: output, env: { ...subscriptionEnvironment(), LANG: process.env.LANG || 'en_US.UTF-8', CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
     await outputWrites;
     if (signal.aborted) throw signal.reason;
     if (result.exit) throw new PreparationError(withoutGemNoise(result.output).trim() || `Preparation exited with status ${result.exit}.`);
@@ -274,7 +275,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           // CocoaPods output holds absolute paths to the copy it was installed in, so it is installed in each copy (about half a minute), never cloned.
           if (path.endsWith('Pods') || path.includes('build/generated')) continue;
           await rm(await inside(root, path), { recursive: true, force: true });
-          await copy(join(cache, 'files', path), await inside(root, path), signal, options.slot ?? release);
+          await copy(join(cache, 'files', path), await inside(root, path), signal, { store, project: project.id, kind: 'prepare' }, options.slot ?? release);
         }
         await utimes(cache, new Date(), new Date());
         redone.push('cached packages');
@@ -455,7 +456,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       if (!ready) {
         const staging = join(cacheRoot, `${key}.tmp`);
         await rm(staging, { recursive: true, force: true }); await mkdir(staging, { recursive: true });
-        for (const path of artifacts) await copy(await inside(root, path), join(staging, 'files', path), signal, options.slot ?? release);
+        for (const path of artifacts) await copy(await inside(root, path), join(staging, 'files', path), signal, { store, project: project.id, kind: 'prepare' }, options.slot ?? release);
         await writeFile(join(staging, 'ready.json'), JSON.stringify(info));
         await rm(cache, { recursive: true, force: true }); await rename(staging, cache);
         await log('Saved prepared files in Foreman’s cache.');

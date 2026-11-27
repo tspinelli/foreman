@@ -7,6 +7,7 @@ import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { looksSecret } from '../core/secrets.ts';
 import { shareFiles } from '../core/shared.ts';
 import { changedFilesFrom, git, workdir } from './git.ts';
+import { jobScope } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
 export const nativeDefaults = ['ios/', 'android/', 'Podfile*', 'modules/', 'native/', 'app.json', 'app.config.*', 'eas.json', 'package.json', 'package-lock.json', 'patches/', 'plugins/', '*.entitlements', 'Info.plist'];
@@ -61,7 +62,7 @@ export async function syncBuildCopy(store: ForemanStore, project: Project, task:
   const ownerRelative = relative(owner, destination);
   if (!ownerRelative || ownerRelative !== '..' && !ownerRelative.startsWith('..' + sep)) throw new Error('Foreman builds in its own copy, never inside your checkout.');
   const created = !await lstat(copy).catch(() => undefined);
-  if (created) { await mkdir(dirname(copy), { recursive: true }); await git(project.repo, ['worktree', 'add', '--detach', copy, source.commit], signal); }
+  if (created) { await mkdir(dirname(copy), { recursive: true }); await jobScope.run({ store, project: project.id, kind: 'prepare' }, () => git(project.repo, ['worktree', 'add', '--detach', copy, source.commit], signal)); }
   await verifyBuildCopy(project, copy, signal);
   await git(copy, ['checkout', '--detach', '-f', source.commit], signal);
   await git(copy, ['clean', '-fd'], signal);

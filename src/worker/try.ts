@@ -12,6 +12,7 @@ import { shareFiles } from '../core/shared.ts';
 import { workdir, git, featureHead, ensureWorktree } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
+import { jobScope, trackJob, tryJob } from './job-needs.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
 import { queueBuild, markBuildPid, type BuildRelease } from './build-queue.ts';
 import { admitLight, trackLight } from './machine.ts';
@@ -143,13 +144,16 @@ export class TryManager {
             const head = await git(task.worktree, ['rev-parse', 'HEAD'], signal);
             const copy = await temporaryCopy(this.store, project, 'feature-try');
             dispose = async () => { await removeCopy(this.store, project, { worktree: copy, force: true }).catch(() => {}); };
-            await git(project.repo, ['worktree', 'add', '--detach', copy, head], signal);
-            try { await git(copy, ['merge', '--no-edit', tip], signal); }
+            const job = { store: this.store, project: project.id, rank: owner ? 0 : 2 };
+            await jobScope.run({ ...job, kind: 'prepare' }, () => git(project.repo, ['worktree', 'add', '--detach', copy, head], signal));
+            try {
+              await jobScope.run({ ...job, kind: 'merge', resource: copy }, () => git(copy, ['merge', '--no-edit', tip], signal));
+            }
             catch { throw new ForemanError('The story conflicts with the latest feature branch. Resolve the conflict before trying the combined code.', 409); }
             task = { ...task, worktree: copy, base: tip };
           }
         } else if (task.feature_work?.action === 'try') {
-          await ensureWorktree(project, task, AbortSignal.timeout(60_000));
+          await ensureWorktree(project, task, AbortSignal.timeout(60_000), this.store);
         }
         const tree = task.worktree!;
         let cwd: string;
@@ -276,6 +280,7 @@ export class TryManager {
       const written = finished(writer); written.catch(() => {});
       const started = Date.now();
       const child = heldCommand(command, cwd, { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: folder, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
+      const measured = trackJob(child, tryJob(this.store, project.id, ctx.value, owner));
       ctx.pid = child.pid;
       const output = (chunk: string) => {
         writer.write(chunk);
@@ -295,6 +300,7 @@ export class TryManager {
           if (ctx.value.mode === 'full') await this.store.writeProject({ ...await this.store.getProject(project.id), last_full_build_ms: ctx.value.duration_ms });
           if (!ctx.stopping) await this.#event(ctx.id, `Try it stopped: ${ctx.value.output.split('\n').filter(Boolean).at(-1) ?? 'The command exited.'}`);
         }).finally(async () => {
+          await measured;
           await this.#finish(ctx);
           resolve();
         }).catch(() => {});

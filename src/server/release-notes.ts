@@ -15,7 +15,7 @@ Return STRICT JSON only: {"new":[{"text":"line","tasks":["id"]}],"improved":[],"
 Tasks: ${JSON.stringify(evidence)}`;
   const dir = await mkdtemp(join(tmpdir(), 'foreman-release-notes-')), started = new Date().toISOString();
   try {
-    const { parser, exit } = await runAgent({ ...rule, requestedEffort: 'low', readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: dir, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.timeout(120000), onEvent: () => {} });
+    const { parser, exit } = await runAgent({ ...rule, costStore: store, costProject: project.id, requestedEffort: 'low', readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: dir, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.timeout(120000), onEvent: () => {} });
     await store.appendUsage({ run: 1, agent: rule.agent, model: rule.model ?? '', step: 'chat', started, ended: new Date().toISOString(), exit, tokens: { ...parser.tokens }, commits: [], session_id: parser.sessionId, project: project.id, task: `release-notes:${project.id}` });
     if (exit !== 0) throw new Error();
     const raw = JSON.parse(parser.final);

@@ -9,6 +9,7 @@ import { git, resolveBase, workdir } from './git.ts';
 import { withHeavy } from './machine.ts';
 import { prepareCopy } from './preparation.ts';
 import { planTests } from './related-tests.ts';
+import { checkJob, jobScope } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
 export async function checkSuite(store: ForemanStore, project: Project, commit: string, slot: BuildRelease, signal: AbortSignal) {
@@ -16,12 +17,12 @@ export async function checkSuite(store: ForemanStore, project: Project, commit: 
   if (!command) return;
   const copy = await temporaryCopy(store, project, 'suite');
   try {
-    await git(project.repo, ['worktree', 'add', '--detach', copy, commit], signal);
+    await jobScope.run({ store, project: project.id, kind: 'prepare' }, () => git(project.repo, ['worktree', 'add', '--detach', copy, commit], signal));
     await shareFiles(project, copy);
     await prepareCopy(store, project, copy, { slotHeld: true, slot, signal });
     const cwd = await workdir(copy, project.subdir);
     const full = await planTests(store, { ...project, gates: { ...project.gates, tests_full_at_landing: true } }, cwd, [], signal, true);
-    const result = await runProcess('/bin/sh', ['-c', full?.command ?? command], { cwd, signal, slot, background: true,
+    const result = await runProcess('/bin/sh', ['-c', full?.command ?? command], { cwd, signal, slot, background: true, job: checkJob(store, project.id, full?.command ?? command, { parallelFiles: full?.node?.concurrency }),
       env: { ...subscriptionEnvironment(), CI: '1', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false' } });
     if (result.exit) {
       const problems = problemLines(result.output, [copy, cwd]).slice(0, 15);

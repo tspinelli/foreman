@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { agentsMayRead } from '../core/secrets.ts';
 import { changedLines } from '../core/review-rounds.ts';
 import type { Project, Task } from '../core/index.ts';
+import { jobScope, type Job } from './job-needs.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
 export async function git(repo: string, args: string[], signal: AbortSignal, timeout = 20000, input?: string): Promise<string> {
@@ -195,7 +196,7 @@ export async function workdir(worktree: string, subdir: string): Promise<string>
   if (rel === '..' || rel.startsWith('..' + sep)) throw new Error('The project subdirectory must stay inside its worktree.');
   return cwd;
 }
-export async function ensureWorktree(project: Project, task: Task, signal: AbortSignal): Promise<void> {
+export async function ensureWorktree(project: Project, task: Task, signal: AbortSignal, store?: Job['store']): Promise<void> {
   const path = task.worktree!;
   let exists = false; try { await stat(path); exists = true; } catch (error) { if ((error as any).code !== 'ENOENT') throw error; }
   if (exists) {
@@ -208,7 +209,8 @@ export async function ensureWorktree(project: Project, task: Task, signal: Abort
   await mkdir(dirname(path), { recursive: true });
   let branchExists = false;
   try { await git(project.repo, ['show-ref', '--verify', `refs/heads/${task.branch}`], signal); branchExists = true; } catch {}
-  await git(project.repo, ['worktree', 'add', ...(branchExists ? [path, task.branch!] : ['-b', task.branch!, path, task.base!])], signal);
+  const add = () => git(project.repo, ['worktree', 'add', ...(branchExists ? [path, task.branch!] : ['-b', task.branch!, path, task.base!])], signal);
+  await (store ? jobScope.run({ store, project: project.id, kind: 'prepare' }, add) : add());
 }
 export async function hasChanges(task: Task, signal: AbortSignal, base = task.base): Promise<boolean> {
   const head = await git(task.worktree!, ['rev-parse', 'HEAD'], signal);

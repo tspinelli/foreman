@@ -35,7 +35,7 @@ File tree to depth 2 (names only, generated folders omitted): ${JSON.stringify(f
 Likely config files: ${JSON.stringify(configs)}`;
   const dir = await mkdtemp(join(tmpdir(), 'foreman-setup-draft-')), started = new Date().toISOString();
   try {
-    const { parser, exit } = await runAgent({ ...rule, readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: folder, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.timeout(240000), onEvent: () => {} });
+    const { parser, exit } = await runAgent({ ...rule, costStore: store, costProject: projectId ?? null, readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: folder, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.timeout(240000), onEvent: () => {} });
     await store.appendUsage({ run: 1, agent: rule.agent, model: rule.model ?? '', step: 'chat', started, ended: new Date().toISOString(), exit, tokens: { ...parser.tokens }, commits: [], session_id: parser.sessionId, project: projectId || basename(folder), task: `setup:${projectId || basename(folder)}` });
     if (exit !== 0 || !parser.final.trim()) throw new ForemanError(parser.pause ? "The agent can't run right now: it is not signed in or its limit was reached." : 'The agent did not return setup suggestions. Try again.', 502);
     let raw: any;

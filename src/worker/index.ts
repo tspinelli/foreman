@@ -40,7 +40,7 @@ import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEv
 import { blockedGitRead, runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { BaseMoved, freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
 import { confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
-import { stageCommand } from './stage-command.ts';
+import { stageCommand, checkJob } from './stage-command.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
 import { modelCatalog } from '../core/models.ts';
 import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, testDetails, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
@@ -64,7 +64,7 @@ import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath, withLock } from '../core/files.ts';
 class MissingProvider extends Error {}
 async function runAvailableAgent(store: ForemanStore, settings: Settings, options: Parameters<typeof runAgent>[0]) {
-  try { return await runAgent(options); }
+  try { return await runAgent({ ...options, costStore: store }); }
   catch (error) {
     const failure = error as NodeJS.ErrnoException;
     if (failure.code !== 'ENOENT' || !failure.syscall?.startsWith('spawn ') || !await stat(options.cwd).then(s => s.isDirectory(), () => false)) throw error;
@@ -577,10 +577,10 @@ export class Worker {
       while (true) { try { await git(project.repo, ['show-ref', '--verify', `refs/heads/foreman/chat-${n}`], signalForSetup); n++; } catch { break; } }
       session = { base, branch: `foreman/chat-${n}`, worktree: join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, 'chat') };
       await this.store.writeChatSession(id, session);
-      await ensureWorktree(project, session as Task, signalForSetup);
+      await ensureWorktree(project, session as Task, signalForSetup, this.store);
     }
     if (!task && session && !session.prepared) {
-      await ensureWorktree(project, session as Task, signal);
+      await ensureWorktree(project, session as Task, signal, this.store);
       await shareFiles(project, session.worktree);
       await prepareCopy(this.store, project, session.worktree, {
         signal, onWait: (reason, holder) => status(copyWait(project, settings, reason, holder)),
@@ -977,7 +977,7 @@ export class Worker {
         const base = task.base ?? (await latestTaskBase(project, task, ctx.controller.signal)).commit;
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
-      await ensureWorktree(project, task, ctx.controller.signal);
+      await ensureWorktree(project, task, ctx.controller.signal, this.store);
       task = await this.#freshStart(ctx, project, task);
       task = await this.#copyFromBranch(ctx, task);
       const cwd = await workdir(task.worktree!, project.subdir);
@@ -1075,7 +1075,7 @@ export class Worker {
         task = await this.#save(ctx, task => ({ ...task, base, branch: task.branch ?? `foreman/${task.id}`, worktree: task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id) }));
       }
       try {
-        await ensureWorktree(project, task, ctx.controller.signal);
+        await ensureWorktree(project, task, ctx.controller.signal, this.store);
         if (task.stopping) {
           const base = task.landed_commit ?? await taskBase(project, task, ctx.controller.signal);
           if (!await unlandedFiles(project.repo, base, task, ctx.controller.signal)) {
@@ -1212,7 +1212,7 @@ export class Worker {
     const base = task.base ?? await undoBase(project, commit, signal, true);
     const worktree = task.worktree ?? join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), project.id, task.id);
     task = await this.#save(ctx, current => ({ ...current, base, branch: `foreman/${task.id}`, worktree }));
-    await ensureWorktree(project, task, signal);
+    await ensureWorktree(project, task, signal, this.store);
     const run = (args: string[]) => git(worktree, args, signal);
     if (!await run(['merge-base', '--is-ancestor', commit, base]).then(() => true, () => false)) {
       await this.#move(ctx, 'stuck', 'The landing commit is outside the current base history. Ask an agent to prepare the undo.');
@@ -1424,7 +1424,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
       const testOutput = serialTestOutput(release, output, Boolean(!isolate && !native && (testSlot(tests, command, project)?.cores ?? 0) > 1));
       result = await observeCheck(() => stageCommand(this.store, ctx.id, command, {
-        cwd, signal, slot: release, stdout: testOutput.write, stderr: output, onRunning: timeProcess(ctx, task, () => this.#closed && ctx.controller.signal.aborted),
+        cwd, signal, slot: release, job: checkJob(this.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }), stdout: testOutput.write, stderr: output, onRunning: timeProcess(ctx, task, () => this.#closed && ctx.controller.signal.aborted),
         env: { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
         onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); },
       }, origin, tests?.command === command && !isolate ? tests : undefined), Boolean(node));

@@ -162,3 +162,60 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
   try { return await state.pending; }
   finally { state.pending = undefined; }
 }
+
+// A shared ps probe keeps measurement overhead independent of the number of running jobs.
+type TreeSample = { cpuSeconds: number; elapsedSeconds: number; peakMemoryBytes: number };
+type ProcessSample = { pid: number; parent: number; group: number; cpu: number; rss: number };
+const trees = new Set<(rows: ProcessSample[]) => void>();
+let treeTimer: ReturnType<typeof setInterval> | undefined;
+let treeProbe: Promise<void> | undefined;
+
+function pollTrees() {
+  treeProbe ??= command('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,time=,rss='], new Set()).then(output => {
+    const rows: ProcessSample[] = [];
+    for (const line of output.split('\n')) {
+      const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d:.]+)\s+(\d+)\s*$/.exec(line);
+      if (!match) continue;
+      const [, pid, parent, group, time, rss] = match;
+      const cpu = time.split(':').reduce((sum, unit) => sum * 60 + Number(unit), 0);
+      rows.push({ pid: Number(pid), parent: Number(parent), group: Number(group), cpu, rss: Number(rss) * 1024 });
+    }
+    for (const tree of trees) tree(rows);
+  }).catch(() => {}).finally(() => { treeProbe = undefined; });
+  return treeProbe;
+}
+
+export function watchProcessTree(root: number): () => Promise<TreeSample> {
+  const start = performance.now();
+  const cpu = new Map<number, number>();
+  let peakMemoryBytes = 0;
+  const accept = (rows: ProcessSample[]) => {
+    const children = new Map<number, ProcessSample[]>();
+    const queue = rows.filter(row => row.group === root || row.pid === root);
+    for (const row of rows) {
+      const siblings = children.get(row.parent) ?? [];
+      siblings.push(row);
+      children.set(row.parent, siblings);
+    }
+    const seen = new Set<number>();
+    let bytes = 0;
+    for (const row of queue) {
+      if (seen.has(row.pid)) continue;
+      seen.add(row.pid);
+      cpu.set(row.pid, Math.max(row.cpu, cpu.get(row.pid) ?? 0));
+      bytes += row.rss;
+      for (const child of children.get(row.pid) ?? []) queue.push(child);
+    }
+    peakMemoryBytes = Math.max(peakMemoryBytes, bytes);
+  };
+  trees.add(accept);
+  treeTimer ??= setInterval(pollTrees, 250).unref();
+  void pollTrees();
+  return async () => {
+    const elapsedSeconds = (performance.now() - start) / 1000;
+    await treeProbe;
+    trees.delete(accept);
+    if (!trees.size) { clearInterval(treeTimer); treeTimer = undefined; }
+    return { elapsedSeconds, peakMemoryBytes, cpuSeconds: [...cpu.values()].reduce((sum, value) => sum + value, 0) };
+  };
+}

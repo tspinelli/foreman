@@ -11,11 +11,12 @@ import { homedir } from 'node:os';
 import { join, resolve, relative } from 'node:path';
 import { readFile, statfs, stat, rm, realpath } from 'node:fs/promises';
 import { ForemanError } from '../core/index.ts';
-import type { ForemanStore, Task } from '../core/index.ts';
+import type { ForemanStore, Project, Task } from '../core/index.ts';
 import { atomicWrite, safePath } from '../core/files.ts';
 import { shareFiles } from '../core/shared.ts';
 import { git, workdir, buildNumber, nextBuild, ensureWorktree, featureHead } from './git.ts';
 import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
+import { jobScope, trackJob } from './job-needs.ts';
 import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 import type { Jira } from '../integrations/jira.ts';
 
@@ -55,7 +56,7 @@ export class ReleaseManager {
     const files = await this.#files(id), item = files.find(entry => entry.file === file);
     if (!item) throw new ForemanError('Foreman did not make that file.', 404);
     const project = await this.store.getProject(id), copy = await this.#copy(id);
-    await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}` } as Task, signal());
+    await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}` } as Task, signal(), this.store);
     const root = await realpath(copy);
     await rm(await safePath(root, relative(root, item.file)), { force: true });
     await atomicWrite(await this.#filesPath(id), JSON.stringify(files.filter(entry => entry.file !== file), null, 2));
@@ -71,7 +72,7 @@ export class ReleaseManager {
     if ([...this.#state.values(), ...this.#made.values(), ...this.#feature.values()].some(state => state.running)) throw new ForemanError('Wait for the release or the file being made to finish first.', 409);
     const project = await this.store.getProject(id), copy = await this.#copy(id);
     try { await stat(copy); } catch { return this.storage(id); }
-    await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}` } as Task, signal());
+    await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}` } as Task, signal(), this.store);
     if (project.base) {
       const ahead = await git(copy, ['rev-list', '--count', `refs/remotes/origin/${project.base}..HEAD`], signal());
       if (ahead !== '0') throw new ForemanError("The release copy holds a version commit that was never pushed (a release stopped part-way). Finish or retry that release first, so the commit isn't lost.", 409);
@@ -155,14 +156,16 @@ export class ReleaseManager {
     const recorded = this.#buildFloor(id);
     return recorded === undefined ? fromBase : String(Math.max(Number(fromBase) || 0, recorded + 1));
   }
-  async #push(copy: string, base: string) {
-    try { await git(copy, ['push', 'origin', `HEAD:refs/heads/${base}`], this.#signal(), 120000); }
+  async #push(project: Project, copy: string, base: string) {
+    const push = () => jobScope.run({ store: this.store, project: project.id, kind: 'push', rank: 0, resource: project.repo + ':' + base },
+      () => git(copy, ['push', 'origin', `HEAD:refs/heads/${base}`], this.#signal(), 120000));
+    try { await push(); }
     catch (first) {
       try {
         await git(copy, ['fetch', 'origin', base], this.#signal());
         try { await git(copy, ['rebase', 'FETCH_HEAD'], this.#signal()); }
         catch (error) { await git(copy, ['rebase', '--abort'], this.#signal()).catch(() => {}); throw error; }
-        await git(copy, ['push', 'origin', `HEAD:refs/heads/${base}`], this.#signal(), 120000);
+        await push();
       } catch (error) { throw new Error(`Initial push: ${(first as Error).message}\nRetry: ${(error as Error).message}`); }
     }
     return git(copy, ['rev-parse', 'HEAD'], this.#signal());
@@ -178,8 +181,8 @@ export class ReleaseManager {
       const project = await this.store.getProject(id), copy = await this.#copy(id);
       if (!project.base) throw new ForemanError('Set the base branch in Project settings first.', 409);
       try {
-        await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}` } as Task, this.#signal());
-        state.commit = await this.#push(copy, project.base);
+        await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}` } as Task, this.#signal(), this.store);
+        state.commit = await this.#push(project, copy, project.base);
         await keepLocalBase(this.store, project, project.base, state.commit!, this.#signal()).catch(() => {});
         delete state.unpushed;
         if (state.ok) await this.#finishCleanup(id, state, project.keep_release_cache === false);
@@ -249,7 +252,7 @@ export class ReleaseManager {
     const settings = await this.store.readSettings();
     const copy = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), id, state.feature ? '_feature-release' : '_release');
     const tip = state.feature ? await featureHead(project.repo, base, this.#signal()) : `refs/remotes/origin/${base}`;
-    await ensureWorktree(project, { worktree: copy, branch: `foreman/${state.feature ? 'feature-' : ''}release-${id}`, base: tip } as Task, this.#signal());
+    await ensureWorktree(project, { worktree: copy, branch: `foreman/${state.feature ? 'feature-' : ''}release-${id}`, base: tip } as Task, this.#signal(), this.store);
     // Use an immutable SHA for feature builds; FETCH_HEAD is shared by linked worktrees.
     if (!state.feature) await git(copy, ['fetch', 'origin', base], this.#signal());
     const source = state.feature ? tip : await git(copy, ['rev-parse', 'FETCH_HEAD'], this.#signal());
@@ -278,6 +281,7 @@ export class ReleaseManager {
     const startBytes = await available();
     this.#checkStopped();
     const child = heldCommand(project.release!, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_NOTES: notesFile, FOREMAN_BRANCH: base, FOREMAN_BUILD: state.build, FOREMAN_RESUME: resuming ? '1' : '' });
+    trackJob(child, { store: this.store, project: id, kind: 'release' });
     this.#pid = child.pid;
     let buffer = '';
     const output = (chunk: string) => {
@@ -310,7 +314,7 @@ export class ReleaseManager {
     }
     const problems: string[] = [];
     if ((await git(copy, ['rev-list', '--count', source + '..HEAD'], signal())) !== '0') {
-      try { state.commit = await this.#push(copy, base); await keepLocalBase(this.store, project, base, state.commit!, signal()).catch(() => {}); } catch (error) { state.unpushed = (error as Error).message; }
+      try { state.commit = await this.#push(project, copy, base); await keepLocalBase(this.store, project, base, state.commit!, signal()).catch(() => {}); } catch (error) { state.unpushed = (error as Error).message; }
     }
     let tickets = 0, shipped = 0;
     const carried: string[] = [];
@@ -356,7 +360,7 @@ export class ReleaseManager {
     this.#track(withHeavy(this.store, 'release', 'an export for ' + id, this.#controller.signal, async slot => {
       const settings = await this.store.readSettings();
       const copy = join(resolve(settings.worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees')), id, '_release');
-      await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}`, base: `refs/remotes/origin/${project.base}` } as Task, this.#signal());
+      await ensureWorktree(project, { worktree: copy, branch: `foreman/release-${id}`, base: `refs/remotes/origin/${project.base}` } as Task, this.#signal(), this.store);
       // Built from the base branch as it is now; a release that stopped after its version commit is left alone.
       await git(copy, ['fetch', 'origin', project.base!], this.#signal());
       if ((await git(copy, ['rev-list', '--count', 'FETCH_HEAD..HEAD'], this.#signal())) === '0') await git(copy, ['reset', '--hard', 'FETCH_HEAD'], this.#signal());
@@ -366,6 +370,7 @@ export class ReleaseManager {
       const cwd = await workdir(copy, project.subdir);
       this.#checkStopped();
       const child = heldCommand(item.command, cwd, { ...subscriptionEnvironment(), GIT_TERMINAL_PROMPT: '0', FOREMAN_BUILD: state.build });
+      trackJob(child, { store: this.store, project: id, kind: 'release' });
       this.#pid = child.pid;
       let buffer = '';
       const output = (chunk: string) => { buffer = (buffer + chunk).slice(-262144); state.output = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-300).join('\n'); };

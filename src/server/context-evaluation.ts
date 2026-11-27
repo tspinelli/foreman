@@ -90,7 +90,7 @@ ${JSON.stringify(candidates.map(({ name, kind, content, files }) => ({ name, kin
     const receipt: RunReceipt = { run: 1, ...rule, step: 'chat', started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '' };
     let answer = '';
     try {
-      const { parser, exit } = await runAgent({ ...rule, readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: dir, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.timeout(240000), onEvent: p => { receipt.tokens = { ...p.tokens }; receipt.session_id = p.sessionId; } });
+      const { parser, exit } = await runAgent({ ...rule, costStore: store, costProject: projectId, readonly: true, executable: settings.worker?.executables?.[rule.agent], cwd: dir, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.timeout(240000), onEvent: p => { receipt.tokens = { ...p.tokens }; receipt.session_id = p.sessionId; } });
       receipt.exit = exit; answer = parser.final.trim();
       if (exit || parser.pause || parser.error || !answer) throw new ForemanError('The agent could not evaluate this link. Check its subscription sign-in or try again.', 502);
     } finally {

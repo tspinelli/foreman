@@ -7,6 +7,7 @@ import { tryPort } from '../core/repositories.ts';
 import type { ForemanStore } from '../core/store.ts';
 import type { Project, Task } from '../core/types.ts';
 import { temporaryCopy, removeCopy } from './cleanup.ts';
+import { trackJob } from './job-needs.ts';
 import { heldCommand, stopCommand } from './command.ts';
 import { testPath } from './config.ts';
 import { git, workdir } from './git.ts';
@@ -80,6 +81,7 @@ export async function captureTaskPage(store: ForemanStore, project: Project, tas
         const data = await mkdtemp(join(temp, 'data-'));
         const env = { ...subscriptionEnvironment(), FOREMAN_PORT: String(port), FOREMAN_WORKER: 'off', FOREMAN_DATA: data };
         const child = heldCommand(command.replaceAll('{port}', String(port)), cwd, env);
+        trackJob(child, { store, project: project.id, kind: 'background' });
         let exited = false;
         child.once('error', () => { exited = true; });
         child.once('exit', () => { exited = true; });
@@ -104,7 +106,7 @@ export async function captureTaskPage(store: ForemanStore, project: Project, tas
         const profile = await mkdtemp(join(temp, 'browser-')), file = join(profile, 'capture.png');
         const result = await runProcess(browser, ['--headless', '--disable-gpu', '--no-first-run', '--disable-background-networking',
           '--user-data-dir=' + profile, '--window-size=1280,900', '--virtual-time-budget=5000', '--screenshot=' + file, url],
-          { cwd: temp, signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
+          { cwd: temp, job: { store, project: project.id, kind: 'background' }, signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
         if (result.exit) throw new Error('The browser could not capture the demo page.');
         return readFile(file).catch(() => { throw new Error('The browser did not produce an image.'); });
       },

@@ -108,7 +108,7 @@ export async function featureAction(store: ForemanStore, project: Project, branc
     if (action === 'try') {
       const existing = tasks.find(task => task.feature_work?.action === 'try' && task.feature_work.branch === branch && task.base === tip && task.state === 'ready');
       if (existing?.worktree) {
-        await ensureWorktree(project, existing, signal);
+        await ensureWorktree(project, existing, signal, store);
         return { task: existing };
       }
     }
@@ -120,7 +120,7 @@ export async function featureAction(store: ForemanStore, project: Project, branc
       base: tip, branch: 'foreman/' + task.id, worktree: join(root, project.id, task.id),
       feature_work: { branch, action, tip },
       ...(action === 'finish' ? { landing: { checks_pending: true } } : {}) }));
-    if (action === 'try') await ensureWorktree(project, task, signal);
+    if (action === 'try') await ensureWorktree(project, task, signal, store);
     return { task };
   });
 }

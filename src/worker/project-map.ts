@@ -261,7 +261,7 @@ async function refresh(store: ForemanStore, project: Project, path: string, stat
         const budget = new AbortController(), started = new Date().toISOString();
         const current = await store.readSettings();
         const rule = await oneShotRule(store, current, project, 'plan');
-        const result = await runAgent({ ...rule, background: weight('map').background, slot, withheld: withheldPaths(project), readonly: true, executable: current.worker?.executables?.[rule.agent], cwd: workspace, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budget.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budget.abort(); } });
+        const result = await runAgent({ ...rule, costStore: store, costProject: project.id, background: weight('map').background, slot, withheld: withheldPaths(project), readonly: true, executable: current.worker?.executables?.[rule.agent], cwd: workspace, prompt, transcript: join(dir, 'transcript.jsonl'), signal: AbortSignal.any([signal, budget.signal]), onEvent: parser => { if (parser.tokens.input + parser.tokens.output >= settings.budget.tokens) budget.abort(); } });
         const receipt = { run: 1, ...rule, step: 'mapping' as const, started, ended: new Date().toISOString(), exit: result.exit, tokens: result.parser.tokens, commits: [], session_id: result.parser.sessionId };
         await atomicWrite(join(dir, 'receipt.json'), JSON.stringify(receipt));
         await store.appendUsage({ ...receipt, project: project.id, task: 'map:' + project.id + ':' + name });
