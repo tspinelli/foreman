@@ -1,7 +1,8 @@
-import { readChatStorage, bind, store, knownTasks, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, projectName, statusSentence, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
+import { readChatStorage, bind, store, knownTasks, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
 import { imagePreview } from "./ui-helpers.js";
 import { taskTop, stageRail, bindStageRail } from "./stage-rail.js";
 import { changeActionLabel, changeActionsBelowDiff } from "./page-task-changes.js";
+import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
 import { suggestionList } from "./suggested-tasks.js";
 import { esc, api, clock, cacheUsage, section, tokens, md, folderPath } from "./view-helpers.js";
@@ -120,7 +121,7 @@ export const task = {
           (async () => {
             const flags = new URLSearchParams({ view: "task" });
             if (!t.kind && (["ready", "stuck"].includes(t.state) || t.trying?.running)) flags.set("try", "1");
-            if (!t.kind && t.state === "done" && !t.undone && !t.reverts && (!t.build || t.jira_key)) flags.set("release", "1");
+            if (t.feature_work?.action === "finish" || !t.kind && t.state === "done" && !t.undone && !t.reverts && (!t.build || t.jira_key)) flags.set("release", "1");
             const key = flags.toString();
             if (taskOnly && this.project && this.projectKey === key) return;
             if (flags.size === 1) return;
@@ -262,8 +263,17 @@ export const task = {
       this.tab ??= location.hash === "#changes" && tabList.some(([k]) => k === "changes") ? "changes" : "overview";
       const tab = tabList.some(([k]) => k === this.tab) ? this.tab : "overview";
       const showingChanges = tab === "changes";
-      const actionsBelow = changeActionsBelowDiff(tab, t);
-      const railActions = (task, options) => actionsBelow && options?.stagePart === "main" ? "" : actionsHtml(task, options);
+      const featureReview = this.data.feature_review;
+      const finishOverview = featureReview && tab === "overview";
+      const actionsBelow = changeActionsBelowDiff(tab, t) && !featureReview;
+      const finishStop = finishOverview && t.state === "stuck" && !t.merge_review;
+      const finish = finishOverview ? featureFinishHtml(featureReview, {
+        project: t.project, projectName: projectName(t.project), dot: pdot(t.project), task: t, nextBuild: this.project?.release ? this.nextBuild : undefined,
+        stoppedActions: finishStop ? actionsHtml(t, { singlePrimary: true, label: action => action.key === "retry" && /^The checks failed/.test(t.needs_you_reason) ? "Run checks again" : action.label }) : "",
+      }) : "";
+      const trySection = showingChanges ? "" : tryHtml(t, this.project);
+      const railActions = (task, options) =>
+        (actionsBelow && options?.stagePart === "main" || featureReview && t.state === "ready" || finishStop) ? "" : actionsHtml(task, options);
       const screenshots = t.snapshot_update?.files || [];
       const testUpdates = t.test_updates || [];
       const imageUrl = file => `/api/tasks/${encodeURIComponent(t.id)}/snapshot?file=${encodeURIComponent(file)}`;
@@ -277,16 +287,18 @@ export const task = {
       const mergeActions = (task, options) => actionsHtml(task, { ...options,
         stop: this.data.recommendation?.key === "use-resolution" ? taskStop(task, this.data.recommendation, statusSentence(task)) : {} });
       patch(root, `
+        ${finish}
+        ${finishOverview ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
         ${taskTop(this, { esc, clock, md, breadcrumb: trail([`/p/${t.project}`, projectName(t.project)]),
           categoryControls, trialBadge, featureControls: featuresModule.taskFeatureControls(this.data, esc),
           latestRetry, reviewGate, activeRounds, updateHint, live: LIVE.has(t.state), statusSentence, folderPath,
           reviewFindings, agentNote, actionsHtml: railActions, backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
+        ${finishOverview ? "</details>" : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Agent commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
-        ${featuresModule.featureFinishHint(t, md)}
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
-        ${showingChanges ? "" : tryHtml(t, this.project)}
+        ${finishOverview && trySection ? `<details class="adv card" id="feature-try-panel"><summary>Try it</summary>${trySection}</details>` : trySection}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
         ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
         ${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}
@@ -294,6 +306,7 @@ export const task = {
         ${tabBar}`);
       bindStageRail(root, this);
       showUndo(document.getElementById("undo-host"), t);
+      if (finishOverview) bindFeatureFinish(root, { project: t.project, review: featureReview, task: t, go, refresh: () => this.refresh() });
       wireTaskControls();
       if (t.state === "stuck" && t.resolve_files?.length && this.conflictTask !== t) this.checkConflicts();
       bind(root.querySelector("#mark-resolved"), "click", async e => {
@@ -393,7 +406,7 @@ export const task = {
       if ((review || this.diffView) && typeof scrollTo === "function" && scrollY !== keepY) scrollTo(0, keepY);
       if (showingChanges) {
         const report = t.change_report;
-        const diffState = JSON.stringify([t.state, t.feature, report]);
+        const diffState = JSON.stringify([t.state, t.feature, t.feature_work?.reviewed_base, t.feature_work?.reviewed_tree, report]);
         if (!this.diffView) this.diffView = mountDiff(diffHost, { taskId: t.id, api, taskChanges: true, report });
         else if (this.diffState !== diffState) this.diffView.reload(report);
         this.diffState = diffState;

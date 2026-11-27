@@ -1,6 +1,6 @@
 import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
-import { createFeature, listFeatures, featureAction } from './features.ts';
+import { createFeature, listFeatures, featureAction, featureReview } from './features.ts';
 import { recentStopRecommendation } from './rework.ts';
 import { taskSummary } from './task-summary.ts';
 import { isStageTelemetry, TaskStages } from './task-stages.ts';
@@ -543,6 +543,11 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/done$/)) && method === 'POST') return send(res, await jira.markDone(match[1], match[2], (await body(req)).build));
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/jira\/tickets\/([^/]+)\/import$/)) && method === 'POST') return send(res, { task: await jira.importTicket(match[1], match[2], (await body(req)).auto_plan === true) }, 201);
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/features\/review$/)) && method === 'GET') {
+      const project = await store.getProject(match[1]);
+      return send(res, { review: await featureReview(store, project, url.searchParams.get('branch') ?? ''),
+        next_build: project.release ? await releases.nextBuild(project.id) : undefined });
+    }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/features\/(finish|abandon|try)$/)) && method === 'POST') {
       const project = await store.getProject(match[1]);
       const { branch } = await body(req);
@@ -880,7 +885,9 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
           ? { id: child.id, title: child.title, request: child.request } : null)).filter(child => child !== null),
         check: planCheck && (planCheck.text.includes('Using the original plan.') ? 'The plan check could not finish. Review the plan before approving.' : planCheck.data.unresolved ? `${planCheck.data.unresolved} plan check finding(s) still open. See the saved plan for details.` : 'The plan check found no remaining issues.'),
       } : undefined;
-      return send(res, { task: { ...task, ...staged }, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      const feature_review = task.feature_work?.action === 'finish'
+        ? await featureReview(store, await store.getProject(task.project), task.feature_work.branch, task) : undefined;
+      return send(res, { task: { ...task, ...staged }, feature_review, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;
@@ -909,7 +916,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (!(ownerActions as readonly string[]).includes(match[2])) throw new ForemanError('Choose one of the actions offered for this task.');
       const input = await body(req);
       const guard = match[2] === 'use-resolution' ? { review: String(input.review ?? '') } : undefined;
-      const result = await store.transition(match[1], match[2] as Action, match[2] === 'answer' ? undefined : input.note, guard, { build: input.build, answers: input.answers, ...(match[2] === 'choose' ? { waive: input.waive, block_only: input.block_only } : {}) });
+      const result = await store.transition(match[1], match[2] as Action, match[2] === 'answer' ? undefined : input.note, guard, { build: input.build, feature_message: input.feature_message, feature_recheck: input.feature_recheck === true, answers: input.answers, ...(match[2] === 'choose' ? { waive: input.waive, block_only: input.block_only } : {}) });
       if (!result.ok) throw new ForemanError(result.error.message, 409, result.error.code);
       return send(res, { task: result.task });
     }

@@ -138,12 +138,12 @@ function showUndo(host, task) {
   host.dataset.key = key;
   host.replaceChildren();
   if (!visible) return;
-  const link = id => `<a href="/t/${encodeURIComponent(id)}">${esc(id)}</a>`;
+  const link = id => `<a href="/t/${encodeURIComponent(id)}">${esc(id)}</a>`, undoLabel = task.feature_work?.action === "finish" ? "Undo the feature" : "Undo this change";
   if (task.undone) {
     host.innerHTML = `<p>Undone by ${link(task.undone.by)}.</p>`;
     return;
   }
-  host.innerHTML = '<details class="adv"><summary>Undo this change</summary><div class="stack"></div></details>';
+  host.innerHTML = `<details class="adv"><summary>${undoLabel}</summary><div class="stack"></div></details>`;
   const details = host.firstElementChild, panel = details.querySelector("div");
   const url = `/api/tasks/${encodeURIComponent(task.id)}/undo`;
   details.ontoggle = async () => {
@@ -158,7 +158,7 @@ function showUndo(host, task) {
       if (!preview.allowed && !preview.manual) return;
       const button = document.createElement("button");
       button.className = "primary";
-      button.textContent = preview.allowed ? "Undo this change" : task.build ? "Make a task to undo it" : "Ask an agent to prepare the undo";
+      button.textContent = preview.allowed ? undoLabel : task.build ? "Make a task to undo it" : "Ask an agent to prepare the undo";
       panel.append(button);
       button.onclick = async () => {
         button.disabled = true;
@@ -1252,7 +1252,7 @@ const views = {
   project: lazyPage(() => import("./page-project.js").then(module => module.project)),
 
   task: lazyPage(() => import("./page-task.js").then(module => module.task)),
-
+  featureFinish: lazyPage(() => import("./page-feature-finish.js").then(module => module.featureFinish)),
   graph: lazyPage(() => import("./page-graph.js").then(module => module.graph)),
   context: {
     // The Context page lives in page-context.js and loads when it is first opened. load, refresh and paint stay as stable delegates, as on Usage.
@@ -1556,7 +1556,7 @@ function openChat(host, options) { const c = chatModule.mountChat(host, { ...opt
 const routes = [
   [/^\/search$/, "search", []],
   [/^\/$/, "home", []], [/^\/p\/([^/]+)$/, "project", ["p"]], [/^\/p\/([^/]+)\/notes(?:\/([^/]+))?$/, "notes", ["p", "file"]],
-  [/^\/p\/([^/]+)\/graph$/, "graph", ["p"]], [/^\/p\/([^/]+)\/context$/, "context", ["p"]], [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []],
+  [/^\/p\/([^/]+)\/finish$/, "featureFinish", ["p"]], [/^\/p\/([^/]+)\/graph$/, "graph", ["p"]], [/^\/p\/([^/]+)\/context$/, "context", ["p"]], [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []],
   [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []], [/^\/p\/([^/]+)\/tickets$/, "tickets", ["p"]], [/^\/p\/([^/]+)\/release$/, "release", ["p"]], [/^\/p\/([^/]+)\/chat$/, "projectChat", ["p"]],
 ];
 let current = views.home;

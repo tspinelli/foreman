@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { atomicWrite, withLock } from '../core/files.ts';
 import type { ForemanStore } from '../core/store.ts';
-import { ForemanError, type Project } from '../core/types.ts';
+import { ForemanError, type Project, type Task } from '../core/types.ts';
 import { featuresFor, featureFinish, type Feature } from '../core/features.ts';
 import { featureHead, git, resolveBase, ensureWorktree } from '../worker/git.ts';
 import { worktreeRoot } from '../worker/cleanup.ts';
@@ -54,7 +54,7 @@ export async function createFeature(store: ForemanStore, project: Project, input
         const tracking = 'refs/remotes/origin/' + base.name;
         await git(project.repo, ['fetch', '--no-tags', 'origin', `refs/heads/${base.name}:${tracking}`], signal);
         const start = await git(project.repo, ['rev-parse', '--verify', tracking + '^{commit}'], signal);
-        feature = { name, branch, start, state: 'creating' };
+        feature = { name, branch, start, created: new Date().toISOString(), state: 'creating' };
         features.push(feature);
         await save();
       }
@@ -91,7 +91,7 @@ export async function featureAction(store: ForemanStore, project: Project, branc
       for (const task of stories.filter(task => !['done', 'cancelled'].includes(task.state))) await store.transition(task.id, 'cancel');
       return {};
     }
-    const accepted = stories.filter(task => !task.kind && task.state === 'done' && task.landed_commit && !task.undone);
+    const accepted = stories.filter(acceptedStory);
     if (action === 'finish' && (!accepted.length || stories.some(task => !['done', 'cancelled'].includes(task.state)))) {
       throw new ForemanError('Accept at least one story and finish or cancel the rest before finishing the feature.', 409);
     }
@@ -123,4 +123,66 @@ export async function featureAction(store: ForemanStore, project: Project, branc
     if (action === 'try') await ensureWorktree(project, task, signal, store);
     return { task };
   });
+}
+
+function acceptedStory(task: Task) {
+  return !task.kind && task.state === 'done' && Boolean(task.landed_commit) && !task.undone;
+}
+
+export async function featureReview(store: ForemanStore, project: Project, branch: string, task?: Task) {
+  const [features, tasks] = await Promise.all([featuresFor(store, project.id), store.listTasks(project.id)]);
+  const feature = features.find(item => item.branch === branch) ?? (task && { name: task.title.replace(/^Finish /, ''), state: 'open', created: undefined });
+  if (!feature) throw new ForemanError('Open an existing feature from the project page.', 404);
+  const stories = tasks.filter(item => item.feature === branch);
+  const finish = featureFinish(tasks, branch);
+  const sync = tasks.find(item => item.feature_work?.action === 'sync' && item.feature_work.branch === branch &&
+    ['landing', 'stuck'].includes(item.state));
+  const reviewed = task?.feature_work;
+  const signal = AbortSignal.timeout(3500);
+  let base = project.base, current: boolean | undefined, featureMoved = false, age = feature.created;
+  let size: { files: number; added: number; removed: number } | undefined;
+  try {
+    base = (await resolveBase(project.repo, signal, project.base)).name;
+    let tip: string | undefined, head: string | undefined;
+    if (task?.state === 'ready') {
+      // Landing fetches both branches again. Task reads use the last fetched heads.
+      const trackingHead = (name: string) =>
+        git(project.repo, ['rev-parse', '--verify', `refs/remotes/origin/${name}^{commit}`], signal).catch(() => undefined);
+      [head, tip] = await Promise.all([trackingHead(base), trackingHead(branch)]);
+      if (head && reviewed?.reviewed_base) current = reviewed.reviewed_base === head;
+      featureMoved = Boolean(tip && reviewed?.tip && reviewed.tip !== tip);
+    } else if (!task) {
+      const refs = await git(project.repo, ['ls-remote', '--refs', 'origin', 'refs/heads/' + base, 'refs/heads/' + branch], signal);
+      const heads = new Map(refs.split('\n').filter(Boolean).map(line => {
+        const [commit, ref] = line.split('\t');
+        return [ref, commit] as const;
+      }));
+      tip = heads.get('refs/heads/' + branch);
+      head = heads.get('refs/heads/' + base);
+    }
+    const common = !reviewed?.reviewed_base && tip && head
+      ? await git(project.repo, ['merge-base', head, tip], signal).catch(() => '') : undefined;
+    if (common) current = common === head;
+    const from = reviewed?.reviewed_base ?? common;
+    const to = task?.landed_commit ?? reviewed?.reviewed_tree ?? task?.branch ?? tip;
+    if (from && to) {
+      const diff = await git(project.repo, ['diff', '--numstat', from, to, '--'], signal);
+      size = { files: 0, added: 0, removed: 0 };
+      for (const line of diff.split('\n').filter(Boolean)) {
+        const [added, removed] = line.split('\t');
+        size.files++;
+        size.added += Number(added) || 0;
+        size.removed += Number(removed) || 0;
+      }
+    }
+  } catch {}
+  age ??= stories.map(story => story.created).sort()[0];
+  const accepted = stories.filter(acceptedStory);
+  const build = accepted[0]?.build;
+  return {
+    name: feature.name, branch, base, current, featureMoved, age, size, state: feature.state,
+    finish: finish?.id, sync: sync?.id, syncState: sync?.state, syncReason: sync?.needs_you_reason,
+    build: build && accepted.every(story => story.build === build) ? build : undefined,
+    stories: stories.map(story => ({ id: story.id, title: story.title, state: story.state, accepted: acceptedStory(story) })),
+  };
 }

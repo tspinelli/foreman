@@ -242,7 +242,7 @@ export const project = {
       if (this.error) return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`);
       if (!this.data) return;
       const { project, tasks, features = [] } = this.data; remember(tasks);
-      featuresModule.showFeatures(features, tasks, esc, patch, featureProgress, this.data.earlier_feature_stories);
+      featuresModule.showFeatures(features, tasks, esc, patch, featureProgress, this.data.earlier_feature_stories, this.p);
       const feature = document.getElementById("c-feature");
       const laneSelect = document.getElementById("c-lane");
       laneSelect.querySelector('[value="fast"]').disabled = Boolean(project.fast_lane?.off);

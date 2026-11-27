@@ -14,7 +14,7 @@ export function featureSection() {
   </section>`;
 }
 
-export function showFeatures(features, tasks, esc, patch, progress, earlierStories = []) {
+export function showFeatures(features, tasks, esc, patch, progress, earlierStories = [], project) {
   const list = document.getElementById("feature-list");
   if (!list) return;
   const card = feature => {
@@ -31,7 +31,7 @@ export function showFeatures(features, tasks, esc, patch, progress, earlierStori
     ${feature.reason && feature.status === "stuck" ? `<p class="board-failed">${esc(feature.reason)} Open the linked task to continue.</p>` : ""}</details>
     ${feature.task ? `<p><a href="/t/${esc(feature.task)}">${feature.state === "updating" ? "Open feature update" : "Open feature review"}</a></p>` : ""}
     ${["open", "updating"].includes(feature.state) ? `<form class="stack" data-feature="${esc(feature.branch)}" data-feature-actions>
-      <div class="actions"><button class="quiet" type="submit" value="try">Try the feature</button>${feature.state === "open" ? '<button class="quiet" type="submit" value="finish">Finish feature</button>' : ""}</div>
+      <div class="actions"><button class="quiet" type="submit" value="try">Try the feature</button>${feature.state === "open" ? `<a href="/p/${encodeURIComponent(project)}/finish?branch=${encodeURIComponent(feature.branch)}">Finish feature</a>` : ""}</div>
       <p class="hint">Try the complete branch, or check it and review the combined changes before landing.</p>
       ${(feature.state === "open" || feature.status === "stuck") ? '<details class="adv"><summary>Abandon this feature</summary><p class="hint">Closes unfinished stories and keeps the branch on the remote.</p><button class="quiet" type="submit" value="abandon">Abandon feature</button></details>' : ""}
       <p class="hint" role="status"></p>
@@ -107,11 +107,6 @@ export function taskBranchFields(feature) {
 
 export function resetTaskBranches(feature) {
   feature.value = ""; document.getElementById("c-from").value = "";
-}
-
-export function featureFinishHint(t, md) {
-  if (t.feature_work?.action !== "finish" || t.state !== "ready") return "";
-  return `<details class="adv"><summary>Stories in this feature</summary><div class="prose">${md(t.request)}</div></details><p class="hint">Open Changes to review the complete feature diff before you accept.</p>`;
 }
 
 export function taskFeatureName({ task, task_features = [] }) {

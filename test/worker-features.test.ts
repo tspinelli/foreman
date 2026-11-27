@@ -120,9 +120,11 @@ test('scenario: a feature merges newer base work, checks it and finishes as one 
   });
   assert.equal(reviewed.state, 'ready', reviewed.needs_you_reason);
   assert.equal(reviewed.feature_work.reviewed_base, base);
+  assert.deepEqual(reviewed.feature_work.checks, [{ name: 'Project check 1', passed: true }]);
   f.git('fetch', '-q', 'origin', 'main');
   assert.equal(f.git('rev-parse', 'origin/main'), base);
-  assert.ok((await f.store.transition(review.id, 'accept')).ok);
+  const message = 'Finish Background Assets\n\n' + story.id + ' ' + story.title;
+  assert.ok((await f.store.transition(review.id, 'accept', undefined, undefined, { feature_message: message })).ok);
   const finished = await until(async () => {
     const task = await f.store.getTask(review.id);
     return ['done', 'stuck'].includes(task.state) && task;
@@ -131,7 +133,7 @@ test('scenario: a feature merges newer base work, checks it and finishes as one 
   f.git('fetch', '-q', 'origin', 'main', branch);
   assert.equal(f.git('rev-parse', 'origin/main'), finished.landed_commit);
   assert.equal(f.git('rev-list', '--parents', '-1', 'origin/main'), finished.landed_commit + ' ' + base);
-  assert.match(f.git('show', '-s', '--format=%B', 'origin/main'), new RegExp(story.id + ' ' + story.title));
+  assert.equal(f.git('show', '-s', '--format=%B', 'origin/main'), message + '\n\nForeman task ' + review.id);
   assert.equal(f.git('rev-parse', 'origin/' + branch), update.landed_commit);
   assert.equal(f.git('rev-parse', 'HEAD'), base);
 });

@@ -1134,6 +1134,9 @@ html { overflow-anchor: none; }
 #composer { padding: var(--s3); }
 #composer .title-input { min-width: 0; font: inherit; }
 #composer .files:empty { display: none; }
+.feature-finish, .feature-figures { overflow-wrap: anywhere; }
+.feature-figures { margin: 0; }
+.feature-figures dd { margin: var(--s1) 0 0; }
 .project-summaries { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
 #p-release:not([hidden]), #feature-list { display: contents; }
 .project-summaries:not(:has(.project-summary, .project-feature-history)) { display: none; }

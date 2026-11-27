@@ -740,7 +740,7 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; answers?: string[]; waive?: string[]; block_only?: string; landed?: { commit: string; text: string; members: string[]; test_ms: number } } = {}): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; feature_message?: unknown; feature_recheck?: boolean; answers?: string[]; waive?: string[]; block_only?: string; landed?: { commit: string; text: string; members: string[]; test_ms: number } } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
     const landingAction = ['accept', 'accept-anyway', 'use-resolution', 'retry', 'more-budget'].includes(action);
@@ -809,6 +809,22 @@ export class ForemanStore {
           const latest = reviews.findLast(r => r.gate === gate.key);
           return latest?.result === 'failed' ? latest.findings.map(f => f.same_as && latest.reused_from ? f.same_as : f.id) : [];
         });
+      }
+      if (action === 'accept' && result.task.feature_work?.action === 'finish') {
+        const feature = result.task.feature_work;
+        if (input.feature_message !== undefined) {
+          if (typeof input.feature_message !== 'string' || !input.feature_message.trim() || input.feature_message.length > 4000 || input.feature_message.includes('\0')) {
+            throw new ForemanError('Enter a commit message between 1 and 4,000 characters.');
+          }
+          feature.commit_message = input.feature_message.trim();
+        }
+        if (input.feature_recheck) {
+          feature.reviewed_base = undefined;
+          feature.reviewed_tree = undefined;
+          feature.checks = undefined;
+          feature.checked_at = undefined;
+          result.task.landing = { ...result.task.landing, checks_pending: true };
+        }
       }
       if (action === 'accept' || action === 'accept-anyway') {
         result.task.build = task.feature || task.feature_work ? undefined : input.build?.trim() || undefined;

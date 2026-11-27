@@ -257,6 +257,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     usage: '/usage', context: project + '/context', notes: project + '/notes', search: '/search?q=offline',
     graph: project + '/graph', release: project + '/release', projectChat: project + '/chat',
     projectNew: '/projects/new', tickets: project + '/tickets',
+    featureFinish: '/p/ibird-react/finish?branch=feature%2Fspecies-navigation',
   };
   const modules = new Map<string, { load: Function }>();
   for (const file of (await readdir(ui)).filter(file => /^page-.*\.js$/.test(file))) {
@@ -315,6 +316,29 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       if (name === 'graph') assert.doesNotMatch(view.querySelector('[data-status]')!.textContent, /Loading the map|Could not load the map/);
     });
   }
+
+  await t.test('a late feature review does not redirect after leaving Finish feature', async subtest => {
+    const { promise: requested, resolve: markRequested } = Promise.withResolvers<void>();
+    const { promise: response, resolve: respond } = Promise.withResolvers<Response>();
+    const fetchPage = globalThis.fetch;
+    subtest.mock.method(globalThis, 'fetch', (path: string, options?: RequestInit) => {
+      if (new URL(path, origin).pathname.endsWith('/features/review')) {
+        markRequested();
+        return response;
+      }
+      return fetchPage(path, options);
+    });
+    location.href = origin + paths.featureFinish;
+    const loading = shell.render();
+    await Promise.race([requested, loading]);
+    assert.match(view.textContent, /Loading the feature/);
+    await open(project);
+    const heading = view.querySelector('h1')!.textContent;
+    respond(Response.json({ review: { finish: task.id } }));
+    await loading;
+    assert.equal(location.pathname, project);
+    assert.equal(view.querySelector('h1')!.textContent, heading);
+  });
 
   await t.test('Project shows the release and feature cards above compact owner rows', async () => {
     await open('/p/ibird-react');

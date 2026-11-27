@@ -2,7 +2,7 @@ import { json, textFile } from './files.ts';
 import type { ForemanStore } from './store.ts';
 import type { Task } from './types.ts';
 
-export type Feature = { name: string; branch: string; start: string; state: 'creating' | 'open' | 'abandoned' };
+export type Feature = { name: string; branch: string; start: string; created?: string; state: 'creating' | 'open' | 'abandoned' };
 
 export async function featuresFor(store: ForemanStore, project: string) {
   return json<Feature[]>(await textFile(await store.path('features', project + '.json'), '[]'), 'features');

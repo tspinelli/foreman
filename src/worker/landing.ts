@@ -11,7 +11,7 @@ import { refreshNativeNote } from './project-map.ts';
 import { appendLesson } from '../core/context.ts';
 import { shareFiles } from '../core/shared.ts';
 import { pushProblem } from './build-errors.ts';
-import { fullSuite } from './config.ts';
+import { fullSuite, requiredGates } from './config.ts';
 import type { FeatureUpdates } from './feature-updates.ts';
 import { digest } from './reviews.ts';
 import { jobScope } from './job-needs.ts';
@@ -357,6 +357,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           if (!await host.resolveConflict(ctx, project, task, base, files)) return;
           await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). An agent merged both changes; checks are running again.`);
         }
+        let featureChecks: NonNullable<NonNullable<Task['feature_work']>['checks']> = [];
         if (feature || isolate || task.landing?.checks_pending || fullSuite(project)) {
           // Related tests include upstream changes since the task's check or the last landing attempt.
           const since = fullSuite(project) ? task.base : undefined;
@@ -365,7 +366,17 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
               .split('\0').filter(Boolean).map(file => relative(project.subdir || '.', file))
             : undefined;
           const checks = await host.checks(ctx, project, await workdir(task.worktree!, project.subdir), base, 'landing-check', files, { strict: Boolean(feature) || isolate, testBase: since });
+          if (finishing) {
+            const names = new Map(requiredGates(project, task, []).map(gate => [gate.key, gate.name]));
+            if (fullSuite(project)) names.set('tests', 'Full test suite');
+            featureChecks = checks.map(check => ({ name: names.get(check.gate) ?? check.gate, passed: check.exit === 0 }));
+          }
           const failed = checks.find(check => check.exit);
+          if (finishing && (failed || feature.checks?.some(check => !check.passed))) {
+            await host.save(ctx, current => ({ ...current,
+              feature_work: { ...feature, checks: featureChecks, checked_at: new Date().toISOString() }
+            }));
+          }
           if (failed) { await checkStopped(failed, fetched); return; }
           task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate } }));
         }
@@ -375,7 +386,7 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           if (await run(['write-tree']) !== tree) throw new Error('The checks left staged changes in the feature copy');
           if (feature.reviewed_base !== fetched || feature.reviewed_tree !== tree || changes) {
             await host.save(ctx, current => ({ ...current,
-              feature_work: { ...feature, reviewed_base: fetched, reviewed_tree: tree },
+              feature_work: { ...feature, reviewed_base: fetched, reviewed_tree: tree, checks: featureChecks, checked_at: new Date().toISOString() },
               base: fetched, landed_commit: undefined,
               result: 'Full checks passed. Review the complete diff and the stories listed in the request, then Accept to land one commit on ' + base + '.'
             }));
@@ -388,8 +399,8 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
           await run(['reset', '--soft', fetched]);
           let staged = true;
           try { await run(['diff', '--cached', '--quiet']); staged = false; } catch {}
-          if (staged || finishing) await run(['commit', ...(finishing ? ['--allow-empty'] : []), '-m', `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`,
-            '-m', finishing ? task.request + '\n\nForeman task ' + task.id : 'Foreman task ' + task.id]);
+          if (staged || finishing) await run(['commit', ...(finishing ? ['--allow-empty'] : []), '-m', (finishing && feature.commit_message) || `${task.jira_key ? `${task.jira_key}: ` : ''}${task.title}`,
+            '-m', finishing && !feature.commit_message ? task.request + '\n\nForeman task ' + task.id : 'Foreman task ' + task.id]);
         }
         if (task.proposal_head) {
           const proposalHead = await run(['rev-parse', 'HEAD']);
