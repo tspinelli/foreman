@@ -55,32 +55,48 @@ test('summary orders finished tasks by their latest completion time', async t =>
   assert.deepEqual(data.finished.map((task: { id: string }) => task.id), [newer.id, older.id]);
 });
 
-test('a busy project digest keeps decisions, stuck work and token totals within one Telegram message', async t => {
+test('a busy morning digest puts waits, landings, builds, stages and yesterday’s usage in one Telegram message', async t => {
+  const { MorningSummary } = await import('../src/server/summary.ts');
   const messages: any[] = [];
-  const { store, json } = await fixture(t, store => ({ telegram: new Telegram(store, new Jira(store), { fetch: async (_url, init) => {
+  const { store } = await fixture(t);
+  const telegram = new Telegram(store, new Jira(store), { fetch: async (_url, init) => {
     messages.push(JSON.parse(String(init?.body))); return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
-  } }) }));
+  } });
   await store.writeSettings({ ...await store.readSettings(), morning_summary: '' });
-  for (let i = 0; i < 35; i++) {
-    const task = await store.createTask('ibird-react', { title: `Finished ${i} ` + 'birds '.repeat(20), request: '' });
-    await store.updateTask(task.id, task => ({ ...task, state: 'done' }));
-  }
-  const decision = await store.createTask('ibird-react', { title: 'Approve this plan', request: '' });
-  await store.updateTask(decision.id, task => ({ ...task, state: 'plan-ready', needs_you: true, needs_you_reason: 'Approve the plan.' }));
+  const yesterday = new Date(); yesterday.setHours(0, 0, 0, 0);
+  const today = new Date(yesterday); today.setDate(today.getDate() + 1);
+  const now = new Date(today); now.setHours(8);
+  const at = (minutes: number) => new Date(+yesterday + minutes * 60000).toISOString();
   const stuck = await store.createTask('ibird-react', { title: 'Broken <build> & co', request: '' });
-  await store.transition(stuck.id, 'stuck', 'Checks failed.');
-  await store.appendUsage({ project: 'ibird-react', task: stuck.id, run: 1, agent: 'codex', model: '', step: 'code', started: new Date().toISOString(), ended: new Date().toISOString(), exit: 0, tokens: { input: 1000, cached: 600, output: 100 }, commits: [], session_id: '' });
+  await store.updateTask(stuck.id, task => ({ ...task, state: 'stuck', needs_you: true }));
+  await store.appendEvent(stuck.id, { t: at(10), type: 'stuck', text: 'Checks failed.', data: { from: 'checking', to: 'stuck' } });
+  const task = await store.createTask('ibird-react', { title: 'Accepted change', request: '' });
+  await store.updateTask(task.id, record => ({ ...record, state: 'done', landed_commit: 'abcdef1' }));
+  await store.appendEvent(task.id, { t: at(60), type: 'done', text: 'Landed.', data: { from: 'landing', to: 'done', action: 'landed' } });
+  const report = await store.createTask('ibird-react', { title: 'Finished report', request: '', kind: 'research' });
+  await store.updateTask(report.id, task => ({ ...task, state: 'done' }));
+  const active = await store.createTask('ibird-react', { title: 'Building a fix', request: '' });
+  await store.updateTask(active.id, task => ({ ...task, state: 'running' }));
+  for (let i = 0; i < 40; i++) {
+    const pending = await store.createTask('ibird-react', { title: `Approve plan ${i} ` + 'birds '.repeat(20), request: '' });
+    await store.updateTask(pending.id, task => ({ ...task, state: 'plan-ready', needs_you: true }));
+    await store.appendEvent(pending.id, { t: at(20), type: 'plan-ready', text: 'Review the plan.', data: { from: 'planning', to: 'plan-ready' } });
+  }
+  await store.recordRun(task.id, { run: 1, agent: 'codex', model: '', step: 'code', started: at(-5), ended: at(7), exit: 0, tokens: { input: 1000, cached: 600, output: 100 }, commits: [], session_id: '' });
+  await writeFile(await store.path('projects', 'ibird-react', 'release.json'), JSON.stringify({ running: false, ok: true, history: [
+    { build: '238', at: at(-1) }, { build: '239', at: at(61) }, { build: '240', at: at(62) },
+  ] }));
   await updateSecrets(store, secrets => { secrets.bots = { fixture: { token: 'fake-only' } }; secrets.projects = { 'ibird-react': { telegram: { bot: 'fixture', owner_id: 1, chat_id: 10 } } }; });
-  await writeFile(await store.path('self-update.json'), JSON.stringify({ state: 'applied', project: 'ibird-react', current: 'abcdef1',
-    at: new Date().toISOString(), tasks: Array.from({ length: 14 }, (_, i) => ({ id: 'update-' + i, title: 'Update, ' + i })) }));
-  assert.equal((await json('/api/summary/send', 'POST', {})).data.sent, 1);
-  assert.match(messages[0].text, /Foreman updated: 14 tasks now running\n(?:• Update, \d \([^\n]+\)\n){5}and 9 more/);
-  assert.doesNotMatch(messages[0].text, /• Update, 5 /);
-  assert.equal(messages[0].parse_mode, 'HTML'); assert.match(messages[0].text, /<b>Morning summary<\/b>/);
+  await store.writeSettings({ ...await store.readSettings(), morning_summary: '08:00' });
+  assert.equal((await new MorningSummary(store, telegram).tick(now)).sent, 1);
   assert.equal(messages.length, 1); assert.ok(messages[0].text.length <= 4000);
-  assert.match(messages[0].text, /1 task got stuck in the last 16 hours.*Checks failed \(1 event\)/);
-  assert.match(messages[0].text, /35 tasks/); assert.match(messages[0].text, /32 more/);
-  assert.match(messages[0].text, /Approve this plan/); assert.match(messages[0].text, /Broken &lt;build&gt; &amp; co/); assert.match(messages[0].text, /500 new tokens/);
+  const text = messages[0].text;
+  assert.ok(text.startsWith(`iBird React\n41 things need you\n\nNeeds you\n${stuck.id} Broken &lt;build&gt; &amp; co\nStuck in Verify, waiting ${(+now - Date.parse(at(10))) / 60000} min`));
+  assert.match(text, /And \d+ more\. Open Foreman to see them/);
+  assert.match(text, /Landed since yesterday \(1\)\nBuild 239 is out\nBuild 240 is out/);
+  assert.doesNotMatch(text, /Build 238/);
+  assert.ok(text.includes(`In motion\n${active.id} Building a fix\nBuild, No time estimate yet`));
+  assert.ok(text.includes(`Yesterday's tokens and working time\n${task.id}, 500 new tokens, 7 min working`));
 });
 
 test('morning summaries send once per local day and paired project across restarts, skipping empty projects', async t => {
@@ -114,7 +130,7 @@ test('morning summaries send once per local day and paired project across restar
   await morning.tick(now);
   assert.equal(messages.length, 2);
   assert.ok(messages.every(message => message.chat_id === 10 && /stuck/i.test(message.text)));
-  assert.ok(messages[0].text.startsWith('<b>iBird React</b>\n'));
+  assert.ok(messages[0].text.startsWith('iBird React\n1 thing needs you\n'));
   await Promise.all([morning.tick(now), new MorningSummary(store, telegram).tick(now)]);
   assert.equal(messages.length, 2);
   now.setDate(now.getDate() + 1); await new MorningSummary(store, telegram).tick(now);
@@ -126,7 +142,7 @@ test('morning summaries send once per local day and paired project across restar
   now.setDate(now.getDate() + 1); await morning.tick(now); assert.equal(messages.length, 6);
 });
 
-test('provider notices retry failed delivery and deduplicate outages and recovery across shared chats and restarts', async t => {
+test('provider notices retry and deduplicate outages across shared chats, with silent recovery', async t => {
   const { MorningSummary } = await import('../src/server/summary.ts');
   const { store } = await fixture(t);
   const project = await store.getProject('ibird-react');
@@ -152,6 +168,9 @@ test('provider notices retry failed delivery and deduplicate outages and recover
   assert.match(messages[0], /Codex is turned off.*uses Claude/);
   await store.writeSettings({ ...settings, morning_summary: '' });
   await tick(); await tick();
+  assert.equal(messages.length, 1);
+  await store.writeSettings({ ...settings, morning_summary: '', providers: { codex: { off: true } } });
+  await tick(); await tick();
   assert.equal(messages.length, 2);
-  assert.match(messages[1], /Codex is available again/);
+  assert.match(messages[1], /Agent unavailable\nCodex is turned off/);
 });

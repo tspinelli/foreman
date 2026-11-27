@@ -1,5 +1,5 @@
 import { agents, providerLines } from './providers.ts';
-import { providerName, providerState } from '../worker/providers.ts';
+import { providerState } from '../worker/providers.ts';
 import type { Agent } from '../core/index.ts';
 import { waitingItems, dueNotices, type SentNotices } from './waiting.ts';
 import { readHealth } from './health.ts';
@@ -11,7 +11,9 @@ import { atomicWrite, withLock, ForemanError } from '../core/index.ts';
 import { textFile } from '../core/files.ts';
 import { projectConnections, providerNoticeDestinations } from '../core/settings.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
-import { html, type Telegram } from '../integrations/telegram.ts';
+import { telegramBuild, telegramLine, telegramMinutes, telegramState, type Telegram } from '../integrations/telegram.ts';
+import type { ReleaseState } from '../worker/release.ts';
+import { TaskStages } from './task-stages.ts';
 
 type Item = Pick<Task, 'id' | 'title' | 'project' | 'kind'>;
 type Waiting = Item & { state: string; reason: string };
@@ -97,30 +99,69 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
   return result;
 }
 
-export function message(s: Summary, period: string): string {
-  // Leave room for every category in Telegram's one-message limit, including the project prefix.
-  const group = <T extends Item>(label: string, items: T[], line: (t: T) => string) => items.length ? [[`<b>${label}</b> · ${items.length} ${items.length === 1 ? 'task' : 'tasks'}`, ...items.slice(0, 3).map(t => '• ' + line(t)), ...(items.length > 3 ? [`<i>And ${items.length - 3} more. Open the board to see them.</i>`] : [])].join('\n')] : [];
-  const short = (text: string, limit: number) => text.length > limit ? text.slice(0, limit - 1) + '…' : text;
-  const lines = [
-    ...(s.providers ?? []).map(row => html(row.text)),
-    ...(s.health ? [html(s.health.line)] : []),
-    ...(s.rework ? [`${s.rework.tasks} ${s.rework.tasks === 1 ? 'task' : 'tasks'} got stuck ${period}. Most frequent reason: ${html(short(s.rework.top.label, 100))} (${s.rework.top.count} ${s.rework.top.count === 1 ? 'event' : 'events'}).`] : []),
-    ...group('Finished', s.finished, t => html(short(t.title, 140)) + (t.jira_key ? ' (' + html(short(t.jira_key, 30)) + ')' : '')),
-    ...group('Waiting for you', s.waiting, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
-    ...group('Stuck', s.stuck, t => `<b>${html(short(t.title, 140))}</b>\n  ${html(short(t.reason, 180))}`),
-    ...s.updates.map(u => [
-      u.tasks.length === 1 ? `Now running: ${html(short(u.tasks[0].title, 140))}` :
-        u.tasks.length ? `Foreman updated: ${u.tasks.length} tasks now running` : "Foreman updated: The latest changes are now running.",
-      ...u.tasks.slice(0, 5).map(t => `• ${html(short(t.title, 140))} (http://127.0.0.1:4317/t/${encodeURIComponent(t.id)})`),
-      ...(u.tasks.length > 5 ? [`and ${u.tasks.length - 5} more`] : []),
-    ].join('\n')),
-    ...(s.cleanup ? [`Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.`] : []),
-    ...s.cli_updates.map(html),
-    ...s.tuning.map(html),
-    ...s.releases.map(r => `Build ${html(r.build || '(number unknown)')} cut.`),
-    ...(s.tokens.new || s.tokens.runs ? [`<i>${s.tokens.new.toLocaleString('en-US')} new tokens used in ${s.tokens.runs} ${s.tokens.runs === 1 ? 'run' : 'runs'}.</i>`] : []),
+async function morningMessage(store: ForemanStore, stages: TaskStages, project: { id: string; name: string }, now: Date) {
+  const today = new Date(now); today.setHours(0, 0, 0, 0);
+  const yesterday = new Date(today); yesterday.setDate(yesterday.getDate() - 1);
+  const recent = (at: string) => Date.parse(at) >= +yesterday && Date.parse(at) <= +now;
+  const releases = await Promise.all(['release.json', 'feature-release.json'].map(async name => {
+    const file = await store.path('projects', project.id, name);
+    const state = JSON.parse(await textFile(file, 'null')) as ReleaseState | null;
+    const history = state?.history ?? (state?.ok && !state.running ? [{ build: state.build, at: state.finished ?? (await stat(file)).mtime.toISOString() }] : []);
+    return { state, history };
+  }));
+  const builds = releases.flatMap(({ history }) => history.filter(entry => recent(entry.at)))
+    .sort((a, b) => a.at.localeCompare(b.at)).map(({ build }) => telegramBuild(build));
+  const tokens = new Map<string, number>();
+  for (const run of await store.readUsage({ project: project.id, to: today.toISOString() })) {
+    const at = Date.parse(run.ended ?? run.started);
+    if (at >= +yesterday && at < +today) tokens.set(run.task, (tokens.get(run.task) ?? 0) + run.tokens.input - run.tokens.cached + run.tokens.output);
+  }
+  const needs: { age: number; text: string }[] = [], motion: string[] = [], usage: string[] = [];
+  let landed = 0;
+  for (const task of (await store.listTasks(project.id)).sort((a, b) => a.id.localeCompare(b.id))) {
+    const { history, events } = await stages.history(task);
+    const completion = events.findLast(event => event.data.to === 'done' || event.type === 'done');
+    if (task.state === 'done' && (completion?.data.action === 'landed' || task.landed_commit) && recent(completion?.t ?? task.updated)) landed++;
+    const current = history.current.stage, title = telegramLine(task.title, 70);
+    if (task.needs_you || task.state === 'stuck') {
+      const entered = events.findLast(event => (event.data.to ?? event.type) === task.state && event.data.from !== task.state);
+      const age = +now - (entered ? Date.parse(entered.t) : Date.parse(task.updated));
+      needs.push({ age, text: `${task.id} ${title}\n${telegramState(task, current)}, waiting ${telegramMinutes(age)}` });
+    } else if (!task.backlog && (['planning', 'queued', 'setup', 'running', 'checking', 'landing'].includes(task.state)
+      || task.state === 'inbox' && task.after?.length
+      || task.state === 'done' && releases.some(({ state }) => state?.running && state.tasks?.includes(task.id)))) {
+      const { staged } = await stages.detail(task, +now);
+      const stage = staged.stages.find(stage => stage.name === current)!;
+      const check = stage.checks?.find(check => check.status === 'running');
+      const left = check && 'remaining_ms' in check && typeof check.remaining_ms === 'number' ? check.remaining_ms
+        : (stage.expected_ms ?? 0) - stage.working_ms;
+      const estimate = stage.waiting_reason ? telegramLine(stage.waiting_reason, 80)
+        : left > 0 ? `about ${telegramMinutes(Math.max(60000, left))} left` : 'No time estimate yet';
+      motion.push(`${task.id} ${title}\n${stage.name}, ${estimate}`);
+    }
+    const working = await stages.workingTime(task, +yesterday, +today);
+    if (tokens.has(task.id) || working) usage.push(`${task.id}, ${(tokens.get(task.id) ?? 0).toLocaleString('en-US')} new tokens, ${telegramMinutes(working)} working`);
+  }
+  if (!needs.length && !landed && !builds.length && !motion.length && !usage.length) return '';
+  const heading = `${telegramLine(project.name, 80)}\n${needs.length === 1 ? '1 thing needs you' : `${needs.length} things need you`}`;
+  const groups: [string, string[]][] = [
+    ['Needs you', needs.sort((a, b) => b.age - a.age).map(item => item.text)],
+    [`Landed since yesterday (${landed})`, builds],
+    ['In motion', motion],
+    ["Yesterday's tokens and working time", usage],
   ];
-  return lines.length ? '<b>Morning summary</b>\n\n' + lines.join('\n\n') : '';
+  const text = [heading, ...groups.map(([label, lines]) => [label, ...lines].join('\n'))].join('\n\n');
+  if (text.length <= 4000) return text;
+  // Give each section room when a busy project exceeds Telegram's single-message limit.
+  return [heading, ...groups.map(([label, lines]) => {
+    let section = label, count = 0;
+    for (const line of lines) {
+      if (section.length + line.length > 920) break;
+      section += '\n' + line;
+      count++;
+    }
+    return count === lines.length ? section : `${section}\nAnd ${lines.length - count} more. Open Foreman to see them.`;
+  })].join('\n\n');
 }
 interface Digest { projects: Record<string, { day: string; at: string }> }
 const localDay = (now: Date) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -130,7 +171,10 @@ export class MorningSummary {
   #timer?: ReturnType<typeof setInterval>;
   beforeSend?: () => Promise<unknown>;
   board?: { connected(): boolean; update(lines: ReturnType<typeof providerLines>): void };
-  constructor(store: ForemanStore, telegram: Telegram, beforeSend?: () => Promise<unknown>) { this.beforeSend = beforeSend; this.store = store; this.telegram = telegram; }
+  #stages: TaskStages;
+  constructor(store: ForemanStore, telegram: Telegram, beforeSend?: () => Promise<unknown>, stages = new TaskStages(store, () => false)) {
+    this.beforeSend = beforeSend; this.store = store; this.telegram = telegram; this.#stages = stages;
+  }
   start() { if (this.#timer) return; this.#timer = setInterval(() => { void this.tick().catch(() => {}); }, 60000); this.#timer.unref(); void this.tick().catch(() => {}); }
   stop() { clearInterval(this.#timer); this.#timer = undefined; }
   async tick(now = new Date()) {
@@ -156,7 +200,9 @@ export class MorningSummary {
         // Reserve before delivery, as for the daily digest.
         (sent[item.id] ??= {})[phase] = now.toISOString();
         await atomicWrite(path, JSON.stringify(sent));
-        try { await this.telegram.sendProjectMessage(item.project, text); }
+        const name = telegramLine((await this.store.getProject(item.project)).name, 80);
+        const body = text.split('\n').map(line => telegramLine(line, 240)).join('\n');
+        try { await this.telegram.sendProjectMessage(item.project, `${name}\nNeeds you\n${body}`, { projectHeader: true }); }
         catch { this.store.changes.emit('warning', 'Telegram could not deliver the waiting notice for ' + item.id); }
       }
     });
@@ -175,10 +221,12 @@ export class MorningSummary {
         for (const agent of agents) {
           const outage = lines.find(row => row.agent === agent);
           if (Boolean(sent[destination]?.[agent]) === Boolean(outage)) continue;
-          const text = outage?.text ?? providerName(agent) + ' is available again.';
-          try {
-            if (!await this.telegram.sendProjectMessage(project, text)) continue;
-          } catch { continue; }
+          if (outage) {
+            const name = telegramLine((await this.store.getProject(project)).name, 80);
+            try {
+              if (!await this.telegram.sendProjectMessage(project, `${name}\nAgent unavailable\n${telegramLine(outage.text, 240)}`, { projectHeader: true })) continue;
+            } catch { continue; }
+          }
           sent[destination] ??= {};
           sent[destination][agent] = Boolean(outage);
           await atomicWrite(path, JSON.stringify(sent));
@@ -199,16 +247,14 @@ export class MorningSummary {
         const previous = state.projects[p.id];
         if (!manual && previous?.day === localDay(now) || !(await projectConnections(this.store, p.id)).telegram.paired) continue;
         if (!manual && !checked) { await this.beforeSend?.(); checked = true; }
-        const yesterday = new Date(now); yesterday.setDate(yesterday.getDate() - 1); yesterday.setHours(Number((time || '08:00').slice(0, 2)), Number((time || '08:00').slice(3)), 0, 0);
-        const report = await summary(this.store, manual ? undefined : previous?.at ?? yesterday.toISOString(), now, p.id, true);
-        const text = message(report, manual ? 'in the last 16 hours' : previous ? 'since the last summary' : 'since yesterday');
+        const text = await morningMessage(this.store, this.#stages, p, now);
         if (!manual) {
           // Reserve before the network call: a restart after Telegram accepts must not send twice.
           // An interrupted/failed delivery is not retried automatically; Send it now remains available.
           state.projects[p.id] = { day: localDay(now), at: now.toISOString() };
           await atomicWrite(path, JSON.stringify(state, null, 2) + '\n');
         }
-        if (text) try { if (await this.telegram.sendProjectMessage(p.id, text, { html: true })) sent++; } catch { failed++; }
+        if (text) try { if (await this.telegram.sendProjectMessage(p.id, text, { projectHeader: true })) sent++; } catch { failed++; }
       }
       return { sent, ...(failed ? { failed } : {}) };
     });

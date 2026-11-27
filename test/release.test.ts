@@ -246,6 +246,8 @@ test('a sent build with a rejected push blocks cutting, reserves its number and 
 
 test('the next successful cut resets to fresh base and uses the recorded sent build as a floor', async t => {
   const f = await fixture(t);
+  const announced: string[] = [];
+  f.store.changes.on('release', (project, state) => announced.push(`${project}:${state.build}`));
   await f.store.writeProject({ ...await f.store.getProject('trial'), release: bump });
   await f.releases.start('trial'); assert.equal((await f.wait()).ok, true);
   await writeFile(join(f.copy, 'stray.txt'), 'stray');
@@ -271,6 +273,10 @@ test('the next successful cut resets to fresh base and uses the recorded sent bu
   assert.throws(() => f.git(f.copy, 'merge-base', '--is-ancestor', stray, 'HEAD'));
   await assert.rejects(readFile(join(f.copy, 'stray.txt')), /ENOENT/);
   assert.equal((await f.store.getTask(task.id)).build, '3');
+  await f.releases.close();
+  assert.deepEqual(announced, ['trial:2', 'trial:3']);
+  const persisted = JSON.parse(await readFile(await f.store.path('projects', 'trial', 'release.json'), 'utf8'));
+  assert.deepEqual(persisted.history.map((entry: { build: string }) => entry.build), ['2', '3']);
   assert.deepEqual(state.carried, [task.id]);
   assert.deepEqual(state.skipped?.map(task => [task.id, task.reason]).sort(), [
     [missing.id, 'no-commit'], [outside.id, 'not-in-release'],

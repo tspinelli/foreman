@@ -21,7 +21,7 @@ import { heldCommand, ownsCommand, stopCommand } from './command.ts';
 import type { Jira } from '../integrations/jira.ts';
 
 interface EarlierBuild { build: string; at: string; tasks: string[] }
-export interface ReleaseState { output_stage?: number; earlier_builds?: EarlierBuild[]; branch?: string; feature?: string; cleanup_error?: string; disk_used?: number; running: boolean; since: string; command_started?: string; command_finished?: string; command_succeeded?: boolean; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
+export interface ReleaseState { output_stage?: number; earlier_builds?: EarlierBuild[]; branch?: string; feature?: string; cleanup_error?: string; disk_used?: number; running: boolean; since: string; command_started?: string; command_finished?: string; command_succeeded?: boolean; build: string; sent_build?: string; tasks: string[]; carried?: string[]; skipped?: { id: string; reason: 'no-commit' | 'not-in-release' }[]; output: string; ok?: boolean; unpushed?: string; finished?: string; history?: { build: string; at: string }[]; result?: string; commit?: string; name?: string; file?: string; pid?: number; identity?: string; commits?: Record<string, string> }
 const signal = () => AbortSignal.timeout(120000);
 export interface MadeFile { name: string; file: string; build: string; at: string }
 /** Cuts one release at a time: runs the project's release command in Foreman's own copy of the base branch. */
@@ -240,10 +240,19 @@ export class ReleaseManager {
       branch: feature?.branch ?? project.base, ...(feature ? { feature: feature.name } : {}),
       sent_build: (feature ? this.#sentBuild(this.#feature.get(id)) : this.#sentBuild(previous))?.toString(),
       ...(!feature && { earlier_builds: releasedBuilds(previous) }), tasks, commits, output: 'Getting a clean copy of ' + (feature?.branch ?? project.base) + '…' };
+    const last = feature ? this.#feature.get(id) : previous;
+    const history = last?.history ?? (last?.ok && last.finished ? [{ build: last.build, at: last.finished }] : []);
+    state.history = history;
     this.#checkStopped();
     await this.#record(id, state); // reserve durably before running the command
     (feature ? this.#feature : this.#state).set(id, state);
-    this.#track(withHeavy(this.store, 'release', 'a release for ' + id, this.#controller.signal, slot => this.#run(id, state, notes, slot, previous), async reason => { state.output = reason; await this.#record(id, state); }).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(async () => { state.finished = new Date().toISOString(); this.#pid = undefined; try { await this.#record(id, state); } catch {} }));
+    this.#track(withHeavy(this.store, 'release', 'a release for ' + id, this.#controller.signal, slot => this.#run(id, state, notes, slot, previous), async reason => { state.output = reason; await this.#record(id, state); }).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(async () => {
+      state.finished = new Date().toISOString();
+      this.#pid = undefined;
+      if (state.ok) state.history = [...history, { build: state.build, at: state.finished }].slice(-50);
+      try { await this.#record(id, state); } catch { return; }
+      if (state.ok) this.store.changes.emit('release', id, state);
+    }));
     return state;
     } finally { this.#starting = false; started(); this.#startup = undefined; }
   }

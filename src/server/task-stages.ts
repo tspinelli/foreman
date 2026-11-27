@@ -458,6 +458,11 @@ export class TaskStages {
     return value;
   }
 
+  async workingTime(task: Readonly<Task>, from: number, until: number) {
+    const { history } = await this.history(task);
+    return working(history.work, from, until, this.#live(task.id));
+  }
+
   start() {
     this.#started = true;
     this.#schedule();
@@ -541,7 +546,7 @@ export class TaskStages {
     return { needs_you, running, recent };
   }
 
-  async detail(task: Readonly<Task>) {
+  async detail(task: Readonly<Task>, now = Date.now()) {
     const live = this.#live(task.id);
     const [project, { history, events, runs }, records] = await Promise.all([
       this.#store.getProject(task.project), this.history(task),
@@ -552,6 +557,6 @@ export class TaskStages {
       (!release.commits?.[task.id] || release.commits[task.id] === task.landed_commit) ? release : undefined;
     const queueAhead = this.#queueAhead(task, records, queuedBuildsAhead(new Set(live ? [task.id] : [])), live);
     const expected = this.#expected.get(task.project)?.get(estimateKey(task));
-    return { staged: taskStages(task, project, history, { live, expected, queueAhead, release: currentRelease }), events, runs };
+    return { staged: taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease }), events, runs };
   }
 }

@@ -6,7 +6,7 @@ import { writeFile } from 'node:fs/promises';
 import { fixture } from './context-fixture.ts';
 import { fixture as serverFixture } from './server-fixture.ts';
 import { classifyGitError, cliCheck, HealthCheck, remoteCheck } from '../src/server/health.ts';
-import { message, summary } from '../src/server/summary.ts';
+import { summary } from '../src/server/summary.ts';
 
 test('remote check uses the base branch and preserves a useful git error', async t => {
   const { store, root, git } = await fixture(t);
@@ -32,7 +32,7 @@ test('remote check uses the base branch and preserves a useful git error', async
   await writeFile(await store.path('health.json'), JSON.stringify({ checked_at: new Date().toISOString(), items: [failure] }));
   const cli = { command: process.execPath, args: [join(import.meta.dirname, 'fixtures/agent.mjs')] };
   await store.writeSettings({ ...await store.readSettings(), worker: { executables: { claude: cli, codex: cli } } });
-  assert.match(message(await summary(store), 'today'), /Health: 1 failure — Trial remote/);
+  assert.match((await summary(store)).health?.line ?? '', /Health: 1 failure — Trial remote/);
 });
 
 test('saving a passing health result refreshes the board without a task change', async t => {
