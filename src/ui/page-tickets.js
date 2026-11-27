@@ -193,7 +193,7 @@ export const tickets = {
       if (this.ui.current !== this) return;
       this.p = p;
       this.base = `/p/${encodeURIComponent(p)}`;
-      this.apiPath = "/api" + this.base;
+      this.apiPath = `/api/projects/${encodeURIComponent(p)}`; // the API lives under /api/projects, the page under /p
       this.releaseData = this.nextBuildRequest = null;
       this.notice = "";
       this.taskLookup = new Map();
