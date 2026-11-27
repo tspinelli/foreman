@@ -310,7 +310,7 @@ process.exit(fs.existsSync(${JSON.stringify(failure)}) ? 1 : 0);
   const installed = JSON.parse(await readFile(record, 'utf8'));
   assert.equal(installed.lock, 'old');
   assert.deepEqual(installed.args, ['ci', '--ignore-scripts']);
-  assert.equal(installed.cache, await f.store.path('self-update-npm-cache'));
+  assert.equal(installed.cache, await f.store.path('cache', 'self-update-npm-cache'));
   assert.equal(installed.notifier, 'false');
   assert.equal(exits, fails ? 0 : 1);
   if (fails) { assert.equal(updater.view().state, 'blocked'); assert.match(updater.view().message!, /Dependency installation failed.*npm ci --ignore-scripts.*before restarting/); }

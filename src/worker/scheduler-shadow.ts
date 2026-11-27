@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open } from 'node:fs/promises';
-import { join } from 'node:path';
+import { open } from 'node:fs/promises';
 import { jsonLines, textFile } from '../core/files.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { scheduleJobs, type SchedulerBudget, type SchedulerDecision, type SchedulerJob } from './scheduler.ts';
@@ -216,11 +215,7 @@ function record(store: ShadowStore, event: ShadowEvent) {
   const current = state(store);
   const row = current.shadow!.record({ ...event, at: current.at = Math.max(event.at, current.at ?? 0) });
   current.writes = current.writes.then(async () => {
-    if (!current.logPath) {
-      const cache = await store.path('cache');
-      await mkdir(cache, { recursive: true });
-      current.logPath = join(cache, file);
-    }
+    current.logPath ??= await store.path(file);
     const output = await open(current.logPath, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
     try { await output.appendFile(JSON.stringify(row) + '\n'); }
     finally { await output.close(); }
@@ -266,7 +261,7 @@ export function flushShadow(store: ShadowStore) { return states.get(store)?.writ
 
 export async function shadowReport(store: ForemanStore) {
   await flushShadow(store);
-  const log = await textFile(await store.path('cache', file), '');
+  const log = await textFile(await store.path(file), '');
   const days = summarizeShadow(jsonLines<ShadowRecord>(log));
   return { enabled: store.schedulerShadowEnabled, write_errors: states.get(store)?.writeErrors ?? 0, days };
 }

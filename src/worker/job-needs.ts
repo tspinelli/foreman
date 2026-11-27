@@ -68,7 +68,7 @@ export function shadowJobNeeds(job: Job, label: string, options: Pick<SchedulerJ
   return report;
 }
 
-const costPath = (store: Job['store']) => store.path('cache', 'job-costs.json');
+const costPath = (store: Job['store']) => store.path('job-costs.json');
 async function readRows(path: string): Promise<Row[]> {
   return JSON.parse(await textFile(path, '[]'));
 }

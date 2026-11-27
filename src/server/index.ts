@@ -4,11 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { ForemanStore } from '../core/index.ts';
-import { execFile } from 'node:child_process';
 import { createServer as netServer } from 'node:net';
-import { mkdir } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { macCacheRoot } from '../core/cache-storage.ts';
 import { createServer } from './app.ts';
 import { readMachineReading } from '../worker/machine-readings.ts';
 import { flushShadow } from '../worker/scheduler-shadow.ts';
@@ -31,12 +30,9 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   let selfUpdate: SelfUpdate | undefined;
   let shutdown: (() => Promise<void>) | undefined;
   try {
-    store = await ForemanStore.open();
-    // Working copies are disposable and large: keep them out of Time Machine (a per-folder mark; no admin rights needed).
-    if (process.platform === 'darwin') try {
-      const root = resolve((await store.readSettings()).worker?.worktree_root ?? join(homedir(), 'Development/foreman-worktrees'));
-      await mkdir(root, { recursive: true }); execFile('/usr/bin/tmutil', ['addexclusion', root], () => {});
-    } catch { /* backups are the owner's concern; never block startup on this */ }
+    const data = resolve(process.env.FOREMAN_DATA || './data');
+    const primary = port === 4317 && data === fileURLToPath(new URL('../../data', import.meta.url));
+    store = await ForemanStore.open(data, { cache: process.env.FOREMAN_CACHE || (primary && process.platform === 'darwin' ? macCacheRoot() : undefined) });
     jira = new Jira(store);
     telegram = new Telegram(store, jira, { live: () => worker?.live() });
     trying = new TryManager(store);

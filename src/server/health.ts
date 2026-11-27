@@ -1,4 +1,5 @@
 import type { CacheHealth } from './cache-health.ts';
+import { dataFolderChecks, projectBackupChecks } from './disk-health.ts';
 import type { BuildRelease } from '../worker/build-queue.ts';
 import { pressureWarning, withHeavy, weight } from '../worker/machine.ts';
 import { readableSecretFiles } from '../core/shared.ts';
@@ -166,15 +167,19 @@ export class HealthCheck {
   async view(waiting?: Awaited<ReturnType<typeof waitingItems>>) {
     const result = await readHealth(this.store, waiting);
     const cache = this.options.cache?.();
-    if (cache?.backup) result.items.push({
+    if (cache?.backup === 'excluded') result.items.push({
       group: 'disk', id: 'cache-backup', title: 'Foreman cache in Time Machine',
-      status: cache.backup === 'included' ? 'warn' : 'info',
-      message: cache.backup === 'included'
-        ? `Time Machine can back up the Foreman cache. To exclude it, open System Settings, General, Time Machine, then Options. Use Add to select ${join(this.store.root, 'cache')}.`
-        : 'Time Machine excludes the Foreman cache.',
+      status: 'info', message: `Time Machine excludes the Foreman cache at ${cache.path}.`,
+    });
+    if (this.store.cacheWarning) result.items.push({
+      group: 'disk', id: 'cache-migration', title: 'Foreman cache move needs attention', status: 'warn', message: this.store.cacheWarning,
     });
     if (cache?.warning) result.items.push({
-      group: 'disk', id: 'cache-processes', title: 'Mac system processes and cache', status: 'warn', message: cache.warning,
+      group: 'disk', id: 'cache-warning', title: 'Foreman cache needs attention', status: 'warn', message: cache.warning,
+    });
+    if (cache?.cleanupError) result.items.push({
+      group: 'disk', id: 'cache-cleanup', title: 'Cleanup could not finish', status: 'warn',
+      message: cache.cleanupError + ' Check the path and permissions, then choose Clean up now in the affected project’s storage settings.',
     });
     if (this.overviewSample) {
       const { ms, bytes } = this.overviewSample;
@@ -268,12 +273,14 @@ export class HealthCheck {
     if (!group || group === 'disk') {
       const settings = await this.store.readSettings();
       await addPressureWarning(this.store, items);
+      items.push(...await dataFolderChecks(this.store.root));
       const disk = { group: 'disk' as const, id: 'space', title: 'Space for a build and release' };
       try {
         const copies = await freeGB(worktreeRoot(settings)), builds = await freeGB(derivedDataRoot(settings)), free = Math.min(copies, builds);
         items.push({ ...disk, status: free < failGB ? 'fail' : free < warnGB ? 'warn' : 'pass', message: 'Free for copies: ' + copies.toFixed(1) + ' GB. Free for builds: ' + builds.toFixed(1) + ' GB. Allow 20 GB for a build and release.' });
       } catch { items.push({ ...disk, status: 'warn', message: 'Free space could not be measured. Check the configured storage folders.' }); }
       for (const project of projects) {
+        items.push(...await projectBackupChecks(project, this.controller.signal));
         const row = { group: 'disk' as const, id: 'storage-' + project.id, project: project.id, title: project.name + ' storage' };
         try {
           const storage = await buildStorage(this.store, project, weight('health').background);

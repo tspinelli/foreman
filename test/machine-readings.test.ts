@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,8 +10,7 @@ test('machine readings split usage, reserve capacity and retain recent samples a
   const root = await mkdtemp(join(tmpdir(), 'foreman-machine-readings-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = { root, path: async (...parts: string[]) => join(root, ...parts) };
-  const file = await store.path('cache', 'machine-readings.jsonl');
-  await mkdir(join(root, 'cache'));
+  const file = await store.path('machine-readings.jsonl');
   await writeFile(file, '{"at":1}\n{"at":');
 
   let at = 100_000_000;

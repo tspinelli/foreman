@@ -38,10 +38,12 @@ export async function directoryInside(root: string, path: string): Promise<boole
 export async function folderBytes(path: string): Promise<number> {
   try { return await measuredBytes(path); } catch { return 0; }
 }
-async function measuredBytes(path: string, background = false) {
+export async function measuredBytes(path: string, background = false, signal?: AbortSignal) {
   const invocation = commandPriority('/usr/bin/du', ['-sk', path], background);
-  const { stdout } = await exec(invocation.command, invocation.args, { timeout: 60000 });
-  return Number(stdout.trimStart().split(/\s/)[0]) * 1024;
+  const { stdout } = await exec(invocation.command, invocation.args, { timeout: 60000, signal });
+  const bytes = Number.parseInt(stdout.trimStart(), 10) * 1024;
+  if (!Number.isFinite(bytes)) throw new Error('Could not measure ' + path);
+  return bytes;
 }
 export async function workspacePath(folder: string): Promise<string | undefined> {
   const file = join(folder, 'info.plist');
@@ -235,7 +237,7 @@ export async function removeCopy(store: ForemanStore, project: Pick<Project, 'id
     }
     const hash = createHash('sha256').update(actual).digest('hex');
     for (const ext of ['json', 'log']) {
-      const entry = await erase(store.root, await store.path('cache', 'copies', project.id, `${hash}.${ext}`)); if (entry) await add(entry);
+      const entry = await erase(store.cacheRoot, await store.path('cache', 'copies', project.id, `${hash}.${ext}`)); if (entry) await add(entry);
     }
     let branchRemoved = false;
     if (!options.keepBranch && branch && project.repo && await git(project.repo, ['branch', '--list', branch], AbortSignal.timeout(20000))) {
@@ -307,49 +309,89 @@ export async function releaseLeftovers(store: ForemanStore, project: Project, co
     return removed;
   });
 }
-// Keep the current dependency set and one alternate for tasks still based on the previous set.
 const preparedCopiesKept = 2;
-type PreparedPrune = { at: string; before: number; after: number };
+type PreparedPrune = { at: string; before?: number; after?: number; kept?: { name: string; why: string }[] };
+const pruneFailures = new WeakMap<ForemanStore, Map<string, string>>();
 export async function preparedPruneReport(store: ForemanStore, project: string): Promise<PreparedPrune | undefined> {
   const path = await store.path('cache', 'prepared-cleanup', project + '.json');
   return JSON.parse(await readFile(path, 'utf8').catch(error => { if (error.code === 'ENOENT') return 'null'; throw error; })) ?? undefined;
 }
 
+async function activePrepared(store: ForemanStore, project: string) {
+  const keys = await store.listTaskSummaries(project, task => task.worktree && !finished(task) ? task.preparation?.key : undefined)
+    .catch(error => { if (error.code === 'NOT_FOUND') return []; throw error; });
+  return new Set(keys.filter(Boolean));
+}
+
 export async function prunePrepared(store: ForemanStore, project: string): Promise<Removal[]> {
-  const root = await store.path('cache', 'prepared', project);
-  // Preparation copies from and publishes snapshots under this same lock.
-  return withLock(root, async () => {
-    const candidates = await Promise.all((await children(root)).map(async path => ({ path, age: (await lstat(path)).mtimeMs })));
-    candidates.sort((a, b) => b.age - a.age || a.path.localeCompare(b.path));
-    const usable = candidates.filter(({ path, age }) => !basename(path).endsWith('.tmp') && Date.now() - age <= 14 * day);
-    const retained = new Set(usable.slice(0, preparedCopiesKept));
-    const obsolete = candidates.filter(candidate => !retained.has(candidate));
-    const removed: Removal[] = [];
-    if (!obsolete.length) return removed;
-    const before = await measuredBytes(root, true).catch(() => undefined);
-    for (const { path } of obsolete) {
-      if (await protectedOwner(store, path)) continue;
-      const entry = await erase(store.root, path);
-      if (entry) { removed.push(entry); await record(store, project, entry, 'unused prepared cache'); }
-    }
-    if (removed.length && before !== undefined) {
-      const after = await measuredBytes(root, true).catch(() => undefined);
-      if (after !== undefined) await atomicWrite(await store.path('cache', 'prepared-cleanup', project + '.json'),
-        JSON.stringify({ at: new Date().toISOString(), before, after } satisfies PreparedPrune));
-    }
+  try {
+    const root = await store.path('cache', 'prepared', project);
+    // Preparation reads and publishes snapshots under this same lock.
+    const removed = await withLock(root, async () => {
+      const candidates = await Promise.all((await children(root)).map(async path => ({ path, age: (await lstat(path)).mtimeMs })));
+      const previous = await preparedPruneReport(store, project);
+      if (!candidates.length && !previous?.kept?.length) return [];
+      candidates.sort((a, b) => b.age - a.age || a.path.localeCompare(b.path));
+      const active = candidates.length ? await activePrepared(store, project) : new Set<string>();
+      const recent = candidates.filter(({ path, age }) => !active.has(basename(path)) && !basename(path).endsWith('.tmp') &&
+        (project === 'ibird-react' || Date.now() - age <= 14 * day)).slice(0, preparedCopiesKept);
+      const kept: NonNullable<PreparedPrune['kept']> = [], removed: Removal[] = [];
+      for (const candidate of candidates) {
+        const { path } = candidate, name = basename(path);
+        if (active.has(name)) kept.push({ name, why: 'Used by an unfinished task' });
+        else if (recent.includes(candidate)) kept.push({ name, why: 'One of the two most recent unused copies' });
+        else if (await protectedOwner(store, path)) kept.push({ name, why: 'Overlaps an owner checkout' });
+        else {
+          const entry = await erase(store.cacheRoot, path);
+          if (entry) { removed.push(entry); await record(store, project, entry, 'unused prepared cache'); }
+        }
+      }
+      if (removed.length || JSON.stringify(kept) !== JSON.stringify(previous?.kept)) {
+        const after = removed.length ? await measuredBytes(root, true).catch(() => undefined) : undefined;
+        const before = after === undefined ? undefined : after + removed.reduce((total, entry) => total + entry.bytes, 0);
+        await atomicWrite(await store.path('cache', 'prepared-cleanup', project + '.json'),
+          JSON.stringify({ at: new Date().toISOString(), before, after, kept } satisfies PreparedPrune));
+      }
+      return removed;
+    });
+    pruneFailures.get(store)?.delete(project);
+    if (removed.length) store.changes.emit('cache-pruned');
     return removed;
-  });
+  } catch (error) {
+    const failures = pruneFailures.get(store) ?? new Map<string, string>();
+    failures.set(project, (error as Error).message);
+    pruneFailures.set(store, failures);
+    throw error;
+  }
 }
 export class CleanupSweep {
   #timer?: ReturnType<typeof setInterval>;
+  #pending?: Promise<void>;
+  #error?: string;
   readonly store: ForemanStore;
   constructor(store: ForemanStore) { this.store = store; }
   start() {
     if (this.#timer || process.env.FOREMAN_WORKER === 'off') return;
-    void sweep(this.store).catch(() => {});
-    this.#timer = setInterval(() => { void this.tick().catch(() => {}); }, 3600000); this.#timer.unref();
+    void this.tick(true);
+    this.#timer = setInterval(() => { void this.tick(); }, 3600000); this.#timer.unref();
   }
-  async tick() { const last = await lastSweep(this.store); if (!last.at || Date.now() - Date.parse(last.at) >= day) await sweep(this.store); }
+  tick(startup = false) {
+    return this.#pending ??= (async () => {
+      const last = await lastSweep(this.store);
+      if (startup || this.#error || !last.at || Date.now() - Date.parse(last.at) >= day) await sweep(this.store);
+      else {
+        const cached = await children(await this.store.path('cache', 'prepared'));
+        const ids = new Set([...(await this.store.listProjects()).map(project => project.id), ...cached.map(path => basename(path))]);
+        for (const id of ids) await prunePrepared(this.store, id).catch(() => {});
+      }
+      this.#error = undefined;
+    })().catch(error => { this.#error = (error as Error).message; }).finally(() => { this.#pending = undefined; });
+  }
+  async failure() {
+    const last = await lastSweep(this.store);
+    return this.#error ?? pruneFailures.get(this.store)?.values().next().value ??
+      Object.values(last.failures ?? {}).flatMap(project => Object.entries(project)).find(([item]) => item !== 'prepared-cache')?.[1];
+  }
   stop() { clearInterval(this.#timer); this.#timer = undefined; }
 }
 
@@ -500,11 +542,12 @@ async function inventory(store: ForemanStore, id: string, project?: Project): Pr
   const fixedBuild = await store.path('cache', 'builds', id);
   if (await exists(fixedBuild)) items.push({ item: 'fixed-build', name: 'Project build folder', paths: [fixedBuild], why: 'Reused by Try builds' });
   const prepared = await store.path('cache', 'prepared', id);
+  const active = new Set(tasks.filter(task => task.worktree && !finished(task)).map(task => task.preparation?.key));
   for (const path of await children(prepared)) {
     const expired = async () => Date.now() - (await lstat(path)).mtimeMs > 14 * day && !await protectedOwner(store, path);
-    const unused = await expired();
+    const unused = !active.has(basename(path)) && await expired();
     items.push({ item: 'prepared/' + basename(path), name: 'Prepared cache · ' + basename(path), paths: [path], manual: true, why: unused ? 'Unused for 14 days' : 'Kept for faster preparation', clean: unused ? () => withLock(prepared, async () => {
-      const entry = await expired() && await erase(store.root, path); return entry ? [entry] : [];
+      const entry = !(await activePrepared(store, id)).has(basename(path)) && await expired() && await erase(store.cacheRoot, path); return entry ? [entry] : [];
     }) : undefined });
   }
   for (const task of tasks.filter(finished)) {
@@ -542,7 +585,10 @@ export async function sweep(store: ForemanStore, projectId?: string, selected?: 
     for (const id of ids) {
       if (!selected || !failures[id]) failures[id] = Object.create(null);
       try {
-        if (!selected) for (const entry of await prunePrepared(store, id)) totals[id] = (totals[id] ?? 0) + entry.bytes;
+        if (!selected) {
+          try { for (const entry of await prunePrepared(store, id)) totals[id] = (totals[id] ?? 0) + entry.bytes; }
+          catch (error) { failures[id]['prepared-cache'] = (error as Error).message; }
+        }
         const items = await inventory(store, id, projects.find(p => p.id === id));
         if (selected && !items.some(i => i.item === selected && i.clean)) throw new ForemanError('This item is no longer available for cleanup. Refresh storage.', 409);
         for (const item of items) {

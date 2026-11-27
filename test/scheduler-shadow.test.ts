@@ -62,7 +62,7 @@ test('machine shadow endpoint summarizes the append-only log and setting stops n
   assert.equal(first.data.enabled, true);
   assert.equal(first.data.write_errors, 0);
   assert.equal(first.data.days.at(-1).decisions, 3);
-  const path = await store.path('cache', 'scheduler-decisions.jsonl');
+  const path = await store.path('scheduler-decisions.jsonl');
   const log = await readFile(path, 'utf8');
   assert.deepEqual(log.trim().split('\n').map(line => JSON.parse(line).event.old), ['reading', 'wait', 'start', 'finish']);
 

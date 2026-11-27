@@ -11,14 +11,14 @@ import { ForemanStore, withLock } from '../src/core/index.ts';
 import { Worker } from '../src/worker/index.ts';
 import { removeCopy, sweep, buildStorage, temporaryCopy, prunePrepared, preparedPruneReport } from '../src/worker/cleanup.ts';
 
-async function fixture(t: any) {
+async function fixture(t: any, externalCache = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'foreman-cleanup-')));
   const repo = join(root, 'repo'), trees = join(root, 'copies'), dd = join(root, 'DerivedData');
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
   await writeFile(join(repo, 'source'), 'source'); git('add', '.'); git('commit', '-qm', 'Fixture');
-  const store = await ForemanStore.open(join(root, 'data'), { watch: false });
+  const store = await ForemanStore.open(join(externalCache ? repo : root, 'data'), { watch: false, cache: externalCache ? join(root, 'cache') : undefined });
   const project = { id: 'trial', name: 'Trial', repo, subdir: '', setup: '', checks: [], agent: 'codex' as const, rules: '' };
   await store.writeProject(project);
   await store.writeSettings({ ...await store.readSettings(), worker: { worktree_root: trees, derived_data_root: dd } });
@@ -142,9 +142,11 @@ test('sweep respects finished retention and removes expired prepared keys and lo
   assert.notEqual(f.git('branch', '--list', old.branch!), ''); // Unpushed accepted work stays recoverable.
 });
 
-test('prepared pruning waits for a held snapshot and keeps the two recent copies', async t => {
-  const f = await fixture(t), root = await f.store.path('cache', 'prepared', f.project.id);
-  const snapshots = ['held', 'alternate', 'current'];
+test('prepared pruning waits for the lock and keeps active and recent copies in the external cache', async t => {
+  const f = await fixture(t, true), root = await f.store.path('cache', 'prepared', f.project.id);
+  const task = await f.copy('ready');
+  await f.store.updateTask(task.id, current => ({ ...current, preparation: { log: 'preparation.log', key: 'active' } }));
+  const snapshots = ['held', 'active', 'alternate', 'current'];
   const now = Date.now();
   for (const [index, name] of snapshots.entries()) {
     const copy = join(root, name);
@@ -171,7 +173,12 @@ test('prepared pruning waits for a held snapshot and keeps the two recent copies
   } finally { spy.mock.restore(); syncBuiltinESMExports(); }
   for (const name of snapshots.slice(1)) assert.equal(await present(join(root, name)), true);
   const report = await preparedPruneReport(f.store, f.project.id);
-  assert.ok(report && report.before >= report.after);
+  assert.ok(report?.before !== undefined && report.after !== undefined && report.before >= report.after);
+  assert.deepEqual(report?.kept, [
+    { name: 'current', why: 'One of the two most recent unused copies' },
+    { name: 'alternate', why: 'One of the two most recent unused copies' },
+    { name: 'active', why: 'Used by an unfinished task' },
+  ]);
 });
 
 test('sweep cannot claim another data folder’s copies or orphan builds, even with a matching task name', async t => {

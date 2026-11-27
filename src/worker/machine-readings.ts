@@ -131,7 +131,7 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
       allowed: { cores: memoryHeadroom > 0 ? coresForJobs : 0, memoryBytes: memory.jobs + memoryHeadroom },
     };
 
-    const path = await store.path('cache', historyFile);
+    const path = await store.path(historyFile);
     const cutoff = at - day;
     if (!state.history) {
       const contents = await textFile(path, '');

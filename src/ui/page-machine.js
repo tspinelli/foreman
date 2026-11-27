@@ -69,22 +69,26 @@ function compare(shadow) {
 }
 
 function cachePanel(cache, pruning, topProcess) {
-  const size = bytes => bytes >= 1024 ** 3 ? memory(bytes)
-    : bytes >= 1024 ** 2 ? number(bytes / 1024 ** 2) + " MB" : number(bytes / 1024) + " KB";
+  const size = bytes => bytes >= 1e9 ? number(bytes / 1e9) + " GB"
+    : bytes >= 1e6 ? number(bytes / 1e6) + " MB" : number(bytes / 1e3) + " KB";
   const names = ["fseventsd", "mds", "backupd", "photoanalysisd"];
-  return `<p>Cache files ${cache?.files?.toLocaleString() ?? "are still being counted or unavailable on this machine"}.</p>
-    ${cache?.warning ? `<p role="status">${esc(cache.warning)}</p>` : ""}
+  return `<p class="prose">Cache folder ${esc(cache?.path ?? "unavailable")}.</p>
+    <p>${cache?.bytes == null ? "Cache size is still being measured or is unavailable." : `Cache size is ${size(cache.bytes)}.`}
+    ${cache?.files == null ? "File count is still being measured or is unavailable." : `${cache.files.toLocaleString()} files.`}</p>
+    ${cache?.byteLimit ? `<p class="hint">Foreman warns if Time Machine includes the cache, Spotlight can index it, disk usage exceeds ${size(cache.byteLimit)}, or cleanup fails.</p>` : ""}
+    ${cache?.warning ? `<p class="prose" role="status">${esc(cache.warning)}</p>` : ""}
     ${topProcess ? `<p>Top process while the Mac is busy is <strong>${esc(topProcess.name)}</strong>.</p>` : ""}
     <details class="adv"><summary>System process readings</summary>
-      <p class="hint">Foreman warns after ten minutes at 80% of one CPU core, 2 GB of memory for a monitored process, or 500,000 cache files.</p>
       ${list(names, name => {
         const reading = cache?.processes?.find(row => row.name === name);
         return `<strong>${name}</strong><span>${reading ? `${number(reading.cpu)}% of one CPU core, ${memory(reading.bytes)} of memory` : cache?.processes ? "Not running at the last sample" : "No reading yet"}</span>`;
       }, "")}
     </details>
     <details class="adv"><summary>Last prepared cache cleanup by project</summary>
-      ${list(pruning, row => `<strong>${esc(row.project)}</strong><span>${size(row.before)} before and ${size(row.after)} after. ${esc(new Date(row.at).toLocaleString())}</span>`,
-      "No cleanup sizes recorded yet. Check here after Foreman removes unused prepared copies.")}
+      ${list(pruning, row => `<strong>${esc(row.project)}</strong><div class="prose">
+        <p>${row.before == null || row.after == null ? "" : `${size(row.before)} before and ${size(row.after)} after. `}${esc(new Date(row.at).toLocaleString())}</p>
+        ${row.kept ? list(row.kept, copy => `<code>${esc(copy.name)}</code> <span>${esc(copy.why)}</span>`, "No prepared copies were kept.") : ""}</div>`,
+      "No cleanup recorded yet. Check here after Foreman checks for unused prepared copies.")}
     </details>`;
 }
 

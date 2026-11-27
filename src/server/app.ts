@@ -134,7 +134,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   let ui = uiSnapshot(uiDir);
   const uiVersions = new Map([[ui.version, ui.files]]);
   const stream = new LiveStream(store);
-  const cacheHealth = new CacheHealth(store, telegram, () => stream.refreshOverview());
+  const cacheHealth = new CacheHealth(store, telegram, () => stream.refreshOverview(), () => cleanup.failure());
   const contextCache = new Map<string, { value: ReturnType<typeof projectContext>; expires: number }>();
   const onStoreChange = (change: Change) => {
     stages.changed(change);

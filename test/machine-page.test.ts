@@ -27,7 +27,7 @@ test('Machine renders Mac readings, jobs, history, and the shadow comparison', (
   for (const text of ['<dt>CPU in use</dt><dd>10%</dd>', '<dt>One-minute load average</dt><dd>60</dd>', 'Foreman itself', 'href="/t/guide-0001"', 'Usual time: 2 min', 'Move to front',
     'class="machine-allowed"', 'class="machine-server"', '<circle', '40%', 'Task slots are full.', '1 min sooner in shadow',
     'Core budget exceeded.', 'Field Guide', 'Tasks at once', 'The cache needs attention.', (600000).toLocaleString(),
-    'fseventsd', '95% of one CPU core', '4 GB before and 1 GB after', '<details class="adv"><summary>System process readings']) assert.ok(html.includes(text), text);
+    'fseventsd', '95% of one CPU core', `${(4.3).toLocaleString()} GB before and ${(1.1).toLocaleString()} GB after`, '<details class="adv"><summary>System process readings']) assert.ok(html.includes(text), text);
 });
 
 test('Machine history keeps minute peaks and idle waits while using raw readings for totals', () => {

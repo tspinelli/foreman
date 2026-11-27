@@ -212,7 +212,7 @@ function lightLane() {
 }
 type Sample = { at: number; load1: number; swapPct?: number; pressure?: Reading['pressure']; busy: boolean; heavy: number; running: string[] };
 async function history(store: ForemanStore) {
-  const path = await store.path('cache', 'machine-samples.jsonl');
+  const path = await store.path('machine-samples.jsonl');
   const contents = await textFile(path, '');
   const end = contents.lastIndexOf('\n') + 1;
   return { path, rows: jsonLines<Sample>(contents.slice(0, end)), partial: end !== contents.length };

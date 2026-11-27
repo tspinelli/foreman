@@ -450,6 +450,12 @@ export class Telegram {
     await this.#send(connection, options.html ? text : html(text), await this.#topic(connection, project), {}, options.projectHeader ? '' : undefined);
     return true;
   }
+  async sendForemanNotice(project: string, text: string): Promise<boolean> {
+    const connection = await this.#connection(project);
+    if (!connection?.owner_id || !connection.chat_id) return false;
+    await this.#send(connection, html(text), undefined, {}, '<b>Foreman</b>\n');
+    return true;
+  }
   async #notify(task: Task, expectedVersion?: string) {
     const connection = await this.#connection(task.project);
     if (!connection?.owner_id || !connection.chat_id) return;

@@ -1,5 +1,7 @@
 # Project context
 
+- Put rebuildable artifacts and large generated output under the cache root exposed by `store.path('cache', ...)`. On the main macOS board it is `~/Library/Caches/Foreman`. Use `FOREMAN_CACHE` with a dedicated temporary folder for demos and tests. Keep durable records under the data root. Outside `projects/`, `features/` and the settings files, keep every file and folder in the data root at or below 200 MB and 20,000 files.
+
 - Changes to task states, transitions, gates, preparation or prompts must pass the `scenario:` tests in `test/worker.test.ts`. Register every new owner stop and its default in `src/core/owner-asks.ts`.
 - For changes to `src/worker/index.ts`, `src/core/transitions.ts` or `src/worker/prompts.ts`, "how to check it" must include an owner step: replay a named, recently stuck real task in Try it with temporary demo data, the worker on, a scratch checkout and a spare port (never 4317 or the real data folder), and say what outcome to expect. This is the owner's own check. Agents cannot run it and reviewers cannot see it, so it never blocks a review or landing.
 

@@ -123,7 +123,7 @@ export class SelfUpdate {
     try {
       await this.#git(['worktree', 'add', '--detach', code, state.current]);
       added = true;
-      if (lockChanged) await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: code, signal: AbortSignal.timeout(45000), env: { ...subscriptionEnvironment(), npm_config_cache: await this.store.path('self-update-npm-cache'), npm_config_update_notifier: 'false' } });
+      if (lockChanged) await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: code, signal: AbortSignal.timeout(45000), env: { ...subscriptionEnvironment(), npm_config_cache: await this.store.path('cache', 'self-update-npm-cache'), npm_config_update_notifier: 'false' } });
       else await symlink(join(this.root, 'node_modules'), join(code, 'node_modules'), 'dir');
       await (this.options.smoke ?? smokeTest)({ code, data: this.store.root, project: state.project, task: state.tasks[0]?.id });
     } finally {
@@ -218,7 +218,7 @@ export class SelfUpdate {
       await this.#save({ ...state, state: 'available', message: 'Applying Foreman update' });
       if (checkout !== current) await this.#git(['merge', '--ff-only', current]);
       state.changed = true;
-      if (files.includes('package-lock.json')) try { await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: this.root, timeout: 300000, env: { ...process.env, npm_config_cache: await this.store.path('self-update-npm-cache'), npm_config_update_notifier: 'false' } }); } catch { throw new Error('Dependency installation failed. Run npm ci --ignore-scripts in the Foreman folder before restarting, or go back to the previous version.'); }
+      if (files.includes('package-lock.json')) try { await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: this.root, timeout: 300000, env: { ...process.env, npm_config_cache: await this.store.path('cache', 'self-update-npm-cache'), npm_config_update_notifier: 'false' } }); } catch { throw new Error('Dependency installation failed. Run npm ci --ignore-scripts in the Foreman folder before restarting, or go back to the previous version.'); }
       if (state.restart) {
         const pendingAt = new Date().toISOString();
         await this.#save({ ...state, pending_since: state.pending_since ?? pendingAt, pending_latest: pendingAt, state: 'restart-pending', message: 'Foreman will restart between steps and resume your tasks.' });
@@ -299,7 +299,7 @@ export class SelfUpdate {
     if (!base) try { base = (await this.#git(['symbolic-ref', 'refs/remotes/origin/HEAD'])).replace('refs/remotes/origin/', ''); } catch {}
     if (!base) for (const name of ['main', 'master']) { try { await this.#git(['show-ref', '--verify', `refs/heads/${name}`]); base = name; break; } catch {} }
     await this.#save({ ...this.#state, current: previous, tasks: [], pending_since: new Date().toISOString(), restart_requested: false, restart_notice: undefined, changed: false, restart: true, state: 'restart-pending', recovery: `Foreman now runs from branch ${branch}. Updates pause until you switch back to ${base || 'the base branch'} (git switch ${base || '<base>'}).`, message: `Foreman now runs from branch ${branch}. Updates pause until you switch back to ${base || 'the base branch'} (git switch ${base || '<base>'}). Restart Foreman to finish updating.` });
-    if (files.includes('package-lock.json')) try { await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: this.root, timeout: 300000, env: { ...process.env, npm_config_cache: await this.store.path('self-update-npm-cache'), npm_config_update_notifier: 'false' } }); } catch {
+    if (files.includes('package-lock.json')) try { await promisify(execFile)('npm', ['ci', '--ignore-scripts'], { cwd: this.root, timeout: 300000, env: { ...process.env, npm_config_cache: await this.store.path('cache', 'self-update-npm-cache'), npm_config_update_notifier: 'false' } }); } catch {
       await this.#save({ ...this.#state!, state: 'blocked', message: `${this.#state!.recovery} Dependency installation failed while going back. Run npm ci --ignore-scripts in the Foreman folder before restarting.` });
       return this.view();
     }

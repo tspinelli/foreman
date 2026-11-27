@@ -12,6 +12,7 @@ import { appendLesson, enabledNote, eventLesson } from './context.ts';
 import { recordMapUsage } from './map-usage.ts';
 import { detectSkillsUsed } from './skill-usage.ts';
 import { isRepeatedCleanupEvent } from './cleanup-events.ts';
+import { openCache } from './cache-storage.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { sharedEntries } from './shared.ts';
 import { relatedTestCommands, validateRepo } from './repositories.ts';
@@ -57,6 +58,9 @@ const watchedFiles = new Set(['foreman.json', 'usage.jsonl', 'models.json', 'hea
 
 export class ForemanStore {
   root: string;
+  #cache?: Awaited<ReturnType<typeof openCache>>;
+  get cacheRoot() { return this.#cache?.root ?? join(this.root, 'cache'); }
+  get cacheWarning() { return this.#cache?.warning; }
   changes = new EventEmitter();
   #watcher?: FSWatcher[];
   #watchTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -74,13 +78,13 @@ export class ForemanStore {
   #lastActivity = new Map<string, ActivityLine>();
   constructor(root: string) { this.root = resolve(root); }
 
-  static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean } = {}): Promise<ForemanStore> {
+  static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean; cache?: string } = {}): Promise<ForemanStore> {
     const store = new ForemanStore(root);
-    await store.init();
+    await store.init(options.cache);
     if (options.watch !== false) store.startWatching();
     return store;
   }
-  async init(): Promise<void> {
+  async init(cache?: string): Promise<void> {
     await mkdir(this.root, { recursive: true }); this.root = await realpath(this.root);
     await withLock(join(this.root, '.init'), async () => {
       const existing = await entries(this.root);
@@ -94,6 +98,7 @@ export class ForemanStore {
       const ignoreFile = await this.path('.gitignore');
       const ignores = await readFile(ignoreFile, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
       if (!/(?:^|\n)\/?cache\/?(?:\n|$)/.test(ignores)) await this.#write(ignoreFile, ignores + (ignores.endsWith('\n') || !ignores ? '' : '\n') + 'cache/\n');
+      this.#cache = await openCache(this.root, cache);
       await migrateSecrets(this);
       if (!(await this.readSettings()).related_tests_migrated) {
         await withLock(join(this.root, 'project-input'), async () => {
@@ -108,7 +113,13 @@ export class ForemanStore {
     });
     for (const tree of watchedTrees) await mkdir(await this.path(tree), { recursive: true });
   }
-  async path(...parts: string[]): Promise<string> { return safePath(this.root, ...parts); }
+  async path(...parts: string[]): Promise<string> {
+    if (parts[0] === 'cache' && this.cacheRoot !== join(this.root, 'cache')) {
+      const root = await safePath(dirname(this.cacheRoot), basename(this.cacheRoot));
+      return safePath(root, ...parts.slice(1));
+    }
+    return safePath(this.root, ...parts);
+  }
   #readPath(...parts: string[]): Promise<string> {
     return this.#watcher ? this.#watchedPaths.path(this.root, ...parts) : this.path(...parts);
   }
