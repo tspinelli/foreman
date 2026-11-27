@@ -8,20 +8,77 @@ import { runProcess, subscriptionEnvironment } from '../worker/runner.ts';
 import type { ReleaseManager } from '../worker/release.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { access, lstat } from 'node:fs/promises';
-import { basename, dirname, normalize, resolve } from 'node:path';
+import { constants } from 'node:fs';
+import { access, lstat, open, opendir } from 'node:fs/promises';
+import { basename, dirname, join, normalize, resolve } from 'node:path';
 import type { ForemanStore } from '../core/store.ts';
 
 const run = promisify(execFile);
 const generated = new Set(['node_modules', 'Pods', 'build', 'DerivedData', 'dist', 'coverage', 'tmp', '__pycache__', 'xcuserdata']);
-const buildFiles = ['*.pbxproj', '*.podspec', 'Podfile', '*.gradle', '*.kts', '*.json', '*.js', '*.cjs', '*.mjs', '*.ts', '*.tsx', '*.rb', '*.sh', '*.plist', '*.yml', '*.yaml', '*.swift', '*.kt', 'justfile', 'Makefile', 'Fastfile'];
-interface Problem { path: string; kind: 'missing-shared'; mentioned_in: string[]; directory: boolean }
-interface Preflight { checked_at: string; problems: Problem[]; partial?: true }
+const buildFile = /^(?:Dockerfile(?:\..+)?|.+\.Dockerfile|(?:docker-)?compose(?:\..+)?\.ya?ml|package\.json|project\.pbxproj|[^/]+\.pbxproj|Podfile|[^/]+\.podspec|(?:build|settings)\.gradle(?:\.kts)?)$/i;
+const testPath = /(?:^|\/)(?:tests?|__tests__)(?:\/|$)|\.(?:spec|test)\./;
+const scriptFile = /\.(?:sh|bash|zsh|js|cjs|mjs|ts|py|rb)$/;
+const shareLimit = 50 * 1024 * 1024;
+interface Problem { path: string; kind: 'missing-shared'; mentioned_in: string[]; directory: boolean; bytes?: number; share_blocked?: true }
+interface Preflight { checked_at: string; problems: Problem[]; partial?: true; local_build_advice?: true }
+
+async function usesSsh(source: string, root: string, depth = 0): Promise<boolean> {
+  if (depth > 3) return false;
+  const tokens = source.match(/#[^\n]*|"[^"]*"|'[^']*'|[;&|\n]+|[^\s"';&|]+/g) ?? [];
+  const unquote = (word: string) => word.replace(/^(["'])([\s\S]*)\1$/, '$2');
+  let words: string[] = [];
+  for (const token of [...tokens, '\n']) {
+    if (!/^[;&|\n#]/.test(token)) {
+      words.push(token);
+      continue;
+    }
+    const start = words.findIndex(word => !/^\w+=/.test(word) && !/^(?:exec|then|do|else)$/.test(word));
+    const [program = '', ...args] = start < 0 ? [] : words.slice(start);
+    words = [];
+    if (/^(?:\/usr\/bin\/)?ssh$/.test(unquote(program))) return true;
+    if (!/^(?:[^\s]*\/)?(?:sh|bash|zsh)$/.test(unquote(program))) continue;
+    const flags = args.findIndex(arg => !/^-[a-z]+$/.test(arg));
+    if (flags < 0) continue;
+    const target = unquote(args[flags]);
+    if (args.slice(0, flags).some(flag => flag.includes('c')) && await usesSsh(target, root, depth + 1)) return true;
+    // Read only literal shell script paths. Never run the release command.
+    if (!/^(?:(?:\$HOME|\${HOME}|~)\/)?[\w./ -]+\.(?:sh|bash|zsh)$/.test(target)) continue;
+    const path = target.replace(/^(?:\$HOME|\${HOME}|~)(?=\/)/, () => homedir());
+    try {
+      const file = await open(resolve(root, path), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+      try {
+        if (!(await file.stat()).isFile()) continue;
+        const buffer = Buffer.alloc(64 * 1024);
+        const { bytesRead } = await file.read(buffer);
+        if (await usesSsh(buffer.toString('utf8', 0, bytesRead), root, depth + 1)) return true;
+      } finally { await file.close(); }
+    } catch { /* A missing or unreadable script cannot establish SSH use. */ }
+  }
+  return false;
+}
+
+function pathMention(path: string): RegExp {
+  const literal = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:(?:^|[\\s"'=:/])${literal}/|/${literal}(?=$|[\\s"'\\x3a;,)]|\\]))|["']${literal}(?=["':])`, 'm');
+}
+
+async function folderSize(path: string, until: number): Promise<number> {
+  let bytes = 0;
+  for await (const entry of await opendir(path)) {
+    if (Date.now() >= until) throw new Error('Folder size check timed out');
+    const child = join(path, entry.name);
+    const info = await lstat(child);
+    if (info.isDirectory()) bytes += await folderSize(child, until);
+    else if (info.isFile()) bytes += info.size;
+  }
+  return bytes;
+}
+
 const caches = new WeakMap<ForemanStore, Map<string, { at: number; key: string; result: Promise<Preflight> }>>();
 
 /** Advice only. Git reads the owner's checkout; nothing installs, builds or writes there. */
 export async function releasePreflight(store: ForemanStore, id: string, refresh = false): Promise<Preflight> {
-  const project = await store.getProject(id), key = JSON.stringify([project.repo, project.subdir, project.share]);
+  const project = await store.getProject(id), key = JSON.stringify([project.repo, project.subdir, project.share, project.release]);
   let cache = caches.get(store); if (!cache) caches.set(store, cache = new Map());
   const saved = cache.get(id);
   if (!refresh && saved?.key === key && Date.now() - saved.at < 60000) return saved.result;
@@ -36,6 +93,35 @@ export async function releasePreflight(store: ForemanStore, id: string, refresh 
       try { return (await run('git', ['-C', root, ...args], { timeout: Math.max(1, until - Date.now()), maxBuffer: 16 * 1024 * 1024 })).stdout; }
       catch (error: any) { if (error.killed || Date.now() >= until) { result.partial = true; return error.stdout ?? ''; } if (error.code === 1 && args[0] === 'grep') return ''; throw error; }
     };
+    const command = project.release ?? '';
+    if (await usesSsh(command, root)) result.local_build_advice = true;
+    const tracked = (await git('ls-files', '-z', '--', '.')).split('\0').filter(file => file && !testPath.test(file));
+    const scripts = new Set(tracked.filter(file => scriptFile.test(file) || /(?:^|\/)(?:bin|scripts)\/[^/.]+$/.test(file)));
+    const inputs = new Map<string, string>();
+    const pending = new Set(tracked.filter(file => buildFile.test(basename(file))));
+    function addScripts(source: string, from = '') {
+      const words = source.match(/"[^"\n]+"|'[^'\n]+'|[^\s"';&|()<>]+/g) ?? [];
+      for (const word of words) {
+        const path = word.replace(/^["']|["']$/g, '');
+        for (const candidate of [normalize(path), join(dirname(from), path)]) {
+          if (scripts.has(candidate) && !inputs.has(candidate)) pending.add(candidate);
+        }
+      }
+    }
+    addScripts(command);
+    for (const file of pending) {
+      if (result.partial) break;
+      let source = await git('grep', '-I', '-h', '-e', '.', '--', ':(literal)' + file);
+      if (basename(file) === 'package.json') {
+        try {
+          const packageScripts = JSON.parse(source).scripts ?? {};
+          source = Object.entries(packageScripts).filter(([name, value]) => !/^(?:pre|post)?test(?:$|:)/.test(name) && typeof value === 'string').map(([, value]) => value).join('\n');
+        } catch { continue; }
+      }
+      inputs.set(file, source);
+      if (basename(file) === 'package.json' || scripts.has(file)) addScripts(source, file);
+    }
+    if (command) inputs.set('Release command', command);
     const shared = (project.share ?? []).map(path => normalize(path).replace(/\/$/, ''));
     const paths = (await git('ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z')).split('\0').filter(Boolean)
       .map(path => path.replace(/\/$/, '')).filter(path => !path.split('/').some(part => part.startsWith('.') || generated.has(part)) && !/\.(?:log|ipa|zip|tsbuildinfo|xcarchive|md|txt)$/.test(path)) // notes and docs are never build inputs
@@ -45,10 +131,16 @@ export async function releasePreflight(store: ForemanStore, id: string, refresh 
         if (Date.now() >= until) { result.partial = true; return; }
         let info; try { info = await lstat(resolve(root, path)); } catch { return; }
         if (!info.isDirectory() && !info.isFile()) return;
-        const base = basename(path), parent = dirname(path) === '.' ? '' : basename(dirname(path)) + '/';
-        const needle = base.includes('.') && base.length >= 6 ? base : parent + base;
-        const mentioned = (await git('grep', '-l', '-z', '-F', '-e', needle, '--', ...buildFiles)).split('\0').filter(Boolean).sort();
-        if (mentioned.length) result.problems.push({ path, kind: 'missing-shared', mentioned_in: mentioned, directory: info.isDirectory() });
+        const pattern = pathMention(path);
+        const mentioned = [...inputs].filter(([, source]) => pattern.test(source)).map(([file]) => file).sort();
+        if (!mentioned.length) return;
+        const problem: Problem = { path, kind: 'missing-shared', mentioned_in: mentioned, directory: info.isDirectory() };
+        if (problem.directory) {
+          try { problem.bytes = await folderSize(resolve(root, path), until); }
+          catch { if (Date.now() >= until) result.partial = true; }
+          if (problem.bytes === undefined || problem.bytes > shareLimit) problem.share_blocked = true;
+        }
+        result.problems.push(problem);
       }));
     }
     result.problems.sort((a, b) => a.path.localeCompare(b.path));

@@ -277,6 +277,7 @@ input.path, textarea.code { font: 0.9rem/1.5 var(--font-mono); }
 .rows .meta { font-size: 0.8125rem; color: var(--soft); font-variant-numeric: tabular-nums; }
 .rows .sub { grid-column: 1 / -1; margin-top: var(--s1); font-size: 0.9rem; color: var(--soft); }
 .rows .sub code { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.release-preflight .rows { overflow-wrap: anywhere; }
 .rows .sub:empty { display: none; }
 #health .rows li { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
 #health .rows li > :is(button, a) { justify-self: start; }
