@@ -111,7 +111,8 @@ export async function recordTestUpdates(task: Task, project: Project, before: st
   }
   for (const update of updates) {
     const report = result.test_updates?.find(u => (u.file === update.file || u.file === relative(project.subdir || '.', update.file)) && u.test === update.test);
-    if (report) update.reason = report.reason.trim();
+    const reason = report?.reason.trim();
+    if (reason) update.reason = reason;
   }
   return currentTestUpdates({ ...task, test_updates: updates }, project, fork, head, signal);
 

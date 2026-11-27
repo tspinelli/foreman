@@ -4,12 +4,14 @@ import { existsSync } from 'node:fs';
 import { writeFile, readFile, mkdir, unlink } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Gate, ReviewRecord } from '../src/core/types.ts';
+import type { Gate, ReviewRecord, RunReceipt, Task } from '../src/core/types.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { observeCheck, readMachine, setMachineReader } from '../src/worker/machine.ts';
 import { learnedIsolation } from '../src/core/test-isolation.ts';
 import { confirmNodeFailures } from '../src/worker/test-isolation.ts';
+import { runReview } from '../src/worker/reviews.ts';
+import type { Context } from '../src/worker/index.ts';
 import { recordTestUpdates, testVerdicts, withdrawnTestReason } from '../src/worker/test-updates.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
 
@@ -155,6 +157,53 @@ test('a withdrawn missing-reason finding stays closed across rounds until the te
   assert.equal(withdrawnTestReason(finding, 'U1', 'original', [first], first, [1]), true);
   assert.equal(withdrawnTestReason(finding, 'U1', 'original', [first, second], second, []), true);
   assert.equal(withdrawnTestReason(finding, 'U1', 'changed', [first, second], second, []), false);
+});
+
+test('scenario: a carried test-update finding appears once and disappears when its reason is supplied', async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'), base: 'main' };
+  const base = f.git('rev-parse', 'HEAD');
+  f.git('switch', '-qc', 'task-copy');
+  const file = 'coverage.test.js', testName = 'new coverage';
+  await writeFile(join(f.repo, file), "test('new coverage', () => {});\n");
+  f.git('add', file);
+  f.git('commit', '-qm', 'Add coverage');
+  const update = { key: 'U1', file, test: testName, reason: '' };
+  let task: Task = { ...f.task, worktree: f.repo, base, branch: 'task-copy', test_updates: [update] };
+  const ctx = { id: task.id, controller: new AbortController() } as Context;
+  const receipt: RunReceipt = {
+    run: 1, step: 'review', agent: 'claude', model: '', started: '', ended: '', exit: 0,
+    tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '',
+  };
+  t.mock.method(f.store, 'readRuns', async () => [receipt]);
+  const carried = { previous: 1, text: 'U1 still needs an explanation for the test change.' };
+  let blocking: typeof carried[] = [];
+  const host = {
+    store: f.store, save: async (_, apply) => (task = apply(task)), task: async () => task,
+    agent: async () => ({ blocking, notes: ['U1 agreed: the test matches the plan.'] }),
+    event: async () => {}, troubleshootDirectories: async () => [], saveRemainingChanges: async () => {},
+  } satisfies Parameters<typeof runReview>[0];
+  const finding = 'U1 changed a test without a reason: ' + file;
+  const first = await runReview(host, ctx, project, task, f.repo, 'review', 1);
+  assert.deepEqual(first?.findings.map(f => f.text), [finding]);
+
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 42;\n');
+  f.git('commit', '-qam', 'Fix the answer');
+  blocking = [carried];
+  const second = await runReview(host, ctx, project, task, f.repo, 'review', 2);
+  assert.deepEqual(second?.findings.map(f => f.text), [finding]);
+  assert.equal(second?.classified?.blocking[0].previous, 1);
+
+  const head = f.git('rev-parse', 'HEAD');
+  for (const reason of ['The plan requires new coverage.', '']) {
+    task.test_updates = await recordTestUpdates(task, project, head, base,
+      { summary: '', how_to_test: '', learned: [], check_steps: [], watch_for: [], test_updates: [{ file, test: testName, reason }] },
+      true, ctx.controller.signal);
+    assert.deepEqual(task.test_updates, [{ ...update, reason: 'The plan requires new coverage.' }]);
+  }
+  const third = await runReview(host, ctx, project, task, f.repo, 'review', 3);
+  assert.equal(third?.result, 'passed');
+  assert.deepEqual(third?.findings, []);
 });
 
 test('an earlier verdict carries forward until the test text changes', () => {

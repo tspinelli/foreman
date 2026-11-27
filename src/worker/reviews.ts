@@ -6,7 +6,7 @@ import { safePath } from '../core/files.ts';
 import type { Agent, Arbitration, ForemanStore, Project, ReviewGate, ReviewRecord, RunReceipt, Task } from '../core/index.ts';
 import { modelCatalog } from '../core/models.ts';
 import { fixReviewInstructions } from '../core/review-finish-line.ts';
-import { classify, formatFindings, missingTestVerdict, normalizeReview } from '../core/review-rounds.ts';
+import { classify, formatFindings, missingTestVerdict, normalizeReview, type ReviewFinding } from '../core/review-rounds.ts';
 import { taskCategory } from '../core/task-kinds.ts';
 import { assignTrialArm, modelRule, reviewRule } from './config.ts';
 import { changedFilesFrom, checkAbsorbedWork, diffBetween, forkPoint, git, reviewFingerprint, reviewRoundChanges } from './git.ts';
@@ -292,6 +292,10 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     let verdicts = reused?.test_verdicts ?? (reused ? testVerdicts(versions, {}, reused.notes, reused.findings.map(f => f.text), agreedKeys) : {});
     let review;
     const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
+    const priorMissingReason = (finding: ReviewFinding) => {
+      const text = open[(finding.previous ?? 0) - 1]?.text;
+      return gate === 'review' && text && missingTestReason(text) ? text : undefined;
+    };
     if (reused?.result === 'plan-problem') review = { plan_wrong: { reason: reused.findings[0].text, corrected_plan: reused.notes[0] } };
     else if (reused?.classified) review = { blocking: reused.classified.blocking.map(f => ({ ...f, previous: undefined })), notes: reused.classified.notes };
     else if (reused) review = { blocking: reused.findings.map(f => f.text), notes: reused.notes };
@@ -307,7 +311,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         receipt = (await host.store.readRuns(task.id)).findLast(run => run.step === step);
         if (updates.length && !review?.plan_wrong && !review?.project_problem) {
           const raw = normalizeReview(review);
-          raw.blocking = raw.blocking.filter(f => !missingTestVerdict(f.text) && !missingTestReason(f.text));
+          raw.blocking = raw.blocking.filter(f => !missingTestVerdict(f.text) && !missingTestReason(f.text) && !priorMissingReason(f));
           verdicts = testVerdicts(versions, previousVerdicts, raw.notes.map(f => f.text), raw.blocking.map(f => f.text), agreedKeys);
           const missing = updates.filter(u => !verdicts[u.key]?.note && !verdicts[u.key]?.blocking);
           if (missing.length && receipt) {
@@ -350,7 +354,12 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     if (gate === 'report') review = { ...review, notes: review?.notes ?? [] };
     if (gate !== 'report' && !review?.plan_wrong) {
       const raw = normalizeReview(review);
-      raw.blocking = raw.blocking.filter(f => !ownerChecks.has(f.text) && !missingTestVerdict(f.text) && !missingTestReason(f.text));
+      raw.blocking = raw.blocking.flatMap(f => {
+        if (ownerChecks.has(f.text) || missingTestVerdict(f.text)) return [];
+        const priorReason = priorMissingReason(f);
+        if (priorReason) return reasonFindings.has(priorReason) ? [{ ...f, text: priorReason }] : [];
+        return missingTestReason(f.text) ? [] : [f];
+      });
       for (const update of updates) {
         const verdict = verdicts[update.key];
         if (verdict?.blocking && !missingTestReason(verdict.blocking) && !raw.blocking.some(f => f.text === verdict.blocking))
