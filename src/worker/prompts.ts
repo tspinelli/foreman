@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { repositoryRules, repositoryRulesPrompt } from '../core/rules.ts';
-import { contextIndex, contextSizes, renderNotesIndex, selectNotes } from '../core/context.ts';
+import { contextIndex, contextSizes, taskNoteIndex, selectNotes } from '../core/context.ts';
 import type { ForemanStore, Independence, Project, Task } from '../core/index.ts';
 
 export const agentBuildBoundary = `Foreman owns preparation and builds. To change a dependency, edit the manifest (package.json or Podfile) and stop. Foreman regenerates and commits lockfiles after your turn. Never hand-edit a lockfile. If a generated file needs to change, say Foreman will regenerate it. Never ask the owner to approve or list its entries. You must not build, run, install or launch apps, simulators, emulators or dev servers. Never call build/simulator MCP tools (including build_run_sim), xcodebuild, gradle, pod install, npm install, npm ci, yarn install, pnpm install or equivalent build/install commands. You may request the project's configured checks through Foreman only; Foreman runs those checks itself after your result, so do not run them directly.
@@ -13,10 +13,10 @@ export function troubleshootingPrompt(paths: string[]): string {
 
 import { isManaged, managedPathsPrompt } from './managed-paths.ts';
 
-export async function promptContext(store: ForemanStore, project: Project, root: string, notesDir?: string, notes: Awaited<ReturnType<typeof selectNotes>> = [], assignment?: Task['context_trial']) {
+export async function promptContext(store: ForemanStore, project: Project, root: string, notesDir?: string, notes: Awaited<ReturnType<typeof selectNotes>> = [], assignment?: Task['context_trial'], base?: { root?: string; commit?: string; index?: boolean }) {
   const entries = await repositoryRules(project, root);
   const rulePrefix = await repositoryRulesPrompt(project, root, entries);
-  const index = await contextIndex(store, project, root, false, notesDir, true, notes, assignment);
+  const index = await contextIndex(store, project, root, false, notesDir, true, notes, assignment, base);
   const bytes = contextSizes(entries[0].content, [...entries.slice(1).filter(f => f.included).map(f => f.content), project.rules], index);
   return { rulePrefix, index, bytes };
 }
@@ -33,14 +33,15 @@ export async function promptFor(store: ForemanStore, project: Project, task: Tas
   const boundaries = `Never cherry-pick, rebase, merge or read the history or log of other branches. Your sandbox cannot do this, and Foreman does it itself.
 If your sandbox or permissions stop you (for example, no network, a denied path, or a CLI that will not start), return only {"sandbox_blocked":{"what":"operation you could not perform","why":"reason"}}. Never turn a sandbox limit into a decision. Report unavailable Git history only if the task truly cannot be done without it. Report other limits only when they block something the task itself needs. Help you chose to look for (a skill, a guide or any file outside this project and the folders listed in this prompt) is optional: if you cannot read it, carry on without it and do not report it. Everything needed for this step is in this prompt.${copied ? `\nForeman copied ${copied.commits} commits from branch ${copied.branch} onto this task's branch before you started.` : ''}`;
   const review = ['review', 'security', 'critic'].includes(step);
-  const notes = ['plan', 'code', 'fix'].includes(step) ? await selectNotes(store, project, 'task', task)
+  const builds = ['plan', 'code', 'fix'].includes(step);
+  const notes = builds ? await selectNotes(store, project, 'task', task)
     : review ? await selectNotes(store, project, 'named', step === 'critic' ? { ...task, plan: extra } : task) : [];
   if (independence === 'fresh-session' && ['review', 'security', 'critic'].includes(step)) {
     const root = task.worktree ?? project.repo;
     const entries = await repositoryRules(project, root);
     const rules = await repositoryRulesPrompt(project, root, entries);
     const notesDir = task.worktree ? join(task.worktree, '.foreman', 'context', 'notes') : join(store.root, 'projects', project.id, 'notes');
-    const index = renderNotesIndex(notes, notesDir);
+    const { index } = await taskNoteIndex(store, project, notesDir, notes, undefined, { root: task.worktree, commit: task.base, index: false });
     if (sizes) Object.assign(sizes, contextSizes(entries[0].content, [...entries.slice(1).filter(f => f.included).map(f => f.content), project.rules], index));
     const report = step === 'review' && task.decision && task.state === 'running';
     const instruction = step === 'critic' ? 'Check the proposed plan against the request for contradictions, forbidden actions, missed dependencies and completion checks. Return {"findings":[{"problem":"...","suggestion":"..."}]}. Return an empty findings array if there are no issues.'
@@ -59,7 +60,7 @@ ${index && index + '\n'}
 ${boundaries}\n${agentBuildBoundary}`;
   }
   const local = task.worktree && step !== 'research' ? join(task.worktree, '.foreman', 'context') : undefined;
-  const { rulePrefix, index, bytes } = await promptContext(store, project, task.worktree ?? project.repo, local ? join(local, 'notes') : undefined, notes, ['plan', 'code', 'fix'].includes(step) ? task.context_trial : undefined);
+  const { rulePrefix, index, bytes } = await promptContext(store, project, task.worktree ?? project.repo, local ? join(local, 'notes') : undefined, notes, builds ? task.context_trial : undefined, { root: task.worktree, commit: task.base, index: builds });
   if (sizes) Object.assign(sizes, step === 'review' && task.decision && task.state === 'running' ? contextSizes('', [], '') : bytes);
   if (step === 'arbiter') return `FOREMAN_STEP: arbiter
 Review read only. Judge each numbered open finding against the request, owner notes, approved plan, all review rounds and the current diff. Return strict JSON {"rulings":[{"finding":1,"kind":"must-fix|follow-up|foreman|wrong","fix":"smallest fix","title":"backlog title","request":"backlog request","reason":"why"}]}. Rule exactly once on each numbered finding. Give a reason for every ruling, a fix for must-fix, and a title and request for follow-up or Foreman/plan problems. Owner-only checks cannot block.

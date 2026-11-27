@@ -241,6 +241,7 @@ export const context = {
         "Project rules": projectDetails,
         "Shared rules": sharedDetails,
         "Notes index": `<details class="adv context-row-detail" id="context-notes-preview"><summary>Preview frequently opened notes</summary><div class="source-text">${esc(this.data.notesIndex || "No frequently opened notes yet. Planning and coding can still receive notes matched to the task.")}</div></details>`,
+        "Map index": this.data.map_stale?.length ? `<details class="adv context-row-detail" id="context-stale-map"><summary>Stale map notes (${this.data.map_stale.length})</summary><p class="hint">Agents get the checked copy. To refresh the saved notes, open Project settings, expand Project map and select Map this project.</p><ul class="rows flat">${this.data.map_stale.map(note => `<li><strong>${esc(note.file)}</strong><span class="sub source-text">${esc(note.reason)}</span></li>`).join("")}</ul></details>` : "",
         "Skills index": enabledSkills,
       };
       return `${receives.length ? "" : '<p class="empty">Prompt costs are unavailable. Refresh Context to try again.</p>'}
