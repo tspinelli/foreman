@@ -929,6 +929,61 @@ html { overflow-anchor: none; }
   .setting-row { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* Board */
+.rail-mac { flex: 0 1 auto; font-size: 0.8125rem; }
+.rail-mac:empty { display: none; }
+#home { overflow-wrap: anywhere; }
+#home .sec-head { flex-wrap: wrap; }
+#home .sec-head .hint { margin: 0; }
+.board-next > * + * { margin-top: var(--s3); }
+.board-next > h2 { color: var(--wait-ink); }
+.board-next > h3 { font-size: 1.5rem; }
+.board-next > p { max-width: 52rem; }
+.board-next .board-primary { display: inline-flex; align-items: center; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.board-next .board-primary:hover { background: var(--accent-hover); }
+.board-next [data-act="cancel"], .board-failed { color: var(--bad-ink); }
+.board-rows { padding: 0; border: 0; }
+.board-rows > li { display: block; padding: 0; }
+.board-rows .board-row { display: grid; grid-template-columns: minmax(0, 0.75fr) minmax(0, 2fr) minmax(0, 0.85fr) minmax(0, 2fr); gap: var(--s3); align-items: center; padding: var(--s3); }
+.board-rows a.board-row { cursor: pointer; }
+.board-rows a.board-row > span:nth-child(2) > strong { text-decoration: underline; text-underline-offset: 0.2em; }
+.board-rows a.board-row:hover { background: var(--bg); text-decoration: none; }
+.board-rows a.board-row:hover strong:first-child { text-decoration: underline; }
+.board-rows a.board-row .board-activity { color: var(--ink); font-size: 0.8125rem; }
+.board-project { display: block; }
+.board-wait-group { margin-top: var(--s4); }
+.board-wait-group h3 { padding-inline: var(--s3); }
+.board-wait-group .board-row { grid-template-columns: minmax(0, 0.75fr) minmax(0, 2fr) minmax(0, 0.85fr) minmax(0, 1fr) minmax(0, 1fr); }
+.board-row > .btn { display: inline-flex; align-items: center; justify-self: start; }
+.board-stuck { grid-column: 2 / -1; color: var(--bad-ink); max-width: 52rem; }
+#home .board-stuck summary { color: var(--bad-ink); }
+#home .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); }
+#home .folder { background: var(--sheet); }
+.board-row > .tnum { white-space: normal; }
+.board-landed { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: var(--s3); }
+.board-landed-card { display: grid; align-content: start; gap: var(--s1); border-radius: var(--r-card-small); }
+.board-landed-card:hover { border-color: var(--accent); }
+.board-legend { max-width: 52rem; }
+#p-body [data-key="Backlog"] { scroll-margin-top: 11rem; }
+
+.stage-rail { display: flex; gap: var(--s1); width: 100%; max-width: 10rem; }
+.stage-rail > span { flex: 1; min-width: 0; height: var(--s3); display: grid; place-items: center; border: 1px solid var(--soft); border-radius: var(--r-sm); font-size: 0.625rem; line-height: 1; }
+.stage-rail [data-state="done"] { background: var(--accent); border-color: var(--accent); }
+.stage-rail [data-state="in progress"] { background: var(--progress); color: var(--rail-bg); border-color: transparent; }
+.stage-rail [data-state="in progress"]::after { content: "−"; }
+.stage-rail [data-state="waiting on you"] { background: var(--wait); border-color: var(--wait-line); color: var(--wait-ink); }
+.stage-rail [data-state="waiting on you"]::after { content: "•"; }
+.stage-rail [data-state="skipped"] { border-style: dashed; }
+.stage-rail [data-state="stuck"] { background: var(--bad); border-color: var(--bad-line); color: var(--bad-ink); }
+.stage-rail [data-state="stuck"]::after { content: "×"; }
+@media (max-width: 48rem) {
+  .board-rows .board-row { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .board-stuck { grid-column: 1; }
+  .rail-mac { flex-basis: 100%; }
+}
+
+#home .board-next summary.board-failed { color: var(--bad-ink); }
+
 .stuck-segment::before { content: ""; display: inline-block; width: var(--s4); height: var(--r-sm); margin-inline-end: var(--s1); border-radius: var(--r-sm); background: var(--bad-line); vertical-align: middle; }
 .stage-button[data-stage-state="failed"] :is(strong, .stage-label) { color: var(--bad-ink); }
 .stage-decision, .stage-button[data-stage-state="wait"][data-stage-stop] :is(strong, .stage-label) { color: var(--wait-ink); }

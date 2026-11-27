@@ -1,4 +1,5 @@
-import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, rememberDependencies, tnum, pc, pdot, projectName, recentRows, updateSentence, updateList, overviewError, patch, remember, pmark, selfUpdateCard, ticket, waitingRow, steady, row, finishedRow, bind } from "./app.js";
+import { store, current, dragsFiles, view, loadingLine, overviewDirty, overviewRequest, loadOverview, pc, pdot, projectName, overviewError, patch, remember, selfUpdateCard, actionsHtml, finishedRow, bind } from "./app.js";
+import { compactStageRail } from "./stage-rail.js";
 import { api, esc, section } from "./view-helpers.js";
 
 // Reorder projects on the board by dragging a card, or with Option + left/right arrow on a focused card.
@@ -49,79 +50,37 @@ document.addEventListener("keydown", (e) => {
 export const home = {
     async load() {
       view.innerHTML = `<div id="home" class="stack">${loadingLine}</div>`; document.title = "Foreman";
-      let saved; try { saved = localStorage.getItem("foreman-last-here"); } catch {}
-      const since = saved && Number.isFinite(Date.parse(saved)) && Date.parse(saved) <= Date.now() ? saved : new Date(Date.now() - 16 * 3600000).toISOString();
-      if (this.since !== since) this.summary = null;
-      this.since = since; try { localStorage.setItem("foreman-last-here", since); } catch {}
       if (overviewDirty || overviewRequest) await loadOverview();
-      if (current === this) await this.refresh();
+      if (current === this) this.paint();
     },
-    async refresh() {
-      if (store.overview) { const visible = [...store.overview.needs_you, ...store.overview.running]; await rememberDependencies(visible, visible); }
-      this.paint(); const request = this.request = (this.request || 0) + 1, since = this.since;
-      try { const data = await api(`/api/summary?since=${encodeURIComponent(since)}`); if (request === this.request && since === this.since) { this.summary = data; if (current === this) this.paint(); } } catch {}
-    },
-    summaryCard() {
-      const s = this.summary; if (!s) return "";
-      const waitingIds = new Set([...s.waiting, ...s.stuck].map((t) => t.id));
-      const landed = s.finished.filter((t) => !waitingIds.has(t.id)); // "finished" also holds work that is waiting on the owner
-      const tokens = s.tokens.new >= 1e6 ? (s.tokens.new / 1e6).toFixed(2) + "M" : s.tokens.new >= 1e3 ? Math.round(s.tokens.new / 1e3) + "k" : String(s.tokens.new);
-      const stats = [
-        [landed.length, landed.length === 1 ? "task landed" : "tasks landed", "good"],
-        [s.waiting.length, "waiting for you", "wait"],
-        [s.stuck.length, "stuck", "bad"],
-        [s.releases.length, s.releases.length === 1 ? "build cut" : "builds cut", "info"],
-        [tokens, `tokens in ${s.tokens.runs} run${s.tokens.runs === 1 ? "" : "s"}`, "quiet", s.tokens.new || s.tokens.runs],
-      ].filter(([n, , , show]) => (show === undefined ? n : show));
-      if (!stats.length && !s.tuning_changes?.length && !s.cli_updates?.length && !s.updates?.length && !s.cleanup && !s.health && !s.providers?.length) return "";
-      const what = { decision: "Needs your decision", ready: "Ready to try and accept", "plan-ready": "Plan to approve", questions: "Has a question for you", stuck: "Stuck" };
-      const item = (t, tone) => `<li class="sum-item tone-${tone}"><a class="sum-task" href="/t/${esc(t.id)}"><span class="t">${tnum(t.id)}${esc(t.title)}</span><span class="sum-meta"><span class="pchip" style="${pc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}<span class="state ${tone}"${tone === "good" ? ' aria-label="Landed"' : ""}>${tone === "good" ? (t.kind === "research" ? "✓ Done" : "✓ Landed") : esc(t.kind === "research" && t.state === "ready" ? "Report ready" : what[t.state] || t.reason || "")}</span></span></a></li>`;
-      const time = new Date(s.since).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
-      return `<section id="home-summary" class="card summary">
-        <div class="sum-head"><div><h2>Since you were last here</h2><p class="soft">${esc(time)}</p></div><button id="summary-got-it">Got it</button></div>
-        <div class="stats">${stats.map(([n, label, tone]) => `<div class="stat tone-${tone}"><b>${esc(String(n))}</b><span>${esc(label)}</span></div>`).join("")}</div>
-        ${s.waiting.length || s.stuck.length ? `<div class="sum-group"><h3>Waiting for you <span class="count">${s.waiting.length + s.stuck.length}</span></h3><ul class="rows flat sum-list">${s.stuck.map((t) => item(t, "bad")).join("")}${s.waiting.map((t) => item(t, "wait")).join("")}</ul></div>` : ""}
-        ${landed.length ? `<div class="sum-group"><h3>Landed <span class="count">${landed.length}</span></h3>${recentRows(landed, (t) => item(t, "good"), "rows flat sum-list two-col sum-landed", "landed-more", 4)}</div>` : ""}
-        ${s.releases.length ? `<div class="sum-group"><h3>Builds cut <span class="count">${s.releases.length}</span></h3>${recentRows(s.releases, (r) => `<li><a class="t" href="/p/${esc(r.project)}/release">Build ${esc(r.build || "(number unknown)")}</a><span class="sub">${pdot(r.project)}${esc(projectName(r.project))}</span></li>`, "rows flat sum-list", "builds-more")}</div>` : ""}
-        ${s.cleanup ? `<p>Cleaned up ${(s.cleanup.freed / 1073741824).toFixed(1)} GB of old build folders.</p>` : ""}
-        ${s.tuning_changes?.length ? `<div class="sum-group"><h3>Settings Foreman changed <span class="count">${s.tuning_changes.length}</span></h3>${recentRows(s.tuning_changes, (change) => `<li class="sum-setting"><span class="pchip" style="${pc(change.project)}">${pdot(change.project)}${esc(projectName(change.project))}</span><span>${esc(change.text)}</span><a href="/p/${esc(change.project)}/settings">Undo in Project settings</a></li>`, "rows flat sum-list", "tuning-more")}</div>` : ""}
-        ${(s.providers || []).map(row => `<p>${esc(row.text)}</p>`).join("")}
-        ${s.health ? `<p>${esc(s.health.line)}</p>` : ""}
-        ${(s.cli_updates || []).map(line => `<p>${esc(line)}</p>`).join("")}
-        ${(s.updates || []).map(u => `<p>Foreman updated. ${esc(updateSentence(u.tasks))}</p>${updateList(u.tasks, "summary-update-" + esc(u.commit))}`).join("")}
-      </section>`;
-    },
+    async refresh() { this.paint(); },
     paint() {
       const host = document.getElementById("home");
       if (!host) return;
       if (overviewError) return patch(host, `<p class="empty" role="alert">${esc(overviewError)} Reload the page to try again.</p>`);
       const o = store.overview; remember([...o.needs_you, ...o.running, ...o.recent]);
       const updateNeedsRecovery = ["blocked", "rolled-back"].includes(o.self_update?.state) || (o.self_update?.state === "restart-pending" && (o.self_update.recovery || o.self_update.failed));
-      const waiting = o.waiting || [], n = o.needs_you.length + waiting.length;
-      const head = n === 0 ? "Nothing needs you" : n === 1 ? "1 thing needs you" : `${n} things need you`;
-      const lede = n === 0
-        ? (o.running.length ? "Work is moving. You'll see it here the moment something is ready or stuck." : "Nothing is running. Open a project to start a task.")
-        : "Each of these is waiting on a decision only you can make.";
+      const waiting = o.waiting || [];
       const folders = o.folders || [], foldered = new Set(folders.flatMap((f) => f.projects));
       const card = (p, inFolder = false) => {
         const active = ["planning", "queued", "running", "checking", "landing"].reduce((a, k) => a + (p.counts[k] || 0), 0); const needs = [...o.needs_you, ...waiting].filter((t) => t.project === p.id).length;
-        const link = `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)">${pmark(p.id)}<span class="pbody"><strong>${esc(p.name)}${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`;
+        const link = `<a class="proj" href="/p/${esc(p.id)}" draggable="true" data-proj="${esc(p.id)}" style="${pc(p.id)}" title="Drag to reorder (or hold Option and press the left or right arrow)"><span class="pbody"><strong><span>${pdot(p.id)}${esc(p.name)}</span>${needs ? `<span class="count">${needs}</span>` : ""}</strong><span class="soft">${active ? `${active} in progress` : "Nothing running"}, ${p.counts.done || 0} done</span></span></a>`;
         return inFolder ? `<div class="folder-project">${link}<button class="quiet" data-unfolder="${esc(p.id)}" aria-label="Remove ${esc(p.name)} from folder">Remove from folder</button></div>` : link;
       };
-      const stuck = o.needs_you.filter(task => task.state === "stuck").length;
       patch(host, `
-        <div class="page-head"><h1>${esc(head)}</h1><p class="lede">${esc(lede)}</p></div>
+        ${boardSections(o, { esc, pdot, projectName, actions: t => t.state === "decision" || t.merge_review ? "" : actionsHtml(t, { singlePrimary: true }),
+          actionLabel: t => ({ questions: "Answer questions", "plan-ready": "Review plan", stuck: "Review issue", decision: "Review decision", ready: "Review result" }[t.state] || "Open task"),
+          activity: id => store.activity.get(id) })}
         ${o.health?.failing ? `<div class="card notice"><a href="/settings#health">Health check found ${o.health.failing} ${o.health.failing === 1 ? "problem" : "problems"}. Open Settings to see the fix.</a></div>` : ""}
-        ${(o.notices || []).map((x) => `<div class="card notice tone-card tone-info"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
+        ${(o.notices || []).map((x) => `<div class="card notice"><a href="${esc(x.href || "/settings")}">${esc(x.text)}</a>${x.kind === "models" ? `<p class="hint">Open Models by kind of task in Settings to review the available models and evidence.</p>` : ""}${x.kind === "models" ? '<button type="button" class="quiet" data-dismiss-notice>Dismiss</button>' : ""}</div>`).join("")}
         ${Object.values(o.cli_updates?.agents || {}).filter(row => row.state === "failed").map(row => `<div class="card notice"><a href="/settings">${esc(row.message)}</a></div>`).join("")}
         ${updateNeedsRecovery ? selfUpdateCard(o.self_update) : ""}
-        ${n ? `<section aria-label="Needs you">${o.needs_you.map((t) => ticket(t, { review: this.ticketReviews?.get(t.id) })).join("")}${waiting.length ? `<ul class="rows">${waiting.map(item => waitingRow(item, false)).join("")}</ul>` : ""}</section>` : ""}
         ${o.self_update?.restart_notice && !o.self_update.dismissed ? `<p class="hint" role="status">${esc(o.self_update.restart_notice)}</p>` : ""}
         ${!updateNeedsRecovery && ["available", "restart-pending", "applied"].includes(o.self_update?.state) ? selfUpdateCard(o.self_update) : ""}
-        ${this.summaryCard()}
-        ${section(`Work in progress (${o.running.length} in motion, ${stuck} stuck)`, null, o.running.length ? `<ul class="rows">${steady(o.running).map((t) => row(t, { move: true })).join("")}</ul>` : `<p class="empty">Start a task in a project to see its progress here.</p>`, "sheet", "Working now")}
-        ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><span aria-hidden="true">📁</span><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
-        ${section("Recently finished", null, o.recent.length ? `<ul class="rows">${[...o.recent, ...(this.recentExtra?.tasks || []).filter(task => !o.recent.some(row => row.id === task.id))].map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button class="quiet" type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`)}`);
+        <details class="adv"><summary>Backlog</summary><p class="hint">Open a project’s backlog to start or reorder saved tasks.</p>
+          ${o.projects.length ? `<ul class="rows">${o.projects.map(p => `<li><a href="/p/${esc(p.id)}#project-backlog">${pdot(p.id)}${esc(p.name)} backlog</a></li>`).join("")}</ul>` : '<p class="empty">Add a project below to start saving tasks.</p>'}</details>
+        ${section("Projects", null, `<div class="actions folder-actions"><button id="new-folder">New folder</button></div>${folders.map((f) => `<div class="folder" data-folder="${esc(f.name)}"><div class="folder-head"><h3>${esc(f.name)}</h3><span class="count">${f.projects.length}</span><button class="quiet" data-rename-folder="${esc(f.name)}">Rename</button>${!f.projects.length ? `<button class="quiet" data-delete-folder="${esc(f.name)}">Delete folder</button>` : ""}</div><div class="grid">${o.projects.filter((p) => f.projects.includes(p.id)).map((p) => card(p, true)).join("")}</div>${!f.projects.length ? `<p class="empty">Drag projects here</p>` : ""}</div>`).join("")}<div class="grid" data-unfoldered>${o.projects.filter((p) => !foldered.has(p.id)).map((p) => card(p)).join("")}<a class="proj add" href="/projects/new"><span>Add a project<br><small class="soft"><span data-folder-drop-msg role="status">or drop a folder here</span></small></span></a></div>`, "section-group")}
+        <details class="adv" data-key="recently-finished"><summary>Recently finished</summary>${o.recent.length ? `<ul class="rows">${[...o.recent, ...(this.recentExtra?.tasks || []).filter(task => !o.recent.some(row => row.id === task.id))].map(t => finishedRow(t)).join("")}</ul>${(this.recentExtra?.more ?? o.recent_more) ? `<button class="quiet" type="button" id="recent-more" ${this.recentBusy ? "disabled" : ""}>${this.recentBusy ? "Loading finished tasks…" : "Show more finished tasks"}</button>` : ""}${this.recentError ? `<p class="inline-error" role="alert">${esc(this.recentError)} Try Show more finished tasks again.</p>` : ""}` : `<p class="empty">Accept a finished task to see it here.</p>`}</details>`);
       const more = document.getElementById("recent-more");
       if (more) more.onclick = async () => {
         if (this.recentBusy) return;
@@ -165,9 +124,79 @@ export const home = {
       document.querySelectorAll("[data-rename-folder]").forEach((b) => bind(b, "click", () => nameFolder(b.dataset.renameFolder)));
       document.querySelectorAll("[data-delete-folder]").forEach((b) => bind(b, "click", () => saveFolders(folders.filter((f) => f.name !== b.dataset.deleteFolder))));
       document.querySelectorAll("[data-unfolder]").forEach((b) => bind(b, "click", (e) => { e.preventDefault(); e.stopPropagation(); folderProject(b.dataset.unfolder); }));
-      bind(document.getElementById("summary-got-it"), "click", () => {
-        this.since = new Date().toISOString(); try { localStorage.setItem("foreman-last-here", this.since); } catch {}
-        this.request = (this.request || 0) + 1; this.summary = null; this.paint();
-      });
     },
   };
+
+const duration = ms => {
+  const minutes = Math.max(0, Math.round(ms / 60000));
+  if (minutes >= 1440) return plural(Math.floor(minutes / 1440), "day");
+  if (minutes >= 60) return Math.floor(minutes / 60) + " hr " + minutes % 60 + " min";
+  return minutes ? minutes + " min" : "less than a min";
+};
+const clock = at => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const plural = (count, unit) => count + " " + unit + (count === 1 ? "" : "s");
+const time = value => {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : Infinity;
+};
+
+export function boardSections(o, { esc, pdot, projectName, actions, actionLabel, activity }, now = Date.now()) {
+  const href = t => esc(t.href || "/t/" + encodeURIComponent(t.id));
+  const project = id => pdot(id) + esc(projectName(id));
+  const id = t => t.href ? "" : `<span class="tnum">${esc(t.id)}</span>`;
+  const rail = t => compactStageRail(t.stages, esc, t.state === "stuck");
+  const link = (t, label, classes) => `<a class="${classes}" href="${href(t)}">${esc(label)}</a>`;
+  const since = t => t.since || t.stage_since || t.updated || t.created;
+  const age = t => Number.isFinite(Date.parse(since(t))) ? duration(now - Date.parse(since(t))) : "an unknown time";
+  const [next, ...rest] = [...o.needs_you, ...(o.waiting || [])].sort((a, b) => time(since(a)) - time(since(b)));
+  const running = [...o.running].sort((a, b) => String(a.created).localeCompare(String(b.created)));
+  const stuck = o.needs_you.filter(task => task.state === "stuck").length;
+  const active = t => t?.stages?.find(stage => stage.current);
+  const pending = running.map(t => (t.stages || []).filter(stage => (stage.state === "in progress" || stage.state === "not started") && !["You", "Done"].includes(stage.name)));
+  const estimated = pending.length && pending.every(stages => stages.length && stages.every(stage => Number.isFinite(stage.remaining_ms ?? stage.expected_ms)));
+  const total = estimated && pending.flat().reduce((ms, stage) => ms + (stage.remaining_ms ?? stage.expected_ms), 0);
+  const clear = estimated ? `Estimated queue time: ${duration(total)} of work, plus any waits.` : "A queue estimate will appear when there is enough timing history.";
+  const done = next?.stages?.filter(stage => stage.state === "done").map(stage => stage.name);
+  const reason = next?.blocked || next?.decision?.headline || next?.needs_you_reason || active(next)?.waiting_reason;
+  const waiting = next ? `<section class="card board-next" data-key="next-for-you"><h2>Next for you, waiting ${age(next)}</h2>
+    <p class="hint">${id(next)} ${project(next.project)}</p><h3>${link(next, next.title, "board-title")}</h3>
+    ${rail(next)}
+    <p>${done?.length ? esc(done.join(", ") + (done.length === 1 ? " is complete." : " are complete.")) : "No stages are complete yet."}</p>
+    ${reason ? `<details class="adv"><summary class="${next.state === "stuck" ? "board-failed" : ""}">${next.state === "stuck" ? "Stuck. Read the reason" : "Why it is waiting"}</summary><p class="${next.state === "stuck" ? "board-failed" : "hint"}">${esc(reason)}</p></details>` : ""}
+    ${next.href ? link(next, "Open for review", "btn board-primary") : actions(next) || link(next, actionLabel(next), "btn board-primary")}
+    </section>` : '<p class="empty">Nothing is waiting for you.</p>';
+  const groups = new Map();
+  for (const task of rest) {
+    if (!groups.has(task.project)) groups.set(task.project, []);
+    groups.get(task.project).push(task);
+  }
+  const needed = [...groups].map(([key, tasks]) => `<div class="board-wait-group"><h3>${project(key)}</h3><ul class="rows board-rows">${tasks.map(t =>
+    `<li class="board-row" data-key="${esc(t.id)}">${id(t) || '<span aria-hidden="true"></span>'}${link(t, t.title, "board-title")}<span>${rail(t)}</span><span class="${t.state === "stuck" ? "board-failed" : "hint"}">${t.state === "stuck" ? '<span class="stuck-segment">Stuck, needs you</span>. ' : ""}Waiting ${age(t)}</span>${link(t, t.href ? "Open for review" : actionLabel(t), "btn quiet")}
+      ${t.state === "stuck" && t.needs_you_reason ? `<details class="adv board-stuck"><summary>Why it is stuck</summary><p>${esc(t.needs_you_reason)}</p></details>` : ""}</li>`).join("")}</ul></div>`).join("");
+  const moving = running.map(t => {
+    const stage = active(t);
+    const label = stage?.waiting_reason || (stage?.is_testing ? stage.label : activity(t.id)) || stage?.label || "Getting ready";
+    const left = stage?.remaining_ms;
+    const ahead = stage?.queue_ahead;
+    const status = ahead > 0 && !/\bahead\b/i.test(label) ? `${label.replace(/\.$/, "")}, ${ahead} ahead`
+      : Number.isFinite(left) && left > 0 && !stage.waiting_reason && !/\bleft\b/i.test(label) ? `${label}, about ${duration(left)} left` : label;
+    return `<li data-key="${esc(t.id)}"><a class="board-row" href="${href(t)}">${id(t)}<span><strong>${esc(t.title)}</strong><span class="board-project hint">${project(t.project)}</span></span>
+      ${rail(t)}<span class="board-activity"><strong>${esc(stage?.name || "Starting")}</strong>: ${esc(status)}</span></a></li>`;
+  }).join("");
+  const landed = [...(o.landed || []).map(t => ({ ...t, at: t.landed_at })), ...(o.landed_releases || [])]
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return `<h1>Board</h1>
+    ${waiting}
+    <section class="card" data-key="now"><div class="sec-head"><h2>Now</h2><p class="hint">${running.length} in motion, ${stuck} stuck${running.length ? ". " + clear : ""}</p></div>
+      ${moving ? `<ul class="rows board-rows">${moving}</ul>` : '<p class="empty">Nothing is in motion. Open a project below to start work.</p>'}</section>
+    <section class="card" data-key="needs-you"><div class="sec-head"><h2>Needs you</h2></div>
+      ${needed || '<p class="empty">No other items are waiting for you.</p>'}</section>
+    <section data-key="landed-today"><div class="sec-head"><h2>Landed today</h2></div>
+      ${landed.length ? `<div class="board-landed">${landed.map(t => {
+        const target = t.id ? href(t) : "/p/" + encodeURIComponent(t.project) + "/release";
+        return `<a class="card board-landed-card" href="${target}"><span>${id(t)} <time class="tnum" datetime="${esc(t.at)}">${esc(clock(t.at))}</time></span>
+          <strong>${t.id ? esc(t.title) : `Build ${esc(t.build || "with no number")} went out`}</strong><span class="hint">${project(t.project)}</span>
+          ${rail(t)}${t.stage_time ? `<span class="hint">${Math.round(t.stage_time.working_ms / 60000)} min working, ${Math.round(t.stage_time.waiting_ms / 60000)} min waiting</span>` : ""}</a>`;
+      }).join("")}</div>` : '<p class="empty">Nothing has landed today. Finished work and releases will appear here.</p>'}</section>
+    <p class="hint board-legend">Stage rail: Plan, Build, Verify, You, Ship. Solid means done, a line means in progress, a dot means waiting for you, dashed means skipped, outline means not started, and a cross marks a stuck stage. Research uses Research, You, Done.</p>`;
+}

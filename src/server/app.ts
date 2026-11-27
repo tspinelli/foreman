@@ -42,7 +42,7 @@ import { machineCosts } from '../worker/job-needs.ts';
 import { shadowReport } from '../worker/scheduler-shadow.ts';
 import { machineReport } from '../worker/machine.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
-import { summary, MorningSummary } from './summary.ts';
+import { summary, latestRelease, MorningSummary } from './summary.ts';
 import { projectContext, listSkills, readSkill, improvementStatus, appendLesson } from '../core/context.ts';
 import { listProposals, getProposal, proposalFiles, approveProposals, decideProposal, editSkill, enableSkill, propose, requestImprovement } from '../core/proposals.ts';
 import { projectChatInfo, projectChatDiff, projectChatTask, endProjectChat } from '../worker/index.ts';
@@ -212,9 +212,14 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         .then(([settings, tasks]) => providerState(store, settings, false, tasks)),
       records,
     ]);
-    const [healthView, staged] = await Promise.all([health.view(waiting), stages.board(overview, taskSummary, tasks)]);
+    const now = Date.now(), today = new Date(now).setHours(0, 0, 0, 0);
+    const [healthView, staged, cuts] = await Promise.all([
+      health.view(waiting), stages.board(overview, taskSummary, tasks, today, now),
+      Promise.all(overview.projects.filter(project => project.release).map(project => latestRelease(store, project.id))),
+    ]);
+    const landedReleases = cuts.filter(cut => cut && Date.parse(cut.at) >= today && Date.parse(cut.at) <= now);
     const { checked_at, items } = healthView;
-    return { ...overview, ...staged, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
+    return { ...overview, ...staged, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -806,7 +811,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const view = url.searchParams.get('view');
       if (view === 'review') {
         const id = await store.getTaskSummary(match[1], task => task.id);
-        const [events, runs] = await Promise.all([store.readEvents(id), store.readRuns(id)]);
+        const [events, runs] = await stages.records(id);
         return send(res, { review_rounds: reviewView(events, runs) });
       }
       const task = await store.getTask(match[1]);

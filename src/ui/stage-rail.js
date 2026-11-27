@@ -3,6 +3,16 @@ import { bindPlanApproval, planApproval } from "./page-plan-approval.js";
 import { api } from "./view-helpers.js";
 import { taskFeatureName, taskFeatureStatus } from "./features.js";
 
+// The stage names and states come from the server, including the shorter research rail.
+export function compactStageRail(stages, esc, failed = false) {
+  if (!stages?.length) return "";
+  const segments = stages.map(stage => ({
+    ...stage, state: failed && stage.current ? "stuck" : stage.state,
+  }));
+  return `<span class="stage-rail" role="img" aria-label="${esc(segments.map(stage => stage.name + ", " + stage.state).join("; "))}">${segments.map(stage =>
+    `<span aria-hidden="true" title="${esc(stage.name + ", " + stage.state)}" data-state="${esc(stage.state)}"></span>`).join("")}</span>`;
+}
+
 export function duration(ms = 0) {
   const minutes = Math.round(ms / 60000);
   if (minutes < 60) return `${minutes} min`;

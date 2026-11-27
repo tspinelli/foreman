@@ -451,7 +451,7 @@ test('task overview reuses stage receipts and leaves review files for Checks or 
   assert.equal(reviews.mock.callCount(), 1);
 });
 
-test('board and project views show stages without reading task history', async t => {
+test('project stages stay lightweight while board stages reuse cached task history', async t => {
   const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
   // The live stream can read events in response to filesystem notifications independently of HTTP.
   store.close();
@@ -464,28 +464,41 @@ test('board and project views show stages without reading task history', async t
   const runs = t.mock.method(store, 'readRuns');
   const reviews = t.mock.method(store, 'readReviews');
   const project = '/api/projects/ibird-react';
-  const overview = await json('/api/overview');
-  assert.equal(overview.data.needs_you[0].id, task.id);
-  assert.equal(overview.data.needs_you[0].stages.find(stage => stage.name === 'Verify').state, 'waiting on you');
-  assert.equal(events.mock.callCount(), 0);
-  assert.equal(runs.mock.callCount(), 0);
   const page = await json(project + '?view=project');
   assert.equal(page.data.tasks[0].id, task.id);
   assert.ok(!('branches' in page.data));
   assert.ok(!('share_access' in page.data));
   assert.ok(page.data.tasks[0].stages.every(stage => !('working_ms' in stage) && !('checks' in stage)));
-  assert.deepEqual(page.data.tasks[0].stages.map(stage => stage.state), overview.data.needs_you[0].stages.map(stage => stage.state));
   assert.equal(events.mock.callCount(), 0);
   assert.equal(runs.mock.callCount(), 0);
+  const overview = await json('/api/overview');
+  assert.equal(overview.data.needs_you[0].id, task.id);
+  assert.equal(overview.data.needs_you[0].stages.find(stage => stage.name === 'Verify').state, 'waiting on you');
+  // The project infers earlier states from Verify, while the board has no recorded visits to Plan or Build for this task.
+  assert.deepEqual(page.data.tasks[0].stages.map(stage => stage.state), ['done', 'done', 'waiting on you', 'not started', 'not started']);
+  assert.deepEqual(overview.data.needs_you[0].stages.map(stage => stage.state), ['skipped', 'skipped', 'waiting on you', 'not started', 'not started']);
+  assert.equal(events.mock.callCount(), 1);
+  assert.equal(runs.mock.callCount(), 1);
   await json('/api/overview');
-  assert.equal(events.mock.callCount(), 0);
-  assert.equal(runs.mock.callCount(), 0);
+  assert.equal(events.mock.callCount(), 1);
+  assert.equal(runs.mock.callCount(), 1);
   const detail = await json(`/api/tasks/${task.id}?view=review`);
   assert.equal(detail.status, 200);
   assert.ok(Array.isArray(detail.data.review_rounds.review));
   assert.equal(events.mock.callCount(), 1);
   assert.equal(runs.mock.callCount(), 1);
   assert.equal(reviews.mock.callCount(), 0);
+});
+
+test('board includes all of today’s landed tasks beyond the five recent rows', async t => {
+  const { store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  for (let i = 0; i < 11; i++) {
+    await store.createTask('ibird-react', { title: `Finished ${i + 1}`, request: '' },
+      row => ({ ...row, state: 'done' }));
+  }
+  const { data } = await json('/api/overview');
+  assert.equal(data.recent.length, 5);
+  assert.equal(data.landed.length, 11);
 });
 
 test('a details-only task gets a fallback title and can be renamed after planning starts', async t => {

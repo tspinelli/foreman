@@ -2,7 +2,7 @@
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
 import { planApprovalActions } from "./page-plan-approval.js";
-import { fitText, imagePreview } from "./ui-helpers.js";
+import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
 import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
 
@@ -900,7 +900,7 @@ async function sendAnswers(taskId) {
   store.pending.delete(taskId); await refreshAll();
 }
 
-function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, stop } = {}) {
+function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, singlePrimary = false, stop } = {}) {
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
   const list = actionsFor(t).filter(a => (showCancelOnly || t.needs_you) &&
     (t.merge_review && ["use-resolution", "resolve-myself", "retry-note"].includes(a.key)
@@ -917,6 +917,10 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
       list.splice(list.indexOf(retry), 1);
       list.unshift(retry);
     }
+  }
+  if (singlePrimary && !stop) {
+    const primary = list.find(a => a.primary) || list.find(a => a.key !== "cancel");
+    for (const action of list) action.primary = action === primary;
   }
   const busy = store.pending.get(t.id), recommended = stop && list.find(a => a.key === stop.recommendation?.key);
   const draft = store.drafts.get(t.id);
@@ -1650,13 +1654,23 @@ async function render() {
   }
   finally { loading = false; showStale(); }
 }
-function go(url) { if (url !== location.pathname + location.search + location.hash) history.pushState(null, "", url); render().then(() => { (view.querySelector("#knowledge-query[autofocus]") || view).focus({ preventScroll: true }); const anchor = location.hash && document.getElementById(location.hash.slice(1)); if (anchor) anchor.scrollIntoView(); else scrollTo(0, 0); }); }
+function go(url) {
+  if (url !== location.pathname + location.search + location.hash) history.pushState(null, "", url);
+  render().then(() => {
+    (view.querySelector("#knowledge-query[autofocus]") || view).focus({ preventScroll: true });
+    const anchor = location.hash === "#project-backlog" && current === views.project
+      ? view.querySelector('#p-body [data-key="Backlog"]')
+      : location.hash && document.getElementById(location.hash.slice(1));
+    if (anchor) anchor.scrollIntoView(); else scrollTo(0, 0);
+  });
+}
 addEventListener("popstate", render);
 
 function paintNav() { return holdAnchor(updateNav); }
 function updateNav() {
   document.getElementById("update-notice").hidden = !uiStale();
   document.getElementById("test-copy-notice").hidden = store.overview.worker_enabled !== false;
+  document.getElementById("mac-status").textContent = boardMac(store.overview);
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
   const n = store.overview.needs_you.length + (store.overview.waiting?.length || 0);
@@ -1869,12 +1883,7 @@ function refreshSoon() {
       if (document.hidden) { liveReconnect = true; return; }
       if (page === views.home) {
         if (!refreshOverview) return;
-        if (reconnect || overview) await page.refresh();
-        else {
-          const visible = [...store.overview.needs_you, ...store.overview.running];
-          await rememberDependencies(visible, visible);
-          page.paint();
-        }
+        await page.refresh();
       } else if (page === views.task) {
         if (reconnect || projects.has(page.data?.task?.project) || changes.some(({ id, project }) => !id && project === page.data?.task?.project ||
           id === page.id || page.data?.task?.after?.includes(id) ||
@@ -1935,7 +1944,7 @@ function connect() {
       queuePaint("activity:" + id, () => {
         const nodes = document.querySelectorAll(`[data-activity="${CSS.escape(id)}"]`);
         if (nodes.length) nodes.forEach(node => patch(node, esc(store.activity.get(id))));
-        else if (current === views.task && current.id === id && store.activity.get(id)) current.paint();
+        else if (current === views.home && store.overview.running.some(task => task.id === id) || current === views.task && current.id === id && store.activity.get(id)) current.paint();
       });
     } catch {}
   });

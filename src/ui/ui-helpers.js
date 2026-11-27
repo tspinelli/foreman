@@ -13,3 +13,11 @@ export function buildTime(ms) {
   const seconds = Math.round(ms / 1000);
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
+
+export function boardMac(o) {
+  const { tests = 0, agents = 0 } = o.mac || {};
+  const older = ["available", "restart-pending"].includes(o.self_update?.state) && !o.self_update.recovery;
+  const counts = `${tests} test run${tests === 1 ? "" : "s"}, ${agents} agent${agents === 1 ? "" : "s"}`;
+  return [counts,
+    older ? "Foreman is running older code" : ""].filter(Boolean).join(". ");
+}

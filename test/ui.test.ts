@@ -8,9 +8,9 @@ import { imagePreview } from '../src/ui/chat.js';
 import { suggestionList } from '../src/ui/suggested-tasks.js';
 import { taskFeatureControls, bindTaskFeature, taskFeatureName, taskFeatureStatus } from '../src/ui/features.js';
 import { backlogHtml, bindBacklog } from '../src/ui/backlog-rows.js';
-import { fitText } from '../src/ui/ui-helpers.js';
+import { boardMac, fitText } from '../src/ui/ui-helpers.js';
 import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
-import { duration, releaseRail, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
+import { compactStageRail, duration, releaseRail, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { taskStop } from '../src/ui/page-task-stop.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
@@ -558,37 +558,38 @@ test('a saved update has its own board strip and adds nothing to either decision
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const boardSource = await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8');
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
-  const nav = { innerHTML: '' };
+  const nav = { innerHTML: '' }, mac = { textContent: '' };
   let board = '';
   const tasks = Array.from({ length: 14 }, (_, i) => ({ id: 'task-' + i, title: 'Rough, title ' + i }));
   const self_update = { state: 'applied', current: 'abcdef1', previous: 'abcdef0', at: new Date().toISOString(), tasks, message: tasks.map(t => t.title).join(', ') };
   const paint = () => runInNewContext([
     part('function recentRows(', '// Where you are'), part('const updateSentence', 'document.addEventListener'),
-    boardSource.slice(boardSource.indexOf('export const home')).replace('export ', ''), part('function paintNav()', '// ---------- theme'),
+    boardSource.slice(boardSource.indexOf('export const home'), boardSource.indexOf('const duration')).replace('export ', ''), part('function paintNav()', '// ---------- theme'),
     'home.paint(); paintNav();',
   ].join('\n'), {
     bind() {}, holdAnchor: (write: Function) => write(), nav, store: { overview: { self_update, needs_you: [{}], running: [], recent: [], projects: [] } },
-    document: { getElementById: () => ({ addEventListener() {} }), querySelectorAll: () => [] }, location: { pathname: '/' },
-    esc: String, tnum: String, remember() {}, section: () => '', ticket: () => 'Waiting task',
+    document: { getElementById: (id: string) => id === 'mac-status' ? mac : id === 'recent-more' ? null : {}, querySelectorAll: () => [] }, location: { pathname: '/' },
+    esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: () => '<h1>Board</h1><p>Waiting task</p>', boardMac,
     overviewError: null, uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
   });
   paint();
-  assert.match(board, /<h1>1 thing needs you<\/h1>/);
+  assert.match(board, /<h1>Board<\/h1>/);
   assert.match(nav.innerHTML, /aria-label="1 need you">1</);
-  assert.match(board, /Waiting task<\/section>\s*<section[^>]+aria-label="Updates"/);
+  assert.match(board, /Waiting task<\/p>\s*<section[^>]+aria-label="Updates"/);
   assert.match(board, /<h3>Foreman updated at [^<]+<\/h3>\s*<p>14 finished tasks are now running\.<\/p>/);
   assert.doesNotMatch(board.match(/<h3>Foreman updated[^<]*/)?.[0] ?? '', /Rough|abcdef/);
   assert.equal((board.split('<details')[0].match(/<li>/g) ?? []).length, 5);
   assert.match(board, /<summary>Show all 14<\/summary>/);
+  assert.equal(mac.textContent, '0 test runs, 0 agents');
   tasks.length = 0;
   paint();
   assert.match(board, /The latest changes are now running\./);
   for (const [state, action, label] of [['available', 'apply', 'Update now'], ['restart-pending', 'restart', 'Restart now']]) {
     Object.assign(self_update, { state, actions: [action], message: label });
     paint();
-    assert.match(board, /Waiting task<\/section>\s*<section[^>]+role="status"/);
+    assert.match(board, /Waiting task<\/p>\s*<section[^>]+role="status"/);
     assert.ok(board.includes('data-self-update="' + action + '">' + label + '</button>'));
-    assert.match(board, /<h1>1 thing needs you<\/h1>/);
+    assert.match(mac.textContent, /Foreman is running older code/);
     assert.match(nav.innerHTML, /aria-label="1 need you">1</);
   }
 });
@@ -624,15 +625,14 @@ test('board and project render statuses, actions and backlog from task summaries
     part('function actionsHtml(', 'function backlogWaits('),
     part('function backlogWaits(', 'async function rememberDependencies('),
     part('function ticket(', 'function waitingRow('),
-    boardSource.slice(boardSource.indexOf('export const home')).replace('export ', ''),
+    boardSource.slice(boardSource.indexOf('export const home'), boardSource.indexOf('const duration')).replace('export ', ''),
     projectSource.slice(projectSource.indexOf('export const project')).replace('export const project', 'const projectPage'),
     'home.paint();',
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] }, batchPicks: new Set() }).paint();',
   ].join('\n'), {
     store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs, stuck], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
-    backlogHtml, planApprovalActions, bindBacklog() {}, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
-    api() {}, installSuggestionLists() {}, bind() {}, remember() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
-    pdot: () => '',
+    boardSections: readBoardSections(boardSource), backlogHtml, planApprovalActions, bindBacklog() {}, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
+    api() {}, installSuggestionLists() {}, bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
     section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
     when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
     patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event,
@@ -645,7 +645,8 @@ test('board and project render statuses, actions and backlog from task summaries
     assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
   }
   assert.match(nodes.get('home')!.innerHTML, /stuck-segment">Stuck, needs you/);
-  assert.match(nodes.get('home')!.innerHTML, /<h2>Work in progress \(0 in motion, 1 stuck\)<\/h2>/);
+  assert.match(nodes.get('home')!.innerHTML, /Why it is stuck<\/summary><p>Tests failed\.<\/p>/);
+  assert.match(nodes.get('home')!.innerHTML, /<h2>Now<\/h2><p class="hint">0 in motion, 1 stuck<\/p>/);
   const html = nodes.get('p-body')!.innerHTML;
   assert.match(html, /Include in the plan[\s\S]*draggable="true"[\s\S]*data-batch-pick="demo-0002" aria-label="Include Backlog task in batch"[\s\S]*<span class="tnum">demo-0002<\/span>[\s\S]*href="\/t\/demo-0002" title="Backlog task">Backlog task/);
   assert.match(html, /title="Move up" disabled/);
@@ -667,6 +668,55 @@ test('dropping a backlog handle sends the reordered task IDs, including hidden r
   listeners.get('dragstart')!({ target: target('a'), dataTransfer });
   await listeners.get('drop')!({ target: target('c'), dataTransfer, preventDefault() {} });
   assert.deepEqual(calls, [['/api/projects/demo/backlog', { method: 'PUT', body: { order: ['b', 'c', 'a', 'hidden'] } }]]);
+});
+
+function readBoardSections(source: string) {
+  return runInNewContext(source.slice(source.indexOf('const duration')).replace('export function', 'function') + '\nboardSections', { compactStageRail });
+}
+
+test('board prioritizes the oldest owner wait and renders moving and landed rows from summaries', async () => {
+  const boardSections = readBoardSections(await readFile(new URL('../src/ui/page-board.js', import.meta.url), 'utf8'));
+  const now = Date.parse('2026-11-23T12:00:00Z');
+  const stages = ['Plan', 'Build', 'Verify', 'You', 'Ship'].map((name, index) => ({
+    name, state: index < 2 ? 'done' : index === 2 ? 'in progress' : 'not started',
+    current: index === 2, label: 'Tests', is_testing: true, remaining_ms: 240000, expected_ms: 240000,
+  }));
+  const task = { id: 'demo-1', project: 'Demo', title: 'Run checks', stages, created: '2026-11-23T11:00:00Z' };
+  const owner = (id: string, minutes: number, project = 'Demo') => ({
+    ...task, id, project, title: 'Review ' + id, stage_since: new Date(now - minutes * 60000).toISOString(),
+  });
+  const deps = { esc: String, pdot: () => '', projectName: String, actions: () => '', actionLabel: () => 'Review result', activity: () => '' };
+  const overview = {
+    needs_you: [owner('later', 5), owner('first', 30), owner('other', 10, 'Other project')],
+    running: [task, { ...task, id: 'demo-2', title: 'Ship fixes', stages: [{ name: 'Ship', state: 'in progress', current: true, waiting_reason: 'Waiting for other tasks to land first.', queue_ahead: 2, expected_ms: 240000 }] },
+      { ...task, id: 'demo-4', title: 'Wait for checks', stages: [{ name: 'Verify', state: 'in progress', current: true, waiting_reason: 'Waiting its turn: 2 jobs ahead', queue_ahead: 2, expected_ms: 240000 }] },
+      { ...task, id: 'demo-5', title: 'Finish checks', stages: [{ ...stages[2], label: 'Tests, less than a minute left', remaining_ms: 30000 }] }],
+    landed: [{ ...task, id: 'demo-3', title: 'Fix scrolling', landed_at: new Date(now - 60000).toISOString(), stage_time: { working_ms: 180000, waiting_ms: 120000 } }],
+    landed_releases: [{ project: 'Demo', build: '239', at: new Date(now).toISOString() }],
+  };
+  const html = boardSections(overview, deps, now);
+  const [next, moving, needed, landed] = ['next-for-you', 'now', 'needs-you', 'landed-today'].map(key => html.split('data-key="' + key + '">')[1].split('</section>')[0]);
+  assert.match(next, /Next for you, waiting 30 min[\s\S]*Review first[\s\S]*Plan, Build are complete/);
+  assert.equal((next.match(/data-state=/g) || []).length, 5);
+  assert.equal((html.match(/class="btn board-primary"/g) || []).length, 1);
+  assert.match(moving, /4 in motion.*Estimated queue time/);
+  assert.match(moving, /class="board-row" href="\/t\/demo-1"/);
+  assert.match(moving, /Verify<\/strong>: Tests, about 4 min left/);
+  assert.match(moving, /Ship<\/strong>: Waiting for other tasks to land first, 2 ahead<\/span>/);
+  assert.match(moving, /Verify<\/strong>: Tests, less than a minute left<\/span>/);
+  assert.match(moving, /Waiting its turn: 2 jobs ahead<\/span>/);
+  assert.match(needed, /Other project[\s\S]*Review other[\s\S]*Waiting 10 min[\s\S]*btn quiet[\s\S]*Review later/);
+  assert.doesNotMatch(needed, /Review first/);
+  assert.match(landed, /href="\/p\/Demo\/release"[\s\S]*Build 239 went out[\s\S]*Fix scrolling[\s\S]*3 min working, 2 min waiting/);
+  assert.match(html, /Stage rail: Plan, Build, Verify, You, Ship/);
+  assert.equal(boardMac({ mac: { tests: 1, agents: 2 }, self_update: { state: 'available' } }), '1 test run, 2 agents. Foreman is running older code');
+
+  const stuck = boardSections({ needs_you: [{ ...owner('stuck', 40), state: 'stuck', blocked: 'The check stopped.', stages: [] }], running: [] }, deps, now);
+  assert.match(stuck, /No stages are complete yet\.[\s\S]*class="board-failed">Stuck\. Read the reason<\/summary><p class="board-failed">The check stopped\./);
+
+  const empty = boardSections({ needs_you: [], running: [] }, deps, now);
+  assert.match(empty, /Nothing is waiting for you\.[\s\S]*Now[\s\S]*Nothing is in motion[\s\S]*No other items are waiting[\s\S]*Nothing has landed today/);
+  assert.doesNotMatch(empty, /board-primary/);
 });
 
 test('live task changes update the shared overview without refreshing unrelated page data', async () => {

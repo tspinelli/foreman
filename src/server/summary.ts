@@ -89,14 +89,20 @@ export async function summary(store: ForemanStore, since?: string | null, now = 
       result.tuning.push(...lines);
       result.tuning_changes.push(...lines.map(line => ({ project: p.id, text: line.slice(p.name.length + 2).replace(/\. Undo in Project settings\.$/, '') })));
     }
-    let release, at = '';
-    try { const file = await store.path('projects', p.id, 'release.json'); release = JSON.parse(await readFile(file, 'utf8')); at = (await stat(file)).mtime.toISOString(); } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
-    // The release writer persists its final state on completion; `since` is its start time.
-    if (release?.ok && !release.running && recent(at)) result.releases.push({ project: p.id, build: release.build, at });
+    const release = await latestRelease(store, p.id);
+    if (release && recent(release.at)) result.releases.push(release);
     const row = { project: p.id, finished: result.finished.filter(t => t.project === p.id).length, waiting: [...result.waiting, ...result.stuck].filter(t => t.project === p.id).length, tokens: usage.filter(u => u.project === p.id).reduce((n, u) => n + u.tokens.input - u.tokens.cached + u.tokens.output, 0) };
     if (row.finished || row.waiting || row.tokens || result.releases.some(r => r.project === p.id)) result.by_project.push(row);
   }
   return result;
+}
+
+export async function latestRelease(store: ForemanStore, project: string) {
+  const file = await store.path('projects', project, 'release.json');
+  try {
+    const release = JSON.parse(await readFile(file, 'utf8'));
+    if (release?.ok && !release.running) return { project, build: release.build as string, at: release.finished || (await stat(file)).mtime.toISOString() };
+  } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
 }
 
 async function morningMessage(store: ForemanStore, stages: TaskStages, project: { id: string; name: string }, now: Date) {

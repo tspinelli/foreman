@@ -446,13 +446,17 @@ export class TaskStages {
     return value;
   }
 
+  records(id: string) {
+    return Promise.all([
+      this.#read(this.#events, id, () => this.#store.readEvents(id)),
+      this.#read(this.#runs, id, () => this.#store.readRuns(id)),
+    ]);
+  }
+
   history(task: Readonly<Task>) {
     const cached = this.#history.get(task.id);
     if (cached?.updated === task.updated) return cached.value;
-    const value = Promise.all([
-      this.#read(this.#events, task.id, () => this.#store.readEvents(task.id)),
-      this.#read(this.#runs, task.id, () => this.#store.readRuns(task.id)),
-    ]).then(([events, runs]) => ({ history: stageHistory(task, events, runs), events, runs }));
+    const value = this.records(task.id).then(([events, runs]) => ({ history: stageHistory(task, events, runs), events, runs }));
     this.#history.set(task.id, { updated: task.updated, value });
     void value.catch(() => { if (this.#history.get(task.id)?.value === value) this.#history.delete(task.id); });
     return value;
@@ -537,13 +541,49 @@ export class TaskStages {
     });
   }
 
-  board<T>(overview: { needs_you: Readonly<Task>[]; running: Readonly<Task>[]; recent: Readonly<Task>[] }, base: (task: Readonly<Task>) => T, records: Readonly<Task>[]) {
-    const groups = [overview.needs_you, overview.running, overview.recent.slice(0, 5)];
-    const tasks = [...new Map(groups.flat().map(task => [task.id, task])).values()];
-    const rows = this.rows(tasks, base, records);
-    const byId = new Map(tasks.map((task, index) => [task.id, rows[index]]));
-    const [needs_you, running, recent] = groups.map(group => group.map(task => byId.get(task.id)!));
-    return { needs_you, running, recent };
+  async board<T>(overview: { needs_you: Readonly<Task>[]; recent: Readonly<Task>[] }, base: (task: Readonly<Task>) => T, records: Readonly<Task>[], today: number, now = Date.now()) {
+    const moving = records.filter(task => !task.needs_you && !task.backlog &&
+      (['planning', 'queued', 'setup', 'running', 'checking', 'landing'].includes(task.state) || task.kind === 'research' && task.state === 'ready'));
+    const finished = records.filter(task => task.state === 'done' && !task.declined && !task.unlanded && timestamp(task.updated) >= today);
+    const queued = queuedBuildsAhead(new Set(moving.filter(task => this.#live(task.id)).map(task => task.id)));
+    const projects = new Map<string, Promise<Project>>();
+    const row = async (task: Readonly<Task>) => {
+      const live = this.#live(task.id);
+      const expected = this.#expected.get(task.project)?.get(estimateKey(task));
+      const queueAhead = this.#queueAhead(task, records, queued, live);
+      if (task.state === 'queued' && !live) {
+        const { stages } = stageSummary(task, live, queueAhead, expected);
+        return { ...base(task), stages: stages.map(stage => ({ ...stage, current: stage.state === 'in progress', is_testing: false })),
+          stage_since: task.updated, landed_at: undefined };
+      }
+      let project = projects.get(task.project);
+      if (!project) projects.set(task.project, project = this.#store.getProject(task.project));
+      const [{ history }, config] = await Promise.all([this.history(task), project]);
+      const result = taskStages(task, config, history, { live, expected, now, queueAhead });
+      return {
+        ...base(task), stage_time: result.stage_time,
+        stages: result.stages.map(({ checks, ...stage }) => ({ ...stage,
+          ...(stage.name === history.current.stage && { current: true }),
+          is_testing: live && checks?.some(check => ['tests', 'landing-tests'].includes(check.key) && check.status === 'running'),
+          remaining_ms: checks?.find(check => check.status === 'running' && 'remaining_ms' in check)?.remaining_ms ??
+            (stage.state === 'in progress' && stage.expected_ms !== undefined ? Math.max(0, stage.expected_ms - stage.working_ms) : undefined),
+        })),
+        stage_since: new Date(history.current.from).toISOString(),
+        landed_at: task.state === 'done' ? new Date(history.ended ?? timestamp(task.updated)).toISOString() : undefined,
+      };
+    };
+    const [needs_you, running, landed] = await Promise.all([
+      Promise.all(overview.needs_you.map(row)),
+      Promise.all(moving.map(row)),
+      Promise.all(finished.map(row)),
+    ]);
+    return { needs_you, running, recent: this.rows(overview.recent.slice(0, 5), base, records),
+      landed: landed.filter(task => timestamp(task.landed_at) >= today && timestamp(task.landed_at) <= now),
+      mac: {
+        tests: running.filter(task => task.stages.some(stage => stage.current && stage.is_testing)).length,
+        agents: running.filter(task => task.stages.some(stage => stage.current && typeof stage.holder === 'object')).length,
+      },
+    };
   }
 
   async detail(task: Readonly<Task>, now = Date.now()) {
