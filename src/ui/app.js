@@ -900,11 +900,11 @@ async function sendAnswers(taskId) {
   store.pending.delete(taskId); await refreshAll();
 }
 
-function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart } = {}) {
+function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, stop } = {}) {
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
   const list = actionsFor(t).filter(a => (showCancelOnly || t.needs_you) &&
     (t.merge_review && ["use-resolution", "resolve-myself", "retry-note"].includes(a.key)
-      ? stagePart === "merge" : stagePart !== "merge" && (!stagePart || (a.key === "cancel") === (stagePart === "side"))));
+      ? stagePart === "merge" : stagePart !== "merge" && (!stagePart || (stop ? stagePart === "main" : (a.key === "cancel") === (stagePart === "side")))));
   if (!list.length) {
     const error = stagePart === "main" && store.errors.get(t.id);
     return error ? `<p class="inline-error" role="alert">${esc(error)}</p>` : "";
@@ -918,10 +918,10 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart }
       list.unshift(retry);
     }
   }
-  const busy = store.pending.get(t.id);
+  const busy = store.pending.get(t.id), recommended = stop && list.find(a => a.key === stop.recommendation?.key);
   const draft = store.drafts.get(t.id);
   const open = draft && list.find((a) => a.key === draft.key);
-  let html = "";
+  let html = stop?.hint?.(recommended, esc) || "";
   if (open) {
     html += `<div class="note-box"><label for="note-${esc(t.id)}">${esc(open.note)}</label>
       ${open.oneLine ? `<input type="text" class="path short-field" id="note-${esc(t.id)}" data-keep="note-${esc(t.id)}" data-draft="${esc(t.id)}" value="${esc(draft.text)}" ${busy ? "disabled" : ""}>`
@@ -929,13 +929,13 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart }
           <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.</p>
           <div class="files">${(draft.files || []).map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? imagePreview(f.preview, f.label) : esc(f.label)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</div>`}</div>
       <div class="actions">
-        <button class="primary" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>
+        <button class="${!stop || open === recommended ? "primary" : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
       </div>`;
   } else {
     html += `<div class="actions">` + list.map((a) =>
-      `<button class="${a.primary ? "primary" : a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && a.primary ? busy : a.label)}</button>`).join("") +
-      (busy && stagePart !== "side" && !list.some((a) => a.primary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
+      `<button class="${(stop ? a === recommended : a.primary) ? "primary" : a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && (stop ? a === recommended : a.primary) ? busy : a.label)}</button>`).join("") +
+      (busy && stagePart !== "side" && !(stop ? recommended : list.some((a) => a.primary)) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
     for (const a of list.filter(a => a.effect)) html += `<p class="hint"><strong>${esc(a.label)}</strong> — ${esc(a.effect)}</p>`;
     if (list[0].hint) html += `<p class="hint">${esc(list[0].hint)}</p>`;
   }
@@ -1239,11 +1239,11 @@ function ticket(t, { move = false, where = true, review } = {}) {
   const rounds = review?.review_rounds?.[gate];
   const findings = ["review", "security"].includes(gate) ? `<details class="adv" id="ticket-review-${esc(t.id)}" data-ticket-review="${esc(t.id)}"${review?.review_rounds ? "" : " data-loading"}><summary>Review findings</summary>${review?.error ? `<p class="inline-error" role="alert">${esc(review.error)} Close and reopen to retry.</p>` : review?.review_rounds ? rounds?.length ? reviewFindings(rounds, gate, t.id, true) : '<p class="empty">No findings were saved for this check. Open the task to see its status.</p>' : '<p class="hint" role="status">Loading review findings…</p>'}</details>` : "";
   return `<article data-key="${esc(t.id)}" class="ticket tone-card ${t.state === "stuck" ? "stuck tone-bad" : "tone-wait"}">
-    ${t.state === "decision" ? '<span class="state wait tone-wait">Needs your decision</span>' : ""}
+    ${t.state === "decision" ? '<span class="state wait tone-wait">Needs your decision</span>' : t.state === "stuck" ? '<span class="state bad stuck-segment">Stuck, needs you</span>' : ""}
     <p class="where">${where ? `<a class="pchip" style="${pc(t.project)}" href="/p/${esc(t.project)}">${pdot(t.project)}${esc(projectName(t.project))}</a> ` : ""}<a class="tnum" href="/t/${esc(t.id)}">${esc(t.id)}</a>${t.jira_key ? ", " + esc(t.jira_key) : ""}</p>
     <h3><a href="/t/${esc(t.id)}">${esc(t.title)}</a></h3>${replyMarker(t.id)}
     <p class="why">${t.state === "decision" ? `<strong>${esc(statusSentence(t))}</strong>` : esc(statusSentence(t))}</p>${findings}${agentNote(t)}
-    ${actionsHtml(t, { showCancelOnly: false })}${move ? backlogAction(t) : ""}
+    ${actionsHtml(t, { showCancelOnly: false, stop: t.state === "stuck" || t.state === "decision" ? {} : null })}${move ? backlogAction(t) : ""}
   </article>`;
 }
 // Running work keeps its place (oldest first) instead of jumping each time a task reports progress.

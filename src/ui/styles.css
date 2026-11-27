@@ -926,6 +926,12 @@ html { overflow-anchor: none; }
   .setting-row { grid-template-columns: minmax(0, 1fr); }
 }
 
+.stuck-segment::before { content: ""; display: inline-block; width: var(--s4); height: var(--r-sm); margin-inline-end: var(--s1); border-radius: var(--r-sm); background: var(--bad-line); vertical-align: middle; }
+.stage-button[data-stage-state="failed"] :is(strong, .stage-label) { color: var(--bad-ink); }
+.stage-decision, .stage-button[data-stage-state="wait"][data-stage-stop] :is(strong, .stage-label) { color: var(--wait-ink); }
+.stage-button[data-stage-stop] .stage-label { white-space: normal; }
+.stage-stop-detail { white-space: pre-line; }
+.stage-button[data-stage-stop] .stage-label, .stage-stop-detail, .stage-detail section > p { overflow-wrap: anywhere; }
 .living-graph {
   /* The same state colours apply in either theme on the fixed dark map. */
   --map-landed: #0b5f51;

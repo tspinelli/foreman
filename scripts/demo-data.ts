@@ -56,7 +56,7 @@ else {
       running: ['start-planning', 'plan-ready', 'approve', 'start'],
       checking: ['start-planning', 'plan-ready', 'approve', 'start', 'check'],
       ready: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready'],
-      stuck: ['start-planning', 'plan-ready', 'approve', 'start', 'stuck'],
+      stuck: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'stuck'],
       done: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready', 'accept', 'landed'],
       cancelled: ['cancel'],
     } satisfies Partial<Record<State, Action[]>>;
@@ -76,9 +76,11 @@ else {
           ? 'Updated the existing screen and checked the requested behavior.\n\nHow to test: open the guide on phone and tablet and repeat the steps in Request.\n\nProject checks passed.\n\nBranch: `foreman/' + task.id + '`\nBase: `main`\nWorktree: `/private/tmp/foreman-demo-worktrees/' + task.id + '`'
           : state === 'stuck' ? 'The first check found a failing layout assertion. Retry will continue with a fresh agent session.' : '',
         owner_notes: state === 'stuck' ? 'Please keep the existing download when retrying.' : '',
+        ...(state === 'stuck' ? { gates: [{ key: 'tests', name: 'Tests', status: 'failed' as const,
+          why: 'Check the offline guide', rounds: 2, detail: 'The last complete download disappears when its replacement loses the connection.' }] } : {}),
       }));
       for (const action of paths[state]) {
-        const result = await store.transition(task.id, action, action === 'stuck' ? "The layout check failed; retry to work on the failing case." : undefined);
+        const result = await store.transition(task.id, action, action === 'stuck' ? "The offline guide disappears when a download is interrupted." : undefined);
         if (!result.ok) throw new Error(result.error.message);
       }
       if (['running', 'checking', 'ready', 'stuck', 'done'].includes(state)) {
@@ -105,6 +107,20 @@ else {
             commits: [], session_id: 'demo-' + task.id });
         }
       }
+    }
+    const decision = await store.createTask('field-guide', { title: 'Choose what to show during a download',
+      request: 'Decide what readers should see while a newer guide downloads.' });
+    await store.updateTask(decision.id, current => ({ ...current, decision: {
+      headline: 'Should readers keep seeing the old guide while the new one downloads?',
+      report: 'Foreman found two ways to handle an incomplete download. Keeping the old guide available lets readers keep browsing. Pausing access avoids showing an older guide as if it were current.',
+      choices: [
+        { label: 'Keep the old guide available', effect: 'Show when it was last updated.', action: 'code' },
+        { label: 'Pause access during the download', effect: 'Show progress until the new guide is ready.', action: 'code' },
+      ],
+    } }));
+    for (const action of ['start-planning', 'plan-ready', 'approve', 'start', 'decide'] as const) {
+      const result = await store.transition(decision.id, action);
+      if (!result.ok) throw new Error(result.error.message);
     }
     const newer = await store.createTask('field-guide', { title: 'Keep the downloaded guide during a retry', request: 'Keep the previous download available.' });
     for (const action of paths.done) {

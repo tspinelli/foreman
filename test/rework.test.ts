@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './context-fixture.ts';
 import { circling, stuckReason } from '../src/core/stuck-reasons.ts';
-import { proposeStuckFixes, reworkReport } from '../src/server/rework.ts';
+import { makeAsk } from '../src/core/owner-asks.ts';
+import type { Task, TaskEvent } from '../src/core/types.ts';
+import { proposeStuckFixes, reworkReport, stopRecommendation } from '../src/server/rework.ts';
 
 test('rework compares local periods and drafts one open backlog fix per recurring reason', async t => {
   const { store } = await fixture(t);
@@ -56,4 +58,31 @@ test('rework counts time held within the period and separates parallel conflicts
     event(6, 'overlap-parallel'), event(7, 'landing-resolved'), event(8, 'stuck', merge), event(9, 'overlap-wait')];
   assert.deepEqual(reworkReport([{ task, events }], 60000, 11 * 60000, 1, new Map()).overlap,
     { held_tasks: 1, held_minutes: 5, parallel_tasks: 1, parallel_conflicts: 2, parallel_resolved: 1, other_conflicts: 1 });
+});
+
+test('stop recommendations need several comparable outcomes and count repeat failures', () => {
+  const task = { state: 'stuck', needs_you_reason: 'Tests still fail after two fix attempts.' } as Task;
+  const event = (day: number, type: string, text: string, data: TaskEvent['data']): TaskEvent =>
+    ({ t: new Date(2026, 10, day).toISOString(), type, text, data });
+  const attempt = (day: number, recovered = true, reason = task.needs_you_reason) => ({ events: [
+    event(day, 'stuck', reason, { from: 'checking', to: 'stuck' }),
+    event(day, 'retried', '', { from: 'stuck', to: 'queued', action: 'retry' }),
+    recovered ? event(day, 'ready', '', { from: 'checking', to: 'ready' })
+      : event(day, 'stuck', reason, { from: 'checking', to: 'stuck' }),
+  ] });
+  assert.equal(stopRecommendation(task, [attempt(1), attempt(2)]), null);
+  assert.equal(stopRecommendation(task, [attempt(1), attempt(2, false), attempt(3, false)]), null);
+  assert.deepEqual(stopRecommendation(task, [attempt(1), attempt(2), attempt(3, false), attempt(4, false, 'The push was rejected: main moved')]),
+    { key: 'retry', recovered: 2, total: 3 });
+
+  const decision = { ...task, state: 'decision', decision: { headline: 'Keep the old guide?', report: 'Readers need a guide while downloading.',
+    choices: [{ label: 'Keep it', effect: 'Show its date' }, { label: 'Hide it', effect: 'Show progress' }] } } as Task;
+  const ask = makeAsk('decide', decision, '', { head: '', base: '', dirty: false });
+  const choices = [1, 2, 3].map(day => ({ events: [
+    event(day, 'decision-needed', '', { from: 'running', to: 'decision', ask }),
+    event(day, 'decided', '', { from: 'decision', to: 'queued', action: 'choose', note: 'Keep it — Show its date' }),
+    event(day, 'ready', '', { from: 'checking', to: 'ready' }),
+  ] }));
+  assert.deepEqual(stopRecommendation(decision, choices), { key: 'choose-0', recovered: 3, total: 3 });
+  assert.equal(stopRecommendation({ ...decision, decision: { ...decision.decision!, report: 'A different question' } }, choices), null);
 });

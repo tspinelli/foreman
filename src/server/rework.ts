@@ -1,5 +1,6 @@
 import { reviewRounds, stalled } from '../core/review-rounds.ts';
 import type { ForemanStore } from '../core/store.ts';
+import { makeAsk } from '../core/owner-asks.ts';
 import { stuckReason } from '../core/stuck-reasons.ts';
 import type { RunReceipt, Task, TaskEvent } from '../core/types.ts';
 
@@ -224,4 +225,48 @@ export async function proposeLaneTightening(store: ForemanStore, self: string, n
     const request = `Among tasks first ready in the last seven days, ${r.affected} of ${r.tasks} quick changes were reopened or undone, compared with ${Math.round(r.other_reopen_rate * 100)}% of full-process tasks. Review the outcomes for ${project.name} and consider limits of ${lines} changed lines and ${files} files.`;
     await store.createTask(self, { title, request, backlog: true, lane: 'full' });
   }
+}
+
+// Only recommend a specific action when a majority of recent comparable stops
+// recovered after that action. Keep a repeated stop as a failed attempt.
+export function stopRecommendation(task: Task, history: Pick<History, 'events'>[]) {
+  const decision = task.state === 'decision' && task.decision;
+  const decisionKey = decision ? makeAsk('decide', task, '', { head: '', base: '', dirty: false }).key : undefined;
+  const reason = stuckReason(task.needs_you_reason).key;
+  const matches = (event: TaskEvent) => decision
+    ? event.data.ask?.key === decisionKey
+    : event.type === 'stuck' && stuckReason(event.text).key === reason;
+  const attempts = history.flatMap(({ events }) => {
+    const stops = [];
+    for (const [i, stop] of events.entries()) {
+      if (!matches(stop)) continue;
+      const next = events.slice(i + 1).find(event => matches(event) || (event.data.from === task.state && event.data.to && event.data.to !== task.state));
+      if (!next || matches(next)) continue;
+      const outcome = events.slice(events.indexOf(next)).find(event =>
+        ['ready', 'done', 'stuck', 'decision', 'cancelled'].includes(String(event.data.to)));
+      if (!outcome) continue;
+      const action = next.data.action;
+      const note = String(next.data.note ?? '').replace(/^For the (?:adversarial|security) review only: /, '').split('\n', 1)[0];
+      const choice = decision && action === 'choose'
+        ? decision.choices.findIndex(({ label, effect }) => note === label + ' — ' + effect) : -1;
+      const key = choice >= 0 ? 'choose-' + choice : !decision && action === 'retry' && !note ? 'retry'
+        : !decision && ['more-budget', 'use-resolution'].includes(String(action)) ? String(action) : '';
+      stops.push({ at: stop.t, key, recovered: !next.data.auto && ['ready', 'done'].includes(String(outcome?.data.to)) });
+    }
+    return stops;
+  }).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5);
+  if (attempts.length < 3) return null;
+  for (const { key } of attempts) {
+    if (!key) continue;
+    const recovered = attempts.filter(attempt => attempt.key === key && attempt.recovered).length;
+    if (recovered > attempts.length / 2) return { key, recovered, total: attempts.length };
+  }
+  return null;
+}
+
+export async function recentStopRecommendation(store: ForemanStore, task: Task, events: TaskEvent[]) {
+  const recent = (await store.listTaskSummaries(task.project, ({ id, updated }) => ({ id, updated })))
+    .filter(other => other.id !== task.id).sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 20);
+  const history = await Promise.allSettled(recent.map(async ({ id }) => ({ events: await store.readEvents(id) })));
+  return stopRecommendation(task, [{ events }, ...history.flatMap(item => item.status === 'fulfilled' ? [item.value] : [])]);
 }

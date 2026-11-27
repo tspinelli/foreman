@@ -11,7 +11,7 @@ export function buildErrorHtml(task, details, busy = false, md = esc) {
   if (details.legacy) return `<section class="card form prose" id="build-problem"><h2>What went wrong</h2>${hint}
     <p><strong>The agent tried to build the app itself and could not.</strong> Agents cannot finish a full build: their build tool stops after five minutes and they cannot reach the simulator. Nothing here says your code or this copy is broken.</p>
     <p>Foreman builds the app now and agents no longer try. Finish this task without the agent's build, then use Try it to check it on the device.</p>
-    <div class="actions"><button type="button" class="primary" data-build-finish ${busy ? 'disabled' : ''}>Finish without the agent's build</button><button type="button" class="quiet" data-build-diagnose ${busy ? 'disabled' : ''}>${busy ? 'Working…' : 'Ask an agent to diagnose'}</button></div>
+    <div class="actions"><button type="button" class="${task.state === 'stuck' ? '' : 'primary'}" data-build-finish ${busy ? 'disabled' : ''}>Finish without the agent's build</button><button type="button" class="quiet" data-build-diagnose ${busy ? 'disabled' : ''}>${busy ? 'Working…' : 'Ask an agent to diagnose'}</button></div>
     <details class="adv" id="build-full-log"><summary>What the agent reported</summary><pre class="log" tabindex="0" data-build-full-text data-log="build-full"><code>${esc(details.log)}</code></pre></details>
     ${details.actionError ? `<p class="inline-error" role="alert">${esc(details.actionError)}</p>` : ''}
   </section>`;

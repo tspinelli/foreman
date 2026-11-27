@@ -11,6 +11,7 @@ import { backlogHtml, bindBacklog } from '../src/ui/backlog-rows.js';
 import { fitText } from '../src/ui/ui-helpers.js';
 import { planApproval, planApprovalActions } from '../src/ui/page-plan-approval.js';
 import { duration, stageRail, stageTimeBar, taskTop } from '../src/ui/stage-rail.js';
+import { taskStop } from '../src/ui/page-task-stop.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
 import { mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
@@ -186,6 +187,42 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
   ));
   assert.equal((landed.match(/data-stage-state="done"/g) || []).length, 5);
   assert.match(landed, /id="task-stage-ship-panel" aria-labelledby="task-stage-ship">[\s\S]*?1 min working/);
+});
+
+test('task stops explain the failure or question and fill only a recommendation backed by history', async () => {
+  const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
+  const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const actions = runInNewContext(part('function actionsFor(', '// Try it:') +
+    part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
+    esc: String, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+  });
+  const render = (task: any, reason: string, recommendation: object | null) => {
+    const stop = taskStop(task, recommendation, reason);
+    const stage = { name: 'Verify', state: 'waiting on you', label: reason, holder: 'you' };
+    return stageRail({ ...task, stages: [{ ...stage, checks: [{ key: 'tests', name: 'Tests', status: 'failed' }] }],
+      current_stage: stage.name }, null, {
+      esc: String, stop, controls: actions(task, { stop, stagePart: 'main' }),
+    });
+  };
+  const failure = { id: 'demo-0001', state: 'stuck', gates: [{ name: 'Tests', status: 'failed', rounds: 2,
+    detail: 'The offline guide disappeared.' }] };
+  const stuck = render(failure, 'The download check stopped.', { key: 'retry', recovered: 3, total: 4 });
+  assert.match(stuck, /data-stage-state="failed"[\s\S]*?The download check stopped/);
+  assert.match(stuck, /Tests did not pass after 2 fix attempts.*The offline guide disappeared/);
+  assert.match(stuck, /data-check-status="failed">Failed/);
+  assert.match(stuck, /3 of the last 4 similar stops/);
+  assert.match(stuck, /class="primary" data-act="retry"/);
+  assert.equal((stuck.match(/class="primary"/g) || []).length, 1);
+  assert.match(stuck, /class="quiet" data-act="cancel"/);
+
+  const question = { id: 'demo-0002', state: 'decision', decision: { choices: [{ label: 'Keep the old guide', effect: 'Show its date' }] } };
+  const decision = render(question, 'What should readers see during a download?', { key: 'choose-0', recovered: 3, total: 3 });
+  assert.match(decision, /data-stage-state="wait"[\s\S]*?What should readers see/);
+  assert.match(decision, /class="primary" data-act="choose-0"[^>]*>Keep the old guide/);
+  for (const html of [render(failure, 'The download check stopped.', null), render(question, 'What should readers see?', null)]) {
+    assert.match(html, /No recommendation yet/);
+    assert.doesNotMatch(html, /class="primary"/);
+  }
 });
 
 test('image previews retain the original source and are labeled buttons', () => {
@@ -484,6 +521,10 @@ test('page modules are imported by the shell and use exported helpers', async ()
         const source = await readFile(new URL(owner, ui), 'utf8');
         assert.match(source, /import\(["']\.\/page-models\.js["']\)/, `${owner} must import ${file} on demand`);
       }
+    } else if (file === 'page-task-stop.js') {
+      const taskPage = await readFile(new URL('page-task.js', ui), 'utf8');
+      assert.ok(imports.includes('page-task.js'), 'app.js must import page-task.js on demand');
+      assert.match(taskPage, /^import .* from "\.\/page-task-stop\.js";$/m);
     } else {
       assert.ok(imports.includes(file), `app.js must import ${file} on demand`);
     }
@@ -547,6 +588,7 @@ test('board and project render statuses, actions and backlog from task summaries
   const needs = taskSummary(task);
   const backlog = taskSummary({ ...task, id: 'demo-0002', title: 'Backlog task', state: 'inbox', needs_you: false, backlog: true, plan: '' });
   const done = taskSummary({ ...task, id: 'demo-0003', title: 'Finished task', state: 'done', needs_you: false });
+  const stuck = taskSummary({ ...task, id: 'demo-0004', title: 'Stopped task', state: 'stuck', needs_you_reason: 'Tests failed.' });
   for (const row of [needs, backlog, done]) {
     for (const key of ['request', 'plan', 'result', 'owner_notes']) assert.ok(!(key in row));
   }
@@ -569,11 +611,12 @@ test('board and project render statuses, actions and backlog from task summaries
     'home.paint();',
     'Object.assign(projectPage, { p: "demo", data: { project, tasks: [needs, backlog, done] }, batchPicks: new Set() }).paint();',
   ].join('\n'), {
-    store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
+    store: { overview: { projects: [], waiting: [], running: [], needs_you: [needs, stuck], recent: [done] }, activity: new Map(), pending: new Map(), drafts: new Map(), errors: new Map() },
     backlogHtml, planApprovalActions, bindBacklog() {}, overviewError: null, needs, backlog, done, project: { name: 'Demo' }, document: { getElementById, querySelectorAll: () => [] },
-    api() {}, installSuggestionLists() {}, bind() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
-    section: (name: string, _: number, html: string) => `<section><h2>${name}</h2>${html}</section>`,
-    when: String, esc: String, tnum: String,
+    api() {}, installSuggestionLists() {}, bind() {}, remember() {}, featuresModule: { showFeatures() {} }, buildBox: () => ({}), replyMarker: () => '', unreadFor: () => 0, projectName: String,
+    pdot: () => '',
+    section: (name: string, n: number | null, html: string) => `<section data-key="${name}"><div class="sec-head"><h2>${name}</h2>${n == null ? '' : `<span class="n">${n}</span>`}</div>${html}</section>`,
+    when: String, esc: String, tnum: (id: string) => `<span class="tnum">${id}</span>`,
     patch: (el: typeof node, html: string) => { el.innerHTML = html; }, Event,
   });
   for (const id of ['home', 'p-body']) {
@@ -583,6 +626,8 @@ test('board and project render statuses, actions and backlog from task summaries
     assert.match(html, /Finished task/);
     assert.doesNotMatch(html, /Full plan|Full request|Full result|Full notes/);
   }
+  assert.match(nodes.get('home')!.innerHTML, /stuck-segment">Stuck, needs you/);
+  assert.match(nodes.get('home')!.innerHTML, /<h2>Work in progress \(0 in motion, 1 stuck\)<\/h2>/);
   const html = nodes.get('p-body')!.innerHTML;
   assert.match(html, /Include in the plan[\s\S]*draggable="true"[\s\S]*data-batch-pick="demo-0002" aria-label="Include Backlog task in batch"[\s\S]*<span class="tnum">demo-0002<\/span>[\s\S]*href="\/t\/demo-0002" title="Backlog task">Backlog task/);
   assert.match(html, /title="Move up" disabled/);
@@ -1117,7 +1162,7 @@ test('research pages keep the original question, details and attachments visible
   let rendered = '';
   runInNewContext(source.slice(source.indexOf('function taskLinks('), source.indexOf('\nexport const task')) + '\n' + source.slice(start, end) + '\n}', {
     t: { kind: 'research', title: 'Which version?', request: 'Compare support dates.', project: 'trial', attachments: [{ name: 'context.txt', url: '/attachment' }] },
-    categoryControls: '', trialBadge: '', taskBar: '', wireTaskControls() {},
+    categoryControls: '', trialBadge: '', taskBar: '', stopRail: '', wireTaskControls() {},
     root: {}, esc: (s: string) => s, md: (s: string) => s, trail: () => '', projectName: () => 'Trial', pc: () => '', pdot: () => '',
     stateClass: () => '', stateWord: () => 'Researching', agentNote: () => '', statusSentence: () => '', actionsHtml: () => '', backlogControls: () => '',
     section: (title: string, _count: unknown, body: string) => `${title}:${body}`,

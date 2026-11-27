@@ -127,6 +127,6 @@ function md(src) {
 // Zero represents Automatic for test files.
 const numberOptions = (values, selected, suggested) => [...new Set([...(values === testFileLimits ? [0, ...values] : values), selected, ...(suggested == null ? [] : [suggested])])].map(n => `<option value="${n}" ${n === selected ? "selected" : ""}>${n === 0 && values === testFileLimits ? "Automatic" : n}${n === suggested ? " (suggested)" : ""}</option>`).join("");
 const testFileLimits = Array.from({ length: 16 }, (_, i) => i + 1);
-const section = (title, n, body, cls = "sheet") => `<section class="${cls}" data-key="${esc(title)}"><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
+const section = (title, n, body, cls = "sheet", key = title) => `<section class="${cls}" data-key="${esc(key)}"><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
 
 export { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, cacheUsage, webLinks, md, numberOptions, testFileLimits, section };

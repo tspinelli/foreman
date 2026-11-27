@@ -1,5 +1,6 @@
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
 import { createFeature, listFeatures, featureAction } from './features.ts';
+import { recentStopRecommendation } from './rework.ts';
 import { taskSummary } from './task-summary.ts';
 import { isStageTelemetry, TaskStages } from './task-stages.ts';
 import { featuresFor, featureFinish, featureMoveProblem } from '../core/features.ts';
@@ -821,6 +822,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const visibleEvents = history ? activity : activity.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
       const visibleReviews = history || checks ? reviews : reviews.filter(r => r.gate === 'report');
       const review_note = latest ? 'Fix these:\n' + formatFindings(latest.findings) + '\n\nLeave these for a follow-up:\n' + formatFindings(latest.notes) : '';
+      const recommendation = ['stuck', 'decision'].includes(task.state) ? await recentStopRecommendation(store, task, events) : undefined;
       const planStarted = task.state === 'plan-ready' ? events.findLast(event => event.type === 'plan-started') : undefined;
       const planRun = task.state === 'plan-ready' ? runs.findLast(run => (!planStarted || run.started >= planStarted.t) && run.exit === 0 && (run.step === 'plan' || run.step === 'chat' && run.chat_step === 'plan')) : undefined;
       const planCheck = task.state === 'plan-ready' ? events.findLast(event => event.type === 'plan-critic' && (!planStarted || event.t >= planStarted.t)) : undefined;
@@ -830,7 +832,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
           ? { id: child.id, title: child.title, request: child.request } : null)).filter(child => child !== null),
         check: planCheck && (planCheck.text.includes('Using the original plan.') ? 'The plan check could not finish. Review the plan before approving.' : planCheck.data.unresolved ? `${planCheck.data.unresolved} plan check finding(s) still open. See the saved plan for details.` : 'The plan check found no remaining issues.'),
       } : undefined;
-      return send(res, { task: { ...task, ...staged }, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task: { ...task, ...staged }, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;
