@@ -7,7 +7,7 @@ export function taskShadow(store: ForemanStore, task: Task, action: 'wait' | 'st
   if (!tasks.has(store)) tasks.set(store, new Map());
   const jobs = tasks.get(store)!;
   let job = jobs.get(task.id);
-  if (!job && store.schedulerShadowEnabled && (action === 'wait' || action === 'start')) {
+  if (!job && (action === 'wait' || action === 'start')) {
     const kind = task.state === 'landing' ? 'merge' : task.state === 'checking' ? 'review'
       : task.state === 'planning' || task.state === 'inbox' && task.lane !== 'fast' ? 'plan' : 'code';
     job = shadowJobNeeds({ store, project: task.project, kind, resource: kind === 'merge' ? landingKey(task) : task.branch }, 'Task ' + task.id, { front: task.rank === 0 });

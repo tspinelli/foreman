@@ -1,3 +1,5 @@
+import { machinePage } from './machine-page.ts';
+import { moveMachineJob } from '../worker/machine-jobs.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
 import { createFeature, listFeatures, featureAction, featureReview } from './features.ts';
@@ -290,6 +292,14 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (path === '/api/repo-check' && method === 'POST') return send(res, await repoCheck((await body(req)).path));
     if (path === '/api/projects/setup-draft' && method === 'POST') return send(res, await draftSetup(store, await body(req)));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
+    if (path === '/api/machine/page' && method === 'GET') return send(res, await machinePage(store));
+    if (path === '/api/machine/front' && method === 'POST') {
+      const { id } = await body(req);
+      await store.readSettings();
+      if (!store.schedulerShadowEnabled) throw new ForemanError('Turn on scheduler shadow mode to move a job to the front of the comparison.', 409);
+      if (typeof id !== 'string' || !moveMachineJob(store, id)) throw new ForemanError('This job is no longer waiting. Pick another waiting job.', 409);
+      return send(res, { ok: true });
+    }
     if (path === '/api/machine/shadow' && method === 'GET') return send(res, await shadowReport(store));
     if (path === '/api/machine/costs' && method === 'GET') return send(res, await machineCosts(store));
     if (path === '/api/machine' && method === 'GET') return send(res, await machineReport(store));

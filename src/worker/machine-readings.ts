@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFile, statfs } from 'node:fs/promises';
 import { cpus, totalmem } from 'node:os';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
+import { machineJobs } from './machine-jobs.ts';
 import { shadowReading, type ShadowStore } from './scheduler-shadow.ts';
 import type { ForemanStore } from '../core/store.ts';
 
@@ -16,12 +17,14 @@ type Reading = {
   freeDiskBytes: number;
   ownerActive: boolean;
   allowed: { cores: number; memoryBytes: number };
+  waiting?: string[];
+  limits?: { concurrency: number; heavy_at_once: number; test_files_at_once: number | null };
 };
 
 const day = 24 * 60 * 60 * 1000;
 const diskRetention = day + 60 * 60 * 1000;
 const historyFile = 'machine-readings.jsonl';
-type Store = ShadowStore & Pick<ForemanStore, 'root'>;
+type Store = ShadowStore & Pick<ForemanStore, 'root'> & Partial<Pick<ForemanStore, 'readSettings'>>;
 type State = {
   at?: number;
   pending?: Promise<Reading>;
@@ -135,8 +138,11 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     const memoryHeadroom = pressure === 'normal' && availablePercent <= 100
       ? Math.max(0, Math.floor(probes.totalmem() * (availablePercent - 25) / 100)) : 0;
     const coresForJobs = Math.max(0, logicalCores * (ownerActive ? 0.5 : 0.9) - cores.other - cores.server);
+    const settings = await store.readSettings?.().catch(() => undefined);
     const reading: Reading = {
       at, logicalCores, cores, memory, pressure, freeDiskBytes, ownerActive,
+      waiting: [...new Set(machineJobs(store).filter(job => job.waiting).map(job => job.reason))],
+      ...(settings && { limits: { concurrency: settings.concurrency ?? 3, heavy_at_once: settings.heavy_at_once ?? 1, test_files_at_once: settings.test_files_at_once ?? null } }),
       allowed: { cores: memoryHeadroom > 0 ? coresForJobs : 0, memoryBytes: memory.jobs + memoryHeadroom },
     };
 
@@ -165,6 +171,9 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
   finally { state.pending = undefined; }
 }
 
+export function cachedMachineReading(store: Store) { return states.get(store)?.latest; }
+export function cachedMachineHistory(store: Store) { return states.get(store)?.history ?? []; }
+
 // A shared ps probe keeps measurement overhead independent of the number of running jobs.
 type TreeSample = { cpuSeconds: number; elapsedSeconds: number; peakMemoryBytes: number };
 type ProcessSample = { pid: number; parent: number; group: number; cpu: number; rss: number };
@@ -187,10 +196,12 @@ function pollTrees() {
   return treeProbe;
 }
 
-export function watchProcessTree(root: number): () => Promise<TreeSample> {
+export function watchProcessTree(root: number) {
   const start = performance.now();
   const cpu = new Map<number, number>();
   let peakMemoryBytes = 0;
+  let live: { cores: number | null; bytes: number | null } = { cores: null, bytes: null };
+  let previous: { at: number; cpuSeconds: number } | undefined;
   const accept = (rows: ProcessSample[]) => {
     const children = new Map<number, ProcessSample[]>();
     const queue = rows.filter(row => row.group === root || row.pid === root);
@@ -209,15 +220,22 @@ export function watchProcessTree(root: number): () => Promise<TreeSample> {
       for (const child of children.get(row.pid) ?? []) queue.push(child);
     }
     peakMemoryBytes = Math.max(peakMemoryBytes, bytes);
+    const at = performance.now(), cpuSeconds = [...cpu.values()].reduce((sum, value) => sum + value, 0);
+    // ps reports rounded CPU time. Use a longer window for the live rate.
+    if (!previous || at - previous.at >= 2000) {
+      live = { cores: previous ? (cpuSeconds - previous.cpuSeconds) * 1000 / (at - previous.at) : null, bytes };
+      previous = { at, cpuSeconds };
+    } else live.bytes = bytes;
   };
   trees.add(accept);
   treeTimer ??= setInterval(pollTrees, 250).unref();
   void pollTrees();
-  return async () => {
+  const finish = async (): Promise<TreeSample> => {
     const elapsedSeconds = (performance.now() - start) / 1000;
     await treeProbe;
     trees.delete(accept);
     if (!trees.size) { clearInterval(treeTimer); treeTimer = undefined; }
     return { elapsedSeconds, peakMemoryBytes, cpuSeconds: [...cpu.values()].reduce((sum, value) => sum + value, 0) };
   };
+  return Object.assign(finish, { usage: () => live });
 }

@@ -254,7 +254,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
   const project = '/p/field-guide';
   const paths: Record<string, string> = {
     home: '/', project, task: '/t/' + task.id, projectEdit: project + '/settings', settings: '/settings',
-    usage: '/usage', context: project + '/context', notes: project + '/notes', search: '/search?q=offline',
+    usage: '/usage', machine: '/machine', context: project + '/context', notes: project + '/notes', search: '/search?q=offline',
     graph: project + '/graph', release: project + '/release', projectChat: project + '/chat',
     projectNew: '/projects/new', tickets: project + '/tickets',
     featureFinish: '/p/ibird-react/finish?branch=feature%2Fspecies-navigation',
@@ -298,6 +298,11 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       if (name === 'usage') {
         assert.ok(requests.includes('/api/usage'));
         assert.match(view.querySelector('#usage-body')!.textContent, /Test minutes per task/);
+      }
+      if (name === 'machine') {
+        assert.ok(requests.includes('/api/machine/page'));
+        assert.match(view.querySelector('#machine-body')!.textContent, /Last 24 hours/);
+        assert.equal(document.querySelector('#machine-meter')!.getAttribute('aria-current'), 'page');
       }
       if (name === 'tickets') {
         assert.equal(location.pathname, paths.tickets);

@@ -250,7 +250,7 @@ async function changedFilesPrompt(root: string, withheld: string[], signal: Abor
 }
 
 function agentJob(options: Parameters<typeof executeAgent>[0]): Job | undefined {
-  return options.costStore && { store: options.costStore, project: options.costProject ?? options.project?.id ?? null,
+  return options.costStore && { store: options.costStore, label: options.label, project: options.costProject ?? options.project?.id ?? null,
     kind: options.background ? 'background' : options.lightKind === 'plan' ? 'plan' : options.lightKind === 'review' ? 'review' : options.lightKind === 'chat' ? 'chat' : options.readonly ? 'plan' : 'code' };
 }
 

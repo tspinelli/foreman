@@ -1,11 +1,11 @@
 // Foreman board. No build step: ES modules, server-sent events for live updates.
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
+import { paintMachineMeter } from "./machine-meter.js";
 import { planApprovalActions } from "./page-plan-approval.js";
 import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
 import { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, cacheUsage, webLinks, md, numberOptions, testFileLimits, section } from "./view-helpers.js";
 import { installSuggestionLists, refreshSuggestionState, suggestionList } from "./suggested-tasks.js";
-
 let chatModule, setupModule, buildErrors, insightsModule, featuresModule, mergeReviewModule, researchModule, tryPage;
 
 const view = document.getElementById("view");
@@ -1298,8 +1298,8 @@ const views = {
     async load() { this.fetch = this.unmount = null; const { settings } = await import("./page-settings.js"); if (current === this) await settings.load.call(this); },
     async refresh() {}, paint() {},
   },
-
   projectChat: lazyPage(() => import("./page-project-chat.js").then(module => module.projectChat)),
+  machine: lazyPage(() => import("./page-machine.js").then(module => module.machine)),
   release: lazyPage(() => import("./page-release.js").then(module => module.release)),
   tickets: lazyPage(() => import("./page-tickets.js").then(module => module.tickets)),
 
@@ -1556,7 +1556,7 @@ function openChat(host, options) { const c = chatModule.mountChat(host, { ...opt
 const routes = [
   [/^\/search$/, "search", []],
   [/^\/$/, "home", []], [/^\/p\/([^/]+)$/, "project", ["p"]], [/^\/p\/([^/]+)\/notes(?:\/([^/]+))?$/, "notes", ["p", "file"]],
-  [/^\/p\/([^/]+)\/finish$/, "featureFinish", ["p"]], [/^\/p\/([^/]+)\/graph$/, "graph", ["p"]], [/^\/p\/([^/]+)\/context$/, "context", ["p"]], [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []],
+  [/^\/p\/([^/]+)\/finish$/, "featureFinish", ["p"]], [/^\/p\/([^/]+)\/graph$/, "graph", ["p"]], [/^\/p\/([^/]+)\/context$/, "context", ["p"]], [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []], [/^\/machine$/, "machine", []],
   [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []], [/^\/p\/([^/]+)\/tickets$/, "tickets", ["p"]], [/^\/p\/([^/]+)\/release$/, "release", ["p"]], [/^\/p\/([^/]+)\/chat$/, "projectChat", ["p"]],
 ];
 let current = views.home;
@@ -1620,11 +1620,11 @@ function go(url) {
   });
 }
 addEventListener("popstate", render);
-
 function paintNav() { return holdAnchor(updateNav); }
 function updateNav() {
   document.getElementById("update-notice").hidden = !uiStale();
   document.getElementById("test-copy-notice").hidden = store.overview.worker_enabled !== false;
+  paintMachineMeter();
   document.getElementById("mac-status").textContent = boardMac(store.overview);
   const path = location.pathname;
   const cur = (on) => (on ? 'aria-current="page"' : "");
@@ -1633,7 +1633,6 @@ function updateNav() {
     <a href="/usage" ${cur(path.startsWith("/usage"))}>Usage</a>
     <a href="/settings" ${cur(path.startsWith("/settings"))}>Settings</a>`);
 }
-
 // ---------- theme ----------
 function theme() { try { return localStorage.getItem("foreman-theme") || "system"; } catch { return "system"; } }
 function setTheme(t) {
@@ -1887,7 +1886,8 @@ function connect() {
   });
   es.addEventListener("overview", (e) => {
     try {
-      const { ui_version, project } = JSON.parse(e.data);
+      const { ui_version, project, machine } = JSON.parse(e.data);
+      if (machine) return paintMachineMeter(machine);
       if (ui_version) { store.overview.ui_version = ui_version; paintNav(); showStale(); return; }
       if (project) liveProjects.add(project);
       liveOverview = overviewDirty = true; refreshSoon();

@@ -595,6 +595,7 @@ test('a saved update has its own board strip and adds nothing to either decision
     document: { getElementById: (id: string) => id === 'mac-status' ? mac : id === 'recent-more' ? null : {}, querySelectorAll: () => [] }, location: { pathname: '/' },
     esc: String, tnum: String, pdot: () => '', projectName: String, remember() {}, section: () => '', boardSections: () => '<h1>Board</h1><p>Waiting task</p>', boardMac,
     overviewError: null, uiStale: () => false, unreadTotal: () => 0, patch: (el: unknown, html: string) => { if (el === nav) nav.innerHTML = html; else board = html; },
+    paintMachineMeter() {},
   });
   paint();
   assert.match(board, /<h1>Board<\/h1>/);

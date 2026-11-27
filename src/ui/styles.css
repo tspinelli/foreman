@@ -1124,6 +1124,31 @@ html { overflow-anchor: none; }
 #merge-diff-host:not([data-approval-ready]) + .merge-review-actions [data-act="use-resolution"] { display: none; }
 #task:has(#merge-review) [data-act="cancel"] { color: var(--bad-ink); }
 
+/* Machine */
+.machine-meter {
+  display: inline-flex; align-items: center; gap: var(--s2); min-width: 0;
+  color: var(--rail-ink); cursor: pointer; text-decoration: underline; text-underline-offset: var(--s1);
+  font-size: .875rem;
+}
+.machine-meter[aria-current="page"] { font-weight: 600; }
+.machine-meter-wait { background: var(--wait); color: var(--wait-ink); padding: 0 var(--s2); border-radius: var(--r-sm); }
+.machine-meter meter { width: var(--s6); flex: none; accent-color: var(--progress); }
+.machine-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--s3); margin: 0; }
+.machine-grid dt { color: var(--soft); }
+.machine-grid dd { margin: 0; font-weight: 600; }
+.machine-rows li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s4); overflow-wrap: anywhere; }
+.machine-rows button { margin-inline-start: auto; }
+.machine-chart { margin: 0; }
+.machine-chart svg { display: block; width: 100%; overflow: visible; }
+.machine-chart path { fill: none; vector-effect: non-scaling-stroke; }
+.machine-chart circle, .machine-used { fill: var(--accent); }
+.machine-used { stroke: var(--accent); stroke-width: 2; }
+.machine-gridline { stroke: var(--line); }
+.machine-allowed, .machine-server { stroke: var(--soft); }
+.machine-allowed { stroke-dasharray: 5 4; }
+.machine-time { display: flex; justify-content: space-between; }
+.machine-failed { color: var(--bad-ink); }
+
 /* Project */
 .project-head { overflow-wrap: anywhere; }
 .project-tabs { border-bottom: 1px solid var(--line); }

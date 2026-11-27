@@ -1,3 +1,4 @@
+import { machineMeter } from './machine-page.ts';
 import type { ServerResponse } from 'node:http';
 import { relative } from 'node:path';
 import type { ForemanStore, Change, TaskEvent, ActivityLine } from '../core/index.ts';
@@ -9,6 +10,8 @@ export class LiveStream {
   #activity = new Map<string, ActivityLine>();
   #persisted = new Map<string, string>();
   #providerNotices = '';
+  #meter = JSON.stringify({ cores: null, capacity: null, running: 0, waiting: 0 });
+  #meterTimer: ReturnType<typeof setInterval>;
   #heartbeat: ReturnType<typeof setInterval>;
   #closed = false;
   ready: Promise<void>;
@@ -18,6 +21,14 @@ export class LiveStream {
     store.changes.on('change', this.#change);
     this.#heartbeat = setInterval(() => { for (const client of this.#clients) this.#write(client, ': heartbeat\n\n'); }, 20000);
     this.#heartbeat.unref();
+    this.#meterTimer = setInterval(() => {
+      if (!this.connected) return;
+      const machine = machineMeter(store);
+      const fingerprint = JSON.stringify(machine);
+      if (fingerprint === this.#meter) return;
+      this.#meter = fingerprint;
+      this.#broadcast('overview', { machine });
+    }, 2000).unref();
   }
   #write(client: ServerResponse, data: string) {
     if (client.destroyed || client.writableLength + Buffer.byteLength(data) > 1024 * 1024) { client.destroy(); this.#clients.delete(client); return; }
@@ -91,11 +102,13 @@ export class LiveStream {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders(); res.write(': connected\n\n');
     this.#clients.add(res);
+    const machine = machineMeter(this.#store);
+    if (machine.capacity || machine.running || machine.waiting) this.#write(res, `event: overview\ndata: ${JSON.stringify({ machine })}\n\n`);
     for (const [id, activity] of this.#activity) if (activity.wait_kind) this.#write(res, 'event: activity\ndata: ' + JSON.stringify({ id, ...activity }) + '\n\n');
     res.on('close', () => this.#clients.delete(res));
   }
   close(): void {
-    this.#closed = true; this.#store.changes.off('change', this.#change); clearInterval(this.#heartbeat);
+    this.#closed = true; this.#store.changes.off('change', this.#change); clearInterval(this.#heartbeat); clearInterval(this.#meterTimer);
     for (const client of this.#clients) client.end(); this.#clients.clear();
   }
 }

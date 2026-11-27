@@ -241,17 +241,22 @@ export function shadowReading(store: ShadowStore, budget: SchedulerBudget, at: n
 }
 
 export function shadowJob(store: ShadowStore, label: string, needs: () => Omit<ShadowJob, 'id' | 'label' | 'queuedAt'>, queuedAt = Date.now()) {
-  let session: SchedulerShadow | undefined, id: string | undefined, started = false, previous: string | undefined;
+  let session: SchedulerShadow | undefined, id: string | undefined, started = false, previous: string | undefined, previousFront: boolean | undefined;
   return (old: Action, reason: string) => {
     const at = Date.now();
     if (!enabled(store)) return;
     const current = state(store);
     if (session !== current.shadow) { session = current.shadow; id = undefined; started = false; previous = undefined; }
-    if ((old === 'finish' || old === 'withdraw') && !id || old === 'wait' && previous === reason) return;
-    if (old === 'start') started = true;
-    if (old === 'finish' && !started) old = 'withdraw';
-    previous = reason;
-    try { record(store, { old, at, job: { ...needs(), id: id ??= randomUUID(), label, queuedAt }, reason }); }
+    if ((old === 'finish' || old === 'withdraw') && !id) return;
+    try {
+      const currentNeeds = needs();
+      if (old === 'wait' && previous === reason && previousFront === currentNeeds.front) return;
+      previousFront = currentNeeds.front;
+      if (old === 'start') started = true;
+      if (old === 'finish' && !started) old = 'withdraw';
+      previous = reason;
+      record(store, { old, at, job: { ...currentNeeds, id: id ??= randomUUID(), label, queuedAt }, reason });
+    }
     catch { current.writeErrors++; }
     if (old === 'finish' || old === 'withdraw') { id = undefined; previous = undefined; started = false; }
   };

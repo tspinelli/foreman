@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { availableParallelism, totalmem } from 'node:os';
 import type { ChildProcess } from 'node:child_process';
 import { atomicWrite, textFile, withLock } from '../core/files.ts';
+import { taskFromLabel, watchAdmission } from './machine-jobs.ts';
 import { watchProcessTree } from './machine-readings.ts';
 import { shadowJob, type ShadowStore } from './scheduler-shadow.ts';
 import type { SchedulerJob } from './scheduler.ts';
@@ -18,6 +19,7 @@ const defaults = {
 type Kind = keyof typeof defaults;
 export type Job = {
   store: ShadowStore;
+  label?: string;
   project: string | null;
   kind: Kind;
   resource?: string;
@@ -53,9 +55,17 @@ function measuredNeeds(samples: Sample[], mac = { cores: availableParallelism(),
 const recentCosts = new WeakMap<Job['store'], Map<string, ReturnType<typeof measuredNeeds>>>();
 const key = (job: Job) => JSON.stringify([job.project, job.kind]);
 export function shadowJobNeeds(job: Job, label: string, options: { exclusive?: string; front?: boolean } = {}, parallelFiles = () => job.parallelFiles) {
-  return shadowJob(job.store, label, () => ({
+  let front = false;
+  const shadow = shadowJob(job.store, label, () => ({
     ...declaredNeeds({ ...job, parallelFiles: parallelFiles() }), ...recentCosts.get(job.store)?.get(key(job)), ...options,
+    front: front || options.front,
   }));
+  const observe = watchAdmission(job.store, label, job.project, job.kind, reason => report('wait', reason));
+  function report(action: Parameters<typeof shadow>[0], reason: string) {
+    front = observe(action, reason);
+    shadow(action, reason);
+  }
+  return report;
 }
 
 const costPath = (store: Job['store']) => store.path('cache', 'job-costs.json');
@@ -90,17 +100,28 @@ export async function machineCosts(store: ForemanStore) {
   return { costs: [...ids].flatMap(project => (Object.keys(defaults) as Kind[]).map(kind => {
     const row = rows.find(row => row.project === project && row.kind === kind);
     const samples = row?.samples ?? [];
-    return { project, kind, declared: row?.declared ?? declaredNeeds({ project, kind }), measured: measuredNeeds(samples), samples: samples.length };
+    return { project, kind, declared: row?.declared ?? declaredNeeds({ project, kind }), measured: measuredNeeds(samples), usualSeconds: samples.length ? samples.reduce((sum, sample) => sum + sample.elapsedSeconds, 0) / samples.length : null, samples: samples.length };
   })) };
+}
+
+const active = new WeakMap<Job['store'], Map<number, { project: Job['project']; kind: Kind; label: string; task: string | null; at: number; usage: () => { cores: number | null; bytes: number | null } }>>();
+export function runningProcesses(store: Job['store']) {
+  return [...active.get(store)?.values() ?? []].map(({ usage, ...job }) => ({ ...job, ...usage() }));
 }
 
 export const jobScope = new AsyncLocalStorage<Job>();
 
 export function trackJob(child: ChildProcess, job = jobScope.getStore()) {
   if (!job || child.pid === undefined) return;
-  const finish = watchProcessTree(child.pid);
+  const pid = child.pid;
+  const entries = active.get(job.store) ?? new Map();
+  active.set(job.store, entries);
+  const finish = watchProcessTree(pid);
+  const label = job.label ?? (job.kind + (job.project ? ' for ' + job.project : ''));
+  entries.set(pid, { project: job.project, kind: job.kind, label, task: job.label ? taskFromLabel(job.label) : null, at: Date.now(), usage: finish.usage });
   return new Promise<void>(resolve => {
     child.once('close', () => {
+      entries.delete(pid);
       // Measurement must not change the outcome of the command.
       void finish().then(sample => recordJobCost(job, sample)).then(resolve, resolve);
     });

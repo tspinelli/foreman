@@ -41,7 +41,7 @@ test('the costs endpoint and job needs switch to measured costs at five samples'
     assert.equal(response.status, 200);
     return response.data.costs.find(row => row.project === job.project && row.kind === job.kind);
   };
-  assert.deepEqual(await getRow(), { project: job.project, kind: job.kind, declared: prior, measured: null, samples: 4 });
+  assert.deepEqual(await getRow(), { project: job.project, kind: job.kind, declared: prior, measured: null, usualSeconds: 4, samples: 4 });
 
   await recordJobCost(job, sample);
   assert.deepEqual(await jobNeeds(job, { cores: 2, memory: 3 }), { cores: 2, memory: 3, rank: 3 });

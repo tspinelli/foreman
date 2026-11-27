@@ -1,0 +1,154 @@
+import { api, esc } from "./view-helpers.js";
+
+const number = value => Number.isFinite(value) ? new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value) : "Measuring";
+const cores = value => value == null ? "Measuring" : number(value) + " cores";
+const memory = value => value == null ? "Measuring" : number(value / 1024 ** 3) + " GB";
+const percent = value => value == null ? "Unavailable" : number(value * 100) + "%";
+const time = value => new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const duration = ms => {
+  if (ms == null) return "No runs measured yet";
+  if (ms < 60000) return number(ms / 1000) + " sec";
+  if (ms < 3600000) return number(ms / 60000) + " min";
+  return number(ms / 3600000) + " hr";
+};
+const empty = message => `<p class="empty">${esc(message)}</p>`;
+const list = (items, render, message) => items.length
+  ? `<ul class="rows flat machine-rows">${items.map(item => `<li>${render(item)}</li>`).join("")}</ul>`
+  : empty(message);
+const kinds = {
+  plan: "Planning", code: "Coding", review: "Review", chat: "Chat", prepare: "Preparation",
+  install: "Install", test: "Tests", typecheck: "Type check", build: "Build", try: "Try it",
+  release: "Release", merge: "Merge", push: "Push", background: "Background work",
+};
+const limits = { concurrency: "Tasks at once", heavy_at_once: "Heavy jobs at once", test_files_at_once: "Test files at once" };
+
+function nowPanel(reading) {
+  if (!reading) return empty("No Mac reading yet. Keep this page open for the next reading.");
+  const usage = [["Foreman’s jobs", "jobs"], ["Foreman itself", "server"], ["Everything else", "other"], ["Total", "total"]];
+  return `<dl class="machine-grid">${usage.map(([label, key]) => `<div><dt>${label}</dt><dd>${cores(reading.cores[key])}, ${memory(reading.memory[key])}</dd></div>`).join("")}
+    <div><dt>Your activity</dt><dd>${reading.ownerActive ? "Active" : "Away"}</dd></div>
+    <div><dt>Allowed for jobs</dt><dd>${cores(reading.allowed.cores)}, ${memory(reading.allowed.memoryBytes)}</dd></div></dl>`;
+}
+
+function chart({ points, from, now }, capacity) {
+  if (points.length < 2) return empty("The chart needs readings from two different minutes. Keep this page open for more readings.");
+  const width = 720, height = 144;
+  const top = Math.max(capacity ?? 1, ...points.map(point => Math.max(point.used, point.allowed)));
+  const x = at => ((at - from) / (now - from) * width).toFixed(2);
+  const y = value => ((1 - value / top) * (height - 4) + 2).toFixed(2);
+  const line = field => points.map((point, index) =>
+    `${index && !point.gap ? "L" : "M"}${x(point.at)} ${y(point[field])}`).join(" ");
+  const dots = points.filter((point, i) => point.idle && (!i || point.gap || !points[i - 1].idle));
+  return `<figure class="machine-chart">
+    <figcaption class="hint">Scale from zero to ${cores(top)}. The dashed line shows the share allowed at each minute’s peak job use.</figcaption>
+    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Core usage over the last 24 hours with the allowed share and points where jobs waited while idle">
+      <path d="M0 ${y(0)} H${width} M0 ${y(top / 2)} H${width} M0 ${y(top)} H${width}" class="machine-gridline"/>
+      <path d="${line("used")}" class="machine-used"/>
+      <path d="${line("allowed")}" class="machine-allowed"/>
+      <path d="${line("server")}" class="machine-server"/>
+      ${dots.map(point => `<circle cx="${x(point.at)}" cy="${y(0)}" r="3"/>`).join("")}
+    </svg>
+    <div class="machine-time hint"><span>24 hours ago</span><span>Now</span></div>
+    <p class="hint">Green is peak CPU used by Foreman’s jobs each minute. The thin solid line shows Foreman’s own peaks. Dots mark the start of an idle wait.</p>
+  </figure>`;
+}
+
+function compare(shadow) {
+  const days = shadow.days.slice(-2).reverse();
+  const starts = days.flatMap(day => day.starts).sort((a, b) => b.old_at - a.old_at);
+  const timing = ms => ms == null ? "Shadow did not start this job" : ms === 0 ? "Same start time"
+    : duration(Math.abs(ms)) + (ms > 0 ? " sooner in shadow" : " later in shadow");
+  return `<p class="hint">The old scheduler runs your jobs. Shadow mode compares decisions without starting jobs.</p>
+    ${shadow.write_errors ? '<p class="hint">Some comparison records could not be saved. Recent activity may be missing.</p>' : ""}
+    ${list(days, day => `<strong>${esc(day.date)}</strong><span>Old scheduler waited ${duration(day.old.waiting_ms)}. Shadow scheduler waited ${duration(day.shadow.waiting_ms)}.</span>`, "No comparison yet. Keep shadow mode on while Foreman runs jobs.")}
+    <details class="adv"><summary>Job start times</summary>${list(starts, start => `<strong>${esc(start.job)}</strong><span>${timing(start.sooner_ms)}</span>`, "No job starts recorded for these days.")}</details>
+    <details class="adv"><summary>Unsafe decisions</summary>${list(days.flatMap(day => day.unsafe),
+      issue => `<strong class="machine-failed">Unsafe decision</strong><span>${esc(issue.reason)} ${time(issue.at)}</span>`, "No unsafe decisions recorded for these days.")}</details>`;
+}
+
+export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, costs = [], projects = [] }) {
+  const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
+  const measured = costs.filter(cost => cost.samples);
+  const jobLabel = job => job.task
+    ? `<a href="/t/${encodeURIComponent(job.task)}">${esc(job.task)}</a> <span>${esc(kinds[job.kind] ?? job.kind)}</span>`
+    : `<strong>${esc(job.label)}</strong>`;
+  const card = (title, content) => `<section class="card stack"><h2>${title}</h2>${content}</section>`;
+  return `${card("Now", nowPanel(reading))}
+    ${card("Running", list(running, job => {
+      const usual = costs.find(cost => cost.project === job.project && cost.kind === job.kind)?.usualSeconds;
+      return `<div>${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><span>${duration(now - job.at)} running. Usual time: ${duration(usual == null ? null : usual * 1000)}.</span>`;
+    }, "Nothing is running. Jobs will appear here as they start."))}
+    ${card("Waiting", `${waiting.length ? `<p class="hint">${shadow ? "Move one waiting job to the front of the shadow comparison." : "Turn on shadow mode to move a waiting job to the front of the comparison."}</p>` : ""}
+      ${list(waiting, job => `<div>${jobLabel(job)}</div><span>${esc(job.reason)}</span>
+        ${job.front ? '<span class="hint">At the front in shadow mode</span>' : `<button type="button" class="quiet" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}" ${shadow ? "" : "disabled"}>Move to front</button>`}`,
+      "No jobs are waiting for the scheduler.")}`)}
+    ${card("Last 24 hours", `${chart(history, reading?.logicalCores)}
+      <p>Average utilisation while work was available: <strong>${percent(history.utilization)}</strong></p>
+      <details class="adv"><summary>Time spent waiting by reason</summary>
+        <p class="hint">Times are sampled. Several reasons can apply at once.</p>
+        ${list(history.waiting, ([reason, ms]) => `<span>${esc(reason)}</span><strong>${duration(ms)}</strong>`, "No waiting time recorded in this window.")}
+      </details>`)}
+    ${shadow ? card("Side by side", compare(shadow)) : ""}
+    ${card("What it has learned", `<details class="adv"><summary>Job costs by project</summary>
+      ${list(measured, cost => `<strong>${esc(name(cost.project))} <span class="hint">${esc(kinds[cost.kind] ?? cost.kind)}</span></strong>
+        <span>${cost.measured ? cores(cost.measured.cores) + ", " + memory(cost.measured.memory * 1024 ** 3) : "Still measuring"} (${cost.samples} measured)</span>`,
+      "No job costs measured yet. Measurements appear after jobs finish.")}</details>
+      <details class="adv"><summary>Limits changed today</summary>${list(history.changes, change =>
+        `<strong>${esc(limits[change.limit] ?? change.limit)}</strong><span>${change.before ?? "Automatic"} to ${change.after ?? "Automatic"} at ${time(change.at)}</span>`,
+      "No limit changes recorded today.")}</details>`)}`;
+}
+
+export const machine = {
+  async load() {
+    const view = document.getElementById("view");
+    view.innerHTML = '<div id="machine" class="stack"><h1>Machine</h1><p id="machine-feedback" class="hint" role="status"></p><div id="machine-body" class="stack"><p class="empty">Loading Mac readings…</p></div></div>';
+    const root = view.querySelector("#machine");
+    const content = root.querySelector("#machine-body");
+    const feedback = root.querySelector("#machine-feedback");
+    let timer, busy = false, moved = false;
+    const refresh = async () => {
+      if (document.hidden || !root.isConnected || busy || moved) return;
+      busy = true;
+      try {
+        const data = await api("/api/machine/page");
+        if (!root.isConnected || document.hidden || moved || content.contains(document.activeElement)) return;
+        const open = new Set([...content.querySelectorAll("details[open] summary")].map(summary => summary.textContent));
+        content.innerHTML = renderMachine(data);
+        content.querySelectorAll("details").forEach(detail => { detail.open = open.has(detail.querySelector("summary").textContent); });
+        if (feedback.dataset.refreshError) { feedback.textContent = ""; delete feedback.dataset.refreshError; }
+      } catch {
+        if (!root.isConnected || document.hidden) return;
+        feedback.dataset.refreshError = "true";
+        feedback.textContent = "Could not refresh Machine. Keep this page open to try again.";
+      } finally { busy = false; }
+    };
+    const visible = () => {
+      clearInterval(timer);
+      if (document.hidden || !root.isConnected) return;
+      timer = setInterval(refresh, 5000);
+      return refresh();
+    };
+    this.cleanup = () => { clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
+    document.addEventListener("visibilitychange", visible);
+    content.addEventListener("click", async event => {
+      const button = event.target.closest("[data-machine-front]");
+      if (!button || moved) return;
+      moved = true;
+      button.disabled = true;
+      delete feedback.dataset.refreshError;
+      try {
+        await api("/api/machine/front", { method: "POST", body: { id: button.dataset.machineFront } });
+        feedback.textContent = "Moved to the front of the shadow comparison.";
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        moved = false;
+        button.disabled = false;
+        if (root.isConnected) { feedback.tabIndex = -1; feedback.focus({ preventScroll: true }); }
+        void refresh();
+      }
+    });
+    await visible();
+  },
+  unmount() { this.cleanup?.(); },
+};
