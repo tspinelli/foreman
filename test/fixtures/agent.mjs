@@ -176,7 +176,7 @@ if (step === 'research') {
       const notes = [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'];
       if (weakening && request.includes('justify-skip')) notes.push(weakening[1] + ' justified: the test was wrong because it assumes the optional service is installed.');
       if (request.includes('verdict-')) notes.push('U2 agreed: the plan adds fallback coverage.');
-      else if (request.includes('fix-skip') || request.includes('db-0008')) {
+      else if (request.includes('fix-skip') || request.includes('fix-rename-test') || request.includes('db-0008')) {
         for (const [, key] of prompt.matchAll(/^([US]\d+) \{/gm)) notes.push(key + ' agreed: the change matches the approved plan.');
       }
       const minor = request.includes('fix-review-minor') && prompt.includes('This is a fix review.')
@@ -270,6 +270,9 @@ if (step === 'research') {
     if (step === 'code' && request.includes('edit-existing-test')) {
       writeFileSync('answer.test.js', readFileSync('answer.test.js', 'utf8').replace('answer, 42', 'answer, 6 * 7'));
     }
+    if (step === 'fix' && request.includes('fix-rename-test')) {
+      writeFileSync('answer.test.js', readFileSync('answer.test.js', 'utf8').replace("test('answer'", "test('answer is 42'"));
+    }
     if (step === 'code' && request.includes('add-skip') || step === 'fix' && request.includes('fix-skip')) writeFileSync('optional.test.js', "import test from 'node:test';\ntest.skip('optional service', () => {});\n");
     if (step === 'fix' && request.includes('fix-skip') && !request.includes('omit-reason')) {
       appendFileSync('optional.test.js', "test('service fallback', () => {});\n");
@@ -292,7 +295,9 @@ if (step === 'research') {
     if (prompt.includes('The owner says:')) emit({ type: 'item.completed', item: { type: 'agent_message', text: 'I will continue with 42.' } });
     const updates = step === 'fix' && request.includes('fix-skip') && !request.includes('omit-reason')
       ? [{ file: 'optional.test.js', test: 'optional service', reason: 'The plan makes the service optional, so the test must allow it to be absent.' },
-        { file: 'optional.test.js', test: 'service fallback', reason: 'The plan adds fallback behaviour when the service is missing.' }] : undefined;
+        { file: 'optional.test.js', test: 'service fallback', reason: 'The plan adds fallback behaviour when the service is missing.' }]
+      : step === 'fix' && request.includes('fix-rename-test')
+        ? [{ file: 'answer.test.js', test: 'answer is 42', reason: 'The title states the expected answer.' }] : undefined;
     done({ summary: 'Corrected the answer.', how_to_test: 'Run node --test.', test_updates: updates, learned: ['The answer fixture uses ES modules.', 'The answer fixture uses ES modules.'] });
   }
 }

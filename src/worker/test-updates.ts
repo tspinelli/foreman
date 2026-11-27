@@ -72,6 +72,29 @@ export async function recordTestUpdates(task: Task, project: Project, before: st
   const edited = new Set(editedTests(oldBlocks, newBlocks));
   const updates = structuredClone(task.test_updates ?? []);
   let nextKey = Math.max(0, ...updates.map(u => Number(u.key.slice(1)))) + 1;
+  for (const file of files) {
+    if (!old.has(file) || !current.has(file)) continue;
+    const keyFor = (name: string) => JSON.stringify([file, name]);
+    const removed = new Set([...testTexts(old.get(file)!).keys()].filter(name => edited.has(keyFor(name)) && !newBlocks.has(keyFor(name))));
+    const added = new Set([...testTexts(current.get(file)!).keys()].filter(name => !oldBlocks.has(keyFor(name))));
+    if (!removed.size || !added.size) continue;
+    const patch = await run(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--unified=3', before, head, '--', ':(literal)' + file]);
+    for (const hunk of patch.split(/^@@ .* @@/m).slice(1)) {
+      const titles = (prefix: string) => hunk.split('\n').flatMap(line => {
+        if (!line.startsWith(prefix)) return [];
+        const match = declaration.exec(line.slice(1));
+        return match ? [match[3] ?? match[5]] : [];
+      });
+      const oldNames = titles('-').filter(name => removed.has(name));
+      const newNames = titles('+').filter(name => added.has(name));
+      if (oldNames.length !== 1 || newNames.length !== 1) continue;
+      const [oldName] = oldNames, [newName] = newNames;
+      edited.delete(keyFor(oldName));
+      edited.add(keyFor(newName));
+      const prior = updates.find(update => update.file === file && update.test === oldName);
+      if (prior) prior.test = newName;
+    }
+  }
   for (const key of edited) {
     const [file, test] = JSON.parse(key) as [string, string];
     add(file, test, '');

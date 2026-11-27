@@ -98,6 +98,20 @@ test('scenario: first code step can edit an existing test without a test update 
   assert.equal(task.lane, 'fast');
 });
 
+test('scenario: a renamed test needs one reason under its new title', async t => {
+  const f = await fixture(t, 'fix-round fix-rename-test', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, plan: 'Fix the answer and state the expected answer in the test title.' }));
+  await f.start();
+  const task = await f.state('ready');
+  assert.deepEqual(task.test_updates, [
+    { key: 'U1', file: 'answer.test.js', test: 'answer is 42', reason: 'The title states the expected answer.' },
+  ]);
+  const review = (await f.store.readReviews(task.id)).at(-1)!;
+  assert.equal(review.result, 'passed');
+  assert.ok(review.notes.some(note => note.startsWith('U1 agreed:')));
+  assert.ok(!review.findings.some(finding => finding.text.includes('changed a test without a reason')));
+});
+
 test('test update flags exclude unchanged moves and pre-fix edits but include inline loop tests across fix turns', async t => {
   const f = await fixture(t);
   const original = await readFile(join(f.repo, 'answer.test.js'), 'utf8');
