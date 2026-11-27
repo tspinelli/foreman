@@ -27,6 +27,7 @@ test('trials independently draw and keep the notes and map assignments across pl
   await store.writeNote('trial', 'layout.md', '# Verify a layout');
   await store.writeNote('trial', 'map/checks.md', '# Verify a layout');
   const task = await store.createTask('trial', { title: 'Verify a layout', request: 'Verify a layout' });
+  assert.equal((await contextTrialState(store, 'trial')).map?.phase, 'trial');
   const assigned = await store.updateTask(task.id, latest => ({ ...latest, context_trial: { notes: 'without', map: 'with' } }));
   assert.deepEqual((await store.getTask(task.id)).context_trial, assigned.context_trial);
   for (const step of ['plan', 'code'] as const) {

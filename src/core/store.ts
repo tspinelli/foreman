@@ -7,7 +7,7 @@ import { PLAN_VERSION } from '../worker/managed-paths.ts';
 import { sharedRules } from './rules.ts';
 import { migrateSecrets } from './settings.ts';
 import { listProposals } from './proposals.ts';
-import { assignContextLists, contextList, contextTrialState } from './context-trials.ts';
+import { assignContextLists, contextList, contextTrialState, startMapTrial } from './context-trials.ts';
 import { appendLesson, enabledNote, eventLesson } from './context.ts';
 import { recordMapUsage } from './map-usage.ts';
 import { detectSkillsUsed } from './skill-usage.ts';
@@ -506,6 +506,7 @@ export class ForemanStore {
       }
       if (!task.kind && !task.reverts && !proposalId) {
         const available = new Set((await this.listNotes(project)).filter(note => enabledNote(p, note)).map(note => contextList(note.file)));
+        if (available.has('map')) await startMapTrial(this, project, now);
         const assignment = assignContextLists(await contextTrialState(this, project), available);
         if (Object.keys(assignment).length) task.context_trial = assignment;
       }

@@ -185,13 +185,13 @@ function metrics(samples: Sample[]) {
     fixes: tasks ? samples.reduce((sum, s) => sum + s.fixes, 0) / tasks : 0, median_tokens: median(samples.map(s => s.total)) };
 }
 type Metrics = ReturnType<typeof metrics>;
-export async function contextTrialReports(store: ForemanStore, project: string) {
+export async function contextTrialReports(store: ForemanStore, project: string, projectTasks?: Task[], usage?: Usage[]) {
   const state = await contextTrialState(store, project);
-  const tasks = (await store.listTasks(project)).filter(task => task.context_trial && task.state === 'done');
+  const tasks = (projectTasks ?? await store.listTasks(project)).filter(task => task.context_trial && task.state === 'done');
   const runs = new Map<string, Usage[]>();
   if (tasks.length) {
     const ids = new Set(tasks.map(task => task.id));
-    for (const run of await store.readUsage({ project })) {
+    for (const run of usage ?? await store.readUsage({ project })) {
       if (!ids.has(run.task) || !run.ended || run.step === 'research' || run.step === 'chat' && (!run.chat_step || !run.budget_epoch)) continue;
       const own = runs.get(run.task) ?? [];
       if (!own.some(previous => previous.run === run.run && previous.started === run.started)) own.push(run);
@@ -203,14 +203,19 @@ export async function contextTrialReports(store: ForemanStore, project: string) 
     if (!own?.some(run => ['plan', 'code'].includes(run.chat_step ?? run.step))) return null;
     const events = await store.readEvents(task.id);
     own.sort((a, b) => a.started.localeCompare(b.started) || a.run - b.run);
-    let exploration: number | null = 0;
+    let reads = 0, searches = 0, measured = true;
     for (const run of own) {
       const evidence = run.exploration;
-      if (!evidence || evidence.edited === undefined) { exploration = null; break; }
-      exploration += evidence.reads + evidence.searches;
+      if (!evidence || evidence.edited === undefined) { measured = false; break; }
+      reads += evidence.reads;
+      searches += evidence.searches;
       if (evidence.edited || run.commits.length) break;
     }
-    return { size: task.size, assignment: task.context_trial!, exploration,
+    const assignment = { ...task.context_trial };
+    // Older map holdouts could still receive the dedicated index.
+    if (!state.map?.started || task.created < state.map.started) delete assignment.map;
+    return { size: task.size, assignment, exploration: measured ? reads + searches : null,
+      reads: measured ? reads : null, searches: measured ? searches : null,
       tokens: own.reduce((sum, run) => sum + tokens(run), 0),
       minutes: own.reduce((sum, run) => sum + (Date.parse(run.ended!) - Date.parse(run.started)) / 60000, 0),
       fixes: [...flaggedRuns(own, events)].filter(run => run.fix).length,

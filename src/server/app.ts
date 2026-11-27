@@ -9,6 +9,7 @@ import { isStageTelemetry, TaskStages } from './task-stages.ts';
 import { featuresFor, featureFinish, featureMoveProblem, waitingForBase } from '../core/features.ts';
 import { reviewRounds, formatFindings, suggestSplit } from '../core/review-rounds.ts';
 import { summarizeUsage } from './usage-summary.ts';
+import { contextUsage } from './context-usage.ts';
 import { usagePeriod } from '../core/store.ts';
 import { TASK_CATEGORIES, taskCategory, plannedCategory } from '../core/task-kinds.ts';
 import { fileAccess } from '../core/shared.ts';
@@ -1030,11 +1031,13 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (path === '/api/usage' && method === 'GET') {
       const filters = { project: url.searchParams.get('project') || undefined, from: url.searchParams.get('from') || undefined, to: url.searchParams.get('to') || undefined };
       const { from, to } = usagePeriod(filters);
-      const [usage, tasks] = await Promise.all([store.readUsage(filters), store.listTasks(filters.project).catch(error => {
+      const [allUsage, tasks] = await Promise.all([store.readUsage({ project: filters.project }), store.listTasks(filters.project).catch(error => {
         if (filters.project && error instanceof ForemanError && error.status === 404) return [];
         throw error;
       })]);
-      const summary = summarizeUsage(usage, url.searchParams.get('tz') ?? undefined, tasks);
+      const usage = allUsage.filter(run => Date.parse(run.started) >= from && Date.parse(run.started) <= to);
+      const summary = summarizeUsage(usage, url.searchParams.get('tz') ?? undefined);
+      const context_usage = await contextUsage(store, tasks, allUsage, from, to, filters.project);
       const fallbackRuns = usage.flatMap(({ task, step, agent, model, fallback }) => fallback ? [{ task, step, agent, model, fallback }] : []);
       const taskIds = new Set([...summary.biggest.map(group => group.k), ...fallbackRuns.map(run => run.task)]);
       const titles = Object.fromEntries(tasks.filter(task => taskIds.has(task.id)).map(task => [task.id, task.title]));
@@ -1050,7 +1053,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       for (const id of taskIds) if (id.startsWith('source:')) titles[id] = 'Source summary';
       const readings = await store.readAllowance(), limits = ceilings(await store.readSettings());
       const allowance = Object.fromEntries((['codex', 'claude'] as const).map(agent => [agent, { ...readings[agent], percent: currentReading(readings[agent])?.percent, ceiling: limits[agent] }]));
-      return send(res, { allowance, titles, builds, fallbackRuns, ...summary });
+      return send(res, { allowance, titles, builds, fallbackRuns, context_usage, ...summary });
     }
     const known = Boolean(sourceRoute) || /^\/api\/(?:projects\/[^/]+\/chat\/attachments\/[^/]+|(?:tasks|projects)\/[^/]+\/chat\/suggestions\/[^/]+\/\d+|tasks\/[^/]+\/amend)$/.test(path) || /^\/api\/(?:overview|projects(?:\/[^/]+(?:\/tasks)?)?|tasks\/[^/]+(?:\/actions\/[^/]+|\/diff|\/merge-diff|\/console|\/snapshot|\/watch|\/watched|\/attachments\/[^/]+)?|notes\/[^/]+(?:\/[^/]+)?|usage|stream)$/.test(path);
     throw new ForemanError(known ? 'That request method is not supported here.' : 'That API endpoint could not be found.', known ? 405 : 404);

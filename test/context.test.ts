@@ -227,7 +227,7 @@ test('planning and coding offer a checked map of the task base even after the ch
   await store.writeNote('trial', 'map/layout.md', note);
   await store.writeNote('trial', 'map/how-to-work.md', workNote);
   const created = await store.createTask('trial', { title: 'Unrelated task', request: '' });
-  const task = { ...created, worktree: repo, base, context_trial: { notes: 'without' as const, map: 'without' as const } };
+  const task = { ...created, worktree: repo, base, context_trial: { notes: 'without' as const, map: 'with' as const } };
   await prepareTaskContext(store, project, task, repo);
   const copy = join(repo, '.foreman/context/notes/map/layout.md');
   assert.match(await readFile(copy, 'utf8'), /Start with src\/ui\/app\.js/);
@@ -240,6 +240,8 @@ test('planning and coding offer a checked map of the task base even after the ch
     const prompt = await promptFor(store, project, task, step, '', [], bytes);
     assert.match(prompt, /Project map index \(at the task base\):/);
     assert.match(prompt, /src\/ui — User interface, 1 file, entry src\/ui\/app\.js/);
+    const holdout = await promptFor(store, project, { ...task, context_trial: { map: 'without' } }, step);
+    assert.doesNotMatch(holdout, /Project map index|^map\//m);
     assert.ok(prompt.includes(copy));
     assert.doesNotMatch(prompt, /removed\.js|new\.js/);
     assert.ok(bytes.map_index > 0 && bytes.map_index <= 1400);

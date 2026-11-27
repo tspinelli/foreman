@@ -66,11 +66,16 @@ function savedCard(data, cache) {
     : cacheActivity.length ? "Foreman has no list prices for the models with cache activity in this period."
     : "No cache hits or writes were recorded. Choose a longer period to see earlier work.";
   const number = value => value.toLocaleString(undefined, { maximumFractionDigits: 1 });
-  const runCount = value => `${number(value)} ${value === 1 ? "run" : "runs"}`;
-  const difference = (value, unit, plural) => {
-    if (Math.abs(value) < 0.05) return `about the same number of ${plural}`;
-    const magnitude = number(Math.abs(value));
-    return `${magnitude} ${value < 0 ? "fewer" : "more"} ${magnitude === "1" ? unit : plural}`;
+  const whole = value => value.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  const activity = group => `offered in ${whole(group.offered)} runs, opened in ${whole(group.opened)}`;
+  const labels = { reads: ["file read", "file reads"], searches: ["search", "searches"], tokens: ["new token", "new tokens"], minutes: ["minute", "minutes"], fixes: ["fix round", "fix rounds"] };
+  const comparison = group => {
+    const differences = Object.entries(group.difference ?? {}).filter(([, value]) => value !== null);
+    const counts = `${whole(group.offered)} with, ${whole(group.withheld)} without`;
+    if (!differences.length) return `can't tell yet (${counts})`;
+    const values = differences.map(([key, value]) => `${value > 0 ? "+" : ""}${whole(value)} ${labels[key][Math.abs(value) === 1 ? 0 : 1]}`);
+    const missing = Object.keys(group.difference).filter(key => group.difference[key] === null).map(key => labels[key][1]);
+    return `${values.join(", ")} (${counts}${missing.length ? `, can't tell yet for ${missing.join(" and ")}` : ""})`;
   };
   const projects = (data.context_usage ?? []).map(row => ({ ...row, name: projectName(row.project) }));
   projects.sort((a, b) => a.name.localeCompare(b.name));
@@ -85,14 +90,10 @@ function savedCard(data, cache) {
       ${cache.read > 0 ? dayChart(data.days, true) : ""}
     </section>
     <section><h3>Notes and map</h3>
-      <p class="hint">Compares runs that opened a note or map note with runs that opened neither. Reads and searches count before the first edit, and the work itself can affect the difference.</p>
-      ${projects.length ? `<ul class="rows flat usage-context">${projects.map(row => `<li><div>
-        <strong>${esc(row.name)}</strong>
-        ${row.recorded ? `<p>Project notes opened in ${runCount(row.notes)} and map notes in ${runCount(row.map)}.</p>` : `<p class="empty">${cantTell}. No note activity was recorded for these runs. Try a longer period.</p>`}
-        ${row.difference ? `<p class="hint">With notes or map, the average run used ${difference(row.difference.reads, "file read", "file reads")}, ${difference(row.difference.searches, "search", "searches")}, and ${difference(row.difference.tokens, "new token", "new tokens")}.</p>
-          <p class="hint">Compared ${runCount(row.used)} that opened notes or map notes with ${runCount(row.unused)} that opened neither.</p>`
-          : row.recorded ? `<p class="hint">${cantTell}. The comparison needs at least five recorded runs in each group. Try a longer period.</p>` : ""}
-      </div></li>`).join("")}</ul>` : `<p class="empty">${cantTell}. Choose a longer period or a project with completed runs.</p>`}
+      <p class="hint">Offers and openings count only recorded first coding runs in the selected dates. The map trial includes finished tasks across all dates. Each comparison matches tasks by size, with changes shown for the group that received the list. The first-run comparison needs 5 matched runs on each side and the trial needs 15 matched tasks on each side.</p>
+      ${projects.length ? `<ul class="rows flat usage-context">${projects.map(row => `<li><p>
+        <strong>${esc(row.name)}</strong> — notes ${activity(row.notes)} and map ${activity(row.map)}, with first coding runs showing ${comparison(row)}${row.trial ? ` and the map trial showing ${comparison(row.trial)}` : ""}.
+      </p></li>`).join("")}</ul>` : `<p class="empty">${cantTell}. Add a project and finish a coding run to see activity here.</p>`}
     </section>
   </section>`;
 }

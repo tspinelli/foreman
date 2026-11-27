@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ForemanStore, ModelRule, Project, Settings } from '../core/index.ts';
 import { enabledNote } from '../core/context.ts';
-import { ForemanError } from '../core/index.ts';
+import { ForemanError, mapOn } from '../core/index.ts';
 import { atomicWrite, textFile, withLock } from '../core/files.ts';
 import { modelRule as validRule, object, supportedRule } from '../core/validation.ts';
 import { modelCatalog } from '../core/models.ts';
@@ -13,7 +13,7 @@ import { modelRule } from '../worker/config.ts';
 import { oneShotRule } from '../worker/providers.ts';
 import { lastJson } from '../worker/index.ts';
 import { runAgent } from '../worker/runner.ts';
-import { advanceContextTrial } from '../core/context-trials.ts';
+import { advanceContextTrial, startMapTrial } from '../core/context-trials.ts';
 import { contextTrialReports, trialEvaluation } from './insights.ts';
 import { modelChoices, sameRule as equal } from './model-choice.ts';
 import { TASK_CATEGORIES, isCategory, type Category } from '../core/task-kinds.ts';
@@ -354,6 +354,9 @@ export class AutoTuning {
       if (this.#contextChecked === undefined || now.getTime() - this.#contextChecked >= 3600000) {
         for (const project of projects) {
           try {
+            if (mapOn(project) && (await this.store.listNotes(project.id, false)).some(note => note.file.startsWith('map/') && enabledNote(project, note))) {
+              await startMapTrial(this.store, project.id, now.toISOString());
+            }
             for (const report of await contextTrialReports(this.store, project.id)) await advanceContextTrial(this.store, project.id, report.list, report);
           } catch (error) { this.store.changes.emit('warning', String(error)); }
         }

@@ -5,38 +5,7 @@ export const newTokens = (run: RunReceipt) => run.tokens.input - run.tokens.cach
 
 type Group = { k: string; runs: number; i: number; c: number; o: number };
 
-function contextUsage(usage: Usage[], taskIds: Set<string>) {
-  const arm = () => ({ runs: 0, reads: 0, searches: 0, tokens: 0 });
-  const counts = () => ({ recorded: 0, notes: 0, map: 0, used: arm(), unused: arm() });
-  const groups = new Map<string, ReturnType<typeof counts>>();
-  const runs = new Map(usage.filter(run => run.ended && taskIds.has(run.task))
-    .map(run => [JSON.stringify([run.task, run.run, run.started]), run]));
-  for (const run of runs.values()) {
-    const group = groups.get(run.project) ?? counts();
-    groups.set(run.project, group);
-    const map = Boolean(run.map_notes_opened?.length || run.notes_opened?.some(note => note.startsWith('map/')));
-    // An older run with only map evidence can confirm an opening but cannot confirm that neither list was used.
-    if (!run.notes_opened && !map) continue;
-    const notes = Boolean(run.notes_opened?.some(note => !note.startsWith('map/')));
-    group.recorded++;
-    group.notes += Number(notes);
-    group.map += Number(map);
-    if (!run.exploration) continue;
-    const comparison = notes || map ? group.used : group.unused;
-    comparison.runs++;
-    comparison.reads += run.exploration.reads;
-    comparison.searches += run.exploration.searches;
-    comparison.tokens += newTokens(run);
-  }
-  return [...groups].map(([project, { used, unused, ...openings }]) => {
-    const difference = (metric: 'reads' | 'searches' | 'tokens') => used[metric] / used.runs - unused[metric] / unused.runs;
-    return { project, ...openings, used: used.runs, unused: unused.runs, difference: Math.min(used.runs, unused.runs) < 5 ? null : {
-      reads: difference('reads'), searches: difference('searches'), tokens: difference('tokens'),
-    } };
-  });
-}
-
-export function summarizeUsage(usage: Usage[], timeZone: string | undefined, projectTasks: Task[]) {
+export function summarizeUsage(usage: Usage[], timeZone: string | undefined) {
   let calendar: Intl.DateTimeFormat;
   try {
     calendar = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -77,7 +46,6 @@ export function summarizeUsage(usage: Usage[], timeZone: string | undefined, pro
     models: [...models.values()].sort(byTokens),
     biggest: [...tasks.values()].sort(byTokens).slice(0, 15),
     cache: [...cache.values()],
-    context_usage: contextUsage(usage, new Set(projectTasks.map(task => task.id))),
     totals,
   };
 }

@@ -166,7 +166,7 @@ export function renderNotesIndex(notes: Awaited<ReturnType<typeof selectNotes>>,
 
 export async function taskNoteIndex(store: ForemanStore, project: Project, notesDir: string, notes: Awaited<ReturnType<typeof selectNotes>>, assignment?: ContextAssignment, base?: { root?: string; commit?: string; index?: boolean }) {
   const loadMap = base && base.index !== false && mapOn(project);
-  const showMap = loadMap && (await contextTrialState(store, project.id)).map?.phase !== 'off';
+  const showMap = loadMap && assignment?.map !== 'without' && (await contextTrialState(store, project.id)).map?.phase !== 'off';
   const candidates = loadMap ? (await store.listNotes(project.id, false)).filter(isMapNote) : notes.filter(isMapNote);
   const map = await lintMap(project, candidates, base?.root, base?.commit);
   const byFile = new Map(map.notes.map(n => [n.file, n]));

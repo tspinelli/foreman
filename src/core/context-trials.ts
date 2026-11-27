@@ -7,12 +7,22 @@ export const contextLists = ['notes', 'map'] as const;
 export type ContextList = typeof contextLists[number];
 export type ContextAssignment = Partial<Record<ContextList, 'with' | 'without'>>;
 type Phase = 'trial' | 'monitoring' | 'stopped' | 'off';
-type State = Partial<Record<ContextList, { phase: Phase; proposal?: string }>>;
+type State = Partial<Record<ContextList, { phase: Phase; proposal?: string; started?: string }>>;
 export const contextListNames = { notes: 'Notes index', map: 'Map notes' };
 export const contextList = (file: string): ContextList => file.startsWith('map/') ? 'map' : 'notes';
 const statePath = (store: ForemanStore, project: string) => store.path('projects', project, 'context-trials.json');
 export async function contextTrialState(store: ForemanStore, project: string): Promise<State> {
   return JSON.parse(await textFile(await statePath(store, project), '{}'));
+}
+
+export async function startMapTrial(store: ForemanStore, project: string, started: string) {
+  const path = await statePath(store, project);
+  await withLock(path, async () => {
+    const state = await contextTrialState(store, project);
+    if (state.map?.started || state.map?.phase === 'off' || state.map?.phase === 'stopped') return;
+    state.map = { phase: state.map?.phase ?? 'trial', started };
+    await atomicWrite(path, JSON.stringify(state));
+  });
 }
 
 export function assignContextLists(state: State, available: Set<ContextList>, draw = randomInt): ContextAssignment {
@@ -26,15 +36,19 @@ export function assignContextLists(state: State, available: Set<ContextList>, dr
   return assignment;
 }
 
-type Sample = { exploration: number | null; tokens: number; minutes: number; fixes: number; stuck: number };
-type Metric = keyof Sample;
+type Sample = { reads?: number | null; searches?: number | null; exploration: number | null; tokens: number; minutes: number; fixes: number; stuck: number };
+type Metric = 'exploration' | 'tokens' | 'minutes' | 'fixes' | 'stuck';
 const metrics: Metric[] = ['exploration', 'tokens', 'minutes', 'fixes', 'stuck'];
 const sizes = ['small', 'medium', 'large'] as const;
 export type ContextSample = Sample & { size: typeof sizes[number]; assignment: ContextAssignment };
 function measure(rows: Sample[]) {
   const mean = (metric: Metric) => rows.reduce((sum, row) => sum + row[metric]!, 0) / rows.length;
   const explored = rows.filter(row => row.exploration !== null);
-  return { n: rows.length, exploration_n: explored.length,
+  const explorationMetric = (metric: 'reads' | 'searches') => {
+    const values = rows.flatMap(row => row[metric] == null ? [] : [row[metric]]);
+    return { n: values.length, average: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null };
+  };
+  return { reads: explorationMetric('reads'), searches: explorationMetric('searches'), n: rows.length, exploration_n: explored.length,
     exploration: explored.length ? explored.reduce((sum, row) => sum + row.exploration!, 0) / explored.length : null,
     tokens: rows.length ? mean('tokens') : null, minutes: rows.length ? mean('minutes') : null,
     fixes: rows.length ? mean('fixes') : null, stuck: rows.length ? mean('stuck') : null };
@@ -102,7 +116,7 @@ export async function advanceContextTrial(store: ForemanStore, project: string, 
     if (phase === 'off' || phase === 'stopped') return;
     if (report.verdict === 'helps') {
       if (phase === 'monitoring') return;
-      state[list] = { phase: 'monitoring' };
+      state[list] = { ...state[list], phase: 'monitoring' };
     } else {
       if (Math.min(report.withCount, report.withoutCount) < 30) return;
       const id = createHash('sha256').update(JSON.stringify([project, list, 'context-trial'])).digest('hex').slice(0, 32);
@@ -111,7 +125,7 @@ export async function advanceContextTrial(store: ForemanStore, project: string, 
           why: `The trial found ${report.verdict} with ${report.withCount} tasks with the list and ${report.withoutCount} without it. Approve to leave this list out of future prompts. The notes stay available in Foreman.`,
           before: null, after: null, created: new Date().toISOString(), status: 'open' });
       }
-      state[list] = { phase: 'stopped', proposal: id };
+      state[list] = { ...state[list], phase: 'stopped', proposal: id };
     }
     await atomicWrite(path, JSON.stringify(state));
     store.changes.emit('change', { path, project });
@@ -122,7 +136,7 @@ export async function turnOffContextList(store: ForemanStore, project: string, l
   const path = await statePath(store, project);
   await withLock(path, async () => {
     const state = await contextTrialState(store, project);
-    state[list] = { phase: 'off', proposal };
+    state[list] = { ...state[list], phase: 'off', proposal };
     await atomicWrite(path, JSON.stringify(state));
     store.changes.emit('change', { path, project });
   });

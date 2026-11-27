@@ -43,8 +43,11 @@ test('Usage loads demo totals through the router and switches the token breakdow
     days: [{ k: date, i: 70e6, c: 2e6, o: 700000, runs: 2 }], models: [], biggest: [], totals: { runs: 2, input: 70e6, output: 700000 },
     cache: [{ model: 'opus', tokens: { input: 70e6, cached: 2e6, written: 500000 } }],
     context_usage: [
-      { project: 'guide', notes: 3, map: 2, recorded: 10, used: 5, unused: 5, difference: { reads: -3, searches: 1, tokens: -100 } },
-      { project: 'atlas', notes: 1, map: 0, recorded: 1, used: 1, unused: 0, difference: null },
+      { project: 'guide', notes: { offered: 5, opened: 3 }, map: { offered: 5, opened: 2 }, offered: 5, withheld: 5,
+        difference: { reads: -3, searches: 1, tokens: -100 },
+        trial: { offered: 15, withheld: 15, difference: { reads: -2, searches: 1, tokens: -200, minutes: -1, fixes: 0 } } },
+      { project: 'atlas', notes: { offered: 1, opened: 1 }, map: { offered: 0, opened: 0 }, offered: 1, withheld: 0,
+        trial: { offered: 0, withheld: 0, difference: null } },
     ],
   };
   const insights = {
@@ -94,8 +97,10 @@ test('Usage loads demo totals through the router and switches the token breakdow
   assert.match(headlines, /Share of input cached<\/dt><dd>2\.9%/);
   assert.match(headlines, /Estimated net cache savings<\/dt><dd>\$7\.10/);
   assert.match(headlines, /Cached input by day<\/summary>[\s\S]*?2\.0M cached input tokens/);
-  assert.match(headlines, /Field Guide<\/strong>[\s\S]*?Project notes opened in 3 runs and map notes in 2 runs\.[\s\S]*?3 fewer file reads, 1 more search, and 100 fewer new tokens/);
-  assert.match(headlines, /Field Atlas<\/strong>[\s\S]*?Can't tell yet/);
+  assert.match(headlines, /Field Guide<\/strong>.*notes offered in 5 runs, opened in 3 and map offered in 5 runs, opened in 2/);
+  assert.match(headlines, /first coding runs showing -3 file reads, \+1 search, -100 new tokens/);
+  assert.match(headlines, /map trial showing -2 file reads, \+1 search, -200 new tokens, -1 minute, 0 fix rounds/);
+  assert.match(headlines, /Field Atlas<\/strong>.*map trial showing can't tell yet \(0 with, 0 without\)/);
   assert.match(headlines, /Busiest day: 2026-11-25, 68\.7M new tokens/);
   const time = nodes.get('usage-time')!.innerHTML;
   assert.match(time, /Build waited longest, at 3 h/);
