@@ -90,9 +90,7 @@ export async function recordTestUpdates(task: Task, project: Project, before: st
     const report = result.test_updates?.find(u => (u.file === update.file || u.file === relative(project.subdir || '.', update.file)) && u.test === update.test);
     if (report) update.reason = report.reason.trim();
   }
-  if (!updates.length) return updates;
-  const taskFiles = new Set(await changed(fork));
-  return updates.filter(u => taskFiles.has(u.file));
+  return currentTestUpdates({ ...task, test_updates: updates }, project, fork, head, signal);
 
   function add(file: string, test: string, reason: string) {
     const prior = updates.find(u => u.file === file && u.test === test)
@@ -100,6 +98,32 @@ export async function recordTestUpdates(task: Task, project: Project, before: st
     if (prior) Object.assign(prior, { test, reason: reason.trim() || prior.reason });
     else updates.push({ key: 'U' + nextKey++, file, test, reason: reason.trim() });
   }
+}
+
+export async function currentTestUpdates(task: Task, project: Project, fork: string, head: string, signal: AbortSignal) {
+  const updates = task.test_updates ?? [];
+  const files = readableTests(project, [...new Set(updates.map(u => u.file))]);
+  const [before, after] = await Promise.all([readTexts(task, fork, files, signal), readTexts(task, head, files, signal)]);
+  const changed = new Map(files.filter(file => before.get(file) !== after.get(file)).map(file =>
+    [file, [testTexts(before.get(file) ?? ''), testTexts(after.get(file) ?? '')]] as const));
+  return updates.filter(update => {
+    const texts = changed.get(update.file);
+    if (!texts) return false;
+    const [old, current] = texts;
+    return update.test === update.file || (!old.size && !current.size) || old.get(update.test) !== current.get(update.test);
+  });
+}
+
+export const missingTestReason = (text: string) => /^U\d+ changed a test without a reason: /.test(text);
+
+export function withdrawnTestReason(finding: string, key: string, version: string, history: ReviewRecord[], previous: ReviewRecord | undefined, withdrawn: unknown) {
+  const matches = (record: ReviewRecord, numbers: unknown) => record.test_verdicts?.[key]?.version === version
+    && Array.isArray(numbers) && numbers.some(n => Number.isInteger(n) && record.findings[n - 1]?.text === finding);
+  return (!!previous && matches(previous, withdrawn)) || history.some(record => {
+    if (!record.withdrawn?.length) return false;
+    const earlier = history.find(candidate => candidate.id === record.previous_id);
+    return !!earlier && matches(earlier, record.withdrawn);
+  });
 }
 
 export async function updateVersions(task: Task, project: Project, commit: string, signal: AbortSignal) {

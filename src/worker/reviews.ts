@@ -14,7 +14,7 @@ import type { Context } from './index.ts';
 import { gitPodChanges, podReport } from './pods.ts';
 import { generatedInScope, generatedPairs, generatedReviewNote, inspectPreparation } from './preparation.ts';
 import { promptFor } from './prompts.ts';
-import { testVerdictPatch, testVerdicts, updateVersions } from './test-updates.ts';
+import { currentTestUpdates, missingTestReason, testVerdictPatch, testVerdicts, updateVersions, withdrawnTestReason } from './test-updates.ts';
 import { providerName, providerState } from './providers.ts';
 
 export async function reviewText(root: string, file: string) {
@@ -254,6 +254,16 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     if (gate !== 'report') await checkAbsorbedWork(task, stamp, stamp.commit, signal);
     if (!stamp.clean) throw new Error('The worktree changed before review.');
     task = await assignTrialArm(host.store, await host.store.getProject(project.id), task, 'review');
+    if (gate === 'review' && task.test_updates?.length) {
+      const active = await currentTestUpdates(task, project, stamp.fork, stamp.commit, signal);
+      const stale = task.test_updates.filter(update => !active.includes(update));
+      if (stale.length) task = await host.save(ctx, current => {
+        const remaining = current.test_updates?.filter(update => !stale.some(old =>
+          old.key === update.key && old.file === update.file && old.test === update.test));
+        current.test_updates = remaining?.length ? remaining : undefined;
+        return current;
+      });
+    }
     const material = await materialFor(task, stamp.fork);
     const contentHash = gate === 'report' ? digest(JSON.stringify([stamp.hash, task.decision])) : stamp.hash;
     const identity = { commit: stamp.commit, content_hash: contentHash, context_hash: material.hash };
@@ -269,6 +279,8 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const reused = match && !wrong.length && !match.findings.some(f => missingTestVerdict(f.text)) ? match : undefined;
     const updates = gate === 'review' ? [...task.test_updates ?? [], ...task.snapshot_update?.files ?? []] : [];
     const versions = updates.length ? await updateVersions(task, project, stamp.commit, signal) : {};
+    const reasonFindings = new Set(updates.filter(update => 'reason' in update && !update.reason.trim())
+      .map(update => update.key + ' changed a test without a reason: ' + update.file));
     let previousVerdicts = previous?.test_verdicts ?? {};
     if (!reused && updates.length && previous && !previous.test_verdicts) {
       const priorVersions = await updateVersions({ ...task, snapshot_update: undefined }, project, previous.commit, signal);
@@ -287,7 +299,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       let guidance = '';
       if (wrong.length) guidance += '\nThe owner marked these findings wrong. Cite the exact lines that establish a finding before repeating it:\n' + wrong.map(f => f.text).join('\n');
       const since = changes?.guidance ?? 'What changed since then:\n' + (prior ? await diffBetween(task, project, prior.commit, signal, stamp.commit) : 'No lines changed.');
-      if (previous && previous.result !== 'plan-problem' && (gate !== 'review' || fixReview)) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => missingTestVerdict(f.text) || (fixReview && f.correction) ? '' : (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).filter(Boolean).join('\n') +
+      if (previous && previous.result !== 'plan-problem' && (gate !== 'review' || fixReview)) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => missingTestVerdict(f.text) || (missingTestReason(f.text) && !reasonFindings.has(f.text)) || (fixReview && f.correction) ? '' : (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).filter(Boolean).join('\n') +
         (fixReview ? '\n' + fixReviewInstructions + '\n' : '\nCheck each previous finding against the scope for this round, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\n') + since;
       const extra = gate === 'report' ? '' : 'Diff against the base commit:\n' + await diffBetween(task, project, stamp.fork, signal, stamp.commit) + material.extra;
       try {
@@ -295,7 +307,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         receipt = (await host.store.readRuns(task.id)).findLast(run => run.step === step);
         if (updates.length && !review?.plan_wrong && !review?.project_problem) {
           const raw = normalizeReview(review);
-          raw.blocking = raw.blocking.filter(f => !missingTestVerdict(f.text));
+          raw.blocking = raw.blocking.filter(f => !missingTestVerdict(f.text) && !missingTestReason(f.text));
           verdicts = testVerdicts(versions, previousVerdicts, raw.notes.map(f => f.text), raw.blocking.map(f => f.text), agreedKeys);
           const missing = updates.filter(u => !verdicts[u.key]?.note && !verdicts[u.key]?.blocking);
           if (missing.length && receipt) {
@@ -306,7 +318,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
               const answer = await host.agent(ctx, project, step, cwd, followUp + await testVerdictPatch(task, project, stamp.fork, stamp.commit, missing.map(u => u.file), signal), false, receipt);
               const reply = normalizeReview(answer);
               const requested = Object.fromEntries(missing.map(u => [u.key, versions[u.key]]));
-              Object.assign(verdicts, testVerdicts(requested, {}, reply.notes.map(f => f.text), reply.blocking.filter(f => !missingTestVerdict(f.text)).map(f => f.text), agreedKeys));
+              Object.assign(verdicts, testVerdicts(requested, {}, reply.notes.map(f => f.text), reply.blocking.filter(f => !missingTestVerdict(f.text) && !missingTestReason(f.text)).map(f => f.text), agreedKeys));
             } catch (error) {
               if (error instanceof Recheck || signal.aborted) throw error;
             }
@@ -338,10 +350,10 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     if (gate === 'report') review = { ...review, notes: review?.notes ?? [] };
     if (gate !== 'report' && !review?.plan_wrong) {
       const raw = normalizeReview(review);
-      raw.blocking = raw.blocking.filter(f => !ownerChecks.has(f.text) && !missingTestVerdict(f.text));
+      raw.blocking = raw.blocking.filter(f => !ownerChecks.has(f.text) && !missingTestVerdict(f.text) && !missingTestReason(f.text));
       for (const update of updates) {
         const verdict = verdicts[update.key];
-        if (verdict?.blocking && !raw.blocking.some(f => f.text === verdict.blocking))
+        if (verdict?.blocking && !missingTestReason(verdict.blocking) && !raw.blocking.some(f => f.text === verdict.blocking))
           raw.blocking.push(...normalizeReview({ blocking: [{ file: update.file, text: verdict.blocking }], notes: [] }).blocking);
         if (verdict?.note && !raw.notes.some(f => f.text === verdict.note))
           raw.notes.push(...normalizeReview({ blocking: [], notes: [verdict.note] }).notes);
@@ -381,7 +393,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       if (fixReview && !reused) {
         const closed = [...(Array.isArray(review.resolved) ? review.resolved : []), ...(Array.isArray(review.withdrawn) ? review.withdrawn : [])];
         const stillOpen = open.flatMap((finding, i) =>
-          previous?.findings[i]?.correction || missingTestVerdict(finding.text) || closed.includes(i + 1)
+          previous?.findings[i]?.correction || missingTestVerdict(finding.text) || missingTestReason(finding.text) || closed.includes(i + 1)
             || classified.blocking.some(f => f.id === finding.id) ? [] : [{ ...finding, previous: i + 1 }]);
         classified.blocking.push(...classify(stillOpen, open, lines, false, waived, scope?.block_only, worktreeRoots, true).blocking);
       }
@@ -395,7 +407,8 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       const missingReason = 'reason' in update && !update.reason.trim();
       if (missingReason && !review.plan_wrong) {
         const finding = update.key + ' changed a test without a reason: ' + update.file;
-        if (!deferredText.has(finding) && !review.blocking.includes(finding)) {
+        if (!deferredText.has(finding) && !review.blocking.includes(finding) &&
+            !withdrawnTestReason(finding, update.key, versions[update.key], history, previous, review.withdrawn)) {
           review.blocking.push(finding);
           record.classified?.blocking.push(...normalizeReview({ blocking: [finding], notes: [] }).blocking);
         }

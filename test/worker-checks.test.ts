@@ -4,13 +4,13 @@ import { existsSync } from 'node:fs';
 import { writeFile, readFile, mkdir, unlink } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Gate } from '../src/core/types.ts';
+import type { Gate, ReviewRecord } from '../src/core/types.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { observeCheck, readMachine, setMachineReader } from '../src/worker/machine.ts';
 import { learnedIsolation } from '../src/core/test-isolation.ts';
 import { confirmNodeFailures } from '../src/worker/test-isolation.ts';
-import { recordTestUpdates, testVerdicts } from '../src/worker/test-updates.ts';
+import { recordTestUpdates, testVerdicts, withdrawnTestReason } from '../src/worker/test-updates.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
 
 for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manual justify-skip', 'manual uncommitted justify-skip', 'fix-round fix-skip justify-skip', 'fix-round fix-skip justify-skip omit-reason']) {
@@ -120,12 +120,27 @@ test('test update flags exclude unchanged moves and pre-fix edits but include in
     file: name === 'answer' ? 'moved.test.js' : name + '.test.js', test: name, reason: 'matches plan',
   }));
   test_updates.push({ file: 'agent.test.js', test: 'agent coverage', reason: 'matches plan' });
-  const updates = await recordTestUpdates({ ...f.task, worktree: f.repo }, await f.store.getProject('trial'), before, fork,
+  const stale = { key: 'U1', file: 'loop.test.js', test: 'old loop name', reason: '' };
+  const updates = await recordTestUpdates({ ...f.task, worktree: f.repo, test_updates: [stale] }, await f.store.getProject('trial'), before, fork,
     { summary: '', how_to_test: '', learned: [], check_steps: [], watch_for: [], test_updates }, false, new AbortController().signal);
   assert.deepEqual(updates, [
-    { key: 'U1', file: 'loop.test.js', test: 'loop case', reason: '' },
-    { key: 'U2', ...test_updates.at(-1) },
+    { key: 'U2', file: 'loop.test.js', test: 'loop case', reason: '' },
+    { key: 'U3', ...test_updates.at(-1) },
   ]);
+});
+
+test('a withdrawn missing-reason finding stays closed across rounds until the test changes', () => {
+  const finding = 'U1 changed a test without a reason: answer.test.js';
+  const first: ReviewRecord = {
+    id: 'first', round: 1, at: '', step: 'review', gate: 'review', agent: 'codex', model: '',
+    commit: 'first', content_hash: '', context_hash: '', result: 'failed', notes: [],
+    findings: [{ id: 'first-0', text: finding }], test_verdicts: { U1: { version: 'original' } },
+  };
+  const second: ReviewRecord = { ...first, id: 'second', round: 2, previous_id: first.id, findings: [], withdrawn: [1] };
+  assert.equal(withdrawnTestReason(finding, 'U1', 'original', [first], first, []), false);
+  assert.equal(withdrawnTestReason(finding, 'U1', 'original', [first], first, [1]), true);
+  assert.equal(withdrawnTestReason(finding, 'U1', 'original', [first, second], second, []), true);
+  assert.equal(withdrawnTestReason(finding, 'U1', 'changed', [first, second], second, []), false);
 });
 
 test('an earlier verdict carries forward until the test text changes', () => {
