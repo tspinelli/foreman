@@ -1,3 +1,5 @@
+import { groupedGraphSize, groupGraphFiles } from './graph-folders.js';
+
 // A small, dependency-free map. World coordinates are always CSS pixels at zoom 1;
 // only the canvas backing store uses device pixels. Positive camera depth is away
 // from the viewer: turn around Y first, then X. Inverse uses the reverse order.
@@ -61,13 +63,14 @@ export function mountGraph(host, { project, api, go }) {
   const abort = new AbortController(), listen = (el, event, fn, opts = {}) => el.addEventListener(event, fn, { ...opts, signal: abort.signal });
   const motion = matchMedia('(prefers-reduced-motion: reduce)'), systemTheme = matchMedia('(prefers-color-scheme: dark)');
   let reduced = motion.matches, disposed = false, onScreen = true, generation = 0, fingerprint = '';
-  let hasProgress = false;
+  let hasProgress = false, graphData, large = false, showAllFiles = false, expandedFolder = null;
+  let simulationScope = null;
   let autoFit = true; // until the owner touches the map, it keeps itself fitted to its space
   let items = [], connections = [], links = [], shown = [], shownLinks = [], byId = new Map(), adjacent = new Map();
   let selected = null, hovered = null, localRoot = null, depth = 1, localSet = null, query = '';
   let width = 900, height = 560, dpr = 1, colors = {}, glows = {}, fogColors = {}, screenItems = [], paintOrder = [], labelOrder = [];
   // x/y are the screen centre plus pan; k is distance zoom (1 at focal).
-  let view = { x: 450, y: 280, k: 1, yaw: 0, pitch: 0 }, tween = null, glide = { x: 0, y: 0 }, alpha = 0, alphaTarget = 0, ticks = 0;
+  let view = { x: 450, y: 280, k: 1, yaw: 0, pitch: 0 }, tween = null, glide = { x: 0, y: 0 }, alpha = 0, ticks = 0;
   const camera = {}, scratch = {}, inverse = {};
   let focal = 900, spin = { x: 0, y: 0 }, neighbors = new Set(), neighborSelected = undefined, neighborHovered = undefined, labelTime = -Infinity, fitPending = false;
   let frame = 0, dirty = true, lastFrame = 0, lastActivity = performance.now(), idleTimer = 0, idleMix = 0, lastParticle = 0, particles = [];
@@ -77,7 +80,8 @@ export function mountGraph(host, { project, api, go }) {
     <div class="graph-tools"><div class="graph-search"><label for="graph-search">Find an item</label><input id="graph-search" type="search" placeholder="Search names and paths" autocomplete="off"></div>
       <div class="graph-actions"><div class="graph-mode" role="group" aria-label="Map view"><button type="button" data-mode="3d" aria-pressed="${!settings.flat}">3D</button><button type="button" data-mode="flat" aria-pressed="${settings.flat}">Flat</button></div><button type="button" data-arrange>Arrange again</button><button type="button" data-fit>Fit</button><button type="button" data-release hidden>Release all</button><button type="button" data-full aria-pressed="false">Full screen</button></div></div>
     <div class="graph-legend" role="group" aria-label="Show or hide kinds of items">${Object.entries(kinds).map(([kind, [name, letter]]) => `<button type="button" class="graph-key graph-${kind}" data-kind="${kind}" aria-pressed="${!hidden.has(kind)}"><b aria-hidden="true">${letter}</b> ${name} <span data-kind-count="${kind}">0</span></button>`).join('')}</div>
-    <div class="graph-options"><details class="graph-layout-controls"><summary>Layout</summary><div class="graph-sliders">${[['spread', 'Spread', .3, 2.5], ['length', 'Connection length', .5, 2], ['centre', 'Pull to centre', .2, 2]].map(([key, title, min, max]) => `<label>${title}<input type="range" data-force="${key}" min="${min}" max="${max}" step="0.05" value="${settings[key]}"></label>`).join('')}<label class="graph-switch"><input type="checkbox" data-idle ${settings.idle ? 'checked' : ''}> Animate when idle</label><span class="soft" data-motion></span></div></details><p data-status role="status">Loading the map…</p></div>
+    <div class="graph-actions" data-folders hidden><button type="button" class="quiet" data-files aria-describedby="graph-folder-hint">Show all files</button><span class="hint" id="graph-folder-hint"></span></div>
+    <div class="graph-options"><details class="graph-layout-controls"><summary>Layout</summary><div class="graph-sliders">${[['spread', 'Spread', .3, 2.5], ['length', 'Connection length', .5, 2], ['centre', 'Pull to centre', .2, 2]].map(([key, title, min, max]) => `<label>${title}<input type="range" data-force="${key}" min="${min}" max="${max}" step="0.05" value="${settings[key]}"></label>`).join('')}<label class="graph-switch" data-idle-control><input type="checkbox" data-idle ${settings.idle ? 'checked' : ''}> Animate when idle</label><span class="soft" data-motion></span></div></details><p data-status role="status">Loading the map…</p></div>
     <div class="graph-stage"><canvas class="graph-canvas" tabindex="0" role="img" aria-label="Project map, loading" aria-describedby="graph-help"></canvas>
       <div class="graph-map-tools" aria-label="Map controls"><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="out" aria-label="Zoom out">−</button><span data-scale aria-hidden="true">100%</span></div>
       <div class="graph-local" hidden><span data-local-name></span><label>Depth <input type="range" data-depth min="1" max="3" step="1" value="1"><output data-depth-value>1</output></label><button type="button" data-everything>Show everything</button></div>
@@ -90,13 +94,26 @@ export function mountGraph(host, { project, api, go }) {
   const root = host.querySelector('.project-graph'), canvas = root.querySelector('canvas'), ctx = canvas.getContext('2d');
   const panel = root.querySelector('.graph-panel'), list = root.querySelector('[data-list]'), tooltip = root.querySelector('.graph-hover'), status = root.querySelector('[data-status]');
   const search = root.querySelector('#graph-search');
+  const folderControls = root.querySelector('[data-folders]'), filesButton = root.querySelector('[data-files]');
+  function folderView(all, expanded = null) {
+    showAllFiles = all; expandedFolder = expanded;
+    selected = localRoot = null; autoFit = true;
+    applyGraph();
+    filesButton.focus({ preventScroll: true }); autoFit = true;
+  }
   root.querySelector('[data-motion]').textContent = reduced ? 'Motion is off in your device settings.' : '';
 
+  function rememberPins() {
+    for (const i of items) {
+      if (i.pinned) storedPins[i.id] = [i.x, i.y, settings.flat ? (i.spatialZ ?? 0) : i.z];
+      else delete storedPins[i.id];
+    }
+  }
   function save() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      const pins = Object.fromEntries(items.filter(i => i.pinned).map(i => [i.id, [i.x, i.y, settings.flat ? (i.spatialZ ?? 0) : i.z]]));
-      try { localStorage.setItem(storageKey, JSON.stringify({ ...settings, hidden: [...hidden], pins })); } catch { /* Private windows or full storage still allow exploration. */ }
+      rememberPins();
+      try { localStorage.setItem(storageKey, JSON.stringify({ ...settings, hidden: [...hidden], pins: storedPins })); } catch { /* Private windows or full storage still allow exploration. */ }
     }, 160);
   }
   const matches = i => !query || i.searchText.includes(query);
@@ -111,12 +128,24 @@ export function mountGraph(host, { project, api, go }) {
   }
   function armIdle() {
     clearTimeout(idleTimer);
-    if (settings.idle && !reduced && running()) idleTimer = setTimeout(requestDraw, Math.max(0, 4000 - (performance.now() - lastActivity)) + 10);
+    if (!large && settings.idle && !reduced && running()) idleTimer = setTimeout(requestDraw, Math.max(0, 4000 - (performance.now() - lastActivity)) + 10);
   }
   function activity(keepSpin = false) { autoFit = false; lastActivity = performance.now(); particles.length = 0; if (keepSpin !== true) spin.x = spin.y = 0; armIdle(); if (idleMix > 0) requestDraw(); }
-  function reheat(amount = .65) {
+  function reheat(amount = .65, item = null) {
+    if (item && simulationScope?.item !== item) {
+      const ids = adjacent.get(item.id);
+      simulationScope = {
+        item,
+        nodes: shown.filter(i => i === item || ids.has(i.id)),
+        links: shownLinks.filter(c => c.a === item || c.b === item),
+      };
+      alpha = 0;
+    } else if (!item) simulationScope = null;
     alpha = Math.max(alpha, amount);
-    if (reduced) { for (let n = 0; n < 120; n++) simulate(); alpha = 0; }
+    if (reduced) {
+      for (let n = 0; n < (large || item ? 32 : 120) && alpha > .002; n++) simulate();
+      alpha = 0;
+    }
     requestDraw();
   }
   function updateVisible(refreshList = true) {
@@ -130,7 +159,8 @@ export function mountGraph(host, { project, api, go }) {
       }
     }
     shown = items.filter(visible); shownLinks = links.filter(c => visible(c.a) && visible(c.b)); labelTime = -Infinity;
-    hasProgress = shown.some(i => i.progress);
+    if (refreshList) simulationScope = null;
+    hasProgress = !large && shown.some(i => i.progress);
     if (hovered && !shown.some(i => i.id === hovered)) { hovered = null; tooltip.hidden = true; }
     root.querySelector('.graph-local').hidden = !localRoot;
     root.querySelector('[data-local-name]').textContent = localRoot ? `Around ${byId.get(localRoot)?.label ?? 'this item'}` : '';
@@ -142,7 +172,7 @@ export function mountGraph(host, { project, api, go }) {
     const focusedItem = list.contains(document.activeElement) ? document.activeElement.dataset.item : null;
     const filtered = shown.filter(matches).sort((a, b) => b.degree - a.degree || a.label.localeCompare(b.label));
     root.querySelector('[data-count]').textContent = `(${filtered.length})`;
-    list.innerHTML = filtered.length ? filtered.map(i => `<li><button type="button" data-item="${esc(i.id)}" aria-pressed="${i.id === selected}"><b class="graph-${i.kind}" aria-hidden="true">${kinds[i.kind][1]}</b> ${esc(i.label)}<span class="soft">${esc(kinds[i.kind][2])}, ${i.degree} connections${i.state ? `, ${esc(stateName(i))}` : ''}</span></button>${i.href ? `<a data-open href="${esc(i.href)}" aria-label="Open ${esc(i.label)}">Open</a>` : ''}</li>`).join('') : '<li class="soft">No items match this view.</li>';
+    list.innerHTML = filtered.length ? filtered.map(i => `<li><button type="button" data-item="${esc(i.id)}" aria-pressed="${i.id === selected}"><b class="graph-${i.kind}" aria-hidden="true">${kinds[i.kind][1]}</b> ${esc(i.label)}<span class="soft">${i.fileCount ? esc(i.detail) + ' in folder' : esc(kinds[i.kind][2])}, ${i.degree} connections${i.fileCount ? '. Select to show files.' : ''}${i.state ? `, ${esc(stateName(i))}` : ''}</span></button>${i.href ? `<a data-open href="${esc(i.href)}" aria-label="Open ${esc(i.label)}">Open</a>` : ''}</li>`).join('') : '<li class="soft">No items match this view.</li>';
     if (focusedItem) [...list.querySelectorAll('[data-item]')].find(b => b.dataset.item === focusedItem)?.focus({ preventScroll: true });
   }
   function stateName(i) {
@@ -162,6 +192,13 @@ export function mountGraph(host, { project, api, go }) {
   }
   function choose(id, focus = false) {
     const item = byId.get(id); if (!item) return;
+    if (item.fileCount) {
+      if (hidden.delete('file')) {
+        root.querySelector('[data-kind="file"]').setAttribute('aria-pressed', 'true');
+        save();
+      }
+      folderView(false, item.id); return;
+    }
     // Connections in the card may lead outside the current local view or filter.
     let viewChanged = false;
     if (hidden.delete(item.kind)) { viewChanged = true; root.querySelector(`[data-kind="${item.kind}"]`).setAttribute('aria-pressed', 'true'); save(); }
@@ -184,18 +221,21 @@ export function mountGraph(host, { project, api, go }) {
   // Cooling follows d3-force: alpha decay .0228, velocity decay .4.
   // Keep the tuned forces; extend every vector and distance into three axes.
   function simulate() {
-    alpha += (alphaTarget - alpha) * .0228; ticks++;
-    const n = shown.length, count = Math.min(n, 400);
+    const nodes = simulationScope?.nodes ?? shown, edges = simulationScope?.links ?? shownLinks;
+    alpha -= alpha * (simulationScope ? .2 : large ? .11 : .0228); ticks++;
+    const squash = clamp((width / Math.max(1, height)) ** 2 * 1.3, 1, 8);
+    const n = nodes.length, count = Math.min(n, 400);
+    const sample = n <= count ? nodes : Array.from({ length: count }, (_, index) => nodes[(index + ticks * 37) % n]);
     for (let a = 0; a < count; a++) for (let b = a + 1; b < count; b++) {
-      const i = shown[n <= 400 ? a : (a + ticks * 37) % n], j = shown[n <= 400 ? b : (b + ticks * 37) % n];
+      const i = sample[a], j = sample[b];
       let dx = j.x - i.x, dy = j.y - i.y, dz = j.z - i.z;
       if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) < .01) { dx = .1 * Math.cos(a + b); dy = .1 * Math.sin(a + b); dz = settings.flat ? 0 : .1; }
       const force = 80 * settings.spread * alpha / Math.max(36, dx * dx + dy * dy + dz * dz);
       i.vx -= dx * force; i.vy -= dy * force; i.vz -= dz * force;
       j.vx += dx * force; j.vy += dy * force; j.vz += dz * force;
     }
-    for (let index = 0; index < Math.min(2400, shownLinks.length); index++) {
-      const c = shownLinks[(index + ticks * 2400) % shownLinks.length], { a, b } = c;
+    for (let index = 0; index < Math.min(2400, edges.length); index++) {
+      const c = edges[(index + ticks * 2400) % edges.length], { a, b } = c;
       const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, distance = Math.hypot(dx, dy, dz) || 1;
       const rest = (58 + 11 * Math.sqrt(Math.max(a.degree, b.degree))) * settings.length;
       const force = (distance - rest) / distance * .065 * alpha;
@@ -203,8 +243,7 @@ export function mountGraph(host, { project, api, go }) {
       a.vx += dx * force * (1 - bias); a.vy += dy * force * (1 - bias); a.vz += dz * force * (1 - bias);
       b.vx -= dx * force * bias; b.vy -= dy * force * bias; b.vz -= dz * force * bias;
     }
-    for (const i of shown) {
-      const squash = clamp((width / Math.max(1, height)) ** 2 * 1.3, 1, 8);
+    for (const i of nodes) {
       if (settings.flat) i.z = i.vz = 0;
       if (i.pinned) { i.vx = i.vy = i.vz = 0; continue; }
       i.vx = (i.vx - i.x * .009 * settings.centre * alpha) * .6;
@@ -215,7 +254,7 @@ export function mountGraph(host, { project, api, go }) {
     // At a few hundred items, bounded-distance pair checks are cheap and avoid
     // building thousands of spatial-hash boxes each tick. Collision is spherical.
     for (let pass = 0; pass < 2; pass++) for (let a = 0; a < n; a++) for (let b = 0; b < a; b++) {
-      const i = shown[a], j = shown[b], apart = i.radius + j.radius + 20;
+      const i = nodes[a], j = nodes[b], apart = i.radius + j.radius + 20;
       let dx = i.x - j.x, dy = i.y - j.y, dz = i.z - j.z;
       if (Math.abs(dx) >= apart || Math.abs(dy) >= apart || Math.abs(dz) >= apart || i.pinned && j.pinned) continue;
       let distance = Math.hypot(dx, dy, dz);
@@ -346,15 +385,15 @@ export function mountGraph(host, { project, api, go }) {
   function spinning() { return Math.hypot(spin.x, spin.y) > .0001; }
   function render(now) {
     frame = 0; if (!running()) return;
-    const idle = !reduced && settings.idle && !drag && !pointers.size && !tween && now - lastActivity >= 4000;
-    const animating = !reduced && (alpha > .002 || alphaTarget || tween || spinning() || Math.hypot(glide.x, glide.y) > .1);
+    const idle = !large && !reduced && settings.idle && !drag && !pointers.size && !tween && now - lastActivity >= 4000;
+    const animating = !reduced && (alpha > .002 || tween || spinning() || Math.hypot(glide.x, glide.y) > .1);
     // Settled ambient drawing runs at 30fps. No permanent RAF when still.
     if (!animating && (idle || !reduced && hasProgress || idleMix > .001) && now - lastFrame < 1000 / 30 && !dirty) { frame = requestAnimationFrame(render); return; }
     const dt = Math.min(64, now - (lastFrame || now - 16)); lastFrame = now;
     if (Math.abs(dpr - Math.min(3, window.devicePixelRatio || 1)) > .01) { resize(); cancelAnimationFrame(frame); frame = 0; }
-    if (!reduced && (alpha > .002 || alphaTarget)) {
+    if (!reduced && alpha > .002) {
       simulate(); dirty = true;
-      if (autoFit && alpha <= .002 && !alphaTarget) fitPending = true;
+      if (autoFit && alpha <= .002) fitPending = true;
     }
     lens();
     if (fitPending && autoFit && !tween) { fitPending = false; fit(); }
@@ -389,7 +428,7 @@ export function mountGraph(host, { project, api, go }) {
     if (Math.abs(idleMix - (idle ? 1 : 0)) < .002) idleMix = idle ? 1 : 0;
     if (dirty || idle || !reduced && hasProgress || oldMix !== idleMix) draw(now, idle);
     dirty = false;
-    if (idle || idleMix > 0 || !reduced && (hasProgress || alpha > .002 || alphaTarget || tween || fitPending && autoFit || spinning() || Math.hypot(glide.x, glide.y) > .1)) frame = requestAnimationFrame(render);
+    if (!frame && (idle || idleMix > 0 || !reduced && (hasProgress || alpha > .002 || tween || fitPending && autoFit || spinning() || Math.hypot(glide.x, glide.y) > .1))) frame = requestAnimationFrame(render);
   }
   const bright = i => !(hovered ?? selected) || i.id === selected || i.id === hovered || neighbors.has(i.id) || query && matches(i);
   function draw(now, idle) {
@@ -411,7 +450,7 @@ export function mountGraph(host, { project, api, go }) {
       const drift = i.pinned || drag?.id === i.id ? 0 : Math.min(3, view.k * 6) * idleMix;
       p.x = view.x + p.x * p.scale * view.k + Math.sin(now / 7300 + i.phase) * drift;
       p.y = view.y + p.y * p.scale * view.k + Math.cos(now / 9100 + i.phase * 1.7) * drift;
-      p.r = Math.max(i.kind === 'file' ? 3.5 : 8, i.radius * Math.max(view.k, .55) * p.scale);
+      p.r = Math.max(i.kind === 'file' && !i.fileCount ? 3.5 : 8, i.radius * Math.max(view.k, .55) * p.scale);
       if (p.x + p.r < -80 || p.y + p.r < -40 || p.x - p.r > width + 80 || p.y - p.r > height + 40) continue;
       screenItems.push(p); paintOrder.push(p);
     }
@@ -447,7 +486,7 @@ export function mountGraph(host, { project, api, go }) {
       if (i.kind === 'task' && i.state !== 'done' && i.state !== 'cancelled') {
         const busy = i.progress, waiting = i.state === 'waiting', stuck = i.state === 'stuck';
         if (busy || waiting || stuck) {
-          const pulse = busy && !reduced ? (Math.sin(now / 1300 + i.phase) + 1) * 1.8 : 0;
+          const pulse = busy && !large && !reduced ? (Math.sin(now / 1300 + i.phase) + 1) * 1.8 : 0;
           ctx.beginPath(); ctx.arc(p.x, p.y, r + 4 + pulse, 0, TAU); ctx.strokeStyle = stuck ? colors.danger : waiting ? colors.rules : color; ctx.lineWidth = 1.6;
           if (waiting) ctx.setLineDash([3, 3]); else if (stuck) ctx.setLineDash([1, 2]);
           ctx.stroke(); ctx.setLineDash([]);
@@ -490,7 +529,7 @@ export function mountGraph(host, { project, api, go }) {
       for (const p of labelOrder) {
         p.labelWidth = ctx.measureText(p.item.shortLabel).width + 10; p.labelHeight = fontSize + 8;
         const previous = p.labelSide; p.labelVisible = false;
-        const important = labelPriority(p.item) >= 70000, threshold = p.item.kind === 'file' ? .95 : -1;
+        const important = labelPriority(p.item) >= 70000, threshold = p.item.kind === 'file' && !p.item.fileCount ? .95 : -1;
         if (!bright(p.item) || !important && view.k * p.scale <= threshold) continue;
         // The previous side gets first refusal; near labels still reserve space first.
         for (let attempt = -1; attempt < 4; attempt++) {
@@ -508,7 +547,7 @@ export function mountGraph(host, { project, api, go }) {
     }
     for (const p of labelOrder) {
       if (!p.labelVisible || !bright(p.item) || !visible(p.item)) continue;
-      const important = labelPriority(p.item) >= 70000, threshold = p.item.kind === 'file' ? .95 : -1;
+      const important = labelPriority(p.item) >= 70000, threshold = p.item.kind === 'file' && !p.item.fileCount ? .95 : -1;
       const fade = (important ? 1 : clamp((view.k * p.scale - threshold) / .35, 0, 1)) * (settings.flat ? 1 : p.light ** 2);
       if (!fade) continue;
       const box = labelBox(p, p.labelSide, scratch);
@@ -533,7 +572,7 @@ export function mountGraph(host, { project, api, go }) {
     if (!item) return;
     if (changed || tooltip.dataset.item !== item.id) {
       tooltip.dataset.item = item.id;
-      tooltip.innerHTML = `<strong>${esc(item.label)}</strong><span>${esc(kinds[item.kind][2])}${item.state ? `, ${esc(stateName(item))}` : ''}</span><span>${item.degree} connections${item.pinned ? ', pinned' : ''}</span>`;
+      tooltip.innerHTML = `<strong>${esc(item.label)}</strong><span>${item.fileCount ? esc(item.detail + '. Click to show files.') : esc(kinds[item.kind][2])}${item.state ? `, ${esc(stateName(item))}` : ''}</span><span>${item.degree} connections${item.pinned ? ', pinned' : ''}</span>`;
     }
     const w = tooltip.offsetWidth, h = tooltip.offsetHeight;
     tooltip.style.left = `${clamp(p.x + 16, 8, Math.max(8, width - w - 8))}px`;
@@ -548,6 +587,7 @@ export function mountGraph(host, { project, api, go }) {
     const button = e.target.closest('button, [data-open]'); if (!button) return;
     activity();
     if (button.dataset.mode) setMode(button.dataset.mode === 'flat');
+    else if (button.hasAttribute('data-files')) folderView(!showAllFiles && !expandedFolder);
     else if (button.dataset.item) choose(button.dataset.item, !!button.closest('.graph-panel'));
     else if (button.dataset.kind) {
       const kind = button.dataset.kind; hidden.has(kind) ? hidden.delete(kind) : hidden.add(kind);
@@ -556,7 +596,7 @@ export function mountGraph(host, { project, api, go }) {
     else if (button.hasAttribute('data-arrange')) { reheat(1); }
     else if (button.hasAttribute('data-fit')) fit();
     else if (button.hasAttribute('data-clear')) { clearSelection(); canvas.focus({ preventScroll: true }); }
-    else if (button.hasAttribute('data-release')) { for (const i of items) i.pinned = false; pinsChanged(); details(); reheat(.5); }
+    else if (button.hasAttribute('data-release')) { for (const id of Object.keys(storedPins)) delete storedPins[id]; for (const i of items) i.pinned = false; pinsChanged(); details(); reheat(.5); }
     else if (button.hasAttribute('data-local') && selected) { localRoot = selected; updateVisible(); fit(); }
     else if (button.hasAttribute('data-everything')) { localRoot = null; updateVisible(); fit(); }
     else if (button.hasAttribute('data-full')) {
@@ -610,7 +650,7 @@ export function mountGraph(host, { project, api, go }) {
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       if (drag?.moved && drag.id) { pinsChanged(); details(); }
-      alphaTarget = 0; drag = null;
+      drag = null;
       pinch = { distance: Math.hypot(a.x - b.x, a.y - b.y), middle: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }; return;
     }
     if (pointers.size > 2) return;
@@ -646,7 +686,7 @@ export function mountGraph(host, { project, api, go }) {
       i.pinned = true; i.x = w.x + drag.offset.x; i.y = w.y + drag.offset.y; i.z = settings.flat ? 0 : w.z + drag.offset.z;
       if (settings.flat) i.spatialZ = 0;
       i.vx = i.vy = i.vz = 0;
-      alphaTarget = reduced ? 0 : .3; if (reduced) requestDraw(); else reheat(.3); canvas.style.cursor = 'grabbing';
+      if (reduced) requestDraw(); else reheat(.3, i); canvas.style.cursor = 'grabbing';
     } else if (drag.moved) {
       if (drag.mode === 'turn') {
         view.yaw += dx * .006; view.pitch = clamp(view.pitch + dy * .006, -MAX_TILT, MAX_TILT);
@@ -664,8 +704,8 @@ export function mountGraph(host, { project, api, go }) {
     const ending = drag, wasPinching = !!pinch; pointers.delete(e.pointerId);
     drag = null; pinch = null;
     if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
-    alphaTarget = 0; canvas.style.cursor = 'grab';
-    if (ending?.moved && ending.id) { pinsChanged(); details(); if (reduced) reheat(.3); }
+    canvas.style.cursor = 'grab';
+    if (ending?.moved && ending.id) { pinsChanged(); details(); reheat(.3, byId.get(ending.id)); }
     else if (ending?.moved && e.type === 'pointerup' && performance.now() - ending.time < 100 && !reduced) { if (ending.mode === 'turn') spin = ending.velocity; else glide = ending.velocity; }
     if (ending && ending.button === 0 && !ending.moved && !wasPinching && e.type === 'pointerup') {
       const now = performance.now();
@@ -696,12 +736,12 @@ export function mountGraph(host, { project, api, go }) {
   function suspend() {
     cancelAnimationFrame(frame); frame = 0; clearTimeout(idleTimer); particles = []; idleMix = 0;
     if (drag?.id && drag.moved) pinsChanged();
-    drag = pinch = null; pointers.clear(); alphaTarget = 0; glide = { x: 0, y: 0 }; spin.x = spin.y = 0; if (tween) view = tween.to; tween = null; tooltip.hidden = true; hovered = null;
+    drag = pinch = null; pointers.clear(); glide = { x: 0, y: 0 }; spin.x = spin.y = 0; if (tween) view = tween.to; tween = null; tooltip.hidden = true; hovered = null;
   }
   listen(document, 'visibilitychange', () => { if (document.hidden) suspend(); else { lastFrame = 0; lastActivity = performance.now(); requestDraw(); armIdle(); } });
   listen(motion, 'change', () => {
     reduced = motion.matches; idleMix = 0; particles = []; glide = { x: 0, y: 0 }; spin.x = spin.y = 0;
-    if (reduced) { alphaTarget = 0; if (tween) view = tween.to; tween = null; if (alpha > .002) { for (let n = 0; n < 150; n++) simulate(); alpha = 0; } }
+    if (reduced) { if (tween) view = tween.to; tween = null; if (alpha > .002) { for (let n = 0; n < (large ? 60 : 150) && alpha > .002; n++) simulate(); alpha = 0; } }
     root.querySelector('[data-motion]').textContent = reduced ? 'Motion is off in your device settings.' : ''; activity(); requestDraw();
   });
   listen(systemTheme, 'change', readColors);
@@ -713,6 +753,66 @@ export function mountGraph(host, { project, api, go }) {
     if (!onScreen) suspend(); else { lastFrame = 0; lastActivity = performance.now(); if (autoFit) { resize(); } requestDraw(); armIdle(); }
   }); intersectionObserver.observe(canvas);
 
+  function applyGraph(first = false) {
+    large = graphData.nodes.length > groupedGraphSize;
+    if (large) idleMix = 0;
+    else { showAllFiles = false; expandedFolder = null; }
+    const data = large && !showAllFiles ? groupGraphFiles(graphData, expandedFolder) : graphData;
+    folderControls.hidden = !large;
+    root.querySelector('[data-idle-control]').hidden = large;
+    filesButton.textContent = showAllFiles || expandedFolder ? 'Group files by folder' : 'Show all files';
+    root.querySelector('#graph-folder-hint').textContent = showAllFiles
+      ? 'Showing every file may slow down the graph.'
+      : expandedFolder ? 'Showing files from one folder. Group files to close it.'
+        : 'Choose a folder to see its files. Showing all files may be slow.';
+    const previous = byId;
+    rememberPins();
+    items = data.nodes.filter(i => kinds[i.kind]).map((item, n) => {
+      const old = previous.get(item.id), pin = storedPins[item.id];
+      const validPin = Array.isArray(pin) && (pin.length === 2 || pin.length === 3) && pin.every(v => Number.isFinite(v) && Math.abs(v) < 1e6);
+      const angle = n * 2.399963, radius = 25 * Math.sqrt(n + 1), latitude = 1 - 2 * (n + .5) / data.nodes.length;
+      const ring = Math.sqrt(Math.max(0, 1 - latitude * latitude));
+      const z = old ? (settings.flat ? old.spatialZ : old.z) : validPin ? (pin[2] ?? 0) : Math.sin(angle) * radius * ring;
+      const i = { ...item,
+        x: old?.x ?? (validPin ? pin[0] : Math.cos(angle) * radius * (settings.flat ? 1 : ring)),
+        y: old?.y ?? (validPin ? pin[1] : settings.flat ? Math.sin(angle) * radius : latitude * radius),
+        z: settings.flat ? 0 : z, spatialZ: z, vx: 0, vy: 0, vz: 0, pinned: old?.pinned ?? validPin, radius: 5, degree: 0, phase: angle };
+      i.searchText = `${i.label} ${i.detail ?? ''}`.toLowerCase();
+      i.progress = i.kind === 'task' && progressStates.has(i.state); i.shortLabel = shortName(i) + (i.fileCount ? ` (${i.fileCount})` : ''); i.screen = { item: i, order: n, labelSide: old?.screen.labelSide };
+      return i;
+    });
+    byId = new Map(items.map(i => [i.id, i])); adjacent = new Map(items.map(i => [i.id, new Set()]));
+    connections = data.edges.filter(c => byId.has(c.from) && byId.has(c.to) && c.from !== c.to);
+    const pairs = new Map();
+    for (const c of connections) {
+      adjacent.get(c.from).add(c.to); adjacent.get(c.to).add(c.from);
+      const [from, to] = [c.from, c.to].sort(), key = JSON.stringify([from, to]);
+      if (pairs.has(key)) pairs.get(key).count++;
+      else pairs.set(key, { a: byId.get(from), b: byId.get(to), count: 1, bend: pairs.size % 2 ? 1 : -1 });
+    }
+    links = [...pairs.values()];
+    for (let n = 0; n < links.length; n++) { const c = links[n]; c.screen = { link: c, order: items.length + n, a: {}, b: {}, control: {} }; }
+    neighborSelected = neighborHovered = undefined; labelTime = -Infinity;
+    const maxDegree = items.reduce((max, i) => Math.max(max, adjacent.get(i.id).size), 1);
+    for (const i of items) { i.degree = adjacent.get(i.id).size; i.radius = 5 + 17 * Math.sqrt(i.degree / maxDegree); }
+    if (!byId.has(selected)) selected = null;
+    if (!byId.has(localRoot)) localRoot = null;
+    hovered = null; tooltip.hidden = true; particles = [];
+    for (const kind of Object.keys(kinds)) root.querySelector(`[data-kind-count="${kind}"]`).textContent = items.filter(i => i.kind === kind).length;
+    status.className = ''; details(); updateVisible(); pinsChanged();
+    alpha = 1;
+    // Open on an already settled map; subsequent refreshes retain the current view.
+    if (reduced || first && !large) {
+      for (let n = 0; n < (large ? 60 : 150); n++) simulate();
+      if (reduced) alpha = 0;
+    }
+    if (first || autoFit) {
+      resize(); fit(false);
+      if (!reduced) { const fitted = { ...view }; view = { ...fitted, k: fitted.k * .93, x: width / 2 + (fitted.x - width / 2) * .93, y: height / 2 + (fitted.y - height / 2) * .93 }; moveView(fitted, 550); }
+    }
+    requestDraw(); armIdle();
+  }
+
   async function reload() {
     const version = ++generation;
     try {
@@ -720,48 +820,8 @@ export function mountGraph(host, { project, api, go }) {
       if (disposed || !host.isConnected || version !== generation) return;
       const signature = JSON.stringify([data.nodes, data.edges]); if (signature === fingerprint) return;
       const first = !fingerprint; fingerprint = signature;
-      const previous = byId;
-      items = data.nodes.filter(i => kinds[i.kind]).map((item, n) => {
-        const old = previous.get(item.id), pin = storedPins[item.id];
-        const validPin = Array.isArray(pin) && (pin.length === 2 || pin.length === 3) && pin.every(v => Number.isFinite(v) && Math.abs(v) < 1e6);
-        const angle = n * 2.399963, radius = 25 * Math.sqrt(n + 1), latitude = 1 - 2 * (n + .5) / data.nodes.length;
-        const ring = Math.sqrt(Math.max(0, 1 - latitude * latitude));
-        const z = old ? (settings.flat ? old.spatialZ : old.z) : validPin ? (pin[2] ?? 0) : Math.sin(angle) * radius * ring;
-        const i = { ...item,
-          x: old?.x ?? (validPin ? pin[0] : Math.cos(angle) * radius * (settings.flat ? 1 : ring)),
-          y: old?.y ?? (validPin ? pin[1] : settings.flat ? Math.sin(angle) * radius : latitude * radius),
-          z: settings.flat ? 0 : z, spatialZ: z, vx: 0, vy: 0, vz: 0, pinned: old?.pinned ?? validPin, radius: 5, degree: 0, phase: angle };
-        i.searchText = `${i.label} ${i.detail ?? ''}`.toLowerCase();
-        i.progress = i.kind === 'task' && progressStates.has(i.state); i.shortLabel = shortName(i); i.screen = { item: i, order: n, labelSide: old?.screen.labelSide };
-        return i;
-      });
-      byId = new Map(items.map(i => [i.id, i])); adjacent = new Map(items.map(i => [i.id, new Set()]));
-      connections = data.edges.filter(c => byId.has(c.from) && byId.has(c.to) && c.from !== c.to);
-      const pairs = new Map();
-      for (const c of connections) {
-        adjacent.get(c.from).add(c.to); adjacent.get(c.to).add(c.from);
-        const [from, to] = [c.from, c.to].sort(), key = JSON.stringify([from, to]);
-        if (pairs.has(key)) pairs.get(key).count++;
-        else pairs.set(key, { a: byId.get(from), b: byId.get(to), count: 1, bend: pairs.size % 2 ? 1 : -1 });
-      }
-      links = [...pairs.values()];
-      for (let n = 0; n < links.length; n++) { const c = links[n]; c.screen = { link: c, order: items.length + n, a: {}, b: {}, control: {} }; }
-      neighborSelected = neighborHovered = undefined; labelTime = -Infinity;
-      const maxDegree = items.reduce((max, i) => Math.max(max, adjacent.get(i.id).size), 1);
-      for (const i of items) { i.degree = adjacent.get(i.id).size; i.radius = 5 + 17 * Math.sqrt(i.degree / maxDegree); }
-      if (!byId.has(selected)) selected = null;
-      if (!byId.has(localRoot)) localRoot = null;
-      hovered = null; tooltip.hidden = true; particles = [];
-      for (const kind of Object.keys(kinds)) root.querySelector(`[data-kind-count="${kind}"]`).textContent = items.filter(i => i.kind === kind).length;
-      status.className = ''; details(); updateVisible(); pinsChanged();
-      alpha = 1; alphaTarget = 0;
-      // Open on an already settled map; subsequent refreshes retain the current view.
-      if (first || reduced) { for (let n = 0; n < 150; n++) simulate(); if (reduced) alpha = 0; }
-      if (first) {
-        resize(); fit(false);
-        if (!reduced) { const fitted = { ...view }; view = { ...fitted, k: fitted.k * .93, x: width / 2 + (fitted.x - width / 2) * .93, y: height / 2 + (fitted.y - height / 2) * .93 }; moveView(fitted, 550); }
-      }
-      requestDraw(); armIdle();
+      graphData = data;
+      applyGraph(first);
     } catch (error) {
       if (!disposed && version === generation) { status.textContent = `Could not load the map: ${error.message}`; status.className = 'inline-error'; }
     }
@@ -770,7 +830,8 @@ export function mountGraph(host, { project, api, go }) {
   return { reload, unmount() {
     disposed = true; generation++; cancelAnimationFrame(frame); clearTimeout(idleTimer); clearTimeout(saveTimer); clearTimeout(fallbackDraw);
     // Flush final pin locations without retaining the detached graph through a timer.
-    try { if (fingerprint) localStorage.setItem(storageKey, JSON.stringify({ ...settings, hidden: [...hidden], pins: Object.fromEntries(items.filter(i => i.pinned).map(i => [i.id, [i.x, i.y, settings.flat ? (i.spatialZ ?? 0) : i.z]])) })); } catch { /* Optional storage. */ }
+    rememberPins();
+    try { if (fingerprint) localStorage.setItem(storageKey, JSON.stringify({ ...settings, hidden: [...hidden], pins: storedPins })); } catch { /* Optional storage. */ }
     abort.abort(); resizeObserver.disconnect(); intersectionObserver.disconnect(); themeObserver.disconnect();
     if (document.fullscreenElement === root) document.exitFullscreen().catch(() => {});
   } };
