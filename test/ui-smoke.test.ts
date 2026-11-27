@@ -197,6 +197,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
   const fetch = httpFetch(agent);
   const pending = new Set<Promise<Response>>();
   const requests: string[] = [];
+  let allowStartSelection = false;
   const frames = new Map<number, FrameRequestCallback>();
   let frameId = 0;
 
@@ -228,7 +229,8 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
     fetch: (path: string, options?: Parameters<typeof fetch>[1]) => {
       const url = new URL(path, origin);
       assert.equal(url.origin, origin);
-      assert.equal(options?.method ?? 'GET', 'GET', 'page opens should only read demo data');
+      if (!allowStartSelection || options?.method !== 'POST' || !url.pathname.endsWith('/start-selection'))
+        assert.equal(options?.method ?? 'GET', 'GET', 'page opens should only read demo data');
       requests.push(url.pathname);
       const request = fetch(url.href, options).then(async response => {
         // Drain the response before tracking it as complete so background mounts can settle.
@@ -321,6 +323,32 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       if (name === 'graph') assert.doesNotMatch(view.querySelector('[data-status]')!.textContent, /Loading the map|Could not load the map/);
     });
   }
+
+  await t.test('Start these starts two selected backlog tasks through the server', async () => {
+    const picked = await Promise.all(['Check map labels', 'Check download labels'].map(title =>
+      store.createTask(task.project, { title, request: title, backlog: true })));
+    await open(paths.tickets);
+    for (const item of picked) {
+      const checkbox = view.querySelector(`[data-batch-pick="${item.id}"]`) as Element & { onchange: () => void };
+      assert.ok(checkbox, `expected a pick box for ${item.title}`);
+      checkbox.checked = true;
+      checkbox.onchange();
+    }
+    const form = view.querySelector('#queue-start') as Element & { onsubmit: (event: Event) => Promise<void> };
+    assert.ok(form, 'expected the start form');
+    const button = form.querySelector('button[type="submit"]')!;
+    assert.equal(button.textContent, 'Start these');
+    assert.ok(!button.hasAttribute('disabled'));
+    allowStartSelection = true;
+    try {
+      await form.onsubmit(new Event('submit', { cancelable: true }));
+      assert.ok(requests.includes('/api/projects/field-guide/start-selection'));
+      assert.equal(view.querySelector('#queue-message')!.textContent, 'Started 2 tasks.');
+      for (const item of picked) assert.ok(!(await store.getTask(item.id)).backlog);
+    } finally {
+      allowStartSelection = false;
+    }
+  });
 
   await t.test('a late feature review does not redirect after leaving Finish feature', async subtest => {
     const { promise: requested, resolve: markRequested } = Promise.withResolvers<void>();
