@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { acquireBuildSlot, checkAdmission, runningChecks, enterSerialTestPhase, heavyLane, queueBuild } from '../src/worker/build-queue.ts';
+import { acquireBuildSlot, checkAdmission, runningChecks, enterSerialTestPhase, heavyLane, queueBuild, reserveTryStart } from '../src/worker/build-queue.ts';
 import { observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
 
 const idle: Reading = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
@@ -65,14 +65,20 @@ test('an owner Try it jumps queued checks, which keep their arrival order', asyn
   async function enqueue(id: string, kind: 'task-check' | 'try-owner') {
     const blocked = Promise.withResolvers<string>();
     const slot = queueBuild(id, signal, undefined, { label: id, kind, onWait: blocked.resolve });
-    await blocked.promise;
+    assert.match(await blocked.promise, kind === 'try-owner' ? /Starting after the check for building finishes/ : /Waiting for Try it to start/);
     return slot;
   }
+  const started = reserveTryStart('owner build'); t.after(started);
   const a = await enqueue('check A', 'task-check'), b = await enqueue('check B', 'task-check');
   const owner = await enqueue('owner build', 'try-owner');
   assert.deepEqual(heavyLane().waiting, ['owner build', 'check A', 'check B']);
-  release();
-  for (const [slot, label] of [[owner, 'owner build'], [a, 'check A'], [b, 'check B']] as const) {
+  await release();
+  const ownerDone = await owner.ready;
+  t.after(ownerDone);
+  assert.deepEqual(heavyLane().running, ['owner build']);
+  await ownerDone();
+  started();
+  for (const [slot, label] of [[a, 'check A'], [b, 'check B']] as const) {
     const done = await slot.ready;
     assert.deepEqual(heavyLane().running, [label]);
     await done();

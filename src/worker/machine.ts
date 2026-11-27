@@ -74,16 +74,19 @@ export function busyReason(r: Reading) {
   if (r.pressure) metrics.push(`${r.pressure} memory pressure`);
   return `The Mac is busy (${metrics.join(', ')}); starting when it calms down`;
 }
-export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachineWait, pollMs = 15000, onWait }: {
-  maxWaitMs?: number; pollMs?: number; onWait?: (reason: string) => unknown;
+export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachineWait, pollMs = 15000, onWait, criticalOnly = false }: {
+  maxWaitMs?: number; pollMs?: number; onWait?: (reason: string) => unknown; criticalOnly?: boolean;
 } = {}) {
   const end = Date.now() + maxWaitMs;
   let notified = false;
   for (;;) {
     signal.throwIfAborted();
     const reading = await readMachine();
-    if (!overloaded(reading)) return { cleared: true, reading };
-    if (!notified) { notified = true; await onWait?.(busyReason(reading)); }
+    if (!(criticalOnly ? reading.pressure === 'critical' : overloaded(reading))) return { cleared: true, reading };
+    if (!notified) {
+      notified = true;
+      await onWait?.(criticalOnly ? 'The Mac is busy (critical memory pressure)' : busyReason(reading));
+    }
     const remaining = end - Date.now();
     if (remaining <= 0) return { cleared: false, reading };
     await sleep(Math.min(pollMs, remaining), undefined, { signal });
@@ -129,11 +132,11 @@ export function trackLight(kind: LightKind, label: string, waiting = false) {
   light.add(entry);
   return { start() { entry.waiting = false; }, untrack() { light.delete(entry); } };
 }
-export async function admitLight(kind: LightKind, label: string, signal: AbortSignal, onWait?: (reason: string) => unknown, maxWaitMs?: number, job?: Job) {
+export async function admitLight(kind: LightKind, label: string, signal: AbortSignal, onWait?: (reason: string) => unknown, maxWaitMs?: number, job?: Job, criticalOnly = false) {
   const observe = job && shadowJobNeeds(job, label);
   const entry = trackLight(kind, label, true);
   try {
-    if (kind !== 'chat') await waitForMachine(signal, { onWait: reason => { observe?.('wait', reason); return onWait?.(reason); }, maxWaitMs });
+    if (kind !== 'chat') await waitForMachine(signal, { onWait: reason => { observe?.('wait', reason); return onWait?.(reason); }, maxWaitMs: criticalOnly ? Infinity : maxWaitMs, criticalOnly });
     signal.throwIfAborted();
     entry.start();
     observe?.('start', 'The light lane admitted the job.');

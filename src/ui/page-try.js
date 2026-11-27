@@ -35,13 +35,13 @@ export function sendBackNote(note, steps, checked) {
 }
 
 function trySteps(target, run) {
-  const fast = target.status === "ready", web = target.testCopy;
+  const fast = target.status === "ready";
   const full = !fast && target.status !== "test";
   if (!run) return [
     ["Build", full ? "Next" : "Not needed"],
-    ["Install and launch", web ? "Open the test copy" : fast ? "Launch installed app" : "After the build"],
+    ["Install and launch", fast ? "Launch installed app" : "After the build"],
     ["Load this task’s code", full ? "Included in the build" : "After launch"],
-    ["Confirm the app loaded it", fast ? "Wait for the bundle request" : web ? "Open the test copy and check the change" : "Check it yourself"],
+    ["Confirm the app loaded it", fast ? "Wait for the bundle request" : "Check it yourself"],
   ];
   return [
     ["Build", run.mode === "fast" ? "Not needed" : run.queued ? "Waiting" : run.running ? "Running" : run.exit === 0 ? "Finished" : run.exit ? "Failed" : "Stopped"],
@@ -60,6 +60,8 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   const statuses = new Map((local.targets || []).map(target => [target.name, target]));
   const info = selected && statuses.get(selected.name);
   const active = selected && run?.target === selected.name ? run : undefined;
+  const web = active?.testCopy ?? info?.testCopy;
+  const address = web && active?.output?.match(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s<>"']*)?(?=\s|$)/i)?.[0];
   const disabled = local.busy || pending ? "disabled" : "";
   const button = (target, label, mode, cls = "quiet") => `<button class="${cls}" data-try-start="${esc(target)}" data-mode="${mode}" ${disabled}>${label}</button>`;
   const steps = task.check_steps || [];
@@ -67,22 +69,24 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
     <h2>Try it</h2>
     ${targets.length ? `<div class="try-targets">${targets.map(({ name }) => {
       const target = statuses.get(name);
-      const [label, tone] = statusWords[target?.status] || ["Checking availability", "quiet"];
+      const [label, tone] = active?.running && active.target === name
+        ? [active.queued ? "Waiting to start" : web ? "Test copy" : "Try it in progress", "quiet"]
+        : statusWords[target?.status] || ["Checking availability", "quiet"];
       return `<div class="card"><button class="quiet" data-keep="try-target-${esc(name)}" aria-pressed="${selected?.name === name}" data-try-select="${esc(name)}" ${run?.running ? "disabled" : ""}>${esc(name)}</button>
         <p><span class="state tone-${tone}">${label}</span></p>
-        <p class="hint">${esc(target ? target.installed + ". " + target.reason : local.statusError || "Checking what this target can run.")}</p></div>`;
+        ${active?.running && active.target === name ? "" : `<p class="hint">${esc(target ? target.installed + ". " + target.reason : local.statusError || "Checking what this target can run.")}</p>`}</div>`;
     }).join("")}</div>` : `<p class="empty">No targets are set up. <a href="/p/${esc(task.project)}/settings">Add a Try it command in Project settings</a>.</p>`}
     ${selected ? `<div class="card">
       <h3>${esc(selected.name)}</h3>
       ${local.busy ? '<p class="hint" role="status">Updating Try it…</p>' : ""}
-      ${info || active ? `<ol>${trySteps(info || {}, active).map(([step, value]) => `<li>${step}. <strong>${value}.</strong></li>`).join("")}</ol>` : ""}
-      ${run?.running ? `<p class="hint">${esc(run.reason)}</p>` : `<p class="hint">${info?.status === "ready" ? "Usually a few seconds." : info?.status === "test" ? "Startup time depends on the test command." : project?.build_speed?.last ? "Last full build took " + duration(project.build_speed.last.ms) + "." : "Foreman has no full-build time for this project yet."}
+      ${!web && !active?.queued && (info || active) ? `<ol>${trySteps(info || {}, active).map(([step, value]) => `<li>${step}. <strong>${value}.</strong></li>`).join("")}</ol>` : ""}
+      ${run?.running ? `<p class="hint" role="status">${address && !active.queued ? "Open the test copy at " + webLinks(esc(address)) : esc(run.reason)}</p>` : `<p class="hint">${info?.status === "ready" ? "Usually a few seconds." : web ? "Start the test copy to check this task." : project?.build_speed?.last ? "Last full build took " + duration(project.build_speed.last.ms) + "." : "Foreman has no full-build time for this project yet."}
         ${project?.build_speed?.next && project.build_speed.next.why !== "nothing built yet" ? "Next full build: " + esc(project.build_speed.next.why) + "." : ""}</p>`}
       ${active?.verification === "failed" ? '<p class="inline-error" role="alert">The app did not load this task’s code. Build and try to install a fresh copy.</p>' : ""}
       ${active?.confirmed_at ? `<p role="status"><span class="state tone-good">Confirmed</span> The app loaded this task’s code at <time datetime="${esc(active.confirmed_at)}">${esc(new Date(active.confirmed_at).toLocaleString())}</time>.</p>` : ""}
       <div class="actions">${run?.running ? `<button class="quiet" data-try-stop ${disabled}>Stop</button>${run.mode === "fast" ? button(run.target, active?.verification === "failed" ? "Build and try" : "Do a full build instead", "full", active?.verification === "failed" ? "primary" : "quiet") : ""}`
         : !info && !local.statusError ? "" : info && ["ready", "test"].includes(info.status) && active?.verification !== "failed"
-          ? button(selected.name, "Try it now", "", "primary") + button(selected.name, "Full build", "full")
+          ? button(selected.name, "Try it now", "", "primary") + (web && !selected.fast ? "" : button(selected.name, "Full build", "full"))
           : button(selected.name, "Build and try", "full", "primary")}</div>
     </div>` : run?.running ? `<p class="hint">${esc(run.reason)}</p><button class="quiet" data-try-stop ${disabled}>Stop</button>` : ""}
     ${run?.log || run?.output ? `<details class="adv" id="try-build-log"><summary>Watch the build</summary><p class="hint">Shows output from the current or last run.</p><pre class="log" data-log="try-${id}"><code>${webLinks(esc(run.output || "Waiting for output…"))}</code></pre></details>` : ""}

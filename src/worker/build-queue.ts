@@ -37,6 +37,12 @@ interface Admission {
 const root = () => process.env.FOREMAN_BUILD_LOCK_DIR || join(tmpdir(), `foreman-native-build-${process.getuid?.() ?? 'user'}`);
 const file = (dir: string, token: string) => join(dir, `owner-${token}.json`);
 const active = new Map<string, { base: string; job: Job; releasing: boolean }>();
+const ownerStarts = new Set<{ id: string }>();
+export function reserveTryStart(id: string) {
+  const request = { id };
+  ownerStarts.add(request);
+  return () => { ownerStarts.delete(request); };
+}
 const kind = (job: Job) => job.kind ?? 'task-check';
 const label = (job: Job) => job.label ?? `a build for ${job.id}`;
 const priority = (job: Job) => job.interrupted ? 0.75 : weight(kind(job)).priority;
@@ -236,9 +242,18 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
     state.pending.push(job);
   }, signal);
   let checked = false, deadline: number | undefined;
+  const ownerTry = kind(job) === 'try-owner';
+  const ownerStarting = () => !job.build_pid && !ownerTry && kind(job) !== 'release' && ownerStarts.values().next().value;
   try {
     for (;;) {
       if (checksHeld(job) && opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
+      const request = ownerStarting();
+      if (request) {
+        await notify(request.id, 'Waiting for Try it to start for ' + request.id, 'queue');
+        checked = false;
+        await sleep(100, undefined, { signal });
+        continue;
+      }
       const refreshed = await opts.refreshTests?.();
       if (refreshed) {
         job.tests = refreshed.tests;
@@ -272,6 +287,7 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         }
         const ahead = blocker(job, state.holders, state.pending);
         if (ahead) return { ahead };
+        if (ownerStarting()) return {};
         if (!checked && !job.build_pid) return {};
         if (checksHeld(job)) return { paused: true };
         state.pending = state.pending.filter(other => other.token !== job.token);
@@ -302,13 +318,15 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         const releasing = (!queued || running) && kind(holder) === 'release';
         const detail = opts.preparing && isCheck(other) ? ` (${opts.preparing} after the test run)` : '';
         const reason = releasing ? 'Waiting for the release to finish'
+          : ownerTry && (!queued || running) ? `Starting after ${isCheck(holder) ? 'the check for ' + holder.id : label(holder)} finishes`
           : `Waiting its turn: ${label(holder)} ${!queued || running ? 'is running' : 'is queued'}, ${count} ahead${detail}`;
-        await notify(other.id, reason, releasing ? 'release' : 'queue');
+        await notify(ownerTry ? holder.id : other.id, reason, releasing ? 'release' : 'queue');
         checked = false;
         await sleep(100, undefined, { signal });
       } else {
+        if (ownerStarting()) continue;
         deadline ??= opts.clearBy ?? Date.now() + (opts.maxWaitMs ?? maxMachineWait);
-        const { cleared } = await waitForMachine(signal, { maxWaitMs: Math.max(0, deadline - Date.now()), pollMs: opts.pollMs, onWait: reason => notify(undefined, reason, 'machine') });
+        const { cleared } = await waitForMachine(signal, { criticalOnly: ownerTry, maxWaitMs: ownerTry ? Infinity : Math.max(0, deadline - Date.now()), pollMs: opts.pollMs, onWait: reason => notify(undefined, reason, 'machine') });
         if (!cleared && opts.clearBy !== undefined) throw new MachineStillBusy();
         checked = true;
       }

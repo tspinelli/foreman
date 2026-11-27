@@ -16,7 +16,7 @@ import { subscriptionEnvironment, processGroupAlive } from './runner.ts';
 import { prepareCopy, buildDirectory } from './preparation.ts';
 import { jobScope, trackJob, tryJob } from './job-needs.ts';
 import { heldCommand, ownsCommand, stopCommand, findBuilds } from './command.ts';
-import { queueBuild, markBuildPid, type BuildRelease } from './build-queue.ts';
+import { queueBuild, markBuildPid, reserveTryStart, type BuildRelease } from './build-queue.ts';
 import { admitLight, trackLight } from './machine.ts';
 import { nativeChange, syncBuildCopy, verifyBuildTree, nativeFingerprint, nativeBuilds, fingerprintDifferences, saveBuild, buildSpeed } from './build-copy.ts';
 export { nativeDefaults } from './build-copy.ts';
@@ -143,7 +143,7 @@ export class TryManager {
     }
     const reason = native && (!native.endsWith('.') ? `This task changed native files (${native}).` : native);
     if (!simulator) return {
-      status: target.fast && task.base && !native ? 'test' : 'build',
+      status: (target.fast && task.base && !native) || (!target.fast && target.full.includes('{port}')) ? 'test' : 'build',
       installed: 'Runs in the test copy',
       testCopy: true,
       reason: reason || (matchingBuild ? 'This task changes nothing native since the last build.'
@@ -166,6 +166,7 @@ export class TryManager {
     }));
   }
   async start(id: string, input: any, owner = true): Promise<Task> {
+    let releaseStart = owner ? reserveTryStart(id) : undefined;
     this.#starting++;
     return this.#serial(async () => {
       if (this.#closed) throw new ForemanError('Foreman is shutting down.', 409);
@@ -208,8 +209,9 @@ export class TryManager {
         const full = own || input.force === true || input.mode === 'full';
         const preview = full ? undefined : await this.#targetStatus(project, task, cwd, target);
         const mode = preview && (preview.status === 'ready' || preview.status === 'test') ? 'fast' : 'full';
+        const testCopy = preview ? 'testCopy' in preview : !own && !await simulatorTarget(target, cwd);
         const reason = own ? "Running your command in this task's copy of the code." :
-          preview?.reason || 'Building the app because you asked for a full build.';
+          testCopy && mode === 'fast' ? 'Starting the test copy' : preview?.reason || 'Building the app because you asked for a full build.';
         const simulator = preview && 'simulator' in preview ? preview.simulator : undefined;
         const expo = preview && 'expo' in preview ? preview.expo : undefined;
         const verification = mode === 'fast' && simulator?.device && simulator.scheme
@@ -220,21 +222,22 @@ export class TryManager {
             await this.#stop(ctx, ctx.id === id ? 'Stopped the previous Try-it command.' : 'Stopped trying this because you started trying another task.');
           }
         }
-        let command = mode === 'fast' ? target.fast! : target.full;
+        let command = mode === 'fast' ? target.fast ?? target.full : target.full;
         if (verification?.command) command = verification.command + ' --port ' + verification.port;
         if (command.includes('{port}')) command = command.replaceAll('{port}', String(verification?.port ?? await tryPort()));
         const log = join(dirname(await this.store.taskFile(id)), 'try.log');
-        const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, verification: verification ? 'waiting' : undefined, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
+        const ctx: Trying = { id, own: Boolean(own), value: { since: new Date().toISOString(), running: true, output: '', target: target.name, mode, testCopy, verification: verification ? 'waiting' : undefined, reason, command, cwd, log }, buffer: '', stopping: false, controller: new AbortController(), done: Promise.resolve(), pending: Promise.resolve() };
         ctx.dispose = dispose; dispose = undefined;
         this.#commands.set(id, ctx);
         const waiting = Promise.withResolvers<void>();
-        ctx.launching = this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve, verification);
+        ctx.launching = this.#launch(ctx, project, task, cwd, command, owner, waiting.resolve, verification, releaseStart);
+        releaseStart = undefined;
         // Return the first persisted wait or the started command, outside the manager lock.
         return { response: Promise.race([waiting.promise, ctx.launching]) };
       } finally { await dispose?.(); }
-    }).then(async ({ response }) => { await response; return this.store.getTask(id); }).finally(() => { this.#starting--; });
+    }).then(async ({ response }) => { await response; return this.store.getTask(id); }).finally(() => { releaseStart?.(); this.#starting--; });
   }
-  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void, verification?: Parameters<typeof confirmTaskBundle>[0] & { command?: string | false }) {
+  async #launch(ctx: Trying, project: Project, task: Task, cwd: string, command: string, owner: boolean, waiting: () => void, verification: (Parameters<typeof confirmTaskBundle>[0] & { command?: string | false }) | undefined, releaseStart?: () => void) {
     const reason = ctx.value.reason, signal = ctx.controller.signal;
     let acceptingWait = true;
     const onWait = async (text: string, holder = 'the Mac') => {
@@ -311,7 +314,7 @@ export class TryManager {
       if (ctx.value.mode === 'full' && !command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
       ctx.value.command = command;
       if (ctx.value.mode === 'fast') {
-        ctx.untrack = await admitLight('try', 'Try it for ' + ctx.id, signal, onWait, undefined, tryJob(this.store, project.id, ctx.value, owner));
+        ctx.untrack = await admitLight('try', 'Try it for ' + ctx.id, signal, onWait, undefined, tryJob(this.store, project.id, ctx.value, owner), owner);
         acceptingWait = false;
         resume();
       }
@@ -366,6 +369,7 @@ export class TryManager {
         await this.#save(ctx);
         signal.throwIfAborted();
         child.stdin.end('start\n');
+        releaseStart?.();
         const saveConfirmation = async (confirmed?: string) => {
           if (signal.aborted || !ctx.value.running || ctx.value.verification !== 'waiting') return;
           ctx.value.verification = confirmed ? 'confirmed' : 'failed';
@@ -395,7 +399,7 @@ export class TryManager {
           await this.#save(ctx);
         }
       } finally { await this.#finish(ctx); }
-    }
+    } finally { releaseStart?.(); }
   }
   async #stop(ctx: Trying, text: string) {
     ctx.stopping = true; clearTimeout(ctx.timer);

@@ -289,7 +289,7 @@ test('Fixed build copies preserve task trees, reuse preparation, fingerprint ins
   await run(second.id);
   assert.equal((await readFile(counter, 'utf8')).trim().split('\n').length, 2);
   const fast = await run(second.id, false);
-  assert.equal(fast.mode, 'fast'); assert.equal(fast.cwd, await realpath(tree2)); assert.match(fast.reason, /changes nothing native/);
+  assert.equal(fast.mode, 'fast'); assert.equal(fast.cwd, await realpath(tree2)); assert.equal(fast.reason, 'Starting the test copy');
   await writeFile(join(tree2, 'ios/x.m'), 'different native');
   const changed = await run(second.id, false);
   assert.equal(changed.mode, 'full'); assert.match(changed.reason, /ios\/x.m/);
