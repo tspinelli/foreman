@@ -1,3 +1,4 @@
+import { isolationFiles } from '../core/test-isolation.ts';
 import { createHash } from 'node:crypto';
 import { availableParallelism } from 'node:os';
 import { lstat, readFile, realpath } from 'node:fs/promises';
@@ -333,6 +334,7 @@ export async function testConcurrency(store: ForemanStore, project: Project) {
 }
 export interface TestRun {
   command: string; full: boolean; files: string[]; skipped: number; reason?: string;
+  refreshIsolation?: () => Promise<TestRun | undefined>;
   native?: boolean; runnerSelected?: boolean; nativeTemplate?: string; folder?: string; node?: { template: string; alone: string[]; concurrency: number; retryFile?: (file: string) => string };
 }
 export function testSlot(run: TestRun | undefined, command: string, project: Project): BuildOptions['tests'] {
@@ -376,13 +378,12 @@ export function nodeCommand(node: NonNullable<TestRun['node']>, files: string[],
   if (!alone.length) return group(files, node.concurrency);
   return '(' + group(parallel, node.concurrency) + '); first=$?; ' + serialCommand(group(alone, 1)) + '; last=$?; test "$first" -eq 0 && test "$last" -eq 0';
 }
-async function testsThatRunAlone(store: ForemanStore, project: Project, cwd: string, tests: string[], signal: AbortSignal) {
+async function testsThatRunAlone(project: Project, cwd: string, tests: string[], signal: AbortSignal) {
   const list = 'test/fixtures/run-alone.json';
   const tracked = await git(cwd, ['ls-files', '-z', '--', list], signal);
   const defaults = tracked ? JSON.parse(await textFile(await safePath(cwd, list), '[]')) : [];
   if (!fileList(defaults)) throw new Error('The tracked run-alone list must contain project-relative test paths.');
-  const learned = (await store.getProject(project.id)).gates?.tests_alone ?? [];
-  return [...new Set([...defaults, ...learned])].filter(file => tests.includes(file));
+  return [...new Set([...defaults, ...isolationFiles(project)])].filter(file => tests.includes(file));
 }
 export async function planTests(store: ForemanStore, project: Project, cwd: string, changed: string[], signal: AbortSignal, landing = false, base = 'HEAD'): Promise<TestRun | undefined> {
   const full = fullSuite(project);
@@ -436,8 +437,15 @@ export async function planTests(store: ForemanStore, project: Project, cwd: stri
     }
   }
   const nodeTemplate = template.replace(/\s+--test-concurrency(?:=|\s+)\d+\b/g, '');
+  const policy = await store.getProject(project.id);
+  const isolation = isolationFiles(policy).join('\n');
+  const refreshIsolation = async () => {
+    const latest = await store.getProject(project.id);
+    if (isolationFiles(latest).join('\n') !== isolation)
+      return planTests(store, project, cwd, changed, signal, landing, base);
+  };
   const node = /^(?:[\w./-]*\/)?node\s+--test(?:\s+--[\w-]+(?:=[\w./@-]+)?)*\s+\{files\}$/.test(gateScope(nodeTemplate)?.tool ?? nodeTemplate) ? {
-    template: nodeTemplate, alone: await testsThatRunAlone(store, project, cwd, tests, signal), concurrency,
+    template: nodeTemplate, alone: await testsThatRunAlone(policy, cwd, tests, signal), concurrency,
   } : undefined;
   const selection = forceFull || native && inputs.length
     ? { full: true, files: tests, skipped: 0, reason: forceFull ? 'Full-suite checks are enabled at landing.' : 'Changed paths are outside the related-test command folder.' }
@@ -449,7 +457,7 @@ export async function planTests(store: ForemanStore, project: Project, cwd: stri
   const result = runFull ? { ...selection, full: true, skipped: 0, files: tests, reason: selection.reason || 'A selected test is outside the configured full suite or command folder.', command: native ? withWorkers(full) : full }
     : { ...selection, command: [syntax, expand(explicitTemplate, selection.files)].filter(Boolean).join(' && ') };
   if (!node) return { ...result, native, nativeTemplate: explicitTemplate, folder: scope?.dir };
-  if (!runFull) return { ...result, node, command: [syntax, nodeCommand(node, result.files)].filter(Boolean).join(' && ') };
+  if (!runFull) return { ...result, node, refreshIsolation, command: [syntax, nodeCommand(node, result.files)].filter(Boolean).join(' && ') };
   if (simple) {
     const concurrency = node.alone.length && (!patterns.length || patterns.some(pattern => paths.some(file => file.startsWith(join(folder, pattern) + '/')))) ? 1 : node.concurrency;
     const shell = quoteCommand(fileURLToPath(new URL('./test-script-shell.sh', import.meta.url)));
@@ -458,15 +466,28 @@ export async function planTests(store: ForemanStore, project: Project, cwd: stri
       ' FOREMAN_TEST_CONCURRENCY=' + concurrency + ' FOREMAN_TEST_ALONE=' + quoteCommand('\n' + alone.join('\n') + '\n');
     const run = (only: string) => prefix + env + ' FOREMAN_TEST_FILE=' + quoteCommand(only) + ' ' +
       (npm ? 'npm_config_script_shell=' + shell + ' npm test' : shell + ' -c ' + quoteCommand(script));
-    return { ...result, folder, files: suiteFiles ?? tests,
+    return { ...result, folder, refreshIsolation, files: suiteFiles ?? tests,
       node: { ...node, concurrency, template: prefix + 'node --test {files}', retryFile: file => run(relative(folder, file)) }, command: run('') };
   }
   if (/^(?:\S*\/)?node --test$/.test(fullTool)) {
     const concurrency = node.alone.length ? 1 : node.concurrency;
-    return { ...result, node: { ...node, concurrency }, command: concurrency === 1 ? serialCommand(full + ' --test-reporter=tap --test-concurrency=1') : full + ' --test-reporter=tap --test-concurrency=' + concurrency };
+    return { ...result, refreshIsolation, node: { ...node, concurrency }, command: concurrency === 1 ? serialCommand(full + ' --test-reporter=tap --test-concurrency=1') : full + ' --test-reporter=tap --test-concurrency=' + concurrency };
   }
   return result;
 }
+export function nodeFailures(run: TestRun, output: string, cwd: string) {
+  return [...stripVTControlCharacters(output).matchAll(/^ *not ok \d+ - ([^\n]*)\n([\s\S]*?)(?=^ *[.]{3}\s*$|^ *(?:#|(?:not )?ok \d+)|$(?![\s\S]))/gm)]
+    .map(([, name, block]) => {
+      const location = /^ *location: ['"]?(.+?):\d+:\d+['"]?\s*$/m.exec(block)?.[1];
+      const path = location?.startsWith('file:///') ? fileURLToPath(location) : (location ?? name).replace(/^\.\//, '');
+      const file = run.files.find(file => path === file || path === join(cwd, file) || path === relative(run.folder ?? '.', file));
+      const error = /^ *error: +([^\n]+)(?:\n +([^\n]+))?/m.exec(block);
+      const reason = error ? (/^[|>][-+]? *$/.test(error[1]) ? error[2] : error[1])
+        : /^ *(?:failureType|code): +([^\n]+)/m.exec(block)?.[1];
+      return { file, test: name.slice(0, 500), failure: (reason ?? 'The Node test runner reported a failure.').slice(0, 1000) };
+    });
+}
+
 export function failedTestFiles(run: TestRun | undefined, output: string, cwd: string) {
   if (!run) return [];
   if (run.native) {
@@ -478,13 +499,8 @@ export function failedTestFiles(run: TestRun | undefined, output: string, cwd: s
     }));
   }
   if (!run.node) return [];
-  const failures = stripVTControlCharacters(output).split(/^\s*not ok \d+[^\n]*\n/gm).slice(1);
-  const files = failures.map(block => {
-    const location = /^\s*location: ['"]?(.+?):\d+:\d+['"]?\s*$/m.exec(block.split('...\n')[0])?.[1];
-    const path = location?.startsWith('file:///') ? fileURLToPath(location) : location;
-    return run.files.find(file => path === file || path === join(cwd, file));
-  });
-  return files.every(Boolean) ? [...new Set(files as string[])] : [];
+  const failures = nodeFailures(run, output, cwd);
+  return failures.every(entry => entry.file) ? [...new Set(failures.map(entry => entry.file!))] : [];
 }
 export function baselineCommand(run: TestRun, files: string[], template: string) {
   if (run.node?.retryFile && files.length) return 'code=0; ' + files.map(file => '(' + run.node!.retryFile!(file) + ') || code=1').join('; ') + '; exit "$code"';

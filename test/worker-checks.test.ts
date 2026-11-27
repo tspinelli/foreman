@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { writeFile, readFile, mkdir } from 'node:fs/promises';
+import { writeFile, readFile, mkdir, unlink } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Gate } from '../src/core/types.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
-import { readMachine, setMachineReader } from '../src/worker/machine.ts';
+import { observeCheck, readMachine, setMachineReader } from '../src/worker/machine.ts';
+import { learnedIsolation } from '../src/core/test-isolation.ts';
+import { confirmNodeFailures } from '../src/worker/test-isolation.ts';
 import { recordTestUpdates, testVerdicts } from '../src/worker/test-updates.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
 
@@ -218,15 +220,52 @@ test('native check diagnostics retain relative paths when run in the build copy'
   assert.match(log, /\/trial\/_build\/ios\/Foo\.m:12:/);
 });
 
-test('scenario: related gate learns a parallel failure, then landing runs the complete suite when opted in', async t => {
+test('a Node run records overload that starts during the check', async t => {
+  const idle = await readMachine();
+  let load = 0;
+  setMachineReader(() => ({ ...idle, load: [load, 0, 0] }));
+  t.after(() => setMachineReader(() => idle));
+  const result = await observeCheck(async () => {
+    load = idle.cores * 2;
+    return { exit: 1, output: "not ok 1 - slow case\n  ---\n  location: 'example.test.ts:1:1'\n  error: 'timed out'\n  ...\n" };
+  }, true);
+  assert.equal(result.busy, true);
+  assert.equal(result.exit, 1);
+});
+
+test('an overloaded isolated confirmation keeps a failure even when its diagnostic matches the baseline', async t => {
+  const { store } = await fixture(t);
+  const tests = { command: 'node --test example.test.js', files: ['example.test.js'], full: false, skipped: 0,
+    node: { template: 'node --test {files}', alone: [], concurrency: 1 } };
+  const output = 'not ok 1 - example.test.js\n';
+  const result = await confirmNodeFailures(store, 'trial', 'trial-0001', tests, output, '.', [], [], ['FAIL example.test.js'], false,
+    async () => ({ exit: 1, output, busy: true }));
+  assert.deepEqual(result.confirmed, ['FAIL example.test.js']);
+  assert.deepEqual(result.flaky, []);
+  assert.deepEqual((await store.getProject('trial')).test_isolation ?? [], []);
+});
+
+for (const mode of ['calm', 'busy flaky', 'busy persistent']) test(
+  'scenario: related gate learns a parallel failure, then landing runs the complete suite when opted in: ' + mode, async t => {
   const f = await fixture(t, 'Fix answer.js', true);
-  const marker = JSON.stringify(join(f.root, 'attempt'));
+  const attempt = join(f.root, 'attempt');
+  const marker = JSON.stringify(attempt);
+  const idle = await readMachine();
+  let observedOverload = false;
+  setMachineReader(fresh => {
+    // Report the spike to the running check's sampler. The baseline and
+    // confirmation still use normal admission and run after the load clears.
+    const busy = fresh && mode !== 'calm' && !observedOverload && existsSync(attempt);
+    observedOverload ||= busy;
+    return { ...idle, pressure: 'normal', load: [busy ? idle.cores * 2 : 0, 0, 0] };
+  });
+  t.after(() => setMachineReader(() => idle));
   await writeFile(join(f.repo, 'sometimes.test.js'), `
     import test from 'node:test';
     import { existsSync, writeFileSync } from 'node:fs';
     import { answer } from './answer.js';
     test('needs isolation', () => {
-      if (answer === 42 && !existsSync(${marker})) { writeFileSync(${marker}, 'first attempt'); throw Error('first attempt'); }
+      if (answer === 42 && (${mode === 'busy persistent'} || !existsSync(${marker}))) { writeFileSync(${marker}, 'first attempt'); throw Error('first attempt'); }
     });
   `);
   for (const file of ['other.test.js', 'extra.test.js']) await writeFile(join(f.repo, file), '');
@@ -235,13 +274,46 @@ test('scenario: related gate learns a parallel failure, then landing runs the co
   await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 1, test_files_at_once: 3 });
   await f.store.writeProject({ ...project, checks: [], gates: { tests: 'node --test {files}', tests_full: 'node --test *.test.js', tests_full_at_landing: true, test_files_at_once: 2 } });
   await f.start();
+  if (mode === 'busy persistent') {
+    const result = await until(async () => (await f.store.readEvents(f.task.id)).find(
+      event => event.data.gate === 'tests' && ['check-passed', 'check-failed'].includes(event.type)));
+    assert.equal(result.type, 'check-failed');
+    assert.equal(observedOverload, true);
+    assert.match(result.text, /needs isolation/);
+    assert.doesNotMatch(result.text, /flaky/i);
+    const { run } = (await f.store.readRuns(f.task.id)).find(run => run.step === 'code')!;
+    const replay = await readFile(join(dirname(await f.store.taskFile(f.task.id)), 'runs', String(run), 'gate-tests-0-rerun-0.log'), 'utf8');
+    assert.match(replay, /not ok \d+ - needs isolation/);
+    assert.deepEqual((await f.store.getProject('trial')).test_isolation ?? [], []);
+    return;
+  }
   const ready = await f.state('ready'), gate = ready.gates.find((g: Gate) => g.key === 'tests');
   assert.deepEqual(gate.tests_ran, ['answer.test.js', 'sometimes.test.js']);
   assert.equal(gate.tests_skipped, 2);
   assert.match(gate.command, /--test-concurrency=2/);
-  assert.match(gate.detail, /flaky.*Will run alone/);
-  assert.deepEqual((await f.store.getProject('trial')).gates?.tests_alone, ['sometimes.test.js']);
+  assert.match(gate.detail, /flaky/i);
+  assert.deepEqual(learnedIsolation(await f.store.getProject('trial')), []);
+  if (mode === 'busy flaky') {
+    assert.match(gate.detail, /overloaded.*skipped isolation learning/);
+    assert.equal(observedOverload, true);
+    const log = join(dirname(await f.store.taskFile(f.task.id)), 'runs', gate.log);
+    assert.match(await readFile(log, 'utf8'), /^ok \d+ - answer$/m);
+    const replay = await readFile(log.replace('.log', '-rerun-0.log'), 'utf8');
+    assert.match(replay, /^ok \d+ - needs isolation$/m);
+    assert.doesNotMatch(replay, /^ok \d+ - answer$/m);
+    assert.deepEqual((await f.store.getProject('trial')).test_isolation ?? [], []);
+    return;
+  }
+  await unlink(attempt);
   await f.store.transition(f.task.id, 'accept'); await f.state('done');
+  const projectWithEvidence = await f.store.getProject('trial');
+  const [learned] = learnedIsolation(projectWithEvidence);
+  assert.equal(learned.file, 'sometimes.test.js');
+  assert.equal(learned.task, f.task.id);
+  assert.equal(learned.test, 'needs isolation');
+  assert.match(learned.failure, /first attempt/);
+  assert.deepEqual(learnedIsolation(projectWithEvidence, learned.expires), []);
+  assert.deepEqual(await f.store.undoTestIsolation('trial', learned.file), []);
   const events = await f.store.readEvents(f.task.id);
   assert.ok(events.some(e => e.type === 'tests-alone'));
   assert.equal(events.filter(e => e.type === 'check-passed' && e.data.gate === 'tests' && e.data.selected).length, 2);
@@ -489,24 +561,38 @@ test('scenario: waiting for the Mac after check admission spends no task time', 
 
 test('scenario: restarting discards a running check and charges the replay once', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
+  const timeout = 10 * 60 * 1000;
   const marker = join(f.root, 'check-started'), finish = join(f.root, 'finish-check');
   await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [
-    `echo started >> '${marker}'; until test -f '${finish}'; do sleep 0.05; done; sleep 0.2`,
+    `read -r input || :; echo started >> '${marker}'; until test -f '${finish}'; do sleep 0.05; done; sleep 0.2`,
   ] });
   const worker = await f.start();
-  await until(async () => existsSync(marker));
-  const before = (await f.store.getTask(f.task.id)).worker!.spent_ms;
+  const running = await until(async () => {
+    const task = await f.store.getTask(f.task.id);
+    return existsSync(marker) && task.worker?.process && task.worker;
+  }, timeout);
+  const before = running.spent_ms;
+  const updateTask = f.store.updateTask.bind(f.store);
+  let checkpointSpent: number | undefined;
+  t.mock.method(f.store, 'updateTask', async (...args: Parameters<typeof updateTask>) => {
+    const task = await updateTask(...args);
+    if (task.worker?.process?.pid === running.process.pid) checkpointSpent ??= task.worker.spent_ms;
+    return task;
+  });
   await new Promise(resolve => setTimeout(resolve, 1250));
+  await until(async () => checkpointSpent !== undefined, timeout);
+  assert.equal(checkpointSpent, before);
   await worker.stop();
   assert.equal((await f.store.getTask(f.task.id)).worker!.spent_ms, before);
 
-  await new Promise(resolve => setTimeout(resolve, 100));
   await f.start();
-  await until(async () => (await readFile(marker, 'utf8')) === 'started\nstarted\n');
+  await until(async () => (await readFile(marker, 'utf8')) === 'started\nstarted\n', timeout);
+  await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal((await f.store.getTask(f.task.id)).worker!.spent_ms, before);
   await writeFile(finish, '');
-  const ready = await f.state('ready');
+  const ready = await f.state('ready', timeout);
   assert.ok(ready.worker!.spent_ms >= before + 200);
+  assert.equal(await readFile(marker, 'utf8'), 'started\nstarted\n');
 });
 
 test('project check suites wait for one another when enabled', async t => {

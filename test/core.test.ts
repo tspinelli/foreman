@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import syncFs from 'node:fs';
 import fs, { mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { ForemanStore, transition, states, atomicWrite, withLock } from '../src/core/index.ts';
 import type { Task, Action } from '../src/core/index.ts';
 
@@ -60,8 +62,8 @@ test('state table permits exactly the contracted actions and always permits retr
   }
 });
 
-async function eventually(check: () => Promise<boolean>) {
-  const end = Date.now() + 5000;
+async function eventually(check: () => Promise<boolean>, timeout = 5000) {
+  const end = Date.now() + timeout;
   do {
     if (await check()) return;
     await delay(25);
@@ -103,7 +105,16 @@ test('a warm watched scan skips task and chat I/O and refreshes changed paths', 
   const content = await readFile(firstPath, 'utf8');
   const chat = { id: 'test-message', t: first.created, role: 'you', text: 'Please continue.', state: 'sent' } as const;
   await store.saveChat('task', first.id, chat);
-  store.startWatching();
+  // Deliver watch events explicitly so OS event batching cannot invalidate the warm scan.
+  let listener!: (event: 'rename', name: string) => void;
+  const watcher = t.mock.method(syncFs, 'watch', (_root, _options, onChange) => {
+    listener = onChange;
+    return Object.assign(new EventEmitter(), { close() {} });
+  });
+  syncBuiltinESMExports();
+  try { store.startWatching(); }
+  finally { watcher.mock.restore(); syncBuiltinESMExports(); }
+  const changed = (path: string) => listener('rename', relative(store.root, path));
 
   const scan = async () => {
     const tasks = await store.listTasks(project);
@@ -137,32 +148,23 @@ test('a warm watched scan skips task and chat I/O and refreshes changed paths', 
   assert.equal(await store.pendingChat('project', project), undefined);
 
   await atomicWrite(firstPath, content.replace('Original request', 'Edited request'));
-  await eventually(async () => (await store.listTasks(project))[0]?.request === 'Edited request');
+  changed(firstPath);
+  assert.equal((await store.listTasks(project))[0]?.request, 'Edited request');
 
   const added = join(dirname(dirname(firstPath)), 'ibird-9999-external');
   await atomicWrite(join(added, 'task.md'), content.replace(first.id, 'ibird-9999'));
-  await eventually(async () => (await store.listTasks(project)).some(task => task.id === 'ibird-9999'));
+  changed(added);
+  assert.ok((await store.listTasks(project)).some(task => task.id === 'ibird-9999'));
   await rm(added, { recursive: true });
-  await eventually(async () => {
-    try { return !(await store.listTasks(project)).some(task => task.id === 'ibird-9999'); }
-    catch (error) {
-      if ((error as { code?: string }).code === 'NOT_FOUND') return false;
-      throw error;
-    }
-  });
+  changed(added);
+  assert.ok(!(await store.listTasks(project)).some(task => task.id === 'ibird-9999'));
 
   const attachments = join(dirname(firstPath), 'attachments');
   const target = join(store.root, 'attachment-target');
   await mkdir(target);
   await symlink(target, attachments, 'dir');
-  await eventually(async () => {
-    try { await store.listTasks(project); }
-    catch (error) {
-      assert.match(String(error), /Symbolic links are not allowed/);
-      return true;
-    }
-    return false;
-  });
+  changed(attachments);
+  await assert.rejects(store.listTasks(project), /Symbolic links are not allowed/);
 });
 
 // Catches partial reads, lost updates/events, duplicate counters, and markdown section corruption.

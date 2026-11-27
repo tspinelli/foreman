@@ -12,6 +12,7 @@ type TestSlot = { cores: number; budget: number; scope: string; isolated: boolea
 
 export interface BuildOptions {
   tests?: TestSlot;
+  refreshTests?: () => Promise<{ tests?: TestSlot } | undefined>;
   kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
   preparing?: string;
   checkScope?: string; recovery?: string; preserveOnAbort?: () => boolean; rejectOnRestart?: boolean;
@@ -234,6 +235,14 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
   try {
     for (;;) {
       if (checksHeld(job) && opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
+      const refreshed = await opts.refreshTests?.();
+      if (refreshed) {
+        job.tests = refreshed.tests;
+        await update(base, state => {
+          const pending = state.pending.find(other => other.token === job.token);
+          if (pending) pending.tests = job.tests;
+        }, signal);
+      }
       const observed = snapshot(base);
       const dead = await abandoned(observed, job.build_pid);
       // A blocked waiter can poll the atomic snapshot without contending for

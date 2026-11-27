@@ -229,8 +229,19 @@ test('parallel Node checks can share configured capacity while isolated suites k
   t.after(second);
   assert.deepEqual(heavyLane().running, ['a build for first', 'a build for second']);
   await second();
-  const isolated = queueBuild('isolated', signal, undefined, suite('project', true));
+  let undo = false;
+  const isolatedWait = Promise.withResolvers();
+  const isolated = queueBuild('isolated', signal, undefined, {
+    ...suite('project', true), onWait: () => isolatedWait.resolve(undefined), refreshTests: async () => {
+      if (!undo) return;
+      undo = false;
+      return { tests: suite('project').tests };
+    },
+  });
   assert.equal(isolated.waitingFor, 'first');
-  await first();
-  await (await isolated.ready)();
+  await isolatedWait.promise;
+  undo = true;
+  const replanned = await isolated.ready;
+  t.after(replanned);
+  assert.deepEqual(heavyLane().running, ['a build for first', 'a build for isolated']);
 });

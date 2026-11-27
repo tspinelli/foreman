@@ -1,3 +1,4 @@
+import { learnedIsolation, recentIsolation, type IsolationEvidence } from './test-isolation.ts';
 import { featuresFor, featureFinish, featureMoveProblem } from './features.ts';
 import { looksSecret } from './secrets.ts';
 import { isCategory } from './task-kinds.ts';
@@ -29,7 +30,7 @@ import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, mis
 import { transition, transitionStamp } from './transitions.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
-import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, fastLanePolicy, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, required, string } from './validation.ts';
+import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, fastLanePolicy, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
 
 const run = promisify(execFile);
 const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, concurrency: 3, heavy_at_once: 1, budget: { minutes: 45, tokens: 2000000 } };
@@ -276,11 +277,29 @@ export class ForemanStore {
       return project;
     });
   }
-  async recordTestsAlone(id: string, files: string[]) {
+  async recordTestIsolation(id: string, evidence: IsolationEvidence[]) {
     return withLock(join(this.root, 'project-input'), async () => {
       const project = await this.getProject(id);
-      const tests_alone = [...new Set([...(project.gates?.tests_alone ?? []), ...files])];
-      return this.writeProject({ ...project, gates: { ...project.gates, tests_alone } });
+      const records = recentIsolation(project);
+      const byFile = new Map(records.map(entry => [entry.file, entry]));
+      const learned: string[] = [];
+      for (const entry of evidence) {
+        const previous = byFile.get(entry.file);
+        if (previous && previous.at >= entry.at) continue;
+        byFile.set(entry.file, { ...entry, learned: Boolean(previous) });
+        if (previous && !previous.learned) learned.push(entry.file);
+      }
+      await this.writeProject({ ...project, test_isolation: [...byFile.values()] });
+      return learned;
+    });
+  }
+  async undoTestIsolation(id: string, file: unknown) {
+    if (!fileList([file])) throw new ForemanError('Choose a learned test file to undo.');
+    return withLock(join(this.root, 'project-input'), async () => {
+      const project = await this.getProject(id);
+      if (!learnedIsolation(project).some(entry => entry.file === file)) return learnedIsolation(project);
+      const updated = await this.writeProject({ ...project, test_isolation: recentIsolation(project).filter(entry => entry.file !== file) });
+      return learnedIsolation(updated);
     });
   }
   async saveProject(input: any, id?: string): Promise<Project> {

@@ -1,3 +1,4 @@
+import type { IsolationRecord } from './test-isolation.ts';
 import type { Category } from './task-kinds.ts';
 export const states = ['inbox', 'planning', 'questions', 'plan-ready', 'queued', 'running', 'checking', 'ready', 'landing', 'stuck', 'decision', 'done', 'cancelled'] as const;
 export type State = typeof states[number];
@@ -82,6 +83,7 @@ export interface Project {
   overlap_hold?: 'strict' | 'balanced' | 'off';
   checks_one_at_a_time?: boolean; // serialize this project’s check suites
   gates?: GatePolicy;
+  test_isolation?: IsolationRecord[];
   share?: string[]; share_agents?: Record<string, boolean>; try?: TryTarget[];
   prepare?: { generated_from?: Record<string, string[]>; packages?: string[]; pods?: string[]; generated?: string[]; pod_command?: string; install_command?: string; build_dir?: string };
   build_gate?: { command: string; enabled: boolean };

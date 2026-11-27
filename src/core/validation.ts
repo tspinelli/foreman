@@ -102,6 +102,9 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   validFile(object(value) && ['id', 'name', 'repo', 'subdir', 'setup', 'rules'].every(key => typeof value[key] === 'string') && Boolean(value.name.trim()) && strings(value.checks) && agent(value.agent) && (!value.jira || object(value.jira) && (value.jira.site === undefined || typeof value.jira.site === 'string') && typeof value.jira.project === 'string' && [value.jira, ...(Array.isArray(value.jira.also) ? value.jira.also : value.jira.also === undefined ? [] : [null])].every(flow => object(flow) && typeof flow.project === 'string' && ['start_status', 'done_status', 'done_assignee', 'done_assignee_name'].every(key => flow[key] === undefined || typeof flow[key] === 'string'))), 'project');
   validFile((value.share_agents === undefined || validFileAccess(value.share_agents)) && (value.share === undefined || strings(value.share)) && (value.try === undefined || tryTargets(value.try)), 'project');
   validFile(value.gates === undefined || gatePolicy(value.gates), 'project');
+  validFile(value.test_isolation === undefined || Array.isArray(value.test_isolation) && value.test_isolation.every((entry: any) =>
+    object(entry) && fileList([entry.file]) && count(entry.at) && typeof entry.learned === 'boolean'
+    && ['task', 'test', 'failure'].every(key => typeof entry[key] === 'string')), 'learned test isolation');
   validFile(value.prepare === undefined || preparationPolicy(value.prepare), 'project preparation');
   validFile(value.build_gate === undefined || buildGatePolicy(value.build_gate), 'project build gate');
   validFile(value.last_full_build_ms === undefined || count(value.last_full_build_ms), 'project build duration');

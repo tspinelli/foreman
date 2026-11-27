@@ -1,3 +1,4 @@
+import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
 import { createFeature, listFeatures, featureAction } from './features.ts';
 import { recentStopRecommendation } from './rework.ts';
@@ -536,6 +537,10 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/features$/)) && method === 'POST') {
       return send(res, { feature: await createFeature(store, await store.getProject(match[1]), (await body(req)).name) }, 201);
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/test-isolation$/))) {
+      if (method === 'GET') return send(res, { learned: learnedIsolation(await store.getProject(match[1])) });
+      if (method === 'POST') return send(res, { learned: await store.undoTestIsolation(match[1], (await body(req)).file) });
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'PUT') return send(res, { project: await store.saveProject(await body(req), match[1]) });
     if ((match = path.match(/^\/api\/projects\/([^/]+)$/)) && method === 'GET') {

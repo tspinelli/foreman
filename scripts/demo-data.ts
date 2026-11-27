@@ -17,7 +17,9 @@ else {
     await store.writeProject({ id: 'field-guide', name: 'Field Guide', repo: '/private/tmp/foreman-demo-field-guide',
       subdir: '', setup: 'npm ci --ignore-scripts', checks: ['npm test'], agent: 'claude',
       rules: 'Keep the guide useful on slow connections. Use descriptive headings and accessible links.',
-      disabled_skills: ['check-offline-reading'] });
+      disabled_skills: ['check-offline-reading'],
+      test_isolation: [{ file: 'test/offline.test.ts', at: Date.now(), task: 'field-guide-0001',
+        test: 'opens a saved guide', failure: 'The temporary folder was already in use.', learned: true }] });
     const skill = '---\nname: check-offline-reading\ndescription: Checks saved pages when offline reading changes.\n---\n## Goal\nKeep downloaded pages readable.\n\n## Steps\nOpen a saved guide in airplane mode.\n\n## Verify\nThe saved pages and headings are still visible.\n\n## Gotchas\nStart with a completed download.\n';
     await atomicWrite(await store.path('skills', 'check-offline-reading', 'SKILL.md'), skill);
     await propose(store, 'field-guide', { kind: 'skill-update', name: 'check-offline-reading',

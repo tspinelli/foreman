@@ -48,11 +48,11 @@ async function systemReading(): Promise<Reading> {
   if (free !== undefined && /^\d+$/.test(free)) reading.freePercent = Number(free);
   return reading;
 }
-let reader: (() => Reading | Promise<Reading>) | undefined;
+let reader: ((fresh: boolean) => Reading | Promise<Reading>) | undefined;
 let latest: { at: number; reading: Promise<Reading> } | undefined;
 export function setMachineReader(fn?: typeof reader) { reader = fn; latest = undefined; }
 export async function readMachine(fresh = false): Promise<Reading> {
-  if (reader) return reader();
+  if (reader) return reader(fresh);
   // Share the sysctl probes across simultaneous admissions and fast worker ticks.
   if (fresh || !latest || Date.now() - latest.at >= 5000) latest = { at: Date.now(), reading: systemReading() };
   return latest.reading;
@@ -83,18 +83,29 @@ export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachi
     await sleep(Math.min(pollMs, remaining), undefined, { signal });
   }
 }
-/** Measure after the check wins its slot so its own load cannot mark its failure as load-related. */
-export async function observeCheck(run: () => Promise<{ exit: number; output: string }>) {
-  const busy = overloaded(await readMachine(true));
-  const result = await run();
-  return { ...result, busy };
+/** Measure after admission. Node test evidence also needs the load during the run. */
+export async function observeCheck(run: () => Promise<{ exit: number; output: string }>, during = false) {
+  let busy = overloaded(await readMachine(true));
+  if (!during || busy) return { ...await run(), busy };
+  let pending: Promise<void> | undefined;
+  const measure = async () => { busy ||= overloaded(await readMachine(true)); };
+  const timer = setInterval(() => {
+    if (!busy && !pending) pending = measure().catch(() => { busy = true; }).finally(() => { pending = undefined; });
+  }, 5000).unref();
+  try {
+    const result = await run();
+    clearInterval(timer);
+    await pending;
+    if (!busy) await measure();
+    return { ...result, busy };
+  } finally { clearInterval(timer); }
 }
 export class MachineStillBusy extends Error {}
 export type LoadRelated = { retried: true; passed: boolean } | { retried: false; reason: string };
-export async function retryBusyCheck(run: (retry: boolean, clearBy?: number) => ReturnType<typeof observeCheck>, signal: AbortSignal, onWait?: (reason: string) => unknown) {
+export async function retryBusyCheck(run: (retry: boolean, clearBy?: number) => ReturnType<typeof observeCheck>, signal: AbortSignal, onWait?: (reason: string) => unknown, retryWholeCheck = (_output: string) => true) {
   const result = await run(false);
   let load_related: LoadRelated | undefined;
-  if (result.exit && result.busy) {
+  if (result.exit && result.busy && retryWholeCheck(result.output)) {
     const clearBy = Date.now() + maxMachineWait;
     const { cleared } = await waitForMachine(signal, { onWait });
     if (cleared) try {

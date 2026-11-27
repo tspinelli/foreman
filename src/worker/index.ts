@@ -39,10 +39,11 @@ import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { blockedGitRead, runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { BaseMoved, freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
+import { confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { stageCommand } from './stage-command.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
 import { modelCatalog } from '../core/models.ts';
-import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, nodeCommand, testDetails, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
+import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, testDetails, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
 import { cannotRun, fullSuitePassed, problemLines, retryLegacyCheck, sortedFix, testFailure, unknownBaseline } from './checks.ts';
 export { cannotRun, expectedMinutes, overlapHold, problemLines };
 import { sortFailures, updateCommands, expectedByPlan, uiFile } from './snapshots.ts';
@@ -1357,6 +1358,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const task = await this.#task(ctx), project = await this.store.getProject(task.project);
     const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
     const testSlotInfo = !isolate && !native ? testSlot(tests, command, project) : undefined;
+    const refreshTests = !isolate && !native ? refreshQueuedTests(tests, command, project) : undefined;
     const taskRoot = native && task.worktree ? await realpath(task.worktree) : undefined;
     const taskRelative = taskRoot ? relative(taskRoot, await realpath(cwd)) : undefined;
     const useBuildCopy = taskRelative !== undefined && taskRelative !== '..' && !taskRelative.startsWith('..' + sep) && !isAbsolute(taskRelative);
@@ -1384,9 +1386,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
         kind: origin, clearBy, checkScope: this.store.root, recovery: ctx.epoch, preserveOnAbort: () => this.#closed, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
         project: native ? undefined : project.id,
-        tests: testSlotInfo, capacity: native || isolate ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
+        tests: testSlotInfo, refreshTests, capacity: native || isolate ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
         onWait: reason => { waited = true; return this.store.activity(ctx.id, landingCheckWait(origin, task.landing?.checks_pending) ?? reason, true); },
       });
+      if (refreshTests) command = tests!.command;
       releaseTaskSlotWait(ctx);
       if (waited && origin === 'task-check') await ctx.checkBase?.(cwd);
       if (gateBuild) {
@@ -1419,12 +1422,12 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         }
         if (!command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
       }
-      const testOutput = serialTestOutput(release, output, Boolean(testSlotInfo && testSlotInfo.cores > 1));
+      const testOutput = serialTestOutput(release, output, Boolean(!isolate && !native && (testSlot(tests, command, project)?.cores ?? 0) > 1));
       result = await observeCheck(() => stageCommand(this.store, ctx.id, command, {
         cwd, signal, slot: release, stdout: testOutput.write, stderr: output, onRunning: timeProcess(ctx, task, () => this.#closed && ctx.controller.signal.aborted),
         env: { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
         onSpawn: async pid => { const identity = await processIdentity(pid); await this.#save(ctx, task => { task.worker!.process = { pid, identity }; return task; }); },
-      }, origin, tests?.command === command ? tests : undefined));
+      }, origin, tests?.command === command && !isolate ? tests : undefined), Boolean(node));
       await testOutput.settled(); if (gateBuild) checkRelease();
       signal.throwIfAborted();
       if (!gateBuild && buildStarted && result.exit === 0) await saveBuild(this.store, project, 'configured check', Date.now() - buildStarted, clean);
@@ -1834,44 +1837,27 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#event(ctx.id, upgradeReason ? 'upgrade-paused' : 'limit-paused', reason ?? upgradeReason ?? (pause.kind === 'auth' ? `Paused: ${name} isn't signed in. Sign in on this Mac and it will resume.` : `Paused: the ${name} limit was reached. Resuming at ${new Date(until).toISOString()}.`), { agent, until: new Date(until).toISOString(), kind: pause.kind });
     throw new Paused();
   }
-  async #runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check', tests?: TestRun) {
+  async #runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check', tests?: TestRun, confirmFiles = true) {
     try {
-      const result = tests ? await this.#shell(ctx, command, cwd, log, origin, undefined, false, tests).then(result => ({ ...result, load_related: undefined })) : await retryBusyCheck((retry, clearBy) => this.#shell(ctx, command, cwd, retry ? log.replace(/\.log$/, '-rerun.log') : log, origin, clearBy, false, tests),
-        ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true); });
+      const result = await retryBusyCheck((retry, clearBy) => this.#shell(ctx, retry && tests?.refreshIsolation ? tests.command : command, cwd, retry ? log.replace(/\.log$/, '-rerun.log') : log, origin, clearBy, false, retry && tests ? { ...tests, refreshIsolation: undefined } : tests),
+        ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true); }, output => !tests || Boolean(tests.node && (!confirmFiles || !failedTestFiles(tests, output, cwd).length)));
       if (result.load_related) {
         const retry = result.load_related;
         const text = retry.retried ? subject + ' failed while the Mac was busy. It ' + (retry.passed ? 'passed' : 'failed again') + ' on one retry.' : subject + ' failed and the Mac was still busy after 10 minutes. Foreman skipped the retry.';
         await this.#event(ctx.id, 'load-related-check', text, { load_related: retry });
-        return { ...result, detail: text };
+        return { ...result, detail: text + (tests?.node && retry.retried && retry.passed ? busyTestDetail : '') };
       }
       return { ...result, detail: '' };
     } finally { releaseTaskSlotWait(ctx); }
   }
-  async #confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun): Promise<{ confirmed: string[]; flaky: string[]; learned?: string[]; cannotRun?: boolean; output?: string }> {
-    const parallel = parallelFiles(tests);
-    if (tests?.node && (!retried || parallel.length)) {
-      const node = tests.node;
-      const failed = failedTestFiles(tests, output, cwd);
-      if (!failed.length) return { confirmed: added.length ? added : [firstLine(output) || 'The test command failed without identifying a test file.'], flaky: [] };
-      const files = failed;
-      const confirmed: string[] = [], learned: string[] = [];
-      for (const [index, file] of files.entries()) {
-        const retryCommand = node.retryFile?.(file) ?? nodeCommand(node, [file], true);
-        const retry = await this.#shell(ctx, retryCommand, cwd, log.replace('.log', '-rerun-' + index + '.log'), origin, undefined, false, tests, true);
-        if (retry.exit && cannotRun(retry.output)) return { confirmed: [firstLine(retry.output)], flaky: [], cannotRun: true };
-        if (retry.exit) {
-          const problems = problemLines(retry.output, roots);
-          confirmed.push(...(problems.length ? problems.filter(line => !baseline.includes(line)) : ['Command exited with status ' + retry.exit + '.']));
-        } else if (parallel.includes(file)) learned.push(file);
-      }
-      if (learned.length) {
-        await this.store.recordTestsAlone(project.id, learned);
-        await this.#event(ctx.id, 'tests-alone', 'Passed alone after failing in parallel: ' + learned.join(', '), { files: learned });
-      }
-      const flaky = added.filter(line => !confirmed.includes(line));
-      return { confirmed, flaky: flaky.length ? flaky : learned, learned };
+  async #confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy = false): Promise<Confirmation> {
+    if (tests?.node && !retried) {
+      const result = await confirmNodeFailures(this.store, project.id, ctx.id, tests, output, cwd, roots, added, baseline, busy,
+        (retry, index) => this.#shell(ctx, retry, cwd, log.replace('.log', '-rerun-' + index + '.log'), origin, undefined, false, tests, true));
+      if (result.learned?.length) await this.#event(ctx.id, 'tests-alone', 'Passed alone after failing in parallel on two calm runs: ' + result.learned.join(', '), { files: result.learned });
+      return result;
     }
-    if (retried) return { output: retried.output, confirmed: added.length ? added : [`Command exited with status ${retried.exit}.`], flaky: [] };
+    if (retried) return failedRetry(retried, tests?.node && busy ? problemLines(retried.output, roots) : added);
     if (buildCommand(command, project)) return { confirmed: added.length ? added : problemLines(output, roots), flaky: [] };
     const rerunCommand = tests ? baselineCommand(tests, failedTestFiles(tests, output, cwd), project.gates!.tests!) : retryLegacyCheck(command, output);
     if (!rerunCommand) return { confirmed: added.length ? added : [firstLine(output) || 'The test command failed without identifying a test file.'], flaky: [] };
@@ -1904,7 +1890,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
       const scoped = origin === 'landing-check' && !strict && newFiles !== undefined && task.landing?.checks_pending;
       const tests = full ? await planTests(this.store, project, cwd, scoped ? newFiles : [...new Set([...files, ...(newFiles ?? [])])], signal, true, testBase ?? task.base!) : undefined;
-      const command = tests?.command ?? gateCommand(project, gate, scoped ? newFiles : files).command;
+      let command = tests?.command ?? gateCommand(project, gate, scoped ? newFiles : files).command;
       if (!command || strict && commands.has(command.trim())) { if (tests && recorded) await this.#gateSave(ctx, gate.key, { landing_tests: testDetails(tests, '').detail }); continue; }
       commands.add(command.trim());
       const log = `${Math.max(0, ...runs.map(run => run.run))}/landing-${gate.key}.log`;
@@ -1916,7 +1902,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const logPath = join(dirname(await this.store.taskFile(ctx.id)), 'runs', log);
       const result = gate.key === 'build'
         ? { ...await this.#shell(ctx, command, cwd, logPath, origin, undefined, true), detail: '', load_related: undefined }
-        : await this.#runCheck(ctx, command, cwd, logPath, origin, undefined, tests);
+        : await this.#runCheck(ctx, command, cwd, logPath, origin, undefined, tests, !task.feature_work);
+      command = tests?.command ?? command;
       if (tree && fullSuitePassed(result) && tree === await cleanTree(cwd, signal)) await passedTree(this.store, project, tree, true, task.id);
       // Same rule as the gates: only problems that are not already on the newer base count.
       let sorted: string | undefined;
@@ -1934,10 +1921,11 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         if (before.unusable) {
           output = unknownBaseline(problems.length, before.unusable) + '\n' + problems.join('\n');
           sorted = sortedFix(result.output, output, []);
-        } else if (added.length || !problems.length || parallelFiles(tests).length) {
-          const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)], added, before.problems, project, origin, result.load_related?.retried ? result : undefined, tests);
+        } else if (added.length || !problems.length || (tests?.node && result.busy) || parallelFiles(tests).length) {
+          const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)], added, before.problems, project, origin, result.load_related?.retried ? result : undefined, tests, result.busy);
           output = rerun.confirmed.join('\n'); flaky = rerun.flaky.length;
-          if (rerun.learned?.length) retryNote = ' Will run alone: ' + rerun.learned.join(', ') + '.';
+          if (rerun.busy) retryNote += busyTestDetail;
+          if (rerun.learned?.length) retryNote += ' Will run alone: ' + rerun.learned.join(', ') + '.';
           if (rerun.cannotRun) output = "The check itself couldn't run: " + output;
           if (!rerun.confirmed.length) exit = 0;
           else if (!rerun.cannotRun) sorted = sortedFix(rerun.output ?? result.output, output, problems.filter(line => before.problems.includes(line)));
@@ -2230,6 +2218,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await this.#prepareTaskCopy(ctx, project, task, 'task-check');
         let tree = tests && await cleanTree(cwd, ctx.controller.signal);
         let output = await this.#runCheck(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), 'task-check', undefined, tests);
+        command = tests?.command ?? command;
         loadRelated = output.load_related;
         if (output.exit && task.snapshot_update?.gate === gate.key && task.snapshot_update.state === 'stopped') {
           await this.#stopScreenshots(ctx, gate.key, 'the check still fails after the previous attempt: ' + firstLine(problemLines(output.output, [cwd]).join('\n') || output.output), log);
@@ -2253,13 +2242,14 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
               detail = unknownBaseline(problems.length, baseline.unusable);
               failure = detail + '\n' + problems.join('\n');
               sorted = sortedFix(output.output, failure, []);
-            } else if (added.length || !problems.length || parallelFiles(tests).length) {
-              const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests);
+            } else if (added.length || !problems.length || (tests?.node && output.busy) || parallelFiles(tests).length) {
+              const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests, output.busy);
               projectProblem = Boolean(rerun.cannotRun);
               unrelated ||= rerun.flaky.length > 0;
               failure = rerun.confirmed.join('\n');
               detail = failure ? `${rerun.confirmed.length} new problem${rerun.confirmed.length === 1 ? '' : 's'}: ${firstLine(failure)}` : `No new problems (${problems.length - added.length} were already there before this change).`;
               if (rerun.flaky.length) detail += ` ${rerun.flaky.length} flaky, passed on re-run: ${firstLine(rerun.flaky[0])}.`;
+              if (rerun.busy) detail += busyTestDetail;
               if (rerun.learned?.length) detail += ' Will run alone: ' + rerun.learned.join(', ') + '.';
               if (projectProblem) detail = "The check itself couldn't run: " + failure;
               if (failure && !projectProblem) {
@@ -2529,7 +2519,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       for (const file of tests ? failed! : files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
       const command = tests ? baselineCommand(tests, baseFiles, project.gates!.tests!) : gateCommand(project, gate, baseFiles).command;
       if (!command) return { problems: [] }; // Missing new files are not evidence of an existing failure.
-      const result = await this.#runCheck(ctx, command, baseCwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision', tests);
+      const result = await this.#runCheck(ctx, command, baseCwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false);
       // An unusable baseline can never prove the task's problems predate the change.
       if (result.load_related?.retried === false) return { problems: [], unusable: result.detail };
       const startupError = (line: string) => cannotRun(line)
@@ -2538,7 +2528,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (result.exit && ([126, 127].includes(result.exit) || startupError(result.output))) {
         return { problems: [], unusable: firstLine(result.output.split('\n').find(startupError) ?? result.output) };
       }
-      return { problems: result.exit ? problemLines(result.output, [baseCwd, path, await realpath(path)]) : [] };
+      return { problems: result.exit && !(tests?.node && result.busy) ? problemLines(result.output, [baseCwd, path, await realpath(path)]) : [] };
     } catch (error) {
       ctx.controller.signal.throwIfAborted();
       if (error instanceof Interrupted) throw error;

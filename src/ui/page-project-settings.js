@@ -25,7 +25,9 @@ function projectPanels(project, branches, path) {
   return [
     panel("basics", card(`<div class="setting-row"><div><strong>Repository</strong><p class="hint">Open this project’s folder on this Mac.</p></div><div class="setting-control prose actions flush project-folder">${folderPath(path)}<button type="button" class="quiet" data-open-folder="${esc(project.id)}" data-folder="project">Open in Finder</button></div></div>
       ${fields.basics}`)),
-    panel("checks", card(`${fields.tests}${fields.extraChecks}${fields.build}
+    panel("checks", card(`${fields.tests}<details class="adv" id="learned-isolation"><summary>Learned tests that run alone</summary>
+      <p class="hint">Foreman learns a file after it fails in parallel and passes alone on two calm runs. Undo returns the file to the normal schedule unless it is also on a permanent list.</p>
+      <div class="stack" data-isolation-list><p class="empty">Loading learned tests…</p></div><p class="hint" data-isolation-status role="status"></p></details>${fields.extraChecks}${fields.build}
       <details class="adv"><summary>Review</summary><div id="project-review-model" class="form"><p class="empty">Loading the review model…</p></div></details>
       ${fields.security}${fields.overlap}`)),
     panel("release", card(`${fields.targets}${fields.releaseCommand}
@@ -61,6 +63,7 @@ export const projectSettings = {
       mountSettingsSections(root, location, history, sections, `/p/${encodeURIComponent(p)}/settings`, anchors);
       const form = root.querySelector("#pf");
       layoutSettingRows(form);
+      mountTestIsolation(form.querySelector("#learned-isolation"), url + "/test-isolation");
       const mapPanel = document.getElementById("project-map"), mapUrl = `/api/projects/${encodeURIComponent(p)}/map`;
       let enabled = document.getElementById("pf-map").checked;
       this.mapRefresh = async () => {
@@ -126,6 +129,38 @@ export const projectSettings = {
       await paintProjectConnections(p, layoutSettingRows);
     },
 };
+
+function mountTestIsolation(section, url) {
+  const list = section.querySelector("[data-isolation-list]");
+  const status = section.querySelector("[data-isolation-status]");
+  const date = time => esc(new Date(time).toLocaleString());
+  const paint = ({ learned }) => {
+    list.innerHTML = learned.length ? learned.map(entry => `<div class="card prose">
+      <strong>${esc(entry.file)}</strong>
+      <p>Learned ${date(entry.at)} on task ${esc(entry.task)}. Expires ${date(entry.expires)}.</p>
+      <p>${esc(entry.test)} · ${esc(entry.failure)}</p>
+      <button type="button" class="quiet" data-undo-isolation="${esc(entry.file)}" aria-label="Undo isolation for ${esc(entry.file)}">Undo</button>
+    </div>`).join("") : '<p class="empty">No learned tests are running alone. Foreman will show them here if it learns any.</p>';
+  };
+  section.addEventListener("toggle", async () => {
+    if (!section.open) return;
+    status.textContent = "";
+    try { paint(await api(url)); }
+    catch (error) { status.textContent = `${error.message} Close and reopen this section to try again.`; }
+  });
+  list.onclick = async event => {
+    const button = event.target.closest("[data-undo-isolation]");
+    if (!button || list.getAttribute("aria-busy") === "true") return;
+    list.setAttribute("aria-busy", "true");
+    const file = button.dataset.undoIsolation;
+    try {
+      paint(await api(url, { method: "POST", body: { file } }));
+      status.textContent = `Undid learned isolation for ${file}.`;
+      section.querySelector("summary").focus();
+    } catch (error) { status.textContent = `${error.message} Choose Undo to try again.`; }
+    finally { list.removeAttribute("aria-busy"); }
+  };
+}
 
 async function mountProjectTuning(project) {
   const p = project.id, host = document.getElementById("project-tuning");
