@@ -147,7 +147,7 @@ test('a heavy job reports machine pressure and waits until the load drops', asyn
   setMachineReader(() => ({ ...idle, load: [load, 0, 0] })); t.after(() => setMachineReader());
   const busy = Promise.withResolvers<string>();
   const slot = queueBuild('compile', AbortSignal.timeout(5000), undefined, { label: 'compile', pollMs: 10, onWait: busy.resolve });
-  assert.match(await busy.promise, /Waiting for the Mac: it is busy \(load 20/);
+  assert.equal(await busy.promise, 'The Mac is busy (load 20 on 4 cores); starting when it calms down');
   assert.deepEqual(heavyLane(), { running: [], waiting: ['compile'] });
   load = 0;
   const release = await slot.ready;

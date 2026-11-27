@@ -219,7 +219,7 @@ export interface Task {
   build?: string; landing_queued_at?: string; landing?: { review_head?: string; checks_pending: boolean; failed_check?: { gate: string; failure: string; extra: string; base: string } };
   worker?: WorkerCheckpoint;
 }
-export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> & { ask?: import('./owner-asks.ts').OwnerAsk } }
+export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> & { ask?: import('./owner-asks.ts').OwnerAsk; wait_kind?: WaitKind } }
 export interface AgentUsage {
   num_turns?: number;
   total_cost_usd: number; session_id: string;
@@ -265,7 +265,10 @@ export interface ChatSession {
   worktree: string; branch: string; base: string; session_id?: string; agent?: Agent; model?: string;
   title?: string; request?: string; prepared?: boolean; pause?: { agent: Agent; kind: 'auth' | 'limit'; until: number; since?: number };
 }
-export interface Change { chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: { id: string; text: string } }
+export type WaitKind = 'queue' | 'machine' | 'release' | 'restart';
+export type ActivityLine = { text: string; wait_kind?: WaitKind };
+
+export interface Change { chat?: { scope: 'task' | 'project'; id: string; message: ChatMessage }; path: string; taskId?: string; project?: string; event?: TaskEvent; external?: boolean; activity?: ActivityLine & { id: string } }
 export interface Overview {
   folders?: { name: string; projects: string[] }[];
   needs_you: Task[]; running: Task[]; recent: Task[];

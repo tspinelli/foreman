@@ -221,6 +221,8 @@ test('crash recovery reconstructs receipt usage/session from transcript exactly 
   await f.store.writeRun(f.task.id, { run: 2, agent: 'codex', model: '', step: 'code', started: new Date().toISOString(), ended: null, exit: null, tokens: { input: 0, cached: 0, output: 0 }, session_id: '', commits: [], budget_epoch: ready.worker!.epoch }, { prompt: 'Interrupted run', transcript: '{"type":"thread.started","thread_id":"recovered-session"}\n{"type":"turn.completed","usage":{"input_tokens":222,"cached_input_tokens":50,"output_tokens":3}}\n' });
   await f.store.updateTask(f.task.id, task => ({ ...task, state: 'checking', needs_you: false }));
   const second = await f.start(); await f.state('ready'); await second.stop();
+  assert.ok((await f.store.readEvents(f.task.id)).some(event =>
+    event.data.wait_kind === 'restart' && event.text === 'Foreman just restarted; checks start in a moment'));
   const receipt = await f.store.readRunReceipt(f.task.id, 2);
   assert.equal(receipt.session_id, 'recovered-session'); assert.deepEqual(receipt.tokens, { input: 222, cached: 50, output: 3 });
   assert.equal((await f.store.readUsage()).length, 2);

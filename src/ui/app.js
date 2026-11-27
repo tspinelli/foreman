@@ -48,7 +48,7 @@ function mountDiff(host, options) {
 
 const store = {
   overview: { needs_you: [], waiting: [], running: [], recent: [], projects: [] },
-  activity: new Map(), // task id -> latest plain sentence
+  activity: new Map(), waiting: new Set(), // task activity and current waits
   drafts: new Map(),   // task id -> { key, text } an open note box
   answers: new Map(),  // task id -> answers to the planner's questions
   pending: new Map(),  // task id -> "Approving…"
@@ -112,7 +112,7 @@ function statusSentence(t) {
   if (t.worker?.pause?.reason && t.worker.pause.until > Date.now()) return t.worker.pause.reason;
   if (["inbox", "queued"].includes(t.state) && t.after?.length) return `Waiting for ${t.after.join(", ")} to land${!t.kind && (!hasPlan(t) || t.replan) ? "; it will be planned then" : ""}.`;
   const waiting = store.activity.get(t.id);
-  if (["inbox", "queued", ...LIVE].includes(t.state) && waiting?.startsWith("Waiting for the Mac:")) return waiting;
+  if (["inbox", "queued", ...LIVE].includes(t.state) && store.waiting.has(t.id)) return waiting;
   if (t.kind === "research" && t.state === "ready") return "The research report is ready.";
   if (t.kind === "research" && t.state === "running") return "Investigating the question.";
   if (t.state === "decision" && t.decision?.headline) return t.decision.headline;
@@ -1233,7 +1233,7 @@ const pdot = (id) => `<span class="pdot" style="${pc(id)}" aria-hidden="true"></
 const tnum = (id) => `<span class="tnum">${esc(id)}</span>&nbsp;`;
 function row(t, { move = false, where = true, sub } = {}) {
   const live = LIVE.has(t.state);
-  const waiting = ["inbox", "queued"].includes(t.state) && store.activity.get(t.id)?.startsWith("Waiting for the Mac:");
+  const waiting = ["inbox", "queued"].includes(t.state) && store.waiting.has(t.id);
   const line = waiting ? statusSentence(t) : sub ?? (live ? store.activity.get(t.id) || statusSentence(t) : (backlogWaits(t).length || ["inbox", "queued"].includes(t.state) && (t.overlap || t.after?.length)) ? statusSentence(t) : "");
   return `<li data-key="${esc(t.id)}">
     <a class="t" href="/t/${esc(t.id)}">${tnum(t.id)}${esc(t.title)}</a>${replyMarker(t.id)}
@@ -1931,7 +1931,7 @@ function connect() {
   });
   es.addEventListener("activity", (e) => {
     try {
-      const { id, text } = JSON.parse(e.data); const line = String(text ?? "").split("\n").find((l) => l.trim()) ?? ""; store.activity.set(id, line.length > 200 ? line.slice(0, 200).trimEnd() + "…" : line); // a tile shows one short sentence, never a command's whole output
+      const { id, text, wait_kind } = JSON.parse(e.data); if (wait_kind) store.waiting.add(id); else store.waiting.delete(id); const line = String(text ?? "").split("\n").find((l) => l.trim()) ?? ""; store.activity.set(id, line.length > 200 ? line.slice(0, 200).trimEnd() + "…" : line); // a tile shows one short sentence, never a command's whole output
       queuePaint("activity:" + id, () => {
         const nodes = document.querySelectorAll(`[data-activity="${CSS.escape(id)}"]`);
         if (nodes.length) nodes.forEach(node => patch(node, esc(store.activity.get(id))));

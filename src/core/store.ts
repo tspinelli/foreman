@@ -30,7 +30,7 @@ import { atomicWrite, withLock, safePath, WatchedPaths, component, textFile, mis
 import { transition, transitionStamp } from './transitions.ts';
 import { taskStop } from './task-stop.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
-import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
+import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, ActivityLine, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
 import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, fastLanePolicy, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
 
 const run = promisify(execFile);
@@ -66,7 +66,7 @@ export class ForemanStore {
   #taskRecords = new WatchedReads<Task>();
   #fullTasks = new WatchedReads<Task>();
   #pendingChats = new WatchedReads<ChatMessage[]>();
-  #lastActivity = new Map<string, string>();
+  #lastActivity = new Map<string, ActivityLine>();
   constructor(root: string) { this.root = resolve(root); }
 
   static async open(root = process.env.FOREMAN_DATA || './data', options: { watch?: boolean } = {}): Promise<ForemanStore> {
@@ -960,13 +960,14 @@ export class ForemanStore {
   }
   async appendEvent(id: string, event: TaskEvent): Promise<void> { await withLock(join(this.root, id), () => this.#appendEvent(id, event)); }
   /** Read activity is live only; edits and commands also belong in task history. */
-  async activity(id: string, text: string, meaningful = false): Promise<void> {
+  async activity(id: string, text: string, meaningful = false, wait_kind?: ActivityLine['wait_kind']): Promise<void> {
     await withLock(join(this.root, id), async () => {
-      const previous = this.#lastActivity.get(id) ?? (await this.readEvents(id)).findLast(event => event.type === 'activity')?.text;
-      if (previous === text) return;
-      this.#lastActivity.set(id, text);
-      if (meaningful) await this.#appendEvent(id, { t: new Date().toISOString(), type: 'activity', text, data: {} });
-      else this.#notify(await this.taskFile(id), { activity: { id, text } });
+      const previous = this.#lastActivity.get(id);
+      const saved = previous ? undefined : (await this.readEvents(id)).findLast(event => event.type === 'activity');
+      if ((previous?.text ?? saved?.text) === text && (previous?.wait_kind ?? saved?.data.wait_kind) === wait_kind) return;
+      this.#lastActivity.set(id, { text, wait_kind });
+      if (meaningful) await this.#appendEvent(id, { t: new Date().toISOString(), type: 'activity', text, data: wait_kind ? { wait_kind } : {} });
+      else this.#notify(await this.taskFile(id), { activity: { id, text, wait_kind } });
     });
   }
   #runNumber(n: number) { if (!Number.isInteger(n) || n < 1) throw new ForemanError('Choose a positive run number.'); return String(n); }

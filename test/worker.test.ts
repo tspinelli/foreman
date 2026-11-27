@@ -469,15 +469,15 @@ for (const mode of ['worktree only', 'cached packages', 'changed packages']) tes
   });
   try {
     await f.start();
-    const installing = 'Waiting for the Mac: Installing packages, waiting for a test run (a check for Trial is running).';
-    const checking = 'Waiting for the Mac: a check for Trial is running.';
+    const installing = 'Waiting its turn: a check for Trial is running, 0 ahead (Installing packages after the test run)';
+    const checking = 'Waiting its turn: a check for Trial is running, 0 ahead';
     const events = await until(async () => {
       const events = await f.store.readEvents(f.task.id);
       return events.some(event => event.text === (mode === 'changed packages' ? installing : checking)) && events;
     }, 15000);
     assert.equal((await f.store.getTask(f.task.id)).state, mode === 'changed packages' ? 'running' : 'checking');
     if (mode !== 'worktree only') assert.equal(await readFile(installs, 'utf8'), 'install\n');
-    if (mode !== 'changed packages') assert.ok(!events.some(event => event.text.includes('waiting for a test run')));
+    if (mode !== 'changed packages') assert.ok(!events.some(event => event.text.includes('after the test run')));
   } finally { await release(); }
   await f.state('ready');
   if (mode === 'changed packages') assert.equal(await readFile(installs, 'utf8'), 'install\ninstall\n');
@@ -500,7 +500,7 @@ test('scenario: the worker merges a base that moved while the final check was wa
   let advanced: string;
   try {
     await f.start();
-    await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.text === 'Waiting for the Mac: a check for Trial is running.'));
+    await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.text === 'Waiting its turn: a check for Trial is running, 0 ahead'));
     const checking = await f.store.getTask(f.task.id);
     assert.equal(checking.state, 'checking');
     await writeFile(join(checking.worktree!, '.gitignore'), '.fake-*\nlocal.tmp\n');
@@ -516,7 +516,7 @@ test('scenario: the worker merges a base that moved while the final check was wa
   assert.ok((await f.store.transition(ready.id, 'accept')).ok);
   await f.state('done');
   const events = await f.store.readEvents(ready.id);
-  const wait = events.findIndex(event => event.text === 'Waiting for the Mac: a check for Trial is running.');
+  const wait = events.findIndex(event => event.text === 'Waiting its turn: a check for Trial is running, 0 ahead');
   const merge = events.findIndex(event => event.type === 'check-merge');
   assert.equal(events.filter(event => event.type === 'hiccup-retried' && event.data.hiccup === 'base-moved').length, 1);
   assert.ok(merge > wait && events.slice(wait + 1, merge).some(event => event.type === 'committed' && event.text === 'Saved the remaining changes in a local commit.'));

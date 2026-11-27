@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ForemanError } from '../core/types.ts';
+import type { ForemanStore } from '../core/store.ts';
+import { ForemanError, type Task, type WaitKind } from '../core/types.ts';
 import { processGroupAlive, processIdentity } from './runner.ts';
 import { ownsCommand, stopCommand } from './command.ts';
 import { shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
@@ -18,7 +19,7 @@ export interface BuildOptions {
   kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
   preparing?: string;
   checkScope?: string; recovery?: string; preserveOnAbort?: () => boolean; rejectOnRestart?: boolean;
-  onWait?: (reason: string, holder?: string) => unknown;
+  onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown;
   maxWaitMs?: number; pollMs?: number; clearBy?: number;
 }
 export type BuildRelease = (() => Promise<void>) & { token: string };
@@ -31,7 +32,7 @@ interface Job extends Marker {
 }
 interface State { holders: Job[]; pending: Job[] }
 interface Admission {
-  granted?: Job; paused?: boolean; orphan?: Job; ahead?: { job: Job; queued: boolean };
+  granted?: Job; paused?: boolean; orphan?: Job; ahead?: { job: Job; queued: boolean; count: number; running?: Job };
 }
 const root = () => process.env.FOREMAN_BUILD_LOCK_DIR || join(tmpdir(), `foreman-native-build-${process.getuid?.() ?? 'user'}`);
 const file = (dir: string, token: string) => join(dir, `owner-${token}.json`);
@@ -171,16 +172,17 @@ function blocker(entry: Job, running: Job[], waiting: Job[]) {
   const held = (job: Job) => job.token !== entry.token && kind(job) !== 'release' && running.some(other =>
     (job.resource && job.resource !== entry.resource && other.resource === job.resource)
     || (job.tests?.scope !== entry.tests?.scope && testIsolationConflict(job.tests, other.tests)));
-  const first = waiting.filter(job => competes(job) && canLead(job, entry) && !held(job)).sort(byPriority)[0];
-  if (first && first.token !== entry.token) return { job: first, queued: true };
+  const queue = waiting.filter(job => competes(job) && canLead(job, entry) && !held(job)).sort(byPriority);
+  const first = queue[0];
   running = running.filter(competes);
+  if (first && first.token !== entry.token) return { job: first, queued: true, count: Math.max(1, queue.findIndex(job => job.token === entry.token)), running: running[0] };
   if (!running.length) return;
   const limit = Math.min(entry.capacity!, ...running.map(job => job.capacity ?? 1));
   const sharing = running.length === 1 && shareTestSlots(entry.tests, running[0].tests);
-  if ((!sharing && running.length >= limit) || kind(entry) === 'release' || weight(kind(entry)).background) return { job: running[0], queued: false };
+  if ((!sharing && running.length >= limit) || kind(entry) === 'release' || weight(kind(entry)).background) return { job: running[0], queued: false, count: 0 };
   const conflict = running.find(job => kind(job) === 'release' || (entry.resource && entry.resource === job.resource)
     || testIsolationConflict(entry.tests, job.tests));
-  if (conflict) return { job: conflict, queued: false };
+  if (conflict) return { job: conflict, queued: false, count: 0 };
 }
 function releaseHandle(base: string, job: Job, preserve: () => boolean): BuildRelease {
   const holder = { base, job, releasing: false };
@@ -204,7 +206,7 @@ function releaseHandle(base: string, job: Job, preserve: () => boolean): BuildRe
     return completion;
   }, { token: job.token });
 }
-async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: BuildOptions, notify: (id: string | undefined, reason: string) => Promise<void>): Promise<BuildRelease> {
+async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: BuildOptions, notify: (id: string | undefined, reason: string, waitKind?: WaitKind) => Promise<void>): Promise<BuildRelease> {
   job.owner_identity = await ownIdentity();
   const preserve = () => signal.aborted && Boolean(opts.preserveOnAbort?.());
   const recover = (state: State, dead: Awaited<ReturnType<typeof abandoned>>) => {
@@ -295,16 +297,18 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         continue;
       }
       if (step.ahead) {
-        const { job: other, queued } = step.ahead;
-        const reason = opts.preparing && isCheck(other)
-          ? `Waiting for the Mac: ${opts.preparing}, waiting for a test run (${label(other)} ${queued ? 'is ahead in the queue' : 'is running'}).`
-          : `Waiting for the Mac: ${label(other)} ${queued ? 'is ahead in the queue' : 'is running'}.`;
-        await notify(other.id, reason);
+        const { job: other, queued, count, running } = step.ahead;
+        const holder = running ?? other;
+        const releasing = (!queued || running) && kind(holder) === 'release';
+        const detail = opts.preparing && isCheck(other) ? ` (${opts.preparing} after the test run)` : '';
+        const reason = releasing ? 'Waiting for the release to finish'
+          : `Waiting its turn: ${label(holder)} ${!queued || running ? 'is running' : 'is queued'}, ${count} ahead${detail}`;
+        await notify(other.id, reason, releasing ? 'release' : 'queue');
         checked = false;
         await sleep(100, undefined, { signal });
       } else {
         deadline ??= opts.clearBy ?? Date.now() + (opts.maxWaitMs ?? maxMachineWait);
-        const { cleared } = await waitForMachine(signal, { maxWaitMs: Math.max(0, deadline - Date.now()), pollMs: opts.pollMs, onWait: reason => notify(undefined, reason) });
+        const { cleared } = await waitForMachine(signal, { maxWaitMs: Math.max(0, deadline - Date.now()), pollMs: opts.pollMs, onWait: reason => notify(undefined, reason, 'machine') });
         if (!cleared && opts.clearBy !== undefined) throw new MachineStillBusy();
         checked = true;
       }
@@ -316,6 +320,11 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
     });
     throw error;
   }
+}
+
+export async function recoverCheckActivity(store: ForemanStore, task: Task) {
+  if (task.state === 'checking' && !task.needs_you && !task.worker?.pause)
+    await store.activity(task.id, 'Foreman just restarted; checks start in a moment', true, 'restart');
 }
 
 /** A machine-wide slot shared by all Foreman instances for this user. */
@@ -337,12 +346,12 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: numb
   const observe = opts.shadow && shadowJobNeeds(opts.shadow, label(job), {
     ...(job.resource ? { exclusive: job.resource } : {}),
   }, () => job.tests?.cores);
-  const admission = machineSlot(base, job, signal, opts, async (holder, reason) => {
+  const admission = machineSlot(base, job, signal, opts, async (holder, reason, waitKind) => {
     resolveWaiting(holder ?? 'the Mac');
     if (reported?.reason === reason && reported.holder === holder) return;
     reported = { holder, reason };
     observe?.('wait', reason);
-    await opts.onWait?.(reason, holder);
+    await opts.onWait?.(reason, holder, waitKind);
   });
   const ready = observe ? admission.then(release => {
     observe('start', 'The heavy lane granted a slot.');

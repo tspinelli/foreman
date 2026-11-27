@@ -243,7 +243,7 @@ test('Build gate skips JavaScript, fixes compiler errors, and stops on machine e
     if (mode === 'release') {
       await until(async () => existsSync(started));
       releasing = true;
-      await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.text === 'Waiting for the Mac: a release is running.'));
+      await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.data.wait_kind === 'release' && event.text === 'Waiting for the release to finish'));
       assert.equal((await f.store.getTask(f.task.id)).build_runs, undefined);
       await writeFile(resume, '');
       releasing = false;

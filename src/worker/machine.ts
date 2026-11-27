@@ -69,10 +69,10 @@ export function overloaded(r: Reading) {
   return r.load[0] > r.cores * loadPerCore || r.pressure === 'critical' || r.pressure === 'warn' && (r.freePercent === undefined || r.freePercent < lowFreePercent);
 }
 export function busyReason(r: Reading) {
-  const metrics = [`load ${r.load[0].toFixed(1)} on ${r.cores} cores`];
+  const metrics = [`load ${Number(r.load[0].toFixed(1))} on ${r.cores} cores`];
   if (r.freePercent !== undefined) metrics.push(`${r.freePercent}% of memory free`);
   if (r.pressure) metrics.push(`${r.pressure} memory pressure`);
-  return `Waiting for the Mac: it is busy (${metrics.join(', ')}).`;
+  return `The Mac is busy (${metrics.join(', ')}); starting when it calms down`;
 }
 export async function waitForMachine(signal: AbortSignal, { maxWaitMs = maxMachineWait, pollMs = 15000, onWait }: {
   maxWaitMs?: number; pollMs?: number; onWait?: (reason: string) => unknown;

@@ -123,6 +123,9 @@ test('Verify says when a check is waiting for its turn in the lane', () => {
     assert.equal(stages[2].waiting_reason, label);
     assert.equal(stageSummary(row, true, ahead).stages[2].label, label);
   }
+  const busy = 'The Mac is busy (load 32 on 10 cores); starting when it calms down';
+  const history = stageHistory(row, [...events, event(3, 'activity', { wait_kind: 'machine' }, busy)], []);
+  assert.equal(taskStages(row, project, history, { queueAhead: 0, live: true }).stages[2].label, busy);
 });
 
 test('Ship separates post-merge tests from verification and includes configured release builds', () => {

@@ -27,7 +27,7 @@ import { podLine, podsToMove, readPodFacts } from './pods.ts';
 import { prepareCopy, buildDirectory, PreparationError, inspectPreparation, preparationErrorLine } from './preparation.ts';
 import { taskShadow, pruneShadowTasks } from './task-shadow.ts';
 import { MachineStillBusy, busyReason, maxMachineWait, observeCheck, overloaded, readMachine, retryBusyCheck, sample, trackLight } from './machine.ts';
-import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
+import { acquireBuildSlot, recoverCheckActivity, type BuildRelease } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -247,7 +247,7 @@ export class Worker {
   async start(): Promise<void> {
     if (!this.#closed) return;
     this.#closed = false;
-    for (const task of await this.store.listTasks()) this.#recovering.add(task.id);
+    for (const task of await this.store.listTasks()) { this.#recovering.add(task.id); await recoverCheckActivity(this.store, task); }
     this.store.changes.on('proposal', this.#finishedProposals.changed);
     this.store.changes.on('change', this.#changed); this.store.changes.on('chat-stop', this.#stopChat); this.store.changes.on('chat-ended', this.#chatEnded);
     const settings = await this.store.readSettings();
@@ -492,7 +492,7 @@ export class Worker {
           if (held?.reason !== reason) {
             const entry = held ?? { untrack: trackLight('agent', 'task ' + task.id, true).untrack, since: 0 };
             this.#taskWaits.set(task.id, { ...entry, since: full ? 0 : since, reason });
-            await this.store.activity(task.id, full ? 'Waiting for another task to finish before starting.' : busyReason(reading!), true);
+            await this.store.activity(task.id, full ? 'Waiting for another task to finish before starting.' : busyReason(reading!), true, full ? undefined : 'machine');
           }
           continue;
         }
@@ -1382,7 +1382,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         shadow: { store: this.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, clearBy, checkScope: this.store.root, recovery: ctx.epoch, preserveOnAbort: () => this.#closed, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
         project: native ? undefined : project.id,
         tests: testSlotInfo, refreshTests, capacity: native || isolate ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
-        onWait: reason => { waited = true; return this.store.activity(ctx.id, landingCheckWait(origin, task.landing?.checks_pending) ?? reason, true); },
+        onWait: (reason, _holder, kind) => { waited = true; return this.store.activity(ctx.id, (kind === 'queue' ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind); },
       });
       if (refreshTests) command = tests!.command;
       releaseTaskSlotWait(ctx);
@@ -1688,7 +1688,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const gitDir = task.worktree ? resolve(task.worktree, await git(task.worktree, ['rev-parse', '--git-common-dir'], ctx.controller.signal)) : undefined;
       const kind = continuation ? 'chat' : step === 'plan' ? 'plan' : ['review', 'security', 'critic', 'arbiter'].includes(step) ? 'review' : 'agent';
       outcome = await runAvailableAgent(this.store, settings, { lightKind: kind, label: step + ' for ' + ctx.id, admitWaitMs: ctx.admitWaitMs,
-        onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true); },
+        onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); },
         onAdmitted: () => { releaseTaskSlotWait(ctx); ctx.admitWaitMs = undefined; }, onRunning: timeProcess(ctx, task),
         gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
         ...rule, project, withheld: withheldPaths(project), requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: followUp?.session_id || (independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined)), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
@@ -1835,7 +1835,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   async #runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check', tests?: TestRun, confirmFiles = true) {
     try {
       const result = await retryBusyCheck((retry, clearBy) => this.#shell(ctx, retry && tests?.refreshIsolation ? tests.command : command, cwd, retry ? log.replace(/\.log$/, '-rerun.log') : log, origin, clearBy, false, retry && tests ? { ...tests, refreshIsolation: undefined } : tests),
-        ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true); }, output => !tests || Boolean(tests.node && (!confirmFiles || !failedTestFiles(tests, output, cwd).length)));
+        ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); }, output => !tests || Boolean(tests.node && (!confirmFiles || !failedTestFiles(tests, output, cwd).length)));
       if (result.load_related) {
         const retry = result.load_related;
         if (!retry.retried && origin === 'task-check') throw new MachineStillBusy();
@@ -1955,7 +1955,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await prepareCopy(this.store, project, task.worktree!, {
       kind: origin, base: task.base, podfileLocks: task.lockfiles, signal: ctx.controller.signal, taskId: ctx.id,
       log: text => this.#event(ctx.id, 'setup-started', text),
-      onWait: waitMessage ? () => this.store.activity(ctx.id, waitMessage, true) : undefined,
+      onWait: waitMessage ? (reason, _holder, kind) => this.store.activity(ctx.id, kind === 'queue' ? waitMessage : reason, true, kind) : undefined,
       onSlotWait: waiting => {
         if (alreadyWaitingForSlot) return;
         if (waiting) ctx.building = Date.now();
@@ -2186,7 +2186,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
           if (!this.releasing?.()) return;
           ctx.building ??= Date.now();
           try {
-            await this.store.activity(ctx.id, 'Waiting for the Mac: a release is running.', true);
+            await this.store.activity(ctx.id, 'Waiting for the release to finish', true, 'release');
             while (this.releasing?.()) await sleep(2000, undefined, { signal: ctx.controller.signal });
           } finally { releaseTaskSlotWait(ctx); }
         };

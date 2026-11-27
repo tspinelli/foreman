@@ -326,6 +326,7 @@ test('Notes uses saved run evidence and persists keeping and retiring', async t 
 test('SSE identifies task changes and external edits and delivers owner-readable activity', async t => {
   const { store, base, json, fetch } = await fixture(t);
   const existing = await store.createTask('ibird-react', { title: 'Existing task', request: 'Check the external edit.' });
+  await store.activity(existing.id, 'Another check is running.', true, 'queue');
   const abort = new AbortController(); t.after(() => abort.abort());
   const stream = await fetch(base + '/api/stream', { signal: abort.signal });
   assert.equal(stream.headers.get('content-type'), 'text/event-stream');
@@ -342,6 +343,8 @@ test('SSE identifies task changes and external edits and delivers owner-readable
       }
     } finally { clearTimeout(timeout); }
   }
+  assert.deepEqual(await until('activity', value => value.id === existing.id),
+    { id: existing.id, text: 'Another check is running.', wait_kind: 'queue' });
   const task = (await json('/api/projects/ibird-react/tasks', 'POST', { title: 'Scroll correctly', request: 'Keep heading visible.' })).data.task;
   assert.deepEqual(await until('task', value => value.id === task.id), { id: task.id, project: task.project });
   const path = await store.taskFile(existing.id);

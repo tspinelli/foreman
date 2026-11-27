@@ -75,7 +75,7 @@ export function stageHistory(task: Readonly<Task>, events: TaskEvent[], runs: Ru
       ended = terminal(state) ? at : undefined;
     }
     if (event.type === 'activity' || event.type === 'setup-started' && event.text === 'Getting the project ready.') activity = event;
-    if (activeGate && event.type === 'activity' && /^waiting\b/i.test(event.text)) activeGate.waited = true;
+    if (activeGate && event.type === 'activity' && (data.wait_kind || /^waiting\b/i.test(event.text))) activeGate.waited = true;
     if (event.type === 'landing-merge') merged = true;
     if (event.type === 'landing-resolved') {
       merged = true;
@@ -319,7 +319,7 @@ function waitingReason(task: Readonly<Task>, state: StageState) {
 function queueReason(task: Readonly<Task>, ahead: number | undefined, live: boolean) {
   if (task.state === 'checking' && ahead !== undefined) return ahead
     ? `Waiting its turn: ${ahead} ${ahead === 1 ? 'job' : 'jobs'} ahead` : 'Waiting its turn';
-  if (ahead) return task.state === 'landing' && !live ? 'Waiting for other tasks to land first.' : 'Waiting for the Mac to finish earlier work.';
+  if (ahead) return task.state === 'landing' && !live ? 'Waiting for other tasks to land first.' : `Waiting its turn: ${ahead} ${ahead === 1 ? 'job' : 'jobs'} ahead`;
   if (task.state === 'queued' && !live) return 'Waiting to start.';
 }
 
@@ -373,10 +373,10 @@ export function taskStages(task: Readonly<Task>, project: Project, history: Hist
     const left = test && checkTiming(test, expected.checks.get(test.landing ? 'landing:tests' : 'tests'), now).remaining_ms;
     const releaseReason = releasePending && !release?.command_started ? 'Waiting to start the release build.' : undefined;
     const activity = history.activity;
-    const activityReason = state === 'in progress' && activity && /^(?:waiting|paused)\b/i.test(activity.text) &&
+    const activityReason = state === 'in progress' && activity && (activity.data.wait_kind || /^(?:waiting|paused)\b/i.test(activity.text)) &&
       !history.runs.some(run => run.process_started && run.process_started >= activity.t) ? oneLine(activity.text) : undefined;
     const queued = queueReason(task, queueAhead, live);
-    const reason = name === current ? waitingReason(task, state) ?? (name === 'Verify' ? queued ?? activityReason : activityReason ?? queued) ?? releaseReason : undefined;
+    const reason = name === current ? waitingReason(task, state) ?? (name === 'Verify' && !activity?.data.wait_kind ? queued ?? activityReason : activityReason ?? queued) ?? releaseReason : undefined;
     const run = history.runs.findLast(run => {
       const at = timestamp(run.process_started ?? run.started);
       return (name === current && at >= history.current.from || history.slots.some(slot => slot.stage === name && at >= slot.from && at < slot.until))

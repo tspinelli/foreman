@@ -486,7 +486,7 @@ test('scenario: setup can pass another project’s running check while checks st
   try {
     await f.start();
     await until(async () => (await f.store.readEvents(f.task.id)).some(event =>
-      event.text === 'Waiting for the Mac: a check for other-0001 is running.'), 15000);
+      event.text === 'Waiting its turn: a check for other-0001 is running, 0 ahead'), 15000);
     const task = await f.store.getTask(f.task.id);
     assert.equal(task.state, 'checking');
     assert.ok(existsSync(join(task.worktree!, '.fake-prepared')));
@@ -502,7 +502,7 @@ test('scenario: checks waiting for the test lane leave task slots and time budge
     kind: 'task-check', project: 'other', label: 'a check for other-0001',
   });
   const waiting = async (id: string) => (await f.store.readEvents(id)).some(event =>
-    event.type === 'activity' && /^Waiting for the Mac: a check for .* (is running|is ahead in the queue)\.$/.test(event.text));
+    event.type === 'activity' && event.data.wait_kind === 'queue');
   const queue = async (title: string) => {
     const task = await f.store.createTask('trial', { title, request: f.task.request, backlog: true });
     return f.store.updateTask(task.id, task => ({ ...task, backlog: false, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: f.task.plan }));
@@ -514,7 +514,8 @@ test('scenario: checks waiting for the test lane leave task slots and time budge
     ids.push((await queue('Second change')).id);
     await until(() => waiting(ids[1]));
     ids.push((await queue('Third change')).id);
-    await until(() => waiting(ids[2]), 10000);
+    await until(async () => (await f.store.readEvents(ids[2])).some(event =>
+      event.text === 'Waiting its turn: a check for other-0001 is running, 2 ahead'), 10000);
     assert.ok(!(await f.store.readEvents(ids[2])).some(event => event.text === 'Waiting for another task to finish before starting.'));
 
     const { worker, budget } = await f.store.getTask(f.task.id);
@@ -613,7 +614,7 @@ test('project check suites wait for one another when enabled', async t => {
     await until(async () => {
       if (!existsSync(marker)) return false;
       const events = [...await f.store.readEvents(f.task.id), ...await f.store.readEvents(second.id)];
-      return events.some(e => e.text.startsWith('Waiting for the Mac: a check for ') && e.text.endsWith('is running.'));
+      return events.some(e => e.text.startsWith('Waiting its turn: a check for ') && e.text.endsWith('is running, 0 ahead'));
     });
   } finally { await writeFile(finish, ''); }
   await f.state('ready');

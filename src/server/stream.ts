@@ -1,12 +1,12 @@
 import type { ServerResponse } from 'node:http';
 import { relative } from 'node:path';
-import type { ForemanStore, Change, TaskEvent } from '../core/index.ts';
+import type { ForemanStore, Change, TaskEvent, ActivityLine } from '../core/index.ts';
 
 /** One store listener and one heartbeat for all clients; slow clients reconnect instead of buffering forever. */
 export class LiveStream {
   #store: ForemanStore;
   #clients = new Set<ServerResponse>();
-  #activity = new Map<string, string>();
+  #activity = new Map<string, ActivityLine>();
   #persisted = new Map<string, string>();
   #providerNotices = '';
   #heartbeat: ReturnType<typeof setInterval>;
@@ -27,26 +27,28 @@ export class LiveStream {
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const client of this.#clients) this.#write(client, frame);
   }
-  #showActivity(id: string, text: string) {
-    if (this.#activity.get(id) === text) return;
-    this.#activity.set(id, text);
-    this.#broadcast('activity', { id, text });
+  #showActivity(id: string, text: string, wait_kind?: ActivityLine['wait_kind']) {
+    const previous = this.#activity.get(id);
+    if (previous?.text === text && previous.wait_kind === wait_kind) return;
+    this.#activity.set(id, { text, wait_kind });
+    this.#broadcast('activity', { id, text, wait_kind });
   }
   #showPersisted(id: string, event: TaskEvent) {
-    const stamp = event.t + '\n' + event.text;
+    const stamp = event.t + '\n' + event.text + '\n' + (event.data.wait_kind ?? '');
     if (this.#persisted.get(id) === stamp) return;
     this.#persisted.set(id, stamp);
-    this.#showActivity(id, event.text);
+    this.#showActivity(id, event.text, event.data.wait_kind);
   }
   #change = (change?: Change) => {
     if (this.#closed || !change) return;
     if (change.chat) { this.#broadcast('chat', change.chat); return; }
-    if (change.activity) { this.#showActivity(change.activity.id, change.activity.text); return; }
+    if (change.activity) { this.#showActivity(change.activity.id, change.activity.text, change.activity.wait_kind); return; }
     const { taskId: id, project, event, path } = change;
     if (id) {
       const detailOnly = event?.type === 'activity' || /^projects\/[^/]+\/tasks\/[^/]+\/(?:attachments(?:\/|$)|runs\/\d+\/(?:prompt\.md|transcript\.jsonl)$)/.test(relative(this.#store.root, path));
       this.#broadcast('task', { id, project, ...(detailOnly && { detail_only: true }) });
       if (event?.type === 'activity') this.#showPersisted(id, event);
+      else if (event && this.#activity.get(id)?.wait_kind && (event.type === 'stage-command-start' || typeof event.data.to === 'string')) this.#showActivity(id, '');
       else if (change.external && path.endsWith('/events.jsonl')) void this.#readActivity(id);
     } else if (/\/(?:(?:foreman|health|self-update|models|map|cli-updates|build-speed)\.json|project\.md)$|\/proposals(?:\/|$)|\/projects(?:\/[a-z0-9-]+)?$/.test(path)) {
       this.#broadcast('overview', /\/(?:project\.md|build-speed\.json)$/.test(path) ? { project } : {});
@@ -58,8 +60,14 @@ export class LiveStream {
   async #readActivity(id: string) {
     try {
       const before = this.#activity.get(id), persisted = this.#persisted.get(id);
-      const latest = (await this.#store.readEvents(id)).findLast(event => event.type === 'activity');
-      if (!this.#closed && latest && this.#activity.get(id) === before && this.#persisted.get(id) === persisted) this.#showPersisted(id, latest);
+      const events = await this.#store.readEvents(id);
+      const index = events.findLastIndex(event => event.type === 'activity');
+      const latest = events[index];
+      if (!this.#closed && latest && this.#activity.get(id) === before && this.#persisted.get(id) === persisted) {
+        if (latest.data.wait_kind && events.slice(index + 1).some(event => event.type === 'stage-command-start' || typeof event.data.to === 'string')) {
+          if (before?.wait_kind) this.#showActivity(id, '');
+        } else this.#showPersisted(id, latest);
+      }
     } catch { /* The task directory may have been removed. */ }
   }
   async #restoreActivity() {
@@ -83,7 +91,7 @@ export class LiveStream {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders(); res.write(': connected\n\n');
     this.#clients.add(res);
-    for (const [id, text] of this.#activity) if (text.startsWith('Waiting for the Mac:')) this.#write(res, 'event: activity\ndata: ' + JSON.stringify({ id, text }) + '\n\n');
+    for (const [id, activity] of this.#activity) if (activity.wait_kind) this.#write(res, 'event: activity\ndata: ' + JSON.stringify({ id, ...activity }) + '\n\n');
     res.on('close', () => this.#clients.delete(res));
   }
   close(): void {

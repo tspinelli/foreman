@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, rename, chmod, utimes } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { atomicWrite, ForemanError, withLock } from '../core/index.ts';
-import type { ForemanStore, Project } from '../core/index.ts';
+import type { ForemanStore, Project, WaitKind } from '../core/index.ts';
 import { firstLine } from './landing.ts';
 import { buildCopyPath } from './build-copy.ts';
 import { git, workdir } from './git.ts';
@@ -166,7 +166,7 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 /** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
 export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
   kind?: 'try-owner' | 'landing-check' | 'landing-batch' | 'task-check' | 'prepare';
-  podRetryMs?: number; onSlotWait?: (waiting: boolean) => void | Promise<void>; onWait?: (reason: string, holder?: string) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
+  podRetryMs?: number; onSlotWait?: (waiting: boolean) => void | Promise<void>; onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
 } = {}): Promise<PreparationInfo> {
   const redone: string[] = [];
   const signal = options.signal ?? new AbortController().signal;
@@ -195,7 +195,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
     }
   }
   await mkdir(dirname(logFile), { recursive: true });
-  const log = async (text: string) => { await appendFile(logFile, text + '\n'); if (options.taskId) await store.activity(options.taskId, text, true); await options.log?.(text); };
+  const log = async (text: string, waitKind?: WaitKind) => { await appendFile(logFile, text + '\n'); if (options.taskId) await store.activity(options.taskId, text, true, waitKind); await options.log?.(text); };
   const save = async (error?: string) => { if (options.taskId) await store.updateTask(options.taskId, task => ({ ...task, preparation: { log: logFile, key, ...(error ? { error } : {}) } })); };
   const shell = async (command: string, cwd: string) => {
     await log(`$ cd ${quote(cwd)} && ${command}`);
@@ -491,7 +491,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
           shadow: { store, project: project.id, kind: prepared === 'Running project setup' ? 'prepare' : 'install', rank: options.kind === 'try-owner' ? 0 : 3 }, kind: options.kind ?? 'prepare', label: 'preparation for ' + (options.taskId ?? project.name),
           preparing: prepared,
           project: options.kind ? undefined : project.id, resource: 'prepare:' + project.id,
-          capacity: (await store.readSettings()).heavy_at_once, onWait: options.onWait ?? log,
+          capacity: (await store.readSettings()).heavy_at_once, onWait: options.onWait ?? ((reason, _holder, kind) => log(reason, kind)),
         });
       } finally { await options.onSlotWait?.(false); }
     }
