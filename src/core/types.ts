@@ -108,7 +108,8 @@ export interface Project {
 }
 export interface TestUpdate { file: string; test: string; reason: string }
 export interface Screenshot { key: string; test: string; path: string; before?: string; after: string; current?: string | null; expected: boolean }
-export interface CodeResult { screenshot_path?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
+export interface ChangeReport { plain_words: string; file_reasons: { file: string; reason: string }[]; tests_added?: number; outside_request?: string }
+export interface CodeResult { change_report?: ChangeReport; screenshot_path?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
   pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; since?: number; reason?: string };
@@ -201,7 +202,7 @@ export interface Task {
   managed_write?: string;
   report_finding?: string;
   auto_plan?: boolean; // the owner queued this without wanting to approve its plan
-  check_steps?: string[]; watch_for?: string[];
+  check_steps?: string[]; watch_for?: string[]; change_report?: ChangeReport;
   trying?: { pid?: number; identity?: string; since: string; running: boolean; output: string; target: string; mode: 'fast' | 'full'; reason: string; queued?: boolean; waiting_for?: string; log?: string; exit?: number; duration_ms?: number; command?: string; cwd?: string; leftovers?: { pid: number; command: string; owned: boolean }[] };
   preparation?: { log: string; error?: string; key?: string };
   device_check?: boolean;

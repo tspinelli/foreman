@@ -16,6 +16,11 @@ if (!claude) emit({ type: 'thread.started', thread_id: args.includes('resume') ?
 const usage = { input_tokens: 100, cached_input_tokens: 20, output_tokens: 10 };
 const done = value => {
   if (step === 'code' || step === 'fix') {
+    if (value.summary === 'Corrected the answer.') value.change_report = {
+      plain_words: 'The answer screen now shows 42. The other answers are unchanged.',
+      file_reasons: [{ file: 'answer.js', reason: 'Set the correct answer.' }],
+      tests_added: 0, outside_request: '',
+    };
     if (!request.includes('missing-check-steps') || prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) Object.assign(value, { check_steps: ['Open the answer screen. Expect 42.'], watch_for: ['Other answers still open.'] });
   }
   if (step === 'review' && value.blocking && prompt.includes('This is a fix review.')) {

@@ -43,7 +43,7 @@ function mountDiff(host, options) {
     }
   };
   void load();
-  return { reload: () => viewer ? viewer.reload() : undefined };
+  return { reload: report => viewer ? viewer.reload(report) : (options.report = report, undefined) };
 }
 
 const store = {
@@ -900,7 +900,7 @@ async function sendAnswers(taskId) {
   store.pending.delete(taskId); await refreshAll();
 }
 
-function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, singlePrimary = false, stop } = {}) {
+function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, label, singlePrimary = false, stop } = {}) {
   if (t.state === "questions" && stagePart !== "side") return questionsHtml(t, !stagePart);
   const list = actionsFor(t).filter(a => (showCancelOnly || t.needs_you) &&
     (t.merge_review && ["use-resolution", "resolve-myself", "retry-note"].includes(a.key)
@@ -938,7 +938,7 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
       </div>`;
   } else {
     html += `<div class="actions">` + list.map((a) =>
-      `<button class="${(stop ? a === recommended : a.primary) ? "primary" : a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && (stop ? a === recommended : a.primary) ? busy : a.label)}</button>`).join("") +
+      `<button class="${(stop ? a === recommended : a.primary) ? "primary" : a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && (stop ? a === recommended : a.primary) ? busy : label ? label(a) : a.label)}</button>`).join("") +
       (busy && stagePart !== "side" && !(stop ? recommended : list.some((a) => a.primary)) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
     for (const a of list.filter(a => a.effect)) html += `<p class="hint"><strong>${esc(a.label)}</strong> — ${esc(a.effect)}</p>`;
     if (list[0].hint) html += `<p class="hint">${esc(list[0].hint)}</p>`;

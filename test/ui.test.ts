@@ -230,7 +230,7 @@ test('task stops explain the failure or question and fill only a recommendation 
   const part = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const actions = runInNewContext(part('function actionsFor(', '// Try it:') +
     part('function actionsHtml(', 'function agentNote(') + '; actionsHtml', {
-    esc: String, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
+    esc: String, current: null, buildBox: () => ({}), store: { pending: new Map(), drafts: new Map(), errors: new Map() },
   });
   const render = (task: any, reason: string, recommendation: object | null) => {
     const stop = taskStop(task, recommendation, reason);
@@ -561,6 +561,12 @@ test('page modules are imported by the shell and use exported helpers', async ()
       const taskPage = await readFile(new URL('page-task.js', ui), 'utf8');
       assert.ok(imports.includes('page-task.js'), 'app.js must import page-task.js on demand');
       assert.match(taskPage, /^import .* from "\.\/page-task-stop\.js";$/m);
+    } else if (file === 'page-task-changes.js') {
+      for (const owner of ['page-task.js', 'diff.js']) {
+        const source = await readFile(new URL(owner, ui), 'utf8');
+        assert.ok(imports.includes(owner), `app.js must import ${owner} on demand`);
+        assert.match(source, /^import .* from "\.\/page-task-changes\.js";$/m);
+      }
     } else {
       assert.ok(imports.includes(file), `app.js must import ${file} on demand`);
     }

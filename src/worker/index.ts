@@ -9,6 +9,7 @@ import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
 import { alreadyDoneDecision, isCodeTask, optionalDecisionTasks, processOnlyDecision, choicesFromNote, parseDecision, sandboxReport, usableChoices } from '../core/decision.ts';
 import { buildProblems } from './build-errors.ts';
+import { parseChangeReport } from './change-report.ts';
 import { storyProject } from '../core/types.ts';
 import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeChange, nativeFingerprint, nativeBuilds } from './build-copy.ts';
 import { removeBuildOutput, worktreeRoot, sweep, removeCopy, temporaryCopy } from './cleanup.ts';
@@ -184,7 +185,8 @@ const codeResult = (value: any, requireSteps = true): CodeResult => {
   if (requireSteps && !hasCheckSteps(value)) throw new Error('The agent did not supply steps for checking the app.');
   const updates = Array.isArray(value.test_updates) ? value.test_updates.filter((u: any) =>
     u && [u.file, u.test, u.reason].every(field => typeof field === 'string')) : undefined;
-  return { ...(typeof value.screenshot_path === 'string' ? { screenshot_path: value.screenshot_path } : {}), ...(updates?.length ? { test_updates: updates } : {}), summary: value.summary, how_to_test: value.how_to_test, learned: value.learned, check_steps: value.check_steps, watch_for: value.watch_for };
+  const change_report = parseChangeReport(value.change_report);
+  return { ...(change_report ? { change_report } : {}), ...(typeof value.screenshot_path === 'string' ? { screenshot_path: value.screenshot_path } : {}), ...(updates?.length ? { test_updates: updates } : {}), summary: value.summary, how_to_test: value.how_to_test, learned: value.learned, check_steps: value.check_steps, watch_for: value.watch_for };
 };
 
 /** The server owns this worker and store. No HTTP request waits on its work. */
@@ -1139,7 +1141,7 @@ export class Worker {
           if (!processQuestion || retry) await this.#event(ctx.id, 'rechecking', 'Nothing new to change; checking the work already on the branch.', retry && !task.plan_problem ? { retry: true } : {});
           result = await this.#codingResult(ctx, project, 'code', cwd, '', codeResult(error.value, false));
         }
-        task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
+        task = await this.#save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
       }
       if (!rechecking) await this.#prepareTaskCopy(ctx, project, task);
       if (!task.gates && rechecking) await this.#saveRemainingChanges(ctx, task);
@@ -1165,7 +1167,7 @@ export class Worker {
     await shareFiles(project, task.worktree!, text => this.#event(ctx.id, 'share', text));
     if (task.worker!.result && !hasCheckSteps(task.worker!.result)) {
       const result = await this.#codingResult(ctx, project, 'code', cwd, '', task.worker!.result);
-      task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
+      task = await this.#save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
     }
     if (!await verifyCurrentBase(this.#landingHost(), ctx, project, task, cwd, () => this.#verify(ctx, project, cwd, changeSource))) return;
     task = await this.#task(ctx);
@@ -2024,6 +2026,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         task.gates = required.map(next => task.gates!.find(g => g.key === next.key) ?? next);
       }
       task.worker!.result = result;
+      task.change_report = result.change_report ?? task.change_report;
       task.check_steps = result.check_steps; task.watch_for = result.watch_for;
       task.worker![pending.kind === 'check' ? 'check_fix' : 'review_fix'] = true;
       delete task.worker!.pending_fix;
@@ -2118,7 +2121,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const result = await this.#codingResult(ctx, project, 'code', cwd);
         await this.#prepareTaskCopy(ctx, project, task);
         const files = await changedFiles(task, project, ctx.controller.signal);
-        task = await this.#save(ctx, task => { task.worker!.result = result; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
+        task = await this.#save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
         source = 'chat';
         task = await this.#refreshScreenshotEvidence(ctx, task);
         task = await this.#recordWeakening(ctx, project, task, source);

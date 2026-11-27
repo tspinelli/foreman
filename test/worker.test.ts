@@ -210,6 +210,7 @@ test('inbox reaches ready with independent checks, receipts, usage, learnings, d
   assert.equal(ready.needs_you, true); assert.match(ready.plan, /Done when/);
   assert.deepEqual(ready.check_steps, ['Open the answer screen. Expect 42.']);
   assert.deepEqual(ready.watch_for, ['Other answers still open.']);
+  assert.equal(ready.change_report?.file_reasons[0]?.reason, 'Set the correct answer.');
   assert.match(ready.result, /How to check it/); assert.match(ready.result, /Also watch for/);
   assert.match(ready.result, /Corrected the answer/); assert.match(ready.result, /passed/);
   assert.equal((await readFile(join(ready.worktree, 'answer.js'), 'utf8')).trim(), 'export const answer = 42;');
@@ -233,6 +234,7 @@ test('inbox reaches ready with independent checks, receipts, usage, learnings, d
   assert.equal((await f.store.listNotes('trial')).filter(note => note.file.startsWith('topic-')).map(note => note.content).join('\n').match(/ES modules/g)?.length, 1);
   await f.store.transition(f.task.id, 'accept');
   await until(async () => (await f.store.readEvents(f.task.id)).some(e => e.type === 'worktree-removed'));
+  assert.deepEqual((await f.store.getTask(ready.id)).change_report, ready.change_report);
   assert.ok(f.git('branch', '--list', ready.branch));
   assert.ok((await f.store.readEvents(f.task.id)).some(e => e.text === 'This project has no remote, so nothing was pushed.'));
   await assert.rejects(readdir(ready.worktree), /ENOENT/);

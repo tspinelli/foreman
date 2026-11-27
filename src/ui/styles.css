@@ -497,8 +497,28 @@ section > .attachments { margin-top: var(--s3); }
 .mc-main { background: var(--sheet); text-decoration: underline dashed; }
 .mc-new { background: var(--code-bg); text-decoration: underline double; }
 
+.change-summary, .change-code { overflow-wrap: anywhere; }
+.change-summary p { max-width: 52rem; }
+.change-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
+@media (min-width: 54rem) {
+  .change-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+}
+.change-files { margin: 0; padding: 0; list-style: none; }
+.change-files li { padding: 0; }
+.change-files button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s1) var(--s3); width: 100%; text-align: left; padding: var(--s2) var(--s3); }
+.change-files button[aria-pressed="true"] { border-color: var(--accent); font-weight: 600; }
+.change-files code, .change-files .hint { overflow-wrap: anywhere; }
+.change-files .hint { grid-column: 1 / -1; }
+.task-changes .dv-bar { position: static; }
+.task-changes .dv-bar .theme { flex-wrap: wrap; max-width: 100%; border-radius: var(--r-md); }
+.task-changes .dv-scroll { scrollbar-width: auto; }
+.task-changes table.split td.code { min-width: 20ch; white-space: pre; overflow-wrap: normal; }
+.task-changes :is(.unified tr.d td.code, tr.d td.sign, td.code.d) { background: var(--bg); }
+.task-changes .split :is(tr.a, tr.d) td.code:not(.a, .d) { background: var(--sheet); }
+.task-changes td.code .sign { display: inline-block; color: var(--ink); }
+
 /* Side by side needs room */
-main:has(.dv table.split:not(.wrap)) { max-width: none; }
+main:has(.dv:not(.task-changes) table.split:not(.wrap)) { max-width: none; }
 
 /* Conversations with agents */
 #chat-host:empty, #pc-actions:empty, #pc-diff:empty { display: none; }

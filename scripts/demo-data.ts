@@ -1,4 +1,5 @@
-import { utimes } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, utimes, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { ForemanStore, atomicWrite } from '../src/core/index.ts';
@@ -7,6 +8,35 @@ import { renderResearch } from '../src/core/research.ts';
 import type { ResearchReport } from '../src/core/types.ts';
 import type { Action, State } from '../src/core/index.ts';
 import { livingMapData } from './living-map-data.ts';
+
+// Give the ready demo task a local diff without consulting any real project checkout.
+async function demoChanges(root: string, taskId: string) {
+  const worktree = await mkdtemp(join(root, 'demo-changes-'));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Foreman Demo',
+    '-c', 'user.email=demo@example.invalid', ...args], { cwd: worktree, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'Develop');
+  const file = join(worktree, 'photo-label.js');
+  const code = (description: string) => `// Photo labels for species pages.\n\nexport function photoLabel(photo) {\n  return ${description};\n}\n\n// Used by the photo gallery and the full-screen viewer.\n`;
+  await writeFile(file, code('photo.bird'));
+  git('add', 'photo-label.js');
+  const base = git('commit-tree', git('write-tree'), '-m', 'Before the photo label change');
+  git('update-ref', 'refs/heads/Develop', base);
+  await writeFile(file, code("[photo.bird, photo.angle].filter(Boolean).join(', ')"));
+  await writeFile(join(worktree, 'photo-label.test.js'), "import assert from 'node:assert/strict';\nimport { photoLabel } from './photo-label.js';\n\nassert.equal(photoLabel({ bird: 'Heron', angle: 'side view' }), 'Heron, side view');\n");
+  git('add', 'photo-label.js', 'photo-label.test.js');
+  const head = git('commit-tree', git('write-tree'), '-p', base, '-m', 'Describe the photo angle');
+  const branch = 'foreman/' + taskId;
+  git('update-ref', 'refs/heads/' + branch, head);
+  git('symbolic-ref', 'HEAD', 'refs/heads/' + branch);
+  return { worktree, base, branch, change_report: {
+    plain_words: 'Screen readers now announce the bird name and the view angle together. Photos without an angle still announce the bird name.',
+    file_reasons: [
+      { file: 'photo-label.js', reason: 'Include the view angle in the spoken photo label.' },
+      { file: 'photo-label.test.js', reason: 'Check that the label includes both the bird name and the angle.' },
+    ],
+    tests_added: 1, outside_request: '',
+  } };
+}
 
 const destination = process.argv[2];
 if (!destination) { console.error('Usage: node scripts/demo-data.ts <data-dir> [--update=N|--living-map]'); process.exitCode = 1; }
@@ -67,7 +97,8 @@ else {
       const project = index % 3 === 1 ? 'field-guide' : 'ibird-react';
       const [title, request] = examples[index];
       const task = await store.createTask(project, { title, request, attachments: [{ name: 'reproduction.txt', base64: Buffer.from('Open a species page, rotate the phone, then tap the section heading.\n').toString('base64') }] });
-      await store.updateTask(task.id, current => ({ ...current,
+      const changes = state === 'ready' ? await demoChanges(store.root, task.id) : undefined;
+      await store.updateTask(task.id, current => ({ ...current, ...changes,
         ...(state === 'plan-ready' ? { files: ['src/maps/RangeLegend.tsx', 'ios/RangeMapRenderer.swift'] } : {}),
         plan: state === 'plan-ready'
           ? '## Steps\n\n1. Check the current range legend in light and dark mode.\n2. Adjust the range outlines and their labels for contrast.\n3. Check the map with both themes on a phone.\n\n## Testing notes\n\n- Try it needs a native rebuild because the map renderer changes. Allow about 12 minutes.\n\n## Left out\n\n- Add a pattern to distinguish overlapping ranges.\n\n## Done when\n\nThe map legend and range boundaries are readable in both themes.'
@@ -75,7 +106,7 @@ else {
             + (state === 'stuck' ? '\n\nFiles: `src/ui/downloads.ts`, `src/core/offline-cache.ts`, `test/downloads.test.ts`.'
               : state === 'done' || state === 'running' || state === 'ready' ? '\n\nFiles: `src/ui/guide.ts`, `test/guide.test.ts`.' : ''),
         result: state === 'ready' || state === 'done'
-          ? 'Updated the existing screen and checked the requested behavior.\n\nHow to test: open the guide on phone and tablet and repeat the steps in Request.\n\nProject checks passed.\n\nBranch: `foreman/' + task.id + '`\nBase: `main`\nWorktree: `/private/tmp/foreman-demo-worktrees/' + task.id + '`'
+          ? 'Updated the existing screen and checked the requested behavior.\n\nHow to test: open the guide on phone and tablet and repeat the steps in Request.\n\nProject checks passed.\n\nBranch: `foreman/' + task.id + '`\nBase: `' + (changes?.base ?? 'main') + '`\nWorktree: `' + (changes?.worktree ?? '/private/tmp/foreman-demo-worktrees/' + task.id) + '`'
           : state === 'stuck' ? 'The first check found a failing layout assertion. Retry will continue with a fresh agent session.' : '',
         owner_notes: state === 'stuck' ? 'Please keep the existing download when retrying.' : '',
         ...(state === 'stuck' ? { gates: [{ key: 'tests', name: 'Tests', status: 'failed' as const,
