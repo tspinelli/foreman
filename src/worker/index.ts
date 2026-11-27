@@ -61,7 +61,7 @@ import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-cont
 import { reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
 import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
 import { captureTaskPage, screenshotPage } from './screenshot.ts';
-import { firstLine, Interrupted, landBatch, landTask, landingCheckWait, landingKey, landingOrder, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
+import { baseCheckLandingQueue, firstLine, Interrupted, landBatch, landTask, landingCheckWait, landingKey, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { expectedMinutes, overlapHold, overlapShared } from './overlap.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, changedFilesFrom, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
@@ -410,16 +410,15 @@ export class Worker {
       const working = () => [...this.#active.values()].filter(ctx => ctx.building === undefined).length;
       const scheduled = tasks.map(task => task.state === 'queued' && this.#active.has(task.id) ? { ...task, state: 'running' as const } : task);
       const eligible = new Set<string>(), shadowEligible = new Set<string>(), candidates: Task[] = [];
-      const nextLanding = new Map<string, Task>();
-      for (const task of tasks.filter(task => task.state === 'landing').sort(landingOrder)) {
-        if (!nextLanding.has(landingKey(task))) nextLanding.set(landingKey(task), task);
-      }
+      const landingQueue = baseCheckLandingQueue(tasks, this.#active);
       for (const task of taskStartOrder(settings, tasks)) {
         if (this.#closed || this.#paused) break;
         if (task.backlog && ['inbox', 'queued'].includes(task.state) || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
         if (waitingForFeatureUpdate(task, tasks)) continue;
+        const landingWait = landingQueue.wait(task);
+        if (landingWait) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', landingWait); continue; }
         if (waitingForLandingNetwork(task)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the network before trying to land again.'); continue; }
-        if (task.state === 'landing' && (!modern || waitingForLandingNetwork(nextLanding.get(landingKey(task)))) && (this.#landings.has(landingKey(task)) || nextLanding.get(landingKey(task))?.id !== task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for another landing on this branch.'); continue; }
+        if (task.state === 'landing' && (!modern || waitingForLandingNetwork(landingQueue.nextLanding.get(landingKey(task)))) && (this.#landings.has(landingKey(task)) || landingQueue.nextLanding.get(landingKey(task))?.id !== task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for another landing on this branch.'); continue; }
         if (task.after?.length && ['inbox', 'queued'].includes(task.state)) {
           const dependencies = task.after.map(id => tasks.find(other => other.id === id));
           const states = dependencies.map(dependencyState);

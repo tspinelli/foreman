@@ -140,6 +140,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.lane_source === undefined || ['owner', 'auto'].includes(value.lane_source), 'task lane choice');
   validFile(value.lane_exit === undefined || typeof value.lane_exit === 'string', 'task lane reason');
   validFile(value.screenshots_missing === undefined || typeof value.screenshots_missing === 'string', 'screenshot reason');
+  validFile(value.base_check_priority === undefined || date(value.base_check_priority), 'base check priority');
   validFile(value.started_at === undefined || date(value.started_at), 'task start time');
   validFile(value.from_branch === undefined || safeBranch(value.from_branch), 'source branch');
   const copied = value.from_branch_copied;

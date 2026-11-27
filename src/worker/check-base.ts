@@ -115,7 +115,13 @@ export async function verifyCurrentBase(host: CheckMergeHost, ctx: Context, proj
   const base = await updateCheckBase(host, ctx, project, task);
   if (!base) return false;
   ctx.checkBase = async dir => {
-    if (dir === checkDir && (await latestTaskBase(project, task, signal, cwd)).commit !== base) throw new BaseMoved();
+    if (dir !== checkDir) return;
+    const latest = await latestTaskBase(project, task, signal, cwd);
+    if (latest.commit === base) return;
+    if (!task.base_check_priority) throw new BaseMoved();
+    const subject = await git(cwd, ['show', '-s', '--format=%s', latest.commit], signal).catch(() => '');
+    signal.throwIfAborted();
+    throw new BaseMoved(`${latest.name} advanced from ${base.slice(0, 12)} to ${latest.commit.slice(0, 12)}${subject ? ` (${subject})` : ''}.`);
   };
   try {
     await verify();
@@ -123,7 +129,7 @@ export async function verifyCurrentBase(host: CheckMergeHost, ctx: Context, proj
     return true;
   } catch (error) {
     if (!(error instanceof BaseMoved)) throw error;
-    await host.move(ctx, 'stuck', movedBaseStop);
+    await host.move(ctx, 'stuck', error.message ? `${movedBaseStop} ${error.message}` : movedBaseStop);
     return false;
   } finally { delete ctx.checkBase; }
 }

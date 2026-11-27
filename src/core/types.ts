@@ -222,6 +222,7 @@ export interface Task {
   landed_commit?: string;
   jira_pending?: { build: string; reason: string };
   check_merge?: boolean;
+  base_check_priority?: string;
   build?: string; landing_queued_at?: string; landing?: { review_head?: string; checks_pending: boolean; failed_check?: { gate: string; failure: string; extra: string; base: string } };
   worker?: WorkerCheckpoint;
 }

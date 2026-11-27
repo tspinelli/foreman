@@ -93,7 +93,8 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing && !landingFix) state = 'landing';
   const resumeCheckMerge = task.check_merge && ['use-resolution', 'retry', 'more-budget'].includes(action);
   const resumeHiccupCheck = ['retry', 'more-budget'].includes(action) && state === 'queued' &&
-    task.worker?.result && task.needs_you_reason.includes('This happened again after Foreman tried once on its own.') && hiccup(task.needs_you_reason);
+    task.worker?.result && (hiccup(task.needs_you_reason) === 'base-moved' ||
+      task.needs_you_reason.includes('This happened again after Foreman tried once on its own.') && hiccup(task.needs_you_reason));
   if (resumeCheckMerge) state = 'checking';
   const now = new Date().toISOString();
   const needs_you = ['questions', 'plan-ready', 'ready', 'stuck', 'decision'].includes(state);
@@ -152,6 +153,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     owner_notes: ownerNote ? [task.owner_notes, ownerNote].filter(Boolean).join('\n\n') : task.owner_notes,
     budget: action === 'more-budget' ? { minutes: task.budget.minutes + 45, tokens: task.budget.tokens + 2000000 } : { ...task.budget },
     ...(['answer', 'change-plan'].includes(action) ? { questions: undefined } : {}),
+    ...(['retry', 'request-changes', 'cancel'].includes(action) ? { base_check_priority: undefined } : {}),
     ...(state === 'landing' ? { landing_queued_at: now } : {}),
     ...(['accept', 'accept-anyway'].includes(action) ? { landing: { checks_pending: false } } : {}),
     ...(action === 'accept-anyway' && task.decision?.gate ? { decision: undefined } : {}),

@@ -48,6 +48,37 @@ export function compatibleLandingTargets(task: Task, other: Task) {
   return !(task.feature || other.feature) || landingKey(task) === landingKey(other);
 }
 
+export function baseCheckLandingQueue(tasks: Task[], active: ReadonlyMap<string, unknown>) {
+  const landings = tasks.filter(task => task.state === 'landing').sort(landingOrder);
+  const reservations = new Map<string, Task>();
+  for (const task of tasks) {
+    if (!task.base_check_priority || !['checking', 'ready', 'landing'].includes(task.state)) continue;
+    const prior = reservations.get(task.project);
+    if (!prior || task.base_check_priority < prior.base_check_priority!) reservations.set(task.project, task);
+  }
+  // Let the existing queue drain, then leave the next landing position with the task being checked.
+  const ahead = (landing: Task, check: Task) =>
+    active.has(landing.id) || landingQueuedAt(landing) <= check.base_check_priority!;
+  const held = (landing: Task) => {
+    const check = reservations.get(landing.project);
+    return check && check.id !== landing.id &&
+      (check.state !== 'checking' || active.has(check.id) || !ahead(landing, check));
+  };
+  const nextLanding = new Map<string, Task>();
+  for (const task of landings) {
+    if (!held(task) && !nextLanding.has(landingKey(task))) nextLanding.set(landingKey(task), task);
+  }
+  return { nextLanding, held, wait(task: Task) {
+    if (task.state === 'checking' && task.base_check_priority &&
+        (reservations.get(task.project)?.id !== task.id ||
+          landings.some(landing => landing.project === task.project && ahead(landing, task)))) {
+      return 'Waiting for earlier project landings before refreshing and checking again.';
+    }
+    if (task.state === 'landing' && held(task)) return reservations.get(task.project)?.state === 'ready'
+      ? 'Waiting for the task first in line to be accepted.' : 'Waiting for the task first in line to finish checking or land.';
+  } };
+}
+
 export async function revertLandingProblem(store: ForemanStore, reverts: NonNullable<Task['reverts']>) {
   const original = await store.getTask(reverts.task);
   if (original.build && original.feature_work?.action !== 'finish' || original.undone || original.landed_commit !== reverts.commit) {
@@ -64,7 +95,10 @@ const batchEligible = (task: Task) => !task.reverts && !task.feature && !task.fe
 export async function landBatch(host: LandingHost, ctx: Context, project: Project, first: Task): Promise<boolean> {
   const limit = (await host.store.readSettings()).landing_batch_size ?? 5;
   if (!first.landing?.batch && (limit < 2 || !batchEligible(first))) return false;
-  const queue = (await host.store.listTasks()).filter(task => landingKey(task) === landingKey(first) && task.state === 'landing').sort(landingOrder);
+  const tasks = await host.store.listTasks();
+  const { held } = baseCheckLandingQueue(tasks, host.active);
+  const queue = tasks.filter(task => landingKey(task) === landingKey(first) && task.state === 'landing' &&
+    (first.landing?.batch || !held(task))).sort(landingOrder);
   if (queue[0]?.id !== first.id || !first.landing?.batch && queue.length < 2) return false;
 
   const signal = ctx.controller.signal;

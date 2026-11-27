@@ -832,7 +832,7 @@ export class ForemanStore {
       if (action === 'stuck') {
         result = taskStop(task, result, guard?.epoch && task.worker && !input.remove_after ? await this.readEvents(id) : undefined);
         if (result.event.data.hiccup) input = { auto: true };
-        if (result.event.data.landing_network === 'exhausted' && input.ask?.quiet) input = { ...input, ask: { ...input.ask, quiet: false } };
+        if ((result.event.data.landing_network === 'exhausted' || result.event.data.base_check_exhausted) && input.ask?.quiet) input = { ...input, ask: { ...input.ask, quiet: false } };
       }
       if (task.screenshots_missing && action === 'choose' && result.task.state === 'ready' && note?.startsWith('Use attached screenshots')) {
         for (const name of ['before.png', 'after.png']) {

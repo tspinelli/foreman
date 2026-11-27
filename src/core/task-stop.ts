@@ -56,6 +56,23 @@ export function taskStop(task: Task, stop: Extract<TransitionResult, { ok: true 
         data: { hiccup: kind, auto: true, from: task.state, to: task.state, landing_network: true, note: reason } },
     };
   }
+  if (kind === 'base-moved') {
+    const boundary = history.findLastIndex(event => event.type === 'retried' && event.data.action === 'retry' && !event.data.auto);
+    const refreshes = history.slice(boundary + 1).filter(event => event.type === 'hiccup-retried' && event.data.hiccup === kind).length;
+    if (task.base_check_priority) {
+      const detail = `${reason} Foreman refreshed ${refreshes + 1} times this attempt, including one final refresh after waiting for other landings. Choose Try again to renew the allowance, or cancel the task.`;
+      return { ...stop, task: { ...stop.task, needs_you_reason: detail }, event: { ...stop.event, text: detail, data: { ...stop.event.data, base_check_exhausted: true } } };
+    }
+    const waiting = refreshes >= 2;
+    return {
+      ok: true,
+      task: { ...task, updated: stop.event.t, base_check_priority: waiting ? stop.event.t : undefined },
+      event: { t: stop.event.t, type: waiting ? 'base-check-wait' : 'hiccup-retried',
+        text: waiting ? `${reason} Waiting for earlier project landings before one final refresh and check.`
+          : `${reason} Refreshing and checking again (automatic refresh ${refreshes + 1} of 2).`,
+        data: { hiccup: kind, auto: true, from: task.state, to: task.state } },
+    };
+  }
   const earlier = history.find(event => {
     // Older landing retries shared the final-check kind.
     const previousKind = event.type === 'landing-retry' && event.data.hiccup === 'base-moved' ? 'push-moved' : event.data.hiccup;
