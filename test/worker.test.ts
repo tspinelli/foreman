@@ -663,6 +663,26 @@ test('scenario: large release and Build gate jobs start on a smaller Mac, with o
   await (await check)();
 });
 
+test('scenario: changing resource readings produce one plain wait message per reason', async t => {
+  const { store } = await fixture(t);
+  let readings = 0;
+  liveScheduler(store, async () => {
+    readings++;
+    return { cores: readings <= 3 ? -readings / 10 : 16, memory: readings <= 6 ? -readings / 10 : 16 };
+  });
+  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
+  const messages: string[] = [];
+  const release = await acquireBuildSlot('check for trial-0001', AbortSignal.timeout(5000), undefined, {
+    kind: 'task-check', shadow: { store, project: 'trial', kind: 'test' },
+    onWait: reason => { messages.push(reason); },
+  });
+  await release();
+  assert.deepEqual(messages, [
+    'Waiting for a free core (the Mac is busy)',
+    'Waiting for free memory (the Mac is busy)',
+  ]);
+});
+
 test('scenario: an idle scheduler reports an error, warns once, and restores the old setting at ten minutes', async t => {
   const { store } = await fixture(t);
   await store.writeSettings({ ...await store.readSettings(), scheduler: 'new', concurrency: 2 });
@@ -685,13 +705,13 @@ test('scenario: an idle scheduler reports an error, warns once, and restores the
   assert.match(notices[0], /machine reading unavailable/);
   now = 120_000;
   assert.equal(await job.poll(), 'new');
-  assert.match(notices[1], /two minutes.*Waiting check.*needs 1 cores, 0 free/);
+  assert.match(notices[1], /two minutes.*Waiting check.*Waiting for a free core \(the Mac is busy\)/);
   now = 599_999;
   assert.equal(await job.poll(), 'new');
   assert.equal(notices.length, 2);
   now = 600_000;
   assert.equal(await job.poll(), 'old');
-  assert.match(notices[2], /switched back to the old scheduler.*needs 1 cores, 0 free/);
+  assert.match(notices[2], /switched back to the old scheduler.*Waiting for a free core \(the Mac is busy\)/);
   const settings = await store.readSettings();
   assert.equal(settings.scheduler, 'old');
   assert.equal(settings.concurrency, 2);

@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { jobNeeds, type Job } from './job-needs.ts';
 import { readMachineReading } from './machine-readings.ts';
 import { scheduleJobs, type SchedulerBudget, type SchedulerDecision, type SchedulerJob } from './scheduler.ts';
-import { taskFromLabel } from './machine-jobs.ts';
+import { schedulerWaitMessage, taskFromLabel } from './machine-jobs.ts';
 
 type Mode = 'old' | 'new';
 type Entry = {
@@ -151,7 +151,7 @@ export class SchedulerAdmission {
     const now = this.services.now();
     this.#idleSince ??= now;
     const age = now - this.#idleSince;
-    const reason = this.#error ?? waiting[0].reason;
+    const reason = this.#error ?? schedulerWaitMessage(waiting[0].reason);
     if (age >= 120_000 && !this.#warned) {
       this.services.notice(`Foreman has work waiting and no jobs running for two minutes. ${waiting[0].label}. ${reason}`, 'scheduler-idle');
       this.#warned = true;
@@ -231,7 +231,7 @@ export async function awaitLightAdmission(admission: ReturnType<typeof registerJ
     const blocked = hold?.();
     admission.block(blocked);
     if (!blocked && admission.claim()) return true;
-    const reason = admission.reason();
+    const reason = schedulerWaitMessage(admission.reason());
     if (last !== reason) { last = reason; await onWait?.(reason); }
     await sleep(250, undefined, { signal });
   }

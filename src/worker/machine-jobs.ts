@@ -10,6 +10,12 @@ const jobs = new WeakMap<object, Map<string, Entry>>();
 
 export const taskFromLabel = (label: string) => label.match(/\b([a-z0-9-]+-\d{4,})$/i)?.[1] ?? null;
 
+export function schedulerWaitMessage(reason: string) {
+  if (/^needs \S+ cores, \S+ free$/.test(reason)) return 'Waiting for a free core (the Mac is busy)';
+  if (/^needs \S+ GB of memory, \S+ GB free$/.test(reason)) return 'Waiting for free memory (the Mac is busy)';
+  return reason;
+}
+
 export function watchAdmission(store: object, label: string, project: string | null, kind: string, replay: Entry['replay']) {
   const id = randomUUID();
   const entries = jobs.get(store) ?? new Map<string, Entry>();
@@ -25,7 +31,7 @@ export function watchAdmission(store: object, label: string, project: string | n
 }
 
 export function machineJobs(store: object) {
-  return [...jobs.get(store)?.values() ?? []].map(({ replay, ...job }) => job);
+  return [...jobs.get(store)?.values() ?? []].map(({ replay, ...job }) => ({ ...job, reason: schedulerWaitMessage(job.reason) }));
 }
 
 export function moveMachineJob(store: object, id: string) {

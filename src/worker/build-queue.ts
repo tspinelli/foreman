@@ -8,6 +8,7 @@ import { ForemanError, type Task, type WaitKind } from '../core/types.ts';
 import { processGroupAlive, processIdentity } from './runner.ts';
 import { ownsCommand, stopCommand } from './command.ts';
 import { registerJob } from './scheduler-admission.ts';
+import { schedulerWaitMessage } from './machine-jobs.ts';
 import { declaredNeeds, shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
 import { MachineStillBusy, maxMachineWait, waitForMachine, weight, type HeavyKind } from './machine.ts';
 
@@ -400,10 +401,11 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: numb
   const admission = machineSlot(base, job, signal, opts, scheduled || undefined, async (holder, reason, waitKind) => {
     if (scheduled) scheduled.wait(reason);
     resolveWaiting(holder ?? 'the Mac');
-    if (reported?.reason === reason && reported.holder === holder) return;
-    reported = { holder, reason };
+    const message = schedulerWaitMessage(reason);
+    if (reported?.reason === message && reported.holder === holder) return;
+    reported = { holder, reason: message };
     observe?.('wait', reason);
-    await opts.onWait?.(reason, holder, waitKind);
+    await opts.onWait?.(message, holder, waitKind);
   });
   const ready = observe ? admission.then(release => {
     observe('start', 'The heavy lane granted a slot.');
