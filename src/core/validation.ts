@@ -143,6 +143,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.screenshots_missing === undefined || typeof value.screenshots_missing === 'string', 'screenshot reason');
   const check = value.page_check;
   validFile(check === undefined || object(check) && date(check.at) && [check.pages, check.notes, check.unchecked, check.would_block].every(strings) &&
+    (check.duration_ms === undefined || Number.isSafeInteger(check.duration_ms) && check.duration_ms >= 0) &&
     typeof check.incomplete === 'boolean' && typeof check.own_screen === 'boolean' && object(check.verdicts) && Object.values(check.verdicts).every(v => v === 'real' || v === 'false') &&
     (check.speed === undefined || Array.isArray(check.speed) && check.speed.every((s: any) => object(s) && check.pages.includes(s.page) && ['before', 'after'].includes(s.side) &&
       [s.frames, s.longest_ms, s.long_tasks, s.idle_frames].every(n => Number.isSafeInteger(n) && n >= 0) && (s.data === undefined || typeof s.data === 'string'))) &&

@@ -63,7 +63,7 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
           const ready = events.find(e => e.data.to === 'ready')!;
           t.diagnostic('Stub coding to Ready: ' + (Date.parse(ready.t) - Date.parse(task.started_at!)) + ' ms');
         } else {
-          assert.match(events.find(e => e.type === 'page-check')!.text, /Page check could not run: The browser stopped/);
+          assert.match(events.find(e => e.type === 'page-check')!.text, /Page check did not finish: these pages were not checked: \/example\. The browser stopped/);
           assert.deepEqual(task.page_check?.unchecked, ['/example']);
           assert.equal(task.page_check?.screenshots.length, 7);
           assert.ok(task.page_check?.own_screen && task.check_steps?.some(step => step.includes('your display')));
@@ -119,16 +119,24 @@ test('page checks read mapped routes from the task copy and use each demo’s ow
   assert.ok(check?.own_screen && !check.incomplete && check.notes.some(note => note.startsWith('New page: no before')));
   assert.deepEqual(await readdir(await store.path('cache', 'page-check')), []);
 
-  const now = Date.now(), clock = t.mock.method(Date, 'now', () => now);
-  let attempts = 0;
-  const failed = await runPageCheck(store, project, input, new AbortController().signal, async () => {
-    attempts++;
-    clock.mock.mockImplementation(() => now + 41_000);
-    throw new Error('Demo startup failed.');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const failed = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, signal, visit) => {
+    if (side === 'before') {
+      t.mock.timers.tick(60_000);
+      await visit({ speed: async () => undefined, tree: root, problems: () => [],
+        tasks: async () => [{ project: 'guide', id: 'guide-1' }], capture: async path => Buffer.from(path) });
+      return;
+    }
+    t.mock.timers.tick(79_999);
+    assert.equal(signal.aborted, false);
+    t.mock.timers.tick(1);
+    signal.throwIfAborted();
   });
-  assert.equal(attempts, 1);
   assert.ok(failed?.incomplete);
   assert.deepEqual(failed.unchecked, ['birds']);
+  assert.equal(failed.screenshots.length, 4);
+  assert.equal(failed.duration_ms, 140_000);
+  assert.ok(failed.notes.includes('Page check did not finish: these pages were not checked: birds. The deadline expired.'));
 });
 
 test('page check compares problems on both copies', async t => {

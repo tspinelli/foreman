@@ -188,8 +188,12 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
 }
 
 export async function runPageCheck(store: ForemanStore, project: Project, task: Task, taskSignal: AbortSignal, open: WithDemo = withDemo) {
-  const end = Date.now() + 60000, deadline = AbortSignal.timeout(60000);
-  const signal = AbortSignal.any([taskSignal, deadline]);
+  const start = Date.now(), baseMs = 90_000, perPagePerCopyMs = 25_000, capMs = 360_000;
+  const deadline = new AbortController();
+  const signal = AbortSignal.any([taskSignal, deadline.signal]);
+  const expire = () => deadline.abort(new Error('the deadline expired.'));
+  let end = start + baseMs;
+  let timer = setTimeout(expire, baseMs).unref();
   const check: PageCheck = { at: new Date().toISOString(), pages: [], screenshots: [], notes: [], incomplete: false,
     unchecked: [], problems: [], speed: [], own_screen: false, would_block: [], verdicts: {} };
   async function inspect() {
@@ -201,6 +205,10 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
       return fallback;
     });
     check.pages = checkedPages(files, task.worker?.result?.screenshot_path, table);
+    signal.throwIfAborted();
+    end = start + Math.min(capMs, baseMs + check.pages.length * 2 * perPagePerCopyMs);
+    clearTimeout(timer);
+    timer = setTimeout(expire, Math.max(0, end - Date.now())).unref();
     check.own_screen = await needsOwnScreen(task, files, table, signal);
     if (check.own_screen) check.notes.push(ownScreen);
     const command = project.try?.find(target => target.full.includes('{port}'))?.full;
@@ -242,7 +250,14 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
     const complete = (page: string, side: Side) => variants.every(({ width, theme }) =>
       check.screenshots.some(s => s.page === page && s.side === side && s.width === width && s.theme === theme));
     check.unchecked = check.pages.filter(page => !complete(page, 'before') || !complete(page, 'after'));
-    check.notes.push('Page check could not run: ' + (deadline.aborted ? 'the one-minute deadline expired.' : error instanceof Error ? error.message.split('\n')[0].slice(0, 400) : 'capture failed.'));
+    const reason = deadline.signal.aborted ? 'The deadline expired.' : error instanceof Error ? error.message.split('\n')[0].slice(0, 400) : 'Capture failed.';
+    const unfinished = check.unchecked.length ? 'these pages were not checked: ' + check.unchecked.join(', ') + '. ' : '';
+    check.notes.push(check.screenshots.length
+      ? 'Page check did not finish: ' + unfinished + reason
+      : 'Page check could not run: ' + reason);
+  } finally {
+    clearTimeout(timer);
+    check.duration_ms = Math.max(0, Date.now() - start);
   }
   taskSignal.throwIfAborted();
   return structuredClone(check);

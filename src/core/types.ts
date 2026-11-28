@@ -153,7 +153,7 @@ export interface Task {
   lane_exit?: string;
   started_at?: string;
   screenshots_missing?: string; // Legacy decision created before page checks.
-  page_check?: { at: string; pages: string[]; screenshots: { page: string; path: string; side: 'before' | 'after'; name: string; width?: number; theme?: 'light' | 'dark' }[];
+  page_check?: { at: string; duration_ms?: number; pages: string[]; screenshots: { page: string; path: string; side: 'before' | 'after'; name: string; width?: number; theme?: 'light' | 'dark' }[];
     speed?: (import('../worker/page-speed.ts').Timing & { side: 'before' | 'after'; page: string; idle_frames: number; data?: string })[];
     problems?: (import('../worker/page-problems.ts').PageProblem & { side: 'before' | 'after'; page: string })[];
     notes: string[]; incomplete: boolean; unchecked: string[]; own_screen: boolean; would_block: string[]; verdicts: Record<string, 'real' | 'false'> };
