@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { tableFallback, tableLadder, tableRule, type ModelTable } from '../src/core/model-table.ts';
+import { storedTable } from '../src/core/model-table-load.ts';
+import type { ModelTable } from '../src/core/model-table.ts';
 import type { ModelCatalog } from '../src/core/models.ts';
 import { TASK_CATEGORIES, type Category } from '../src/core/task-kinds.ts';
 import type { ModelRule, Project, Settings, Step, Task } from '../src/core/types.ts';
@@ -112,6 +113,30 @@ const steps: Step[] = ['plan', 'research', 'code', 'check', 'review', 'security'
 const kinds = [...Object.keys(TASK_CATEGORIES) as Category[], undefined];
 const available = { claude: { on: true }, codex: { on: true } };
 
+// Frozen resolvers from before routing used the table.
+function beforeModelRule(settings: Settings, project: Project, step: Step, size?: Task['size'], category?: Category): ModelRule {
+  const key = step === 'code' || step === 'check' ? 'execute' : step === 'security' ? 'review' : step === 'research' ? 'plan' : step;
+  const override = category && (project.model_rules_by_category?.[category]?.[key] ?? settings.model_rules_by_category?.[category]?.[key]);
+  if (override) return override;
+  if (step === 'research') return project.model_rules?.research ?? (Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === 'research') : settings.model_rules.research) ?? beforeModelRule(settings, project, 'plan', size, category);
+  const name = step === 'plan' ? 'plan' : step === 'review' || step === 'security' ? 'review' : 'execute';
+  const defaults: ModelRule = name === 'execute' ? { agent: 'codex', model: 'gpt-6.1-sol' } : { agent: 'claude', model: 'opus' };
+  const configured = Array.isArray(settings.model_rules) ? settings.model_rules.find(rule => rule.step === (name === 'execute' ? 'code' : name)) : settings.model_rules[name];
+  if (size === 'small') return project.model_rules_small?.[name] ?? project.model_rules?.[name] ?? settings.model_rules_small?.[name] ?? configured ?? defaults;
+  return project.model_rules?.[name] ?? configured ?? defaults;
+}
+
+function beforeFallbackRule(settings: Settings, project: Project, step: Step, size: Task['size'], from: ModelRule, category?: Category) {
+  for (const candidate of [step, 'plan', 'review', 'research'] as Step[]) {
+    const key = candidate === 'research' || candidate === 'plan' ? candidate : ['security', 'review'].includes(candidate) ? 'review' : 'execute';
+    const global = Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === (key === 'execute' ? 'code' : key)) : settings.model_rules[key];
+    const categoryKey = key === 'research' ? 'plan' : key;
+    const rules = [category && project.model_rules_by_category?.[category]?.[categoryKey], category && settings.model_rules_by_category?.[category]?.[categoryKey], size === 'small' && project.model_rules_small?.[key], project.model_rules?.[key], size === 'small' && settings.model_rules_small?.[key], global];
+    for (const rule of rules) if (rule && rule.agent !== from.agent) return rule;
+  }
+  return reviewRule(from, from.agent);
+}
+
 const allowedDifferences = [
   ['shared', ['gpt-6.1-sol', 'gpt-6.1-sol', 'gpt-6.1-sol'], sharedRetries.ordinary],
   ['foreman', ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.2-astra'], projectRetries.ordinary],
@@ -119,13 +144,17 @@ const allowedDifferences = [
 ] as const;
 
 test('model table matches current routing except Research-kind Code and Check', () => {
+  assert.deepEqual(storedTable(settings), globalTable);
+  const legacyCode = { ...codex('gpt-6.1-sol', 'auto'), step: 'code' } as const;
+  assert.equal(storedTable({ model_rules: [legacyCode, { ...codex('gpt-6.2-astra'), step: 'code' }] }).code?.large,
+    legacyCode, 'legacy list keeps the first Code rule');
   const differences: string[] = [];
   const compare = (label: string, before: string, after: string) => {
     if (before !== after) differences.push(`${label}: ${before} -> ${after}`);
   };
   for (const [scope, fixture] of Object.entries(projectFixtures)) {
     const project = fixture as Project;
-    const table = tables[scope];
+    assert.deepEqual(storedTable(project), tables[scope], `${scope} stored table`);
     const retrySnapshot = {
       ...(scope === 'shared' ? sharedRetries : projectRetries),
       deps: sizes.map(() => depsRetries[scope]),
@@ -137,28 +166,29 @@ test('model table matches current routing except Research-kind Code and Check', 
       const ruleText = (rule: ModelRule, step: Step | 'critic') =>
         `${rule.agent}/${rule.model} ${rule.effort ?? 'default'} (${resolveEffort(rule, project, task, step).requested ?? 'default'})`;
       for (const step of steps) {
-        const before = modelRule(settings, project, step, size, kind);
-        const after = tableRule(globalTable, table, step, size, kind);
+        const before = beforeModelRule(settings, project, step, size, kind);
+        const after = modelRule(settings, project, step, size, kind);
         compare(`${label} ${step}`, ruleText(before, step), ruleText(after, step));
-        compare(`${label} ${step} fallback`, ruleText(fallbackRule(settings, project, step, size, before, kind), step),
-          ruleText(tableFallback(globalTable, table, step, size, after, kind), step));
+        compare(`${label} ${step} fallback`, ruleText(beforeFallbackRule(settings, project, step, size, before, kind), step),
+          ruleText(fallbackRule(settings, project, step, size, after, kind), step));
       }
+      const beforePlanner = beforeModelRule(settings, project, 'plan', size, kind);
       const planner = modelRule(settings, project, 'plan', size, kind);
-      const tablePlanner = tableRule(globalTable, table, 'plan', size, kind);
       for (const unavailable of [undefined, 'codex', 'claude'] as const) {
         const state = unavailable ? { ...available, [unavailable]: { on: false } } : available;
-        const before = criticRule(settings, project, size, planner, state, catalog, kind);
-        const after = { ...reviewRule(tablePlanner, tablePlanner, state, catalog), effort: 'low' } as const;
+        const before = { ...reviewRule(beforePlanner, beforePlanner, state, catalog), effort: 'low' } as const;
+        const after = criticRule(settings, project, size, planner, state, catalog, kind);
         compare(`${label} plan check (${unavailable ?? 'both on'})`, `${ruleText(before, 'critic')} ${before.independence}`,
           `${ruleText(after, 'critic')} ${after.independence}`);
       }
-      const before = ladderText(escalationLadder(settings, project, size, catalog, kind && task));
-      const after = ladderText(tableLadder(globalTable, table, settings, project, size, catalog, kind && task));
       if (kind) {
+        const after = escalationLadder(settings, project, size, catalog, task);
+        const text = ladderText(after);
         const group = kind === 'deps' || kind === 'research' || kind === 'logic' ? kind : 'ordinary';
-        assert.equal(before, retrySnapshot[group][index], `${label} recorded retry list`);
+        assert.equal(text, retrySnapshot[group === 'research' ? 'ordinary' : group][index], `${label} recorded retry list`);
+        if (kind === 'research') assert.deepEqual(after, escalationLadder(settings, project, size, catalog, { ...task, category: 'ui' }), `${label} ordinary retry list`);
+        compare(`${label} retries`, retrySnapshot[group][index], text);
       }
-      compare(`${label} retries`, before, after);
     }
   }
 
@@ -174,7 +204,30 @@ test('model table matches current routing except Research-kind Code and Check', 
       `${label} retries: ${beforeRetries} -> ${retries[index]}`,
     ];
   })));
-  assert.equal(tableRule(globalTable, tables.foreman, 'plan', 'small', 'deps').model, 'opus', 'project Deps beats global Deps');
-  assert.equal(tableRule(globalTable, tables.foreman, 'code', 'medium', 'logic').model, 'gpt-6.2-sol', 'global Logic beats project Code');
-  assert.equal(tableRule(globalTable, tables.foreman, 'review', 'small', 'foreman').model, 'opus', 'Foreman-kind Review beats small Review');
+  const foreman = projectFixtures.foreman as Project;
+  assert.equal(modelRule(settings, foreman, 'plan', 'small', 'deps').model, 'opus', 'project Deps beats global Deps');
+  assert.equal(modelRule(settings, foreman, 'code', 'medium', 'logic').model, 'gpt-6.2-sol', 'global Logic beats project Code');
+  assert.equal(modelRule(settings, foreman, 'review', 'small', 'foreman'), foreman.model_rules_by_category?.foreman?.review,
+    'Foreman-kind Review beats small Review and keeps the stored rule object');
+});
+
+test('stored Research model still routes the research step', () => {
+  const configured: Settings = {
+    ...settings,
+    model_rules: { plan: codex('gpt-6.1-sol'), research: claude('opus', 'low') },
+    model_rules_small: { research: claude('sonnet', 'high') },
+    model_rules_by_category: { research: { plan: codex('gpt-6.2-sol'), execute: codex('gpt-6.1-sol', 'low') } },
+  };
+  const project = {
+    model_rules: { research: claude('fable', 'medium') },
+    model_rules_small: { research: claude('haiku') },
+  } as Project;
+  for (const scope of [project, {} as Project]) for (const size of sizes) for (const kind of kinds) for (const step of steps) {
+    if (kind === 'research' && (step === 'code' || step === 'check')) continue;
+    const label = `${scope === project ? 'project' : 'global'} ${size} ${kind ?? 'no kind'} ${step}`;
+    assert.deepEqual(modelRule(configured, scope, step, size, kind), beforeModelRule(configured, scope, step, size, kind), label);
+    for (const from of [claude('opus'), codex('gpt-6.2-sol')]) {
+      assert.deepEqual(fallbackRule(configured, scope, step, size, from, kind), beforeFallbackRule(configured, scope, step, size, from, kind), `${label} fallback from ${from.agent}`);
+    }
+  }
 });

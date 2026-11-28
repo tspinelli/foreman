@@ -6,14 +6,16 @@ import { allowedRetry, resolveEffort, retryModels, retryTier, reviewRule } from 
 const stepRows = { plan: 'plan', research: 'plan', code: 'code', check: 'code', review: 'review', security: 'review' } as const;
 type Row = typeof stepRows[Step];
 type Column = 'small' | 'large'; // The large column covers medium and large tasks.
-type Rows = Partial<Record<Row, Partial<Record<Column, ModelRule>>>>;
-export type ModelTable = Rows & { kinds?: Partial<Record<Category, Rows>> };
+type Cells = Partial<Record<Column, ModelRule>>;
+type Rows = Partial<Record<Row, Cells>>;
+export type ModelTable = Rows & { research?: Cells; kinds?: Partial<Record<Category, Rows>> };
 
-function cells(global: ModelTable, project: ModelTable, row: Row, size?: Task['size'], kind?: Category) {
+function cells(global: ModelTable, project: ModelTable, row: Row | 'research', size?: Task['size'], kind?: Category) {
   const column = size === 'small' ? 'small' : 'large';
+  const kindRow = row === 'research' ? 'plan' : row;
   return [
-    kind ? project.kinds?.[kind]?.[row]?.[column] : undefined,
-    kind ? global.kinds?.[kind]?.[row]?.[column] : undefined,
+    kind ? project.kinds?.[kind]?.[kindRow]?.[column] : undefined,
+    kind ? global.kinds?.[kind]?.[kindRow]?.[column] : undefined,
     column === 'small' ? project[row]?.small : undefined,
     project[row]?.large,
     column === 'small' ? global[row]?.small : undefined,
@@ -23,12 +25,15 @@ function cells(global: ModelTable, project: ModelTable, row: Row, size?: Task['s
 
 export function tableRule(global: ModelTable, project: ModelTable, step: Step, size?: Task['size'], kind?: Category): ModelRule {
   const row = stepRows[step];
-  return cells(global, project, row, size, kind).find(Boolean) ??
+  const [projectKind, globalKind, ...rules] = cells(global, project, row, size, kind);
+  // The legacy small Research cell was only used for fallback.
+  const research = step === 'research' ? project.research?.large ?? global.research?.large : undefined;
+  return projectKind ?? globalKind ?? research ?? rules.find(Boolean) ??
     (row === 'code' ? { agent: 'codex', model: 'gpt-6.1-sol' } : { agent: 'claude', model: 'opus' });
 }
 
 export function tableFallback(global: ModelTable, project: ModelTable, step: Step, size: Task['size'], from: ModelRule, kind?: Category): ModelRule {
-  for (const row of [stepRows[step], 'plan', 'review'] as const) {
+  for (const row of [step === 'research' ? 'research' : stepRows[step], 'plan', 'review', 'research'] as const) {
     const alternate = cells(global, project, row, size, kind).find(rule => rule && rule.agent !== from.agent);
     if (alternate) return alternate;
   }

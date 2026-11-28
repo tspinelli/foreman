@@ -7,18 +7,12 @@ import type { ForemanStore } from '../core/store.ts';
 import { withLock } from '../core/files.ts';
 import { supportedRule } from '../core/validation.ts';
 import { modelCatalog, type ModelCatalog } from '../core/models.ts';
+import { storedTable } from '../core/model-table-load.ts';
+import { tableFallback, tableLadder, tableRule } from '../core/model-table.ts';
 import type { Agent, Independence, Effort, Gate, ModelRule, Project, RunReceipt, Settings, Step, Task, TaskEvent } from '../core/index.ts';
 
 export function modelRule(settings: Settings, project: Project, step: Step, size?: Task['size'], category?: Category): ModelRule {
-  const key = step === 'code' || step === 'check' ? 'execute' : step === 'security' ? 'review' : step === 'research' ? 'plan' : step;
-  const override = category && (project.model_rules_by_category?.[category]?.[key] ?? settings.model_rules_by_category?.[category]?.[key]);
-  if (override) return override;
-  if (step === 'research') return project.model_rules?.research ?? (Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === 'research') : settings.model_rules.research) ?? modelRule(settings, project, 'plan', size, category);
-  const name = step === 'plan' ? 'plan' : step === 'review' || step === 'security' ? 'review' : 'execute';
-  const defaults: ModelRule = name === 'execute' ? { agent: 'codex', model: 'gpt-6.1-sol' } : { agent: 'claude', model: 'opus' };
-  const configured = Array.isArray(settings.model_rules) ? settings.model_rules.find(rule => rule.step === (name === 'execute' ? 'code' : name)) : settings.model_rules[name];
-  if (size === 'small') return project.model_rules_small?.[name] ?? project.model_rules?.[name] ?? settings.model_rules_small?.[name] ?? configured ?? defaults;
-  return project.model_rules?.[name] ?? configured ?? defaults;
+  return tableRule(storedTable(settings), storedTable(project), step, size, category);
 }
 
 type ReviewProviders = Record<Agent, { on: boolean; problem?: string }>;
@@ -61,14 +55,7 @@ export function criticRule(settings: Settings, project: Project, size: Task['siz
 
 /** Capacity retries and escalation should use the same alternate model selection. */
 export function fallbackRule(settings: Settings, project: Project, step: Step, size: Task['size'], from: ModelRule, category?: Category) {
-  for (const candidate of [step, 'plan', 'review', 'research'] as Step[]) {
-    const key = candidate === 'research' || candidate === 'plan' ? candidate : ['security', 'review'].includes(candidate) ? 'review' : 'execute';
-    const global = Array.isArray(settings.model_rules) ? settings.model_rules.find(r => r.step === (key === 'execute' ? 'code' : key)) : settings.model_rules[key];
-    const categoryKey = key === 'research' ? 'plan' : key;
-    const rules = [category && project.model_rules_by_category?.[category]?.[categoryKey], category && settings.model_rules_by_category?.[category]?.[categoryKey], size === 'small' && project.model_rules_small?.[key], project.model_rules?.[key], size === 'small' && settings.model_rules_small?.[key], global];
-    for (const rule of rules) if (rule && rule.agent !== from.agent) return rule;
-  }
-  return reviewRule(from, from.agent);
+  return tableFallback(storedTable(settings), storedTable(project), step, size, from, category);
 }
 
 export function escalationTrigger(events: TaskEvent[], gate?: Gate) {
@@ -108,32 +95,7 @@ export function allowedRetry(settings: Settings, catalog: ModelCatalog, { agent,
 }
 
 export function escalationLadder(settings: Settings, project: Project, size: Task['size'], catalog: ModelCatalog, task?: Task) {
-  const category = task && taskCategory(task).category;
-  const base = task?.trial_arm?.step === 'code' ? task.trial_arm.rule : modelRule(settings, project, 'code', size, category);
-  const effort = task ? resolveEffort(base, project, task, 'code').requested : base.effort;
-  const start = effort === 'low' || effort === 'high' ? effort : 'medium';
-  const ladder: (ModelRule & { effort: Effort })[] = [];
-  const add = (rule: ModelRule, effort: Effort) => ladder.push({ agent: rule.agent, model: rule.model, effort });
-  // An unfamiliar reported model can keep the owner's coding choice for effort-only retries.
-  // An explicit ceiling still requires a known ordering.
-  const unrankedBase = base.model && retryTier(base.agent, base.model) < 0 &&
-    !settings.escalation?.ceiling?.[base.agent] && catalog[base.agent].some(m => m.id === base.model);
-  if (unrankedBase || allowedRetry(settings, catalog, base)) {
-    add(base, start);
-    if (start === 'low') add(base, 'medium');
-    if (start !== 'high') add(base, 'high');
-  }
-  // Prefer the newest allowed generation in each stronger tier.
-  const stronger = new Map<number, string>();
-  const baseTier = retryTier(base.agent, base.model);
-  for (const model of retryModels(catalog, base.agent)) {
-    const tier = retryTier(base.agent, model);
-    if (baseTier >= 0 && tier > baseTier && allowedRetry(settings, catalog, { ...base, model })) stronger.set(tier, model);
-  }
-  for (const model of stronger.values()) add({ ...base, model }, 'high');
-  const alternate = fallbackRule(settings, project, 'code', size, base, category);
-  if (allowedRetry(settings, catalog, alternate)) add(alternate, 'high');
-  return ladder;
+  return tableLadder(storedTable(settings), storedTable(project), settings, project, size, catalog, task);
 }
 
 const sensitiveDefaults = ['auth', 'login', 'token', 'secret', 'credential', 'keychain', 'sync', 'cloudkit', 'purchase', 'payment', 'network', 'package.json', 'package-lock.json', 'app.json', 'eas.json', 'Podfile', '.entitlements', 'Info.plist'];
