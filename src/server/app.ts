@@ -916,6 +916,8 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
         ...(showReviewRounds ? { review: rounds.review } : {}),
         ...(active && rounds[gate] ? { [gate]: rounds[gate] } : {}),
       };
+      const test_review_notes = ['review', 'security'].flatMap(key => rounds[key]?.at(-1)?.notes ?? [])
+        .filter(note => note.text.startsWith('About a test file:')).map(note => note.text);
       const activity = events.filter(event => !isStageTelemetry(event));
       const visibleEvents = history ? activity : activity.filter(e => e.type === 'escalated' || e.type === 'jira-updated');
       const visibleReviews = history || checks ? reviews : reviews.filter(r => r.gate === 'report');
@@ -932,7 +934,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       } : undefined;
       const feature_review = task.feature_work?.action === 'finish'
         ? await featureReview(store, await store.getProject(task.project), task.feature_work.branch, task) : undefined;
-      return send(res, { task: { ...task, ...staged }, feature_review, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task: { ...task, ...staged }, feature_review, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

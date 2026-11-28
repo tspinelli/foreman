@@ -1,3 +1,4 @@
+import { blocks } from './test-weakening.ts';
 import { posix } from 'node:path';
 import { buildGatePatterns, isNative } from './build-copy.ts';
 import { taskCategory, type Category } from '../core/task-kinds.ts';
@@ -218,8 +219,8 @@ export function fastLaneExit(project: Project, task: Task, stats: import('./git.
     if (/(?:^|\/)(?:ios|android|[^/]+\.(?:xcodeproj|xcworkspace)|\.github\/workflows|\.circleci)(?:\/|$)/i.test(repoPath) || /^(?:.*\.(?:entitlements|xcconfig|pbxproj)|CMakeLists\.txt|(?:settings|build)\.gradle(?:\.kts)?|gradle\.properties|Info\.plist|app\.json|eas\.json|tsconfig(?:.*\.json)?|.*\.config\..*|Makefile|Dockerfile(?:\..*)?|\.gitlab-ci\.yml|azure-pipelines\.ya?ml|Jenkinsfile)$/i.test(name)) return 'Native or build configuration changed: ' + path;
     if (/release|migrat/i.test(repoPath)) return 'Release or migration code changed: ' + path;
   }
-  if (task.test_weakening?.length) return 'The change weakens tests';
-  if (task.test_updates?.length || task.snapshot_update?.files?.length) return 'The reviewer must agree with each updated test and screenshot';
+  if (task.test_weakening?.some(blocks)) return 'The change weakens tests';
+  if (task.snapshot_update?.files?.length) return 'The reviewer must check each updated screenshot';
   const newFile = stats.files.find(f => ['A', 'R'].includes(f.status) && !testPath(f.path));
   if (newFile) return 'A new non-test file was added: ' + newFile.path;
   const lines = stats.files.reduce((sum, f) => sum + f.added + f.removed, 0);
@@ -248,8 +249,9 @@ export function requiredGates(project: Project, task: Task, files: string[]): Ga
     if (command.trim() !== full) add(`check-${i}`, `Project check ${i + 1}`, 'This is a project check.');
   });
   if (project.build_gate?.enabled && project.build_gate.command.trim()) add('build', 'Build', 'This project compiles the app when a task changes native files.');
-  const updatedTests = task.test_updates?.length || task.snapshot_update?.files?.length;
-  if (task.lane_exit || task.test_weakening?.length || updatedTests || task.size !== 'small' || sensitive || task.steps.includes('review') || task.requested_gates?.includes('review')) add('review', 'Adversarial review', task.lane_exit ?? (task.test_weakening?.length ? 'This change weakens tests.' : updatedTests ? 'The reviewer must agree with each updated test and screenshot.' : sensitive ? 'Sensitive code changed.' : task.size !== 'small' ? `This is a ${task.size} task.` : 'The planner requested adversarial review.'));
+  const weakensTests = task.test_weakening?.some(blocks);
+  const updatedScreenshots = task.snapshot_update?.files?.length;
+  if (task.lane_exit || weakensTests || updatedScreenshots || task.size !== 'small' || sensitive || task.steps.includes('review') || task.requested_gates?.includes('review')) add('review', 'Adversarial review', task.lane_exit ?? (weakensTests ? 'This change weakens tests.' : updatedScreenshots ? 'The reviewer must check each updated screenshot.' : sensitive ? 'Sensitive code changed.' : task.size !== 'small' ? `This is a ${task.size} task.` : 'The planner requested adversarial review.'));
   if (sensitive || task.requested_gates?.includes('security')) add('security', 'Security review', sensitive ? 'Sensitive code changed.' : 'The planner requested security review.');
   return gates;
 }

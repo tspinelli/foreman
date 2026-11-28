@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { agentsMayRead } from '../core/secrets.ts';
-import type { CodeResult, Project, ReviewRecord, Task } from '../core/types.ts';
+import type { CodeResult, Project, Task } from '../core/types.ts';
 import { git } from './git.ts';
 import { testFile } from './test-weakening.ts';
 
@@ -52,12 +51,6 @@ async function readTexts(task: Task, commit: string, files: string[], signal: Ab
   const present = new Set((await git(task.worktree!, ['ls-tree', '-r', '--name-only', '-z', commit, '--', ...files.map(file => ':(literal)' + file)], signal)).split('\0'));
   return new Map(await Promise.all(files.filter(file => present.has(file)).map(async file =>
     [file, await git(task.worktree!, ['show', '-z', commit + ':' + file], signal)] as const)));
-}
-
-export async function testVerdictPatch(task: Task, project: Project, from: string, to: string, files: string[], signal: AbortSignal) {
-  const paths = readableTests(project, [...new Set(files)]).map(file => ':(literal)' + file);
-  return paths.length ? '\nDiff for the requested tests:\n' +
-    await git(task.worktree!, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', from, to, '--', ...paths], signal) : '';
 }
 
 export async function recordTestUpdates(task: Task, project: Project, before: string, fork: string, result: CodeResult, fix: boolean, signal: AbortSignal) {
@@ -139,41 +132,3 @@ export async function currentTestUpdates(task: Task, project: Project, fork: str
 }
 
 export const missingTestReason = (text: string) => /^U\d+ changed a test without a reason: /.test(text);
-
-export function withdrawnTestReason(finding: string, key: string, version: string, history: ReviewRecord[], previous: ReviewRecord | undefined, withdrawn: unknown) {
-  const matches = (record: ReviewRecord, numbers: unknown) => record.test_verdicts?.[key]?.version === version
-    && Array.isArray(numbers) && numbers.some(n => Number.isInteger(n) && record.findings[n - 1]?.text === finding);
-  return (!!previous && matches(previous, withdrawn)) || history.some(record => {
-    if (!record.withdrawn?.length) return false;
-    const earlier = history.find(candidate => candidate.id === record.previous_id);
-    return !!earlier && matches(earlier, record.withdrawn);
-  });
-}
-
-export async function updateVersions(task: Task, project: Project, commit: string, signal: AbortSignal) {
-  const updates = [...task.test_updates ?? [], ...task.snapshot_update?.files ?? []];
-  const sources = await readTexts(task, commit, readableTests(project, [...new Set((task.test_updates ?? []).map(u => u.file))]), signal);
-  return Object.fromEntries(updates.map(update => {
-    const source = sources.get(update.file);
-    const tests = testTexts(source ?? '');
-    const content = 'reason' in update
-      ? tests.get(update.test) ?? (update.test === update.file || !tests.size ? source ?? null : null)
-      : [update.path, update.before, update.current ?? update.after];
-    return [update.key, createHash('sha256').update(JSON.stringify([update.file, update.test, content])).digest('hex')];
-  }));
-}
-
-export function testVerdicts(
-  versions: Record<string, string>,
-  previous: NonNullable<ReviewRecord['test_verdicts']>,
-  notes: string[], blocking: string[], agreed: (note: string) => string[],
-) {
-  return Object.fromEntries(Object.entries(versions).map(([key, version]) => {
-    const rejection = blocking.find(text => new RegExp('\\b' + key + '\\b', 'i').test(text))
-      ?? notes.find(text => text.startsWith(key + ' disagreed:') && text.slice(key.length + 11).trim());
-    const note = notes.find(text => agreed(text).includes(key));
-    const prior = previous[key];
-    return [key, rejection ? { version, blocking: rejection } : note ? { version, note }
-      : prior?.version === version && prior.note ? prior : { version }];
-  }));
-}

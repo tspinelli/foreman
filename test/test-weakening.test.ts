@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { weakenedTests } from '../src/worker/test-weakening.ts';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fixture } from './worker-fixture.ts';
+import { testRisks } from '../src/worker/test-risk.ts';
+import { blocks, reviewFinding, weakenedTests } from '../src/worker/test-weakening.ts';
 
 const patch = (body: string, file = 'answer.test.ts') =>
   `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n${body}`;
@@ -18,22 +22,67 @@ const cases: [string, string, string[]][] = [
   ['eslint config', patch('+"eqeqeq": "off"', 'eslint.config.js'), ['Configuration rule disabled']],
   ['compiler config', patch('+"strict": false', 'tsconfig.json'), ['Configuration rule disabled']],
   ['SwiftLint config', patch(' disabled_rules:\n+  - force_cast', '.swiftlint.yml'), ['Configuration rule disabled']],
+  ['test runner config', patch('+passWithNoTests: true', 'vitest.config.ts'), ['Configuration rule disabled']],
+  ['lower coverage', patch('-lines: 80\n+lines: 75', 'jest.config.js'), ['Configuration rule disabled']],
+  ['longer runner timeout', patch('-timeout: 100\n+timeout: 200', '.mocharc.yml'), ['Configuration rule disabled']],
+  ['project script', patch('-"verify": "node --test"', 'package.json'), ['Check script removed']],
+  ['fixture', patch('-assert.ok(x)', 'test/fixtures/x.mjs'), []],
+  ['expected value', patch('-assert.strictEqual(fn(x, y), 1)\n+assert.strictEqual(fn(x, y), 2)'), ['Expected value changed']],
   ['removed script', patch('-"lint": "eslint ."', 'package.json'), ['Check script removed']],
   ['no-op script', patch('-"test": "node --test"\n+"test": "true"', 'package.json'), ['Check script weakened']],
   ['Swift declaration', patch('-func testAnswer() {', 'AnswerTests.swift'), ['Test removed']],
   ['two Swift Testing functions removed', patch('-@Test\n-func reads() {}\n-@Test\n-func writes() {}', 'My App/AnswerTests.swift')
     .replace('--- a/My App/AnswerTests.swift\n', '--- a/My App/AnswerTests.swift\t\n'), ['Test removed', 'Test removed']],
+  ['edited skipped test', patch("-test.skip('old', () => assert.equal(x, 1))\n+test.skip('old', () => assert.equal(x, 2))"), ['Expected value changed']],
   ['Swift skip', patch('+throw XCTSkip("pending")', 'AnswerTests.swift'), ['Test skipped or restricted']],
   ['renamed', patch(removed + "\n+test('new', () => {"), []],
   ['removed while another test is added', patch(removed + '\n-assert.equal(x, 1);') + '\n' +
     patch("+test('new feature', () => {\n+assert.ok(y);", 'new.test.ts'), ['Test removed']],
   ['renamed and weakened', patch(removed + "\n+test('new', () => {\n-expect(x).toEqual(42)\n+expect(x).toBeTruthy()"), ['Weaker assertion']],
-  ['renamed across hunks', patch(renamedWithLaterEdit + 'assert.equal(x, 2)'), []],
+  ['renamed across hunks', patch(renamedWithLaterEdit + 'assert.equal(x, 2)'), ['Expected value changed']],
   ['renamed and weakened across hunks', patch(renamedWithLaterEdit + 'assert.ok(x)'), ['Weaker assertion']],
   ['moved', patch(removed + '\n-assert(x);') + '\n' + patch("+" + removed.slice(1) + '\n+assert(x);', 'new.test.ts'), []],
 ];
 for (const [name, input, kinds] of cases) test(name, () => {
-  const findings = weakenedTests(input);
+  const findings = weakenedTests(input, ['verify']);
   assert.deepEqual(findings.map(f => f.kind), kinds);
-  assert.deepEqual(findings, weakenedTests(input));
+  assert.deepEqual(findings, weakenedTests(input, ['verify']));
+  assert.equal(findings.some(blocks), kinds.some(kind => !['Expected value changed', 'Inline rule disabled'].includes(kind)));
+});
+
+test('a removal must match the plan or the deleted code used by that case', async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'), base: 'main', checks: ['npm run verify', 'sh scripts/check.sh'] };
+  const write = (file: string, text: string) => writeFile(join(f.repo, file), text);
+  for (const dir of ['test', 'scripts', 'src']) await mkdir(join(f.repo, dir));
+  const imports = "import { foo } from '../src/a.ts';\nimport { bar } from '../src/b.ts';\n";
+  const old = "test('old case', () => assert.equal(foo(), 1));\n";
+  const kept = "test('kept case', () => assert.equal(bar(), 2));\n";
+  await write('src/a.ts', 'export const foo = () => 1;\n');
+  await write('src/b.ts', 'export const bar = () => 2;\n');
+  await write('test/a.test.ts', imports + old);
+  await write('test/m.test.ts', imports + old + kept);
+  await write('scripts/check.sh', 'exit 0\n');
+  await write('package.json', JSON.stringify({ scripts: { verify: 'node --test' } }));
+  f.git('add', '.'); f.git('commit', '-qm', 'Coverage before retirement');
+  f.git('switch', '-qc', 'task-copy');
+  await unlink(join(f.repo, 'test/a.test.ts'));
+  await write('test/m.test.ts', imports);
+  await unlink(join(f.repo, 'scripts/check.sh'));
+  await write('package.json', '{}');
+  const scan = (plan: string, waived: string[] = []) => testRisks({ ...f.task, worktree: f.repo, plan, review_scope: { review: { waived } } }, project, new AbortController().signal);
+  for (const plan of ['Update test/a.test.ts', 'Keep old case; do not remove it']) {
+    const risks = await scan(plan);
+    assert.ok(risks.find(r => r.file === 'test/a.test.ts')?.blocking);
+  }
+  assert.equal((await scan('Remove the old case test in test/a.test.ts')).find(r => r.file === 'test/a.test.ts')?.blocking, false);
+  await unlink(join(f.repo, 'src/a.ts'));
+  const risks = await scan('');
+  assert.equal(risks.find(r => r.file === 'test/a.test.ts')?.blocking, false);
+  assert.equal(risks.find(r => r.file === 'test/m.test.ts' && r.test === 'old case')?.blocking, false);
+  const keptRisk = risks.find(r => r.test === 'kept case')!;
+  assert.ok(keptRisk.blocking);
+  assert.equal((await scan('', [reviewFinding(keptRisk).id])).find(r => r.key === keptRisk.key)?.blocking, false);
+  assert.ok(risks.find(r => r.kind === 'Check script removed' && r.line.includes('verify'))?.blocking);
+  assert.ok(risks.find(r => r.kind === 'Check command removed' && r.line.includes('sh scripts/check.sh'))?.blocking);
 });

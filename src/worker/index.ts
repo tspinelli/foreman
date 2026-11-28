@@ -54,7 +54,7 @@ import { cannotRun, fullSuitePassed, problemLines, retryLegacyCheck, sortedFix, 
 export { cannotRun, expectedMinutes, overlapHold, problemLines };
 import { sortFailures, updateCommands, expectedByPlan } from './snapshots.ts';
 import { recordTestUpdates } from './test-updates.ts';
-import { weakenedTests } from './test-weakening.ts';
+import { testRisks } from './test-risk.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, fullSuite, commandDir, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
@@ -1537,18 +1537,18 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#save(ctx, t => ({ ...t, result: content, research: { ...t.research, report, note: name, follow_up: undefined, seen: false } }));
     await this.#move(ctx, 'report-ready');
   }
-  async #agent(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false, followUp?: RunReceipt): Promise<any> {
+  async #agent(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
     let previous: RunReceipt | undefined;
     const latestRuns = await this.store.readRuns(ctx.id);
     previous = [...latestRuns].reverse().find(r => r.step === (step === 'fix' ? 'code' : step) || r.step === 'chat' && r.chat_step === (step === 'fix' ? 'code' : step));
     for (;;) {
       const message = (await this.store.readChat('task', ctx.id)).find(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
       if (message && (step === 'review' || step === 'security' || step === 'arbiter')) throw new Recheck();
-      try { return await this.#agentTurn(ctx, project, step, cwd, extra, message ? { message, previous } : undefined, instructionsOnly, !!followUp, false, false, undefined, followUp); }
+      try { return await this.#agentTurn(ctx, project, step, cwd, extra, message ? { message, previous } : undefined, instructionsOnly); }
       catch (error) { if (!(error instanceof Steered)) throw error; if (step === 'review' || step === 'security' || step === 'arbiter') throw new Recheck(); previous = error.receipt; }
     }
   }
-  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false, dependencyRetry = false, gitRetry?: { snapshot: string }, followUp?: RunReceipt): Promise<any> {
+  async #agentTurn(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', continuation?: { message: ChatMessage; previous?: RunReceipt }, instructionsOnly = false, optional = false, retried = false, dependencyRetry = false, gitRetry?: { snapshot: string }): Promise<any> {
     let task = await this.#task(ctx);
     project = storyProject(await this.store.getProject(project.id), task);
     const settings = await this.store.readSettings();
@@ -1559,7 +1559,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const category = taskCategory(task).category;
     const trialRule = !judging && task.trial_arm?.step === trialStep ? task.trial_arm.rule : undefined;
     const receipts = await this.store.readRuns(ctx.id);
-    let rule = followUp ? { agent: followUp.agent, model: followUp.model, effort: 'low' as const } : trialRule ?? modelRule(settings, project, configuredStep, task.size, category);
+    let rule = trialRule ?? modelRule(settings, project, configuredStep, task.size, category);
     const categoryRules = [project.model_rules_by_category?.[category], settings.model_rules_by_category?.[category]];
     let categoryRule = categoryRules.some(rules => rules && Object.values(rules).includes(rule));
     const originalExtra = extra;
@@ -1572,7 +1572,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (!reviewer) throw new Error('Missing failed review for arbitration.');
       rule = arbiterRule(settings, project, task.size, authorRun(receipts, 'code') ?? task, reviewer, await modelCatalog(this.store, false, true), availability, category);
       preferred = rule;
-    } else if (reviewing && !followUp) {
+    } else if (reviewing) {
       const authorStep = step === 'critic' ? 'plan' : 'code';
       author = authorRun(receipts, authorStep)
         ?? (step === 'critic' ? modelRule(settings, project, 'plan', task.size, category) : { agent: task.agent, model: task.model });
@@ -1621,7 +1621,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
     }
     const choice = usableRule(settings, project, configuredStep, task.size, rule, availability, Date.now(), optional && retried ? 0 : this.#authGraceMs);
-    if (followUp && (!('use' in choice) || choice.why)) return;
     const block = availability[rule.agent];
     if (!('use' in choice)) return this.#waitForProvider(ctx, rule.agent, availability, choice, optional);
     let fallback: RunReceipt['fallback'];
@@ -1639,8 +1638,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       categoryRule = categoryRules.some(rules => rules && Object.values(rules).includes(selected));
     }
     rule = selected;
-    const independence = followUp?.independence ?? (!author ? undefined : rule.agent !== author.agent ? 'other-provider'
-      : rule.model !== author.model ? 'other-model' : 'fresh-session');
+    const independence = !author ? undefined : rule.agent !== author.agent ? 'other-provider'
+      : rule.model !== author.model ? 'other-model' : 'fresh-session';
     if (!instructionsOnly && (step === 'research' || step === 'code' || step === 'fix')) await this.#save(ctx, task => ({ ...task, agent: rule.agent, model: rule.model }));
     if (task.worktree) await this.#prepareTaskCopy(ctx, project, task);
     if (step === 'fix') await this.#prepareNpm(ctx, task);
@@ -1649,18 +1648,18 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const extraRead = await this.#troubleshootDirectories(project);
     const context_bytes: Record<string, number> = {};
     const promptTask = step === 'review' || step === 'security' ? { ...task, base: await taskForkPoint(project, task, ctx.controller.signal) } : task;
-    if (independence === 'fresh-session' && !followUp) {
+    if (independence === 'fresh-session') {
       if (step === 'critic') extra = extra.split('\nConfigured checks:')[0];
       else extra = task.decision && task.state === 'running' ? '' : await diffBetween(task, project, promptTask.base!, ctx.controller.signal);
       if (step === 'review' || step === 'security') extra += await arbiterScope(this.#reviewHost(), task, step);
       if (step === 'review' && !task.decision) extra += reviewUpdates(task);
     }
-    let prompt = followUp ? extra : await promptFor(this.store, project, promptTask, step, extra, extraRead, context_bytes, independence);
+    let prompt = await promptFor(this.store, project, promptTask, step, extra, extraRead, context_bytes, independence);
     if (continuation && independence !== 'fresh-session') {
       prompt += `\nConversation history:\n${(await this.store.chatConversation('task', ctx.id)).messages.map(m => `${m.role}: ${m.text}`).join('\n\n')}\nThe owner says: ${continuation.message.text}\nReply briefly to the owner first, then continue the task afterwards. Keep the required final JSON and all worker gates.\n`;
       await this.#event(ctx.id, 'chat-passed', 'Passed your message to the agent.');
     }
-    const effort = followUp ? { requested: 'low' as const, source: 'auto' as const, reason: 'A short follow-up for missing test verdicts.' } : escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : !trialRule && !categoryRule && step === 'review' && task.state === 'running' && task.decision
+    const effort = escalation && retryEffort ? { requested: retryEffort, source: 'escalation' as const, reason: escalation.reason } : !trialRule && !categoryRule && step === 'review' && task.state === 'running' && task.decision
       ? { requested: 'low' as const, source: 'auto' as const, reason: 'Check whether the report answers the request.' }
       : resolveEffort(rule, await this.store.getProject(project.id), task, step === 'fix' ? 'code' : step, receipts);
     const fixGate = step === 'fix' ? task.gates?.find(g => g.key === task.worker?.pending_fix?.gate) : undefined;
@@ -1707,7 +1706,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         onWait: async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); },
         onAdmitted: () => { releaseTaskSlotWait(ctx); ctx.admitWaitMs = undefined; }, onRunning: timeProcess(ctx, task),
         gitHistoryRetry: Boolean(gitRetry), onRestrictedPrompt: async prompt => { restrictedHistory = true; await this.store.writeRun(ctx.id, receipt, { prompt }); },
-        ...rule, project, withheld: withheldPaths(project), requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: followUp?.session_id || (independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined)), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
+        ...rule, project, withheld: withheldPaths(project), requestedEffort: effort.requested ?? undefined, gitDir, worktree: task.worktree ? await realpath(task.worktree) : cwd, sessionId: independence === 'fresh-session' ? undefined : (continuation?.previous?.agent === rule.agent && continuation.previous.session_id) || (step === 'research' && task.research?.follow_up ? [...receipts].reverse().find(r => r.step === 'research' && r.agent === rule.agent)?.session_id : undefined), historyPrompt: prompt, interrupt: turnInterrupt.signal, readDirectories: independence === 'fresh-session' ? [] : [join(this.store.root, 'projects', project.id, 'notes'), join(taskDir, 'attachments'), ...(task.npm && step !== 'plan' ? [join(taskDir, 'npm-metadata')] : []), ...extraRead], research: step === 'research', web: step === 'research' && project.research_web !== false, readonly: judging || step === 'research' || instructionsOnly || step === 'plan' || step === 'review' || step === 'security', executable: settings.worker?.executables?.[rule.agent], cwd, prompt, transcript, signal: ctx.controller.signal,
         onSpawn: async pid => { receipt.process_started = new Date().toISOString(); receipt.process_pid = pid; receipt.process_identity = await processIdentity(pid); await this.store.writeRun(ctx.id, structuredClone(receipt)); },
         onEvent: (parser, activity) => {
           receipt.effort_reported = parser.effort ?? null;
@@ -1814,7 +1813,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (failure.kind === 'auth') await recordProviderProbe(this.store, settings, rule.agent, { installed: true, version: availability[rule.agent].version, signed_in: false });
       if (settings.scheduler !== 'new' || failure.kind === 'auth') await this.store.pauseChat(rule.agent, { kind: failure.kind, until: failure.until ?? since + 15 * 60000, since });
     }
-    if (followUp && (!outcome || failure)) return;
     if (!outcome || failure) {
       const current = await this.store.readSettings();
       const state = await routingState(this.store, current, rule, reviewing);
@@ -2032,10 +2030,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const files = await changedFiles(task, project, ctx.controller.signal);
     const fork = await taskForkPoint(project, task, ctx.controller.signal);
     const updates = await recordTestUpdates(task, project, pending.before_commit!, fork, result, true, ctx.controller.signal);
-    const evidenceChanged = JSON.stringify(updates) !== JSON.stringify(task.test_updates ?? []);
     const phase = task.arbitration?.[pending.gate as ReviewGate]?.phase;
     const parallel = (await this.store.readSettings()).scheduler === 'new';
-    const unchangedReview = phase !== 'scoped' && phase !== 'final' && !changed && !evidenceChanged && pending.kind === 'review' && !await corrected();
+    const unchangedReview = phase !== 'scoped' && phase !== 'final' && !changed && pending.kind === 'review' && !await corrected();
     await this.#save(ctx, task => {
       task.test_updates = updates.length ? updates : undefined;
       const gate = task.gates!.find(g => g.key === pending.gate)!;
@@ -2106,11 +2103,11 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     return updated;
   }
   async #recordWeakening(ctx: Context, project: Project, task: Task, source: string, pending = task.worker?.pending_fix) {
-    const findings = weakenedTests(await diff(task, project.base, ctx.controller.signal));
-    if (findings.length) {
+    const findings = await testRisks(task, project, ctx.controller.signal);
+    if (findings.some(f => f.blocking)) {
       const events = await this.store.readEvents(ctx.id);
       const seen = new Set(events.filter(e => e.type === 'test-weakening').flatMap(e => Array.isArray(e.data.keys) ? e.data.keys : []));
-      const keys = findings.map(f => f.key).filter(key => !seen.has(key) && !pending?.weak_before?.includes(key));
+      const keys = findings.filter(f => f.blocking).map(f => f.key).filter(key => !seen.has(key) && !pending?.weak_before?.includes(key));
       if (keys.length) await this.#event(ctx.id, 'test-weakening', 'Flagged changes that weaken tests or checks.', {
         keys, source, round: pending ? { kind: pending.kind, gate: pending.gate } : null,
       });
@@ -2218,7 +2215,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
             }
             throw new Interrupted();
           }
-          if (failure && !projectProblem && gate.rounds >= 2 && !entry) {
+          if (failure && !projectProblem && gate.rounds >= 2 && !entry && !reviewed.findings.some(f => /^W-[0-9a-f]{6} /.test(f.text))) {
             await arbitrate(this.#reviewHost(), ctx, project, task, key, cwd, reviewed);
             if ((await this.#task(ctx)).worker!.pending_fix) await this.#fixGate(ctx, project, cwd);
             continue;
@@ -2253,7 +2250,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         }
         // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
         let extra = model ? `Blocking ${gate.name.toLowerCase()} findings:\n${failure}` : `Failing checks (worker verified):\n${command}\n${failure}\nFull output: ${join(dirname(await this.store.taskFile(ctx.id)), 'runs', log!)}`;
-        extra += '\n' + (model ? 'Resolve only these findings. If you changed a test or a reason was missing, return a result with test_updates entries naming the file, test and reason linked to the approved plan. When only a reason was missing, supply it without editing the file again.' : sorted || sortedFix('', failure, []));
+        extra += '\n' + (model ? 'Resolve only these findings. If you changed a test, include its file, name and reason in test_updates.' : sorted || sortedFix('', failure, []));
         if (gate.key === 'lint') extra += '\nFix only the reported problems on lines this task changed. You may use auto-fix on those files only. Preserve unrelated lines and never run auto-fix on the whole project.';
         await this.#save(ctx, task => { task.worker!.pending_fix = { kind: model ? 'review' : 'check', gate: gate.key, extra, weak_before: task.test_weakening?.map(f => f.key) ?? [] }; return task; });
         await this.#fixGate(ctx, project, cwd);

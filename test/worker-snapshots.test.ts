@@ -94,13 +94,14 @@ for (const outcome of ['passes', 'confirmation fails', 'full check fails', 'unta
     assert.deepEqual(evidence.map(item => item.path).sort(), files);
     const review = (await f.store.readReviews(task.id)).findLast(record => record.gate === 'review')!;
     assert.equal(review.result, 'passed');
+    const run = (await f.store.readRuns(task.id)).findLast(run => run.step === 'review')!;
+    assert.ok((await f.store.readRunFiles(task.id, run.run)).prompt.includes('Compare the PNGs at ' + update.commit));
     for (const item of evidence) {
       assert.equal(item.test, titles[images.indexOf(item.path.slice('client/'.length))] ?? spec);
       assert.equal(item.expected, item.path.endsWith('/overview-chromium.png'));
       assert.deepEqual(await f.store.readRunImage(task.id, item.before!), Buffer.from(oldPng, 'base64'));
       assert.deepEqual(await f.store.readRunImage(task.id, item.after), Buffer.from(newPng, 'base64'));
       assert.match(item.key, /^S\d+$/);
-      assert.ok(review.notes.some(note => note.startsWith(item.key + ' agreed:')));
     }
   }
   assert.ok(!(await f.store.readRuns(task.id)).some(run => run.step === 'fix'));

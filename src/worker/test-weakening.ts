@@ -1,38 +1,94 @@
 import { createHash } from 'node:crypto';
+import { normalizeReview } from '../core/review-rounds.ts';
 
-export type Finding = { key: string; file: string; kind: string; line: string };
-type Row = { file: string; line: string; block: string; hunk: number; added: boolean; fromHeader: boolean };
+export type Finding = { key: string; file: string; kind: string; line: string; lineNumber?: number; test?: string; removed?: string[]; excused?: string; blocking?: boolean; waived?: boolean };
+type Row = { file: string; line: string; lineNumber: number; block: string; hunk: number; added: boolean; fromHeader: boolean };
 export const testFile = /(?:^|\/)(?:tests?|__tests__|\w*Tests)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|Tests?\.swift$/i;
+export const fixtureFile = /(?:^|\/)(?:__fixtures__|fixtures?)\/|(?:-fixture|\.fixture)\.[^/]+$/i;
+export const blockingKinds = new Set(['Test removed', 'Test file renamed out of test paths', 'Test skipped or restricted', 'Fewer assertions', 'Weaker assertion', 'Limit widened', 'Check script removed', 'Check script weakened', 'Check command removed', 'Configuration rule disabled']);
+export const blocks = (finding: Finding) => blockingKinds.has(finding.kind) && !finding.excused;
+export function reviewFinding(f: Finding) {
+  const test = f.kind === 'Fewer assertions' && f.test ? ' (' + f.test + ')' : '';
+  const text = f.key + ' ' + f.kind + ': ' + f.file + test + ' — ' + f.line;
+  return normalizeReview({ blocking: [{ file: f.file, text }], notes: [] }).blocking[0];
+}
+export function waivedRisk(f: Finding, waived: string[] = []) {
+  const legacy = (f.file + ' ' + f.key + ' weakens a test without a reason: ').toLowerCase().replace(/\s+/g, ' ');
+  return waived.some(id => id === reviewFinding(f).id || id.startsWith(legacy));
+}
+export function scanFinding(file: string, kind: string, line: string): Finding {
+  const key = 'W-' + createHash('sha1').update(file + kind + line).digest('hex').slice(0, 6);
+  return { key, file, kind, line };
+}
 const declaration = (line: string) => line.match(/(?:^|\)\s+)\s*(?:await\s+)?(?:it|test|describe)(?:\.(?:skip|only|todo))?\s*\(\s*(['"`])(.+?)\1/)?.[2]
   ?? line.match(/^\s*@Test\b[\s\S]*?\bfunc\s+(\w+)\s*\(/)?.[1]
   ?? line.match(/\bfunc\s+(test\w*)\s*\(/)?.[1] ?? line.match(/^\s*(@Test\b.*)/)?.[1];
+const skipMarker = /\.(?:skip|only|todo|disabled)\b(?=\s*(?:\(|\.each\b))|\b(?:xit|xtest|xdescribe|XCTSkip\w*)\s*\(|\{\s*(?:skip|todo)\b/;
 const assertions = /\bassert(?:\.\w+)?\s*\(|\bexpect\s*\(|\bXCTAssert\w*\s*\(|#require\s*\(/g;
 const strong = /\b(?:strictEqual|deepStrictEqual|deepEqual|equal|toBe|toEqual|toStrictEqual|XCTAssertEqual)\s*\(|#expect\(.*==/;
 const weak = /\b(?:ok|assert|toBeTruthy|toBeDefined|match|toContain|XCTAssertNotNil|XCTAssertTrue)\s*\(/;
 const numberLiteral = /\b\d(?:_?\d)*(?:\.\d(?:_?\d)*)?\b/g;
 
-export function weakenedTests(patch: string): Finding[] {
+const runnerConfig = /(?:^|\/)(?:(?:jest|vitest|vite|playwright)\.config\.[^/]+|\.mocharc[^/]*)$/i;
+function expected(line: string) {
+  const matcher = /\bexpect\((.+?)\)\.(toBe|toEqual|toStrictEqual)\((.+)\)/.exec(line);
+  if (matcher) return [matcher[2], matcher[1], matcher[3]];
+  const call = /\b(assert\.(?:strictEqual|deepStrictEqual|equal|deepEqual)|XCTAssertEqual)\((.*)/.exec(line);
+  if (!call) return;
+  let depth = 0, start = 0;
+  const args: string[] = [];
+  for (const token of call[2].matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[()[\]{},]/g)) {
+    if ('([{'.includes(token[0])) depth++;
+    else if (token[0] === ',' && !depth || token[0] === ')' && !depth) {
+      args.push(call[2].slice(start, token.index).trim());
+      if (args.length === 2) return [call[1], ...args];
+      start = token.index + 1;
+    } else if (')]}'.includes(token[0])) depth--;
+  }
+}
+
+function scriptEntries(line: string): [string, string][] {
+  const entry = /^"([^"]+)"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(line);
+  if (entry) return [[entry[1], entry[2]]];
+  if (line.includes('"scripts"')) {
+    try { return Object.entries(JSON.parse(line).scripts ?? {}).filter((pair): pair is [string, string] => typeof pair[1] === 'string'); }
+    catch { /* A multi-line manifest has one script entry per line. */ }
+  }
+  return [];
+}
+
+export function weakenedTests(patch: string, scriptNames: string[] | Map<string, string[]> = []): Finding[] {
   const findings = new Map<string, Finding>();
-  const flag = (row: Pick<Row, 'file' | 'line'>, kind: string) => {
-    const { file, line } = row;
-    const key = 'W-' + createHash('sha1').update(file + kind + line).digest('hex').slice(0, 6);
-    findings.set(key, { key, file, kind, line });
+  const flag = (row: Pick<Finding, 'file' | 'line' | 'lineNumber'>, kind: string, detail?: Partial<Finding>) => {
+    const finding = scanFinding(row.file, kind, row.line);
+    if (row.lineNumber !== undefined) finding.lineNumber = row.lineNumber;
+    findings.set(finding.key + (detail?.test ?? ''), Object.assign(finding, detail));
   };
-  const blocks = new Map<string, Row[]>(), scripts = new Map<string, Row[]>();
+  const runnerRows: Row[] = [];
+  const deletedTests = new Set<string>(), renamedTests = new Map<string, string>();
+  const blocks = new Map<string, Row[]>(), scripts = new Map<string, (Row & { command: string })[]>();
   const declared: Row[] = [], markers: Row[] = [], testRows: Row[] = [];
   let oldFile = '', file = '', oldBlock = '', newBlock = '', hunk = 0, active = false, disabledIndent = -1;
-  let newBlockFromHeader = false;
+  let newBlockFromHeader = false, oldLine = 0, newLine = 0;
   const lines = patch.split('\n');
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     if (raw.startsWith('diff --git ')) { active = false; oldFile = ''; continue; }
     if (!active && raw.startsWith('rename from ')) oldFile = raw.slice(12);
-    if (!active && raw.startsWith('rename to ') && testFile.test(oldFile) && !testFile.test(raw.slice(10))) {
-      flag({ file: oldFile, line: raw }, 'Test file renamed out of test paths');
+    if (!active && raw.startsWith('rename to ') && testFile.test(oldFile) && !fixtureFile.test(oldFile)) {
+      const to = raw.slice(10);
+      if (testFile.test(to) && !fixtureFile.test(to)) renamedTests.set(oldFile, to);
+      else flag({ file: oldFile, line: raw }, 'Test file renamed out of test paths');
     }
     if (!active && raw.startsWith('--- ')) { oldFile = raw.slice(4).split('\t')[0].replace(/^a\//, ''); continue; }
-    if (!active && raw.startsWith('+++ ')) { file = raw.slice(4).split('\t')[0].replace(/^b\//, ''); continue; }
+    if (!active && raw.startsWith('+++ ')) {
+      file = raw.slice(4).split('\t')[0].replace(/^b\//, '');
+      if (file === '/dev/null' && testFile.test(oldFile) && !fixtureFile.test(oldFile)) deletedTests.add(oldFile);
+      continue;
+    }
     if (raw.startsWith('@@')) {
+      const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(raw);
+      oldLine = Number(range?.[1]); newLine = Number(range?.[2]);
       active = true; hunk++; disabledIndent = -1;
       oldBlock = newBlock = declaration(raw.split('@@')[2] ?? '') ?? '#' + hunk;
       newBlockFromHeader = true;
@@ -48,6 +104,10 @@ export function weakenedTests(patch: string): Finding[] {
       line += '\n' + next.slice(1).trim();
       i++;
     }
+    const lineNumber = sign === '-' ? oldLine : newLine;
+    const consumed = line.includes('\n') ? 2 : 1;
+    if (sign !== '+') oldLine += consumed;
+    if (sign !== '-') newLine += consumed;
     const name = declaration(line);
     if (name && sign !== '+') oldBlock = name;
     if (name && sign !== '-') { newBlock = name; newBlockFromHeader = false; }
@@ -58,38 +118,36 @@ export function weakenedTests(patch: string): Finding[] {
     }
     if (sign === ' ') continue;
     const added = sign === '+';
-    const row = { file: added ? file : oldFile, line, block: added ? newBlock : oldBlock, hunk, added, fromHeader: added && newBlockFromHeader };
+    const row = { file: added ? file : oldFile, line, lineNumber, block: added ? newBlock : oldBlock, hunk, added, fromHeader: added && newBlockFromHeader };
+    if (fixtureFile.test(row.file)) continue;
     if (added && /(?:\/\/|\/\*|\*|#)\s*(?:eslint-disable|@ts-(?:ignore|expect-error|nocheck)|swiftlint:disable|biome-ignore)\b/.test(line)) flag(row, 'Inline rule disabled');
-    if (added && /(?:^|\/)(?:\.?eslint(?:rc|\.config)|tsconfig|biome|\.swiftlint\.ya?ml)/i.test(file)
+    if (added && (runnerConfig.test(file) || /(?:^|\/)(?:\.?eslint(?:rc|\.config)|tsconfig|biome|\.swiftlint\.ya?ml)/i.test(file))
       && (/:\s*(?:\[\s*)?(?:["']off["']|0\b)/.test(line) || /["']?(?:strict|no\w+)["']?\s*:\s*false\b/.test(line) || disabledIndent >= 0 && /^-\s+\w/.test(line))) flag(row, 'Configuration rule disabled');
-    const script = /^"((?:test|lint|check|typecheck|types)(?:[:_-][\w:-]+)?)"\s*:\s*"/.exec(line);
-    if (/(^|\/)package\.json$/.test(row.file) && script) {
-      const key = row.file + '\n' + script[1];
+    if (runnerConfig.test(row.file)) {
+      if (added && /\b(?:(?:passWithNoTests|allowOnly)["']?\s*:\s*true|forbidOnly["']?\s*:\s*false|(?:testPathIgnorePatterns|modulePathIgnorePatterns|coveragePathIgnorePatterns|testIgnore|exclude)["']?\s*:)/.test(line)) flag(row, 'Configuration rule disabled');
+      if (/\b(?:branches|functions|lines|statements|retries|testTimeout|timeout)["']?\s*:/.test(line)) runnerRows.push(row);
+    }
+    if (/(^|\/)package\.json$/.test(row.file)) for (const [name, command] of scriptEntries(line)) {
+      const configured = Array.isArray(scriptNames) ? scriptNames : scriptNames.get(row.file);
+      if (!configured?.includes(name) && !/^(?:test|lint|check|typecheck|types)(?:[:_-][\w:-]+)?$/.test(name)) continue;
+      const key = row.file + '\n' + name;
       if (!scripts.has(key)) scripts.set(key, []);
-      scripts.get(key)!.push(row);
+      scripts.get(key)!.push({ ...row, command });
     }
     if (!testFile.test(row.file)) continue;
     if (name) declared.push(row);
-    if (/\.(?:skip|only|todo|disabled)\s*\(|\b(?:xit|xdescribe|XCTSkip\w*)\s*\(|\{\s*(?:skip|todo)\b/.test(line)) markers.push(row);
+    if (skipMarker.test(line)) markers.push(row);
     testRows.push(row);
   }
-  // A delete/add move can carry an existing skip to another test file.
-  const oldMarkers = new Map<string, number>();
-  for (const row of markers.filter(r => !r.added)) oldMarkers.set(row.line, (oldMarkers.get(row.line) ?? 0) + 1);
-  for (const row of markers.filter(r => r.added)) {
-    const matching = oldMarkers.get(row.line) ?? 0;
-    if (matching) oldMarkers.set(row.line, matching - 1);
-    else flag(row, 'Test skipped or restricted');
-  }
   const addedNames = declared.filter(r => r.added), removedNames = declared.filter(r => !r.added);
-  const blockKey = (row: Row) => row.file + '\n' + row.block;
+  const blockKey = (row: Row) => (renamedTests.get(row.file) ?? row.file) + '\n' + row.block;
   const destinations = new Map<Row, Row>();
   const available = new Set(addedNames);
   // Reserve unchanged names before pairing the remaining declarations as renames.
   for (const matches of [
     (old: Row, next: Row) => old.file === next.file && old.block === next.block,
     (old: Row, next: Row) => old.block === next.block,
-    (old: Row, next: Row) => old.file === next.file && old.hunk === next.hunk,
+    (old: Row, next: Row) => old.hunk === next.hunk,
   ]) {
     for (const old of removedNames) {
       if (destinations.has(old)) continue;
@@ -103,7 +161,17 @@ export function weakenedTests(patch: string): Finding[] {
   for (const old of removedNames) {
     const next = destinations.get(old);
     if (next) aliases.set(blockKey(old), blockKey(next));
-    else flag(old, 'Test removed');
+  }
+  const oldMarkers = markers.filter(r => !r.added);
+  for (const row of markers.filter(r => r.added)) {
+    // A moved or edited test may already have the same skip on its old line.
+    const index = oldMarkers.findIndex(old => old.line === row.line || (aliases.get(blockKey(old)) ?? blockKey(old)) === blockKey(row)
+      && old.line.match(skipMarker)?.[0] === row.line.match(skipMarker)?.[0]);
+    if (index < 0) flag(row, 'Test skipped or restricted');
+    else oldMarkers.splice(index, 1);
+  }
+  for (const file of deletedTests) if (!removedNames.some(row => row.file === file)) {
+    flag({ file, line: '--- a/' + file }, 'Test removed', { removed: testRows.filter(r => r.file === file).map(r => r.line) });
   }
   for (const row of testRows) {
     const original = blockKey(row);
@@ -115,9 +183,21 @@ export function weakenedTests(patch: string): Finding[] {
   for (const rows of blocks.values()) {
     const removed = rows.filter(r => !r.added), added = rows.filter(r => r.added);
     // A deleted test already has a finding for its declaration.
-    if (!added.length && removed.some(r => declaration(r.line))) continue;
+    const deleted = removed.find(r => declaration(r.line) && !destinations.has(r));
+    if (deleted) {
+      flag(deleted, 'Test removed', { test: deleted.block, removed: removed.map(r => r.line) });
+      if (!added.length) continue;
+    }
     const count = (items: Row[]) => items.reduce((n, r) => n + (r.line.match(assertions)?.length ?? 0), 0);
-    if (count(removed) > count(added)) flag(removed.find(r => r.line.match(assertions))!, 'Fewer assertions');
+    if (count(removed) > count(added)) {
+      const row = removed.find(r => r.line.match(assertions))!;
+      flag(row, 'Fewer assertions', { test: row.block.startsWith('#') ? undefined : row.block, removed: removed.map(r => r.line) });
+    }
+    const prior = removed.map(r => expected(r.line)).filter(match => match !== undefined);
+    for (const row of added) {
+      const next = expected(row.line);
+      if (next && prior.some(old => old[0] === next[0] && old[1] === next[1]) && !prior.some(old => old.every((arg, i) => arg === next[i]))) flag(row, 'Expected value changed');
+    }
     if (removed.filter(r => strong.test(r.line)).length > added.filter(r => strong.test(r.line)).length) {
       const replacement = added.find(r => weak.test(r.line) && !strong.test(r.line));
       if (replacement) flag(replacement, 'Weaker assertion');
@@ -130,11 +210,22 @@ export function weakenedTests(patch: string): Finding[] {
       if (values(next.line).some((v,i) => /GreaterThan|CloseTo/.test(next.line) || /within/.test(next.line) && i === 0 ? v < old[i] : v > old[i])) flag(next, 'Limit widened');
     }
   }
+  for (const row of runnerRows.filter(r => r.added)) {
+    const before = runnerRows.find(r => !r.added && r.hunk === row.hunk && r.line.replace(numberLiteral, '#') === row.line.replace(numberLiteral, '#'));
+    const settings = /\b(branches|functions|lines|statements|retries|testTimeout|timeout)["']?\s*:\s*(-?[\d_.]+)/g;
+    const old = [...(before?.line ?? '').matchAll(settings)];
+    if ([...row.line.matchAll(settings)].some(([_, key, value], i) => {
+      if (!old[i]) return false;
+      const delta = Number(value.replaceAll('_', '')) - Number(old[i][2].replaceAll('_', ''));
+      return /^(retries|testTimeout|timeout)$/.test(key) ? delta > 0 : delta < 0;
+    })) flag(row, 'Configuration rule disabled');
+  }
   for (const rows of scripts.values()) {
     const before = rows.find(r => !r.added), after = rows.find(r => r.added);
     if (!before) continue;
     if (!after) flag(before, 'Check script removed');
-    else if (after.line.split(/&&|;/).length < before.line.split(/&&|;/).length || /:\s*"\s*(?:true|exit\s+0|echo\b[^"]*|:)?\s*"[,]?$/.test(after.line)) flag(after, 'Check script weakened');
+    else if (after.command !== before.command && (after.command.split(/&&|;/).length < before.command.split(/&&|;/).length
+      || /^(?:true|exit\s+0|echo\b.*|:)?$/.test(after.command.trim()) || /\|\|\s*(?:true|exit\s+0)\s*$/.test(after.command))) flag(after, 'Check script weakened');
   }
   return [...findings.values()];
 }

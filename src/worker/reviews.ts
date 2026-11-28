@@ -14,7 +14,8 @@ import type { Context } from './index.ts';
 import { gitPodChanges, podReport } from './pods.ts';
 import { generatedInScope, generatedPairs, generatedReviewNote, inspectPreparation } from './preparation.ts';
 import { promptFor } from './prompts.ts';
-import { currentTestUpdates, missingTestReason, testVerdictPatch, testVerdicts, updateVersions, withdrawnTestReason } from './test-updates.ts';
+import { currentTestUpdates, missingTestReason } from './test-updates.ts';
+import { blocks, reviewFinding, waivedRisk, fixtureFile, testFile } from './test-weakening.ts';
 import { providerName, providerState } from './providers.ts';
 
 export async function reviewText(root: string, file: string) {
@@ -25,17 +26,11 @@ export async function reviewText(root: string, file: string) {
   return bytes;
 }
 
-// A reviewer may agree with several updates in one note: "U2 and U3 agreed: …" or "U7, U8 agreed: …".
-export function agreedKeys(note: string) {
-  const match = note.match(/^([A-Z]+\d+(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)[A-Z]+\d+)*)\s+agreed:\s*\S/);
-  return match ? match[1].match(/[A-Z]+\d+/g)! : [];
-}
-
 interface ReviewHost {
   store: ForemanStore;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
   event(id: string, type: string, text: string, data: Record<string, unknown>): Promise<void>;
-  agent(ctx: Context, project: Project, step: 'review' | 'security' | 'arbiter', cwd: string, extra: string, instructionsOnly?: boolean, followUp?: RunReceipt): Promise<any>;
+  agent(ctx: Context, project: Project, step: 'review' | 'security' | 'arbiter', cwd: string, extra: string): Promise<any>;
   task(ctx: Context): Promise<Task>;
   troubleshootDirectories(project: Project): Promise<string[]>;
   saveRemainingChanges(ctx: Context, task: Task): Promise<void>;
@@ -52,11 +47,7 @@ export function authorRun(runs: RunReceipt[], step: 'plan' | 'code') {
 }
 
 export function reviewUpdates(task: Task) {
-  const updates = [...task.test_updates ?? [], ...task.snapshot_update?.files ?? []];
-  if (!updates.length) return '';
-  return '\nCheck each test update against the approved plan and the current diff. Block deletions, skips and assertions loosened beyond the plan. Consider unchanged moves, base updates and owner edits outside the test-update reporting requirement. For each update you agree with, add a note starting "<key> agreed:" and explain why. If you disagree, include the key and the defect in blocking. An unanswered verdict is not a finding.\n' +
-    updates.map(u => u.key + ' ' + JSON.stringify(u)).join('\n') +
-    (task.snapshot_update?.commit ? '\nCompare the PNGs at ' + task.snapshot_update.commit + ' with its parent and check for subsequent edits.' : '');
+  return task.snapshot_update?.commit ? '\nCompare the PNGs at ' + task.snapshot_update.commit + ' with its parent and check for subsequent edits.' : '';
 }
 
 export function independenceText(mode: NonNullable<RunReceipt['independence']>, agent: Agent) {
@@ -227,17 +218,14 @@ export async function reviewMaterial(host: ReviewHost, ctx: Context, project: Pr
     const scope = asked.length ? `\n\nThe coder was told to fix these findings from the ${other.toLowerCase()}. Changes that resolve them are in scope; do not report them as unrequested, and do not ask for them to be undone:\n${asked.map(text => `- ${text}`).join('\n')}` : '';
     const pairs = generatedPairs(project, await inspectPreparation(project, task.worktree!));
     const generated = generatedReviewNote(pairs, files);
-    const weakening = step === 'review' && task.test_weakening?.length
-      ? '\nForeman found these test or check weakenings. For each id, either list it in blocking or add a note starting "<id> justified: the test was wrong because …".\n' +
-        task.test_weakening.map(f => f.key + ' ' + f.file + ': ' + f.kind + ' — ' + f.line).join('\n') : '';
     const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
     const podReview = pods && '\n\nKeep unexplained pod moves visible for the owner. A missing explanation alone does not make a generated lockfile change out of scope.';
     const evidence = step === 'review' ? reviewUpdates(task) : '';
-    const agreements = evidence && evidence + '\nPlan for these updates:\n' + task.plan;
     const arbitrationScope = await arbiterScope(host, task, step);
-    const extra = scope + arbitrationScope + agreements + weakening + generated + pods + podReview + '\n' + (task.managed_write ?? '');
+    const extra = scope + arbitrationScope + evidence + generated + pods + podReview + '\n' + (task.managed_write ?? '');
     const prompt = await promptFor(host.store, project, { ...task, base: fork }, step, extra, await host.troubleshootDirectories(project));
-    const hash = await reviewContextHash(host, task, prompt);
+    const context = await reviewContextHash(host, task, prompt);
+    const hash = step === 'review' ? digest(JSON.stringify([context, task.test_weakening, task.test_updates])) : context;
     const scopeChoice = task.review_scope?.[step];
     // Old task-wide choices have no recorded gate. Recheck any verdict made under those choices.
     const legacyScope = 'review_waived' in task || 'review_block_only' in task;
@@ -277,24 +265,16 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     const prior = previous && previous.commit !== stamp.commit ? previous : undefined;
     const changes = prior && gate !== 'report' ? await reviewRoundChanges(task, project, prior.commit, stamp.commit, stamp.fork, signal) : undefined;
     const reused = match && !wrong.length && !match.findings.some(f => missingTestVerdict(f.text)) ? match : undefined;
-    const updates = gate === 'review' ? [...task.test_updates ?? [], ...task.snapshot_update?.files ?? []] : [];
-    const versions = updates.length ? await updateVersions(task, project, stamp.commit, signal) : {};
-    const reasonFindings = new Set(updates.filter(update => 'reason' in update && !update.reason.trim())
-      .map(update => update.key + ' changed a test without a reason: ' + update.file));
-    let previousVerdicts = previous?.test_verdicts ?? {};
-    if (!reused && updates.length && previous && !previous.test_verdicts) {
-      const priorVersions = await updateVersions({ ...task, snapshot_update: undefined }, project, previous.commit, signal);
-      previousVerdicts = testVerdicts(priorVersions, {}, previous.notes, [], agreedKeys);
-    }
-    if (wrong.length) previousVerdicts = Object.fromEntries(Object.entries(previousVerdicts)
-      .filter(([, verdict]) => !wrong.some(f => f.text === verdict.blocking)));
     let receipt: RunReceipt | ReviewRecord | undefined = reused;
-    let verdicts = reused?.test_verdicts ?? (reused ? testVerdicts(versions, {}, reused.notes, reused.findings.map(f => f.text), agreedKeys) : {});
     let review;
     const open = previous?.classified?.blocking ?? normalizeReview({ blocking: previous?.findings.map(f => f.text) ?? [], notes: [] }).blocking;
-    const priorMissingReason = (finding: ReviewFinding) => {
-      const text = open[(finding.previous ?? 0) - 1]?.text;
-      return gate === 'review' && text && missingTestReason(text) ? text : undefined;
+    const scanId = /^W-[0-9a-f]{6} /;
+    const currentRisks = gate === 'review' ? task.test_weakening ?? [] : [];
+    const legacy = (text: string) => missingTestReason(text) || missingTestVerdict(text);
+    const onTestFile = (f: ReviewFinding) => {
+      if (gate !== 'review') return false;
+      const file = f.file?.replace(/:\d+(?:[-–:]\d+)?$/, '') ?? '';
+      return testFile.test(file) || fixtureFile.test(file);
     };
     if (reused?.result === 'plan-problem') review = { plan_wrong: { reason: reused.findings[0].text, corrected_plan: reused.notes[0] } };
     else if (reused?.classified) review = { blocking: reused.classified.blocking.map(f => ({ ...f, previous: undefined })), notes: reused.classified.notes };
@@ -303,31 +283,12 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       let guidance = '';
       if (wrong.length) guidance += '\nThe owner marked these findings wrong. Cite the exact lines that establish a finding before repeating it:\n' + wrong.map(f => f.text).join('\n');
       const since = changes?.guidance ?? 'What changed since then:\n' + (prior ? await diffBetween(task, project, prior.commit, signal, stamp.commit) : 'No lines changed.');
-      if (previous && previous.result !== 'plan-problem' && (gate !== 'review' || fixReview)) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => missingTestVerdict(f.text) || (missingTestReason(f.text) && !reasonFindings.has(f.text)) || (fixReview && f.correction) ? '' : (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).filter(Boolean).join('\n') +
+      if (previous && previous.result !== 'plan-problem' && (gate !== 'review' || fixReview)) guidance += '\nPrevious blocking findings at ' + previous.commit + ':\n' + previous.findings.map((f, i) => legacy(f.text) || scanId.test(f.text) || (fixReview && f.correction) ? '' : (i + 1) + '. ' + (previous.classified?.blocking[i] ? formatFindings([previous.classified.blocking[i]]) : f.text)).filter(Boolean).join('\n') +
         (fixReview ? '\n' + fixReviewInstructions + '\n' : '\nCheck each previous finding against the scope for this round, say which remain open, and look for problems introduced by the fix. Do not restart the review from scratch. Optionally return resolved and withdrawn arrays of previous finding numbers (1-based).\n') + since;
       const extra = gate === 'report' ? '' : 'Diff against the base commit:\n' + await diffBetween(task, project, stamp.fork, signal, stamp.commit) + material.extra;
       try {
         review = await host.agent(ctx, project, step, cwd, extra + guidance);
         receipt = (await host.store.readRuns(task.id)).findLast(run => run.step === step);
-        if (updates.length && !review?.plan_wrong && !review?.project_problem) {
-          const raw = normalizeReview(review);
-          raw.blocking = raw.blocking.filter(f => !missingTestVerdict(f.text) && !missingTestReason(f.text) && !priorMissingReason(f));
-          verdicts = testVerdicts(versions, previousVerdicts, raw.notes.map(f => f.text), raw.blocking.map(f => f.text), agreedKeys);
-          const missing = updates.filter(u => !verdicts[u.key]?.note && !verdicts[u.key]?.blocking);
-          if (missing.length && receipt) {
-            const followUp = 'FOREMAN_STEP: review\nReview read only. Return only JSON {"blocking":[],"notes":[]}. Give verdicts only for the updates below. '
-              + 'For each agreement write "<key> agreed: <reason>" in notes. For each disagreement include the key and defect in blocking.'
-              + '\nApproved plan:\n' + task.plan + '\nOwner notes:\n' + task.owner_notes + '\nUpdates awaiting a verdict:\n' + missing.map(u => u.key + ' ' + JSON.stringify(u)).join('\n');
-            try {
-              const answer = await host.agent(ctx, project, step, cwd, followUp + await testVerdictPatch(task, project, stamp.fork, stamp.commit, missing.map(u => u.file), signal), false, receipt);
-              const reply = normalizeReview(answer);
-              const requested = Object.fromEntries(missing.map(u => [u.key, versions[u.key]]));
-              Object.assign(verdicts, testVerdicts(requested, {}, reply.notes.map(f => f.text), reply.blocking.filter(f => !missingTestVerdict(f.text) && !missingTestReason(f.text)).map(f => f.text), agreedKeys));
-            } catch (error) {
-              if (error instanceof Recheck || signal.aborted) throw error;
-            }
-          }
-        }
       }
       catch (error) { if (error instanceof Recheck && gate !== 'report') return; throw error; }
     }
@@ -342,8 +303,6 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     if (review?.owner_checks !== undefined && (!Array.isArray(review.owner_checks) || !review.owner_checks.every((text: unknown) => typeof text === 'string' && text.trim())))
       throw new Error('Each owner check must say what the owner should check.');
     const ownerChecks = new Set<string>((review?.owner_checks ?? []).map((text: string) => text.trim()));
-    const deferredText = new Set<string>();
-    const unanswered: string[] = [];
     if (review?.plan_wrong) {
       const problem = review.plan_wrong;
       if (![problem.reason, problem.corrected_plan].every(item => typeof item === 'string' && item.trim())) throw new Error('The reviewer did not explain the plan problem and its correction.');
@@ -354,31 +313,14 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     if (gate === 'report') review = { ...review, notes: review?.notes ?? [] };
     if (gate !== 'report' && !review?.plan_wrong) {
       const raw = normalizeReview(review);
-      raw.blocking = raw.blocking.flatMap(f => {
-        if (ownerChecks.has(f.text) || missingTestVerdict(f.text)) return [];
-        const priorReason = priorMissingReason(f);
-        if (priorReason) return reasonFindings.has(priorReason) ? [{ ...f, text: priorReason }] : [];
-        return missingTestReason(f.text) ? [] : [f];
-      });
-      for (const update of updates) {
-        const verdict = verdicts[update.key];
-        if (verdict?.blocking && !missingTestReason(verdict.blocking) && !raw.blocking.some(f => f.text === verdict.blocking))
-          raw.blocking.push(...normalizeReview({ blocking: [{ file: update.file, text: verdict.blocking }], notes: [] }).blocking);
-        if (verdict?.note && !raw.notes.some(f => f.text === verdict.note))
-          raw.notes.push(...normalizeReview({ blocking: [], notes: [verdict.note] }).notes);
-        if (!verdict?.note && !verdict?.blocking) unanswered.push(update.key + ' — ' + update.test + ' (' + update.file + ')');
+      raw.blocking = raw.blocking.filter(f => !ownerChecks.has(f.text) && !legacy(f.text) && !scanId.test(f.text)
+        && !legacy(open[(f.previous ?? 0) - 1]?.text ?? '') && !scanId.test(open[(f.previous ?? 0) - 1]?.text ?? ''));
+      const remarks = raw.blocking.filter(f => onTestFile(f) && !currentRisks.some(r => blocks(r) && f.text.includes(r.key)));
+      for (const note of [...raw.notes, ...remarks]) {
+        if (onTestFile(note) && !note.text.startsWith('About a test file:')) note.text = 'About a test file: ' + note.text + ' (' + note.file + ')';
       }
-      if (unanswered.length) raw.notes.push(...normalizeReview({ blocking: [], notes: unanswered.map(text => 'No reviewer verdict for ' + text) }).notes);
-      if (updates.length) record.test_verdicts = verdicts;
-      if (gate === 'review') for (const weakening of task.test_weakening ?? []) {
-        const prefix = weakening.key + ' justified:';
-        if (!raw.notes.some(f => f.text.startsWith(prefix) && f.text.slice(prefix.length).trim()) &&
-            !raw.blocking.some(f => f.text.includes(weakening.key))) {
-          const file = weakening.file;
-          const text = weakening.key + ' weakens a test without a reason: ' + file + ' — ' + weakening.line;
-          raw.blocking.push(...normalizeReview({ blocking: [{ file, text }], notes: [] }).blocking);
-        }
-      }
+      raw.notes.push(...remarks);
+      raw.blocking = raw.blocking.filter(f => !onTestFile(f));
       const worktreeRoots = previous ? [task.worktree!, await realpath(task.worktree!)] : [];
       const scope = task.review_scope?.[gate];
       const arbitration = task.arbitration?.[gate];
@@ -393,7 +335,6 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
         for (const record of [ruled, scoped]) record?.findings.forEach((f, i) => {
           if (deferred.has(f.id) || f.correction?.kind === 'accepted') {
             waived.push(record.classified?.blocking[i]?.id ?? normalizeReview({ blocking: [f.text], notes: [] }).blocking[0].id);
-            deferredText.add(f.text);
           }
         });
       }
@@ -402,26 +343,24 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       if (fixReview && !reused) {
         const closed = [...(Array.isArray(review.resolved) ? review.resolved : []), ...(Array.isArray(review.withdrawn) ? review.withdrawn : [])];
         const stillOpen = open.flatMap((finding, i) =>
-          previous?.findings[i]?.correction || missingTestVerdict(finding.text) || missingTestReason(finding.text) || closed.includes(i + 1)
+          previous?.findings[i]?.correction || legacy(finding.text) || scanId.test(finding.text) || onTestFile(finding) || closed.includes(i + 1)
             || classified.blocking.some(f => f.id === finding.id) ? [] : [{ ...finding, previous: i + 1 }]);
         classified.blocking.push(...classify(stillOpen, open, lines, false, waived, scope?.block_only, worktreeRoots, true).blocking);
       }
       classified.notes.push(...raw.notes);
+      if (gate === 'review') {
+        const notes = (task.test_updates ?? []).map(u => 'Test updated: ' + u.test + ' in ' + u.file + ' — ' + (u.reason.trim() || 'no reason given'));
+        for (const f of currentRisks) {
+          const item = reviewFinding(f);
+          if (blocks(f) && !waivedRisk(f, scope?.waived)) classified.blocking.push(item);
+          else notes.push(f.excused ? item.text + ' — ' + f.excused : item.text);
+        }
+        classified.notes.push(...normalizeReview({ blocking: [], notes: notes.filter(text => !classified.notes.some(n => n.text === text)) }).notes);
+      }
       record.classified = classified;
       review = { ...review, blocking: classified.blocking.map(f => f.text), notes: classified.notes.map(f => f.text) };
     } else if (!Array.isArray(review?.blocking) || !review.blocking.every((item: unknown) => typeof item === 'string') || !Array.isArray(review.notes) || !review.notes.every((item: unknown) => typeof item === 'string')) {
       throw new Error('The reviewer did not return the required review JSON.');
-    }
-    for (const update of updates) {
-      const missingReason = 'reason' in update && !update.reason.trim();
-      if (missingReason && !review.plan_wrong) {
-        const finding = update.key + ' changed a test without a reason: ' + update.file;
-        if (!deferredText.has(finding) && !review.blocking.includes(finding) &&
-            !withdrawnTestReason(finding, update.key, versions[update.key], history, previous, review.withdrawn)) {
-          review.blocking.push(finding);
-          record.classified?.blocking.push(...normalizeReview({ blocking: [finding], notes: [] }).blocking);
-        }
-      }
     }
     record.result = review.plan_wrong ? 'plan-problem' : review.blocking.length ? 'failed' : 'passed';
     const ownerSteps: string[] = reused ? reused.notes.filter(note => note.startsWith('Needs a device check: '))
@@ -446,7 +385,6 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
     }
     if (record.resolved?.some(n => record.withdrawn?.includes(n))) throw new Error('A previous finding cannot be both resolved and withdrawn.');
     await host.store.appendReview(task.id, record);
-    if (!reused && unanswered.length) await host.event(ctx.id, 'test-verdicts-unanswered', 'No reviewer verdict for ' + unanswered.join(', ') + '.', { gate, round });
     if (reused) await host.event(ctx.id, 'review-reused', `Reused the ${gate} from commit ${reused.commit} for identical content and instructions.`, { gate, reused_from: reused.id, commit: reused.commit });
     return record;
 }

@@ -33,7 +33,7 @@ export function rulingCounts(rulings: Ruling[]) {
 
 export function scopedFix(items: string[]) {
   return 'Final round, scope set by the arbiter. Fix these, and only these:\n' + items.map((s, i) => (i + 1) + '. ' + s).join('\n')
-    + '\nResolve only these findings. Return test_updates if you changed a test or supplied a missing reason.';
+    + '\nResolve only these findings. Return test_updates if you changed a test.';
 }
 
 export function arbitrationReport(entry: Arbitration, open: ReviewRecord) {

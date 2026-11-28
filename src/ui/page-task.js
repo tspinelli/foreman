@@ -263,6 +263,7 @@ export const task = {
       this.tab ??= location.hash === "#changes" && tabList.some(([k]) => k === "changes") ? "changes" : "overview";
       const tab = tabList.some(([k]) => k === this.tab) ? this.tab : "overview";
       const showingChanges = tab === "changes";
+      const remarks = this.data.test_review_notes ?? [];
       const featureReview = this.data.feature_review;
       const finishOverview = featureReview && tab === "overview";
       const actionsBelow = changeActionsBelowDiff(tab, t) && !featureReview;
@@ -303,7 +304,10 @@ export const task = {
         ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
         ${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}
         ${lastReview ? `<p class="hint">${reviewing ? "Last completed round " : "Review round "}${esc(lastReview.round)}. ${lastReview.findings.length ? `${lastReview.findings.length} ${lastReview.findings.length === 1 ? "finding" : "findings"} left open.${tab !== "checks" && tabList.some(([key]) => key === "checks") ? ' <button type="button" class="quiet" data-tab="checks">See open findings in Checks</button>' : ""}` : "No findings left open."}</p>` : ""}
-        ${tabBar}`);
+        ${tabBar}
+        ${showingChanges && remarks.length ? `<details class="adv card" id="test-review-remarks" open><summary>What the reviewer said about tests</summary>
+          <p class="hint">These notes do not block landing. Read them in case one points to a fault.</p>
+          <ul class="rows">${remarks.map(n => `<li><span class="sub">${esc(n.slice("About a test file:".length).trim())}</span></li>`).join("")}</ul></details>` : ""}`);
       bindStageRail(root, this);
       showUndo(document.getElementById("undo-host"), t);
       if (finishOverview) bindFeatureFinish(root, { project: t.project, review: featureReview, task: t, go, refresh: () => this.refresh() });
@@ -363,9 +367,13 @@ export const task = {
           `<details class="adv"><summary>Suggested follow-up tasks from review round ${esc(round.round)}</summary>${suggestionList("tasks", t.id, "review", "review-" + round.round)}</details>`).join("") + (earlierFindings.length ? `<details class="adv" id="earlier-findings"><summary>Earlier review findings</summary>
           ${earlierFindings.map(r => gateReviewHtml({ key: r.gate, commit: r.commit }, [r])).join("")}</details>` : ""),
         changes: () => `${t.worktree ? `<p class="hint">This task’s code is in this folder.</p>${folderPath(t.worktree)}` : ""}
-          ${t.test_weakening?.length ? `<section class="card"><details class="adv" id="test-weakening" open><summary>This change weakens ${t.test_weakening.length} test${t.test_weakening.length === 1 ? "" : "s"}</summary>
-          <p class="hint">Foreman spotted test or check changes that could make a failing test pass without fixing the code. The reviewer must explain each one, or the task is blocked until it is fixed.</p>
-          <ul class="rows">${t.test_weakening.map(f => `<li><span class="t">${esc(f.kind)}</span><span class="sub">${esc(f.key)}, ${esc(f.file)}<br><code>${esc(f.line)}</code></span></li>`).join("")}</ul></details></section>` : ""}
+          ${t.test_weakening?.length ? `<section class="card"><details class="adv" id="test-weakening" open><summary>Changes to tests and checks</summary>
+          ${[true, false].map(blocking => {
+            const rows = t.test_weakening.filter(f => (f.blocking ?? (!f.excused && f.kind !== "Inline rule disabled")) === blocking);
+            return rows.length ? `<h3>${blocking ? "Blocks landing until fixed or you waive it" : "Noted, does not block"}</h3>
+              <p class="hint">${blocking ? "Check the lines below. Fix the change or waive the finding in review." : "Read these changes for context. They need no action."}</p>
+              <ul class="rows">${rows.map(f => `<li><span class="t">${esc(f.kind)}</span><span class="sub">${esc(f.key)}, ${esc(f.file)}${f.lineNumber ? ":" + esc(f.lineNumber) : ""}<br><code>${esc(f.line)}</code>${f.waived ? "<br>You waived this finding." : f.excused ? "<br>" + esc(f.excused) : ""}</span></li>`).join("")}</ul>` : "";
+          }).join("")}</details></section>` : ""}
           ${screenshots.length ? `<section class="card"><details class="adv" id="snapshot-updates" open><summary>Foreman updated ${screenshots.length} screenshot${screenshots.length === 1 ? "" : "s"}</summary>
             <p class="hint">Compare each pair before Accept. Screenshots the plan didn’t mention appear first.</p>
             <ul class="rows">${[...screenshots].sort((a, b) => Number(a.expected) - Number(b.expected)).map(shot => {

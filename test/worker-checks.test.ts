@@ -4,19 +4,17 @@ import { existsSync } from 'node:fs';
 import { writeFile, readFile, mkdir, unlink } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Gate, ReviewRecord, RunReceipt, Task } from '../src/core/types.ts';
+import type { Gate } from '../src/core/types.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { observeCheck, readMachine, setMachineReader } from '../src/worker/machine.ts';
 import { learnedIsolation } from '../src/core/test-isolation.ts';
 import { confirmNodeFailures } from '../src/worker/test-isolation.ts';
-import { runReview } from '../src/worker/reviews.ts';
-import type { Context } from '../src/worker/index.ts';
-import { recordTestUpdates, testVerdicts, withdrawnTestReason } from '../src/worker/test-updates.ts';
+import { recordTestUpdates } from '../src/worker/test-updates.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
 
 for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manual justify-skip', 'manual uncommitted justify-skip', 'fix-round fix-skip justify-skip', 'fix-round fix-skip justify-skip omit-reason']) {
-  test('scenario: weakening requires a named review reason: ' + scenario, async t => {
+  test('scenario: a skipped test blocks review: ' + scenario, async t => {
     const f = await fixture(t, scenario, true);
     const fix = scenario.startsWith('fix-round');
     if (fix) await f.store.updateTask(f.task.id, task => ({ ...task, plan: 'Fix the answer and make the service optional in the test environment.' }));
@@ -44,50 +42,39 @@ for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manu
       await f.store.transition(f.task.id, 'retry');
     }
     await f.start();
-    const justified = scenario.includes('justify-skip'), missing = scenario.includes('omit-reason');
-    const task = await f.state(justified && !missing ? 'ready' : 'stuck');
-    const key = task.test_weakening[0].key;
+    const task = await f.state('stuck');
+    const key = task.test_weakening.find(f => f.kind === 'Test skipped or restricted').key;
     const review = (await f.store.readReviews(task.id)).at(-1)!;
     assert.equal(review.gate, 'review');
-    assert.equal(review.result, justified && !missing ? 'passed' : 'failed');
-    assert.ok((justified ? review.notes : review.findings.map(f => f.text)).some(text => text.startsWith(key)));
+    assert.equal(review.result, 'failed');
+    assert.ok(review.findings.some(f => f.text.startsWith(key + ' Test skipped or restricted:')));
+    if (scenario.includes('justify-skip')) assert.ok(review.notes.some(note => note.startsWith(key + ' justified:')));
     const events = await f.store.readEvents(task.id);
-    if (fix) {
-      const [update] = task.test_updates;
-      assert.equal(update.key, 'U1');
-      assert.equal(update.file, 'optional.test.js');
-      assert.ok(review.notes.some(note => note.startsWith('U1 agreed:')));
-      if (missing) {
-        assert.equal(update.reason, '');
-        assert.ok(review.findings.some(finding => /U1.*without a reason.*optional\.test\.js/.test(finding.text)));
-      } else {
-        assert.equal(update.test, 'optional service');
-        assert.match(update.reason, /plan makes the service optional/);
-        const fallback = task.test_updates[1];
-        assert.equal(fallback.test, 'service fallback');
-        assert.ok(review.notes.some(note => note.startsWith(fallback.key + ' agreed:')));
-      }
-    }
     assert.deepEqual(events.filter(e => e.type === 'test-weakening').map(e => e.data),
       [{ keys: [key], round: fix ? { kind: 'check', gate: 'check-0' } : null, source: fix ? 'fix' : manual ? 'manual' : 'code' }]);
-    if (uncommitted) assert.deepEqual((await f.store.readRuns(task.id)).map(run => run.step), ['code', 'review']);
-    else if (manual) assert.ok(events.some(e => e.type === 'retry-checks'));
+    if (manual && !uncommitted) assert.ok(events.some(e => e.type === 'retry-checks'));
   });
 }
 
-for (const verdict of ['omit', 'agree', 'reject']) test('scenario: one follow-up for an omitted test verdict — ' + verdict, async t => {
-  const f = await fixture(t, 'fix-round fix-skip justify-skip unchanged-fix verdict-' + verdict, true);
-  await f.store.updateTask(f.task.id, task => ({ ...task, plan: 'Make the service optional. verdict-' + verdict }));
+for (const remark of [false, true]) test('scenario: ' + (remark ? 'a reviewer finding on a test file becomes a note' : 'an edited test without a reason or verdict is a note'), async t => {
+  const f = await fixture(t, 'fix-round edit-test-in-fix' + (remark ? ' test-file-remark' : ''), true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'] }));
   await f.start();
-  const task = await f.state(verdict === 'reject' ? 'stuck' : 'ready');
-  const review = (await f.store.readReviews(task.id)).at(-1)!;
-  assert.equal(review.result, verdict === 'reject' ? 'failed' : 'passed');
-  const runs = (await f.store.readRuns(task.id)).filter(run => run.step === 'review');
-  assert.equal(runs.length, 2);
-  assert.deepEqual(runs.map(run => [run.agent, run.model]), Array(2).fill([review.agent, review.model]));
-  assert.ok(review.notes.some(note => note.startsWith('U2 agreed:')));
-  if (verdict === 'reject') assert.ok(review.findings.some(finding => /U1 skips required/.test(finding.text)));
-  else assert.ok(review.notes.some(note => note.startsWith(verdict === 'agree' ? 'U1 agreed:' : 'No reviewer verdict for U1')));
+  const task = await f.state('ready');
+  const [review] = await f.store.readReviews(task.id);
+  assert.equal(review.result, 'passed');
+  assert.ok(review.notes.includes('Test updated: answer in answer.test.js — no reason given'));
+  assert.equal((await f.store.readRuns(task.id)).filter(run => run.step === 'review').length, 1);
+  if (remark) assert.ok(review.notes.some(n => n.startsWith('About a test file: Add another example.')));
+});
+
+test('scenario: a security finding on a test file blocks landing', async t => {
+  const f = await fixture(t, 'edit-existing-test test-file-remark unchanged-fix', true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['security'] }));
+  await f.start();
+  const security = await until(async () => (await f.store.readReviews(f.task.id)).find(r => r.gate === 'security'));
+  assert.equal(security.result, 'failed');
+  assert.equal(security.findings[0]?.text, 'Add another example.');
 });
 
 test('scenario: first code step can edit an existing test without a test update reason', async t => {
@@ -100,9 +87,9 @@ test('scenario: first code step can edit an existing test without a test update 
   assert.equal(task.lane, 'fast');
 });
 
-test('scenario: a renamed test needs one reason under its new title', async t => {
+test('scenario: a renamed test is recorded once under its new title', async t => {
   const f = await fixture(t, 'fix-round fix-rename-test', true);
-  await f.store.updateTask(f.task.id, task => ({ ...task, plan: 'Fix the answer and state the expected answer in the test title.' }));
+  await f.store.updateTask(f.task.id, task => ({ ...task, requested_gates: ['review'], plan: 'Fix the answer and state the expected answer in the test title.' }));
   await f.start();
   const task = await f.state('ready');
   assert.deepEqual(task.test_updates, [
@@ -110,7 +97,7 @@ test('scenario: a renamed test needs one reason under its new title', async t =>
   ]);
   const review = (await f.store.readReviews(task.id)).at(-1)!;
   assert.equal(review.result, 'passed');
-  assert.ok(review.notes.some(note => note.startsWith('U1 agreed:')));
+  assert.ok(review.notes.some(note => note.startsWith('Test updated: answer is 42 in answer.test.js')));
   assert.ok(!review.findings.some(finding => finding.text.includes('changed a test without a reason')));
 });
 
@@ -143,77 +130,6 @@ test('test update flags exclude unchanged moves and pre-fix edits but include in
     { key: 'U2', file: 'loop.test.js', test: 'loop case', reason: '' },
     { key: 'U3', ...test_updates.at(-1) },
   ]);
-});
-
-test('a withdrawn missing-reason finding stays closed across rounds until the test changes', () => {
-  const finding = 'U1 changed a test without a reason: answer.test.js';
-  const first: ReviewRecord = {
-    id: 'first', round: 1, at: '', step: 'review', gate: 'review', agent: 'codex', model: '',
-    commit: 'first', content_hash: '', context_hash: '', result: 'failed', notes: [],
-    findings: [{ id: 'first-0', text: finding }], test_verdicts: { U1: { version: 'original' } },
-  };
-  const second: ReviewRecord = { ...first, id: 'second', round: 2, previous_id: first.id, findings: [], withdrawn: [1] };
-  assert.equal(withdrawnTestReason(finding, 'U1', 'original', [first], first, []), false);
-  assert.equal(withdrawnTestReason(finding, 'U1', 'original', [first], first, [1]), true);
-  assert.equal(withdrawnTestReason(finding, 'U1', 'original', [first, second], second, []), true);
-  assert.equal(withdrawnTestReason(finding, 'U1', 'changed', [first, second], second, []), false);
-});
-
-test('scenario: a carried test-update finding appears once and disappears when its reason is supplied', async t => {
-  const f = await fixture(t);
-  const project = { ...await f.store.getProject('trial'), base: 'main' };
-  const base = f.git('rev-parse', 'HEAD');
-  f.git('switch', '-qc', 'task-copy');
-  const file = 'coverage.test.js', testName = 'new coverage';
-  await writeFile(join(f.repo, file), "test('new coverage', () => {});\n");
-  f.git('add', file);
-  f.git('commit', '-qm', 'Add coverage');
-  const update = { key: 'U1', file, test: testName, reason: '' };
-  let task: Task = { ...f.task, worktree: f.repo, base, branch: 'task-copy', test_updates: [update] };
-  const ctx = { id: task.id, controller: new AbortController() } as Context;
-  const receipt: RunReceipt = {
-    run: 1, step: 'review', agent: 'claude', model: '', started: '', ended: '', exit: 0,
-    tokens: { input: 0, cached: 0, output: 0 }, commits: [], session_id: '',
-  };
-  t.mock.method(f.store, 'readRuns', async () => [receipt]);
-  const carried = { previous: 1, text: 'U1 still needs an explanation for the test change.' };
-  let blocking: typeof carried[] = [];
-  const host = {
-    store: f.store, save: async (_, apply) => (task = apply(task)), task: async () => task,
-    agent: async () => ({ blocking, notes: ['U1 agreed: the test matches the plan.'] }),
-    event: async () => {}, troubleshootDirectories: async () => [], saveRemainingChanges: async () => {},
-  } satisfies Parameters<typeof runReview>[0];
-  const finding = 'U1 changed a test without a reason: ' + file;
-  const first = await runReview(host, ctx, project, task, f.repo, 'review', 1);
-  assert.deepEqual(first?.findings.map(f => f.text), [finding]);
-
-  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 42;\n');
-  f.git('commit', '-qam', 'Fix the answer');
-  blocking = [carried];
-  const second = await runReview(host, ctx, project, task, f.repo, 'review', 2);
-  assert.deepEqual(second?.findings.map(f => f.text), [finding]);
-  assert.equal(second?.classified?.blocking[0].previous, 1);
-
-  const head = f.git('rev-parse', 'HEAD');
-  for (const reason of ['The plan requires new coverage.', '']) {
-    task.test_updates = await recordTestUpdates(task, project, head, base,
-      { summary: '', how_to_test: '', learned: [], check_steps: [], watch_for: [], test_updates: [{ file, test: testName, reason }] },
-      true, ctx.controller.signal);
-    assert.deepEqual(task.test_updates, [{ ...update, reason: 'The plan requires new coverage.' }]);
-  }
-  const third = await runReview(host, ctx, project, task, f.repo, 'review', 3);
-  assert.equal(third?.result, 'passed');
-  assert.deepEqual(third?.findings, []);
-});
-
-test('an earlier verdict carries forward until the test text changes', () => {
-  const approve = (note: string) => note.startsWith('U1 agreed:') ? ['U1'] : [];
-  const first = testVerdicts({ U1: 'before' }, {}, ['U1 agreed: the plan changes the expected result.'], [], approve);
-  assert.deepEqual(testVerdicts({ U1: 'before' }, first, [], [], approve), first);
-  assert.deepEqual(testVerdicts({ U1: 'after' }, first, [], [], approve), { U1: { version: 'after' } });
-  const rejected = testVerdicts({ U1: 'before' }, {}, [], ['U1 skips required coverage.'], approve);
-  assert.equal(rejected.U1.blocking, 'U1 skips required coverage.');
-  assert.deepEqual(testVerdicts({ U1: 'before' }, rejected, [], [], approve), { U1: { version: 'before' } });
 });
 
 for (const regression of [false, true]) test(`command gates compare findings with installed baseline dependencies (${regression ? 'new error' : 'same errors'})`, async t => {

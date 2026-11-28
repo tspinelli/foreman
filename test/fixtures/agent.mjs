@@ -139,14 +139,6 @@ if (step === 'research') {
   }
   done({ outcome: 'code', ...(dependency ? { depends_on: [dependency[1]] } : {}), ...(prompt.includes('Revise this plan once') ? { unresolved: [{ problem: 'The test needs a second file.', suggestion: 'Allow the test file.' }] } : {}), ...(request.includes('plan-files') ? { files: ['planned.js'] } : {}), size: request.includes('approval-needed') ? 'medium' : 'small', steps: request.includes('review-needed') ? ['code', 'check', 'review'] : ['code', 'check'], plan_markdown: prompt.includes('Owner notes:\nRetain the test') ? 'Fix answer.js, retain the existing test and run node --test.' : 'Fix answer.js and run node --test.', done_when: 'The answer test passes.' });
 } else if (step === 'review' || step === 'security') {
-  if (prompt.includes('Updates awaiting a verdict:')) {
-    if (claude && !args.includes('--resume')) throw Error('Follow-up should resume the reviewer session.');
-    if ([...prompt.matchAll(/^([US]\d+) \{/gm)].map(match => match[1]).join() !== 'U1') throw Error('Follow-up should ask only about U1.');
-    done(prompt.includes('verdict-agree') ? { blocking: [], notes: ['U1 agreed: the plan allows the skip.'] }
-      : prompt.includes('verdict-reject') ? { blocking: ['U1 skips required service coverage.'], notes: [] }
-      : { blocking: [], notes: [] });
-    process.exit(0);
-  }
   if (request.includes('owner-only-rule')) {
     done(prompt.includes('owner_checks') && prompt.includes('Never list them as blocking')
       ? { blocking: [], notes: [], owner_checks: ['Watch the Try it replay.', 'Watch the Try it replay.'] }
@@ -166,7 +158,6 @@ if (step === 'research') {
     setInterval(() => {}, 1000);
   } else {
     const blocking = request.includes('blocking-review') && !/owner marked these findings wrong/i.test(prompt) && !readFileSync('answer.js', 'utf8').includes('// Reviewed edge case');
-    const weakening = prompt.match(/(W-[0-9a-f]{6}) [^\n]+: Test skipped or restricted/);
     if (request.includes('stalled-review')) {
       const blocking = ['First defect', 'Second defect'].map(text => ({ text, file: 'answer.js:1', priority: 'P2' }));
       blocking.push({ text: 'Base behaviour', priority: 'P1', file: 'answer.test.js:1', preexisting: true });
@@ -174,14 +165,10 @@ if (step === 'research') {
       done({ blocking, notes: [] });
     } else {
       const notes = [request.includes('long-review') ? 'Review note. '.repeat(80) : 'Reviewed against the request.'];
-      if (weakening && request.includes('justify-skip')) notes.push(weakening[1] + ' justified: the test was wrong because it assumes the optional service is installed.');
-      if (request.includes('verdict-')) notes.push('U2 agreed: the plan adds fallback coverage.');
-      else if (request.includes('fix-skip') || request.includes('fix-rename-test') || request.includes('db-0008')) {
-        for (const [, key] of prompt.matchAll(/^([US]\d+) \{/gm)) notes.push(key + ' agreed: the change matches the approved plan.');
-      }
+      if (request.includes('justify-skip')) notes.push('W-80d507 justified: the service is optional.');
       const minor = request.includes('fix-review-minor') && prompt.includes('This is a fix review.')
         ? [{ priority: 'P2', file: 'answer.js:2', text: 'Clarify the new edge-case comment.' }] : [];
-      done({ blocking: blocking ? ['Please finish the requested edge case.'] : minor, notes });
+      done({ blocking: request.includes('test-file-remark') ? [{ file: 'answer.test.js:1', text: 'Add another example.' }] : blocking ? ['Please finish the requested edge case.'] : minor, notes });
     }
   }
 } else if (prompt.includes('FOREMAN_MERGE_RESOLVE')) {
@@ -260,14 +247,14 @@ if (step === 'research') {
     done({ decision: { headline: 'Which wording should the page use?', report: 'The final wording is ambiguous and needs your decision.', choices: [{ action: 'none', label: 'Keep the number', effect: 'Keep showing 42.' }, { action: 'report', label: 'Compare wording options', effect: 'Explain which wording is clearer before deciding.' }] } });
   } else if (request.includes('report-decision')) {
     done({ decision: { headline: 'A pilot is feasible.', report: 'Both approaches work.', choices: [{ action: 'code', label: 'Pilot', effect: 'Run a pilot' }, { action: 'code', label: 'Implement', effect: 'Build it now' }, { label: 'Wait for an outside team', effect: 'Wait for their reply.' }] } });
-  } else if (step === 'fix' && request.includes('unchanged-fix') && (!request.includes('verdict-') || existsSync('optional.test.js'))) {
+  } else if (step === 'fix' && request.includes('unchanged-fix')) {
     done({ summary: 'Stopped: the change needs approval for @scope/pkg 1.2.3.', how_to_test: 'node --test', learned: [] });
   } else if (request.includes('report-options')) {
     done({ summary: 'Recommendation: Run a pilot.\n1. Pilot: Run a pilot\n2. Implement: Build it now', how_to_test: '', learned: [] });
   } else if (prompt.includes('Owner notes:\nno-op') || request.includes('no-change') && !prompt.includes('Owner notes:\ntry now')) {
     done({ summary: 'No changes\n- `src/x.ts`: handles it\n- `test/x.test.ts`: covers it', how_to_test: 'node --test', learned: [] });
   } else {
-    if (step === 'code' && request.includes('edit-existing-test')) {
+    if (step === 'code' && request.includes('edit-existing-test') || step === 'fix' && request.includes('edit-test-in-fix')) {
       writeFileSync('answer.test.js', readFileSync('answer.test.js', 'utf8').replace('answer, 42', 'answer, 6 * 7'));
     }
     if (step === 'fix' && request.includes('fix-rename-test')) {

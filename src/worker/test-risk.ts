@@ -1,0 +1,118 @@
+import { readFile } from 'node:fs/promises';
+import { isAbsolute, join, relative } from 'node:path';
+import { safePath } from '../core/files.ts';
+import { agentsMayRead } from '../core/secrets.ts';
+import type { Project, Task } from '../core/types.ts';
+import { diff, forkPoint, git } from './git.ts';
+import { scanModule } from './related-tests.ts';
+import { testTexts } from './test-updates.ts';
+import { blocks, waivedRisk, fixtureFile, scanFinding, testFile, weakenedTests } from './test-weakening.ts';
+
+function checkTargets(project: Project) {
+  const scripts = new Map<string, string[]>(), paths = new Map<string, string>();
+  for (const command of [...project.checks, project.gates?.types, project.gates?.lint, project.gates?.tests, project.gates?.tests_full, project.build_gate?.command]) {
+    if (!command) continue;
+    let dir = project.subdir;
+    for (const part of command.split(/&&|\|\||[;|\n]/)) {
+      const words = (part.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? []).map(word => word.replace(/^(['"])(.*)\1$/, '$2'));
+      const [tool, arg] = words;
+      if (tool === 'cd' && arg) { dir = join(dir, arg); continue; }
+      if (/^(?:npm|pnpm|yarn|bun)$/.test(tool)) {
+        const name = arg === 'run' ? words[2] : arg;
+        const manifest = join(dir, 'package.json');
+        if (name) scripts.set(manifest, [...scripts.get(manifest) ?? [], name]);
+        if (tool === 'bun' && name && !isAbsolute(name)) paths.set(join(dir, name), command);
+      } else {
+        const runner = /^(?:node|tsx|deno|python[\d.]*|ruby|perl|bash|sh|zsh)$/.test(tool?.split('/').at(-1) ?? '');
+        const args = words.slice(1).filter(word => !word.startsWith('-'));
+        const files = !runner ? [tool] : words.includes('--test') ? args : args.slice(0, 1);
+        for (const file of files) if (file && !isAbsolute(file) && !file.startsWith('-')) paths.set(join(dir, file), command);
+      }
+    }
+  }
+  return { scripts, paths };
+}
+
+export async function testRisks(task: Task, project: Project, signal: AbortSignal) {
+  const patch = await diff(task, project.base, signal);
+  const { scripts, paths } = checkTargets(project);
+  const readable = (file: string) => agentsMayRead(project, file) && agentsMayRead(project, relative(project.subdir || '.', file)) && !file.endsWith('docs/agent-handoff.md');
+  const findings = weakenedTests(patch, scripts);
+  const deleted = new Set<string>(), changed = new Set<string>();
+  for (const section of patch.split(/^diff --git /m).slice(1)) {
+    const names = /^a\/(.+) b\/(.+)$/m.exec(section);
+    if (!names) continue;
+    const [, old, file] = names;
+    const renamed = /^rename from /m.test(section), removed = /^deleted file mode /m.test(section);
+    if (removed) deleted.add(old);
+    changed.add(old);
+    const command = paths.get(old);
+    if (command && (removed || renamed)) findings.push(scanFinding(old, 'Check command removed', command + ' — ' + (renamed ? 'rename to ' + file : '--- a/' + old)));
+    const line = section.match(/^(?:rename to .+|[+-](?![+-]{2} ).+)/m)?.[0] ?? file;
+    if (removed && testFile.test(old) && !fixtureFile.test(old) && !section.includes('\n@@')) findings.push(scanFinding(old, 'Test removed', '--- a/' + old));
+    if (readable(file) && (testFile.test(file) || fixtureFile.test(file)) && !findings.some(f => f.file === file || f.file === old)) {
+      const kind = fixtureFile.test(file) ? 'Fixture changed' : renamed ? 'Test file moved' : /^new file mode /m.test(section) ? 'Test file added' : 'Tests updated';
+      findings.push(scanFinding(file, kind, line));
+    }
+  }
+  const removals = findings.filter(f => ['Test removed', 'Test file renamed out of test paths', 'Fewer assertions'].includes(f.kind));
+  const plan = task.plan.split('\n').filter(line => /\b(?:remove|delete|drop|retire)\b/i.test(line) && !/\b(?:not|never|don['’]t|keep)\b/i.test(line));
+  const run = (args: string[]) => git(task.worktree!, args, signal);
+  let fork = '', known: Set<string> | undefined;
+  const named = (line: string, target: string) => new RegExp('(?<![\\w/.-])' + RegExp.escape(target) + '(?![\\w/-]|\\.\\w)').test(line);
+  const lostExports = new Map<string, string[]>();
+  for (const file of new Set(removals.map(f => f.file))) {
+    const remaining = removals.filter(f => f.file === file);
+    const wholeFile = deleted.has(file) || remaining.some(f => f.kind === 'Test file renamed out of test paths');
+    const planned = (name?: string) => plan.some(line => {
+      const action = line.slice(line.search(/\b(?:remove|delete|drop|retire)\b/i));
+      // A path following "in" or "from" identifies the case's file, not a request to delete every case in it.
+      const location = /\b(?:in|from)\s+[`'"]?([^\s`'"]+\.[\w]+)\b/.exec(action);
+      if (location && location[1] !== file) return false;
+      return Boolean(name && named(action, name)) || wholeFile && !location && named(action, file);
+    });
+    for (const f of remaining) if (planned(f.test)) f.excused = 'The approved plan names this removal.';
+    if (remaining.every(f => f.excused) || !readable(file)) continue;
+    if (!known) {
+      fork = await forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
+      known = new Set((await run(['ls-tree', '-r', '-z', '--name-only', fork])).split('\0'));
+    }
+    if (!known.has(file)) continue;
+    const source = await run(['show', '-z', fork + ':' + file]);
+    for (const f of remaining.filter(f => !f.test && f.kind === 'Fewer assertions')) {
+      const cases = [...testTexts(source)].filter(([, body]) => body.split('\n').some(line => line.trim() === f.line));
+      if (cases.length === 1) {
+        f.test = cases[0][0];
+        if (planned(f.test)) f.excused = 'The approved plan names this removal.';
+      }
+    }
+    const bindings = new Map<string, boolean>();
+    const imports = /(?:^|(?<=;))\s*import\s+([^'";()]+?)\s+from\s*(['"])(\.[^'"]+)\2/gm;
+    for (const match of source.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/[^\n]*/gm, '').matchAll(imports)) {
+      const [path] = scanModule(file, match[0], known).imports;
+      const names = match[1].trim();
+      for (const name of names.replace(/\{[^}]*\}/, '').match(/[\w$]+/g) ?? []) bindings.set(name, false);
+      const namedImports = names.match(/\{([^}]+)\}/)?.[1];
+      if (!namedImports) continue;
+      if (path && !lostExports.has(path) && readable(path) && changed.has(path)) {
+        const previous = scanModule(path, await run(['show', '-z', fork + ':' + path]), known).exports;
+        const current = deleted.has(path) ? [] : await safePath(task.worktree!, path)
+          .then(file => readFile(file, 'utf8')).then(text => scanModule(path, text, known!).exports).catch(() => undefined);
+        lostExports.set(path, current && !current.includes('*') ? previous.filter(name => name !== 'default' && !current.includes(name)) : []);
+      }
+      for (const item of namedImports.split(',')) {
+        const [name, alias = name] = item.trim().split(/\s+as\s+/);
+        bindings.set(alias, lostExports.get(path)?.includes(name) ?? false);
+      }
+    }
+    for (const f of remaining.filter(f => !f.excused)) {
+      const body = (f.removed?.join('\n') ?? source).replace(imports, '').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '');
+      const used = (body.match(/[\w$]+/g) ?? []).filter(name => bindings.has(name));
+      if (used.length && used.every(name => bindings.get(name)) && !/\b(?:import|require)\s*\(/.test(source)) f.excused = 'The code it tested was deleted.';
+    }
+  }
+  return findings.map(({ removed, ...finding }) => {
+    const waived = waivedRisk(finding, task.review_scope?.review?.waived);
+    return { ...finding, blocking: blocks(finding) && !waived, ...(waived ? { waived: true } : {}) };
+  });
+}
