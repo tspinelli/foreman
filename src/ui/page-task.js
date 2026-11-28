@@ -3,11 +3,16 @@ import { speedHtml } from "./page-check-speed.js";
 import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
 import { imagePreview } from "./ui-helpers.js";
 import { taskTop, stageRail, bindStageRail } from "./stage-rail.js";
-import { changeActionLabel, changeActionsBelowDiff } from "./page-task-changes.js";
+import { changeActionLabel, changeActionsBelowDiff, landingPriorityControl } from "./page-task-changes.js";
 import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
 import { suggestionList } from "./suggested-tasks.js";
 import { esc, api, clock, cacheUsage, section, tokens, md, folderPath } from "./view-helpers.js";
+
+function landingPosition({ place, behind }) {
+  const suffix = { one: "st", two: "nd", few: "rd", other: "th" }[new Intl.PluralRules("en", { type: "ordinal" }).select(place)];
+  return `<p class="hint" role="status">Waiting to land: ${place}${suffix} in line${behind ? " behind " + esc(behind) : ""}.</p>`;
+}
 
 function taskLinks(t) {
   return (t.after?.length ? `<p>Starts after: ${esc(t.after.join(", "))}</p>` : "") + [...new Set([...(t.links || []), ...(t.suggestion_links || [])])].map(link => `<p><a href="${/^[a-z0-9]+-\d{4}$/.test(link) ? "/t/" + esc(link) : esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a></p>`).join("");
@@ -110,6 +115,7 @@ export const task = {
       this.paint();
     },
     async load({ id }) { this.id = id; this.planFollowUps = null; this.featureMove = null; this.selectedStage = null; this.conflictPanel = ""; this.conflictTask = null; this.jira = null; this.jiraError = null; this.jiraRequest = null; resetConsolePoll(); this.console = null; this.watchCommand = null; this.watchError = null; this.buildDetails = null; this.buildBusy = false; this.batchOrder = null; this.batchDrops = new Set(); this.batchError = ""; this.children = []; this.data = null; this.detailTab = null; this.tabError = null; this.project = null; this.tab = location.hash === "#task-rest" ? "history" : null; this.chatView = null; this.diffView = null; this.diffState = null; view.innerHTML = `<div id="task" class="stack"><p class="empty">Loading…</p></div><div id="undo-host"></div><div id="diff-host"></div><div id="change-actions" hidden></div><details class="adv card" id="conversation" hidden><summary>Conversation with the agent</summary><div id="chat-host"></div></details><div id="task-rest" class="stack"></div>`; await this.refresh(); if (this.data && ["done", "cancelled"].includes(this.data.task.state) && chatFocused()) markSeen("task", id); },
+    landingPriorityControl(task, disabled) { return task.id === this.id ? landingPriorityControl(task, disabled) : ""; },
     async refresh(taskOnly = false, tabOnly = false) {
       const tab = ["checks", "history"].includes(this.tab) ? this.tab : "overview";
       const request = this.detailRequest = api(`/api/tasks/${encodeURIComponent(this.id)}?view=${tab}`);
@@ -314,6 +320,7 @@ export const task = {
           latestRetry, reviewGate, activeRounds, updateHint, live: LIVE.has(t.state), statusSentence, folderPath,
           reviewFindings, agentNote, actionsHtml: railActions, backlogControls, taskLinks, taskEditor, imagePreview, tnum, mergeReview: mergeReviewModule.mergeReviewHtml(t, mergeActions, { folderPath, conflictPanel: this.conflictPanel }) })}
         ${finishOverview ? "</details>" : ""}
+        ${this.data.landing_position ? landingPosition(this.data.landing_position) : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Agent commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
         ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}

@@ -37,6 +37,10 @@ export function changeActionLabel(action) {
   return action.label;
 }
 
+export function landingPriorityControl(task, disabled = false) {
+  return `<label class="pick" data-key="land-first-${task.id}"><input type="checkbox" name="land_first" id="land-first-${task.id}" aria-describedby="land-first-hint-${task.id}" ${task.land_first ? "checked" : ""} ${disabled ? "disabled" : ""}> Land this first <span class="hint" id="land-first-hint-${task.id}">Move this fix ahead of other changes waiting for this branch.</span></label>`;
+}
+
 export function changeActionsBelowDiff(tab, task) {
   return tab === "changes" && !["stuck", "decision"].includes(task.state);
 }

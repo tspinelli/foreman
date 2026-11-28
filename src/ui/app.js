@@ -907,12 +907,12 @@ function actionsHtml(t, { showCancelOnly = true, mayBeFixed = false, stagePart, 
           <p class="hint"><label class="attach"><input type="file" data-note-files="${esc(t.id)}" accept="image/*" multiple hidden ${busy ? "disabled" : ""}><u>Attach an image</u></label> or paste or drop one here.</p>
           <div class="files">${(draft.files || []).map((f, i) => `<span class="${f.preview ? "thumb" : "chip"}">${f.preview ? imagePreview(f.preview, f.label) : esc(f.label)} <button type="button" class="${f.preview ? "thumb-remove" : "quiet"}" data-drop-file="${esc(t.id)}" data-i="${i}" aria-label="Remove ${esc(f.label)}">×</button></span>`).join("")}</div>`}</div>
       <div class="actions">
-        <button class="${!stop || open === recommended ? (quietPrimary ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>
+        <button class="${!stop || open === recommended ? (quietPrimary ? "quiet" : "primary") : ""}" data-act="${esc(open.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy || open.send)}</button>${["accept", "accept-anyway"].includes(open.action) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}
         <button class="quiet" data-close-note="${esc(t.id)}" ${busy ? "disabled" : ""}>Never mind</button>
       </div>`;
   } else {
     html += `<div class="actions">` + list.map((a) =>
-      `<button class="${isPrimary(a) && !quietPrimary ? "primary" : isPrimary(a) || a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>`).join("") +
+      `<button class="${isPrimary(a) && !quietPrimary ? "primary" : isPrimary(a) || a.quiet ? "quiet" : ""}" data-act="${esc(a.key)}" data-task="${esc(t.id)}" ${busy ? "disabled" : ""}>${esc(busy && isPrimary(a) ? busy : label ? label(a) : a.label)}</button>${["accept", "accept-anyway"].includes(a.action) ? current?.landingPriorityControl?.(t, busy) ?? "" : ""}`).join("") +
       (busy && stagePart !== "side" && !list.some(isPrimary) ? `<span class="soft">${esc(busy)}</span>` : "") + `</div>`;
     for (const a of list.filter(a => a.effect)) html += `<p class="hint"><strong>${esc(a.label)}</strong> — ${esc(a.effect)}</p>`;
     if (list[0].hint) html += `<p class="hint">${esc(list[0].hint)}</p>`;
@@ -999,7 +999,7 @@ async function act(taskId, key, note) {
   const files = (a.note && draft.files) || [];
   const seeFiles = files.length ? `See the attached image${files.length > 1 ? "s" : ""}: ${files.map((f) => f.name).join(", ")}` : "";
   if (a.note && !a.optional && !draft.text.trim() && !lineNotes && !files.length) { store.errors.set(taskId, "Write a short note first."); current.paint(); return; }
-  store.pending.set(taskId, a.busy); store.errors.delete(taskId); current.paint();
+  const landFirst = document.getElementById("land-first-" + taskId)?.checked; store.pending.set(taskId, a.busy); store.errors.delete(taskId); current.paint();
   try {
     if (key === "handoff") {
       await api(`/api/tasks/${encodeURIComponent(taskId)}/handoff`, { method: "POST", body: {} });
@@ -1022,7 +1022,7 @@ async function act(taskId, key, note) {
         else reviewBody = { note: a.answer + "\n" + selection.note, waive: items.map(f => f.id) };
       }
     }
-    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: reviewBody ?? (a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.answer ? { note: a.answer } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {}) });
+    const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: { land_first: landFirst, ...(reviewBody ?? (a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.answer ? { note: a.answer } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {})) } });
     store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) diffModule?.clearComments(taskId);
   } catch (e) { store.errors.set(taskId, e.message); }
   store.pending.delete(taskId);
@@ -1809,7 +1809,7 @@ function refreshSoon() {
         await page.refresh();
       } else if (page === views.task) {
         if (reconnect || projects.has(page.data?.task?.project) || changes.some(({ id, project }) => !id && project === page.data?.task?.project ||
-          id === page.id || page.data?.task?.after?.includes(id) ||
+          id === page.id || page.data?.task?.state === "landing" && project === page.data.task.project || page.data?.task?.after?.includes(id) ||
           page.data?.task?.batch?.items.includes(id) || page.data?.task?.research?.created?.includes(id))) {
           const related = changes.some(({ id }) => id !== page.id);
           await page.refresh(!reconnect && !related && !projects.has(page.data?.task?.project));

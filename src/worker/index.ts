@@ -418,7 +418,7 @@ export class Worker {
         const landingWait = landingQueue.wait(task);
         if (landingWait) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', landingWait); continue; }
         if (waitingForLandingNetwork(task)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the network before trying to land again.'); continue; }
-        if (task.state === 'landing' && (!modern || waitingForLandingNetwork(landingQueue.nextLanding.get(landingKey(task)))) && (this.#landings.has(landingKey(task)) || landingQueue.nextLanding.get(landingKey(task))?.id !== task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for another landing on this branch.'); continue; }
+        if (task.state === 'landing' && (this.#landings.has(landingKey(task)) || landingQueue.nextLanding.get(landingKey(task))?.id !== task.id)) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for another landing on this branch.'); continue; }
         if (task.after?.length && ['inbox', 'queued'].includes(task.state)) {
           const dependencies = task.after.map(id => tasks.find(other => other.id === id));
           const states = dependencies.map(dependencyState);

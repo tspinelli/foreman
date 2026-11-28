@@ -3,7 +3,7 @@ import { textFile } from '../core/files.ts';
 import type { Change, Project, RunReceipt, Task, TaskEvent } from '../core/types.ts';
 import { queuedBuildsAhead } from '../worker/build-queue.ts';
 import { fullSuite, requiredGates } from '../worker/config.ts';
-import { landingKey, landingOrder } from '../worker/landing.ts';
+import { baseCheckLandingQueue, landingKey, landingOrder } from '../worker/landing.ts';
 import type { ReleaseState } from '../worker/release.ts';
 
 const codeStages = ['Plan', 'Build', 'Verify', 'You', 'Ship'] as const;
@@ -595,8 +595,11 @@ export class TaskStages {
     const release = task.state === 'done' && task.landed_commit ? await this.#release(project, Boolean(task.feature)) : undefined;
     const currentRelease = release?.tasks.includes(task.id) &&
       (!release.commits?.[task.id] || release.commits[task.id] === task.landed_commit) ? release : undefined;
-    const queueAhead = this.#queueAhead(task, records, queuedBuildsAhead(new Set(live ? [task.id] : [])), live);
+    const line = records.length ? baseCheckLandingQueue(records, { has: id => this.#live(id) }).line(task) : [];
+    const index = line.findIndex(other => other.id === task.id);
+    const landing_position = index < 0 ? undefined : { place: index + 1, behind: line[index - 1]?.title };
+    const queueAhead = landing_position ? index : this.#queueAhead(task, records, queuedBuildsAhead(new Set(live ? [task.id] : [])), live);
     const expected = this.#expected.get(task.project)?.get(estimateKey(task));
-    return { staged: taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease }), events, runs };
+    return { staged: taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease }), events, runs, landing_position };
   }
 }

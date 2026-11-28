@@ -561,6 +561,42 @@ test('scenario: an accepted task starts while queued checks spend no time budget
   assert.equal((await f.store.readRuns(queued.id)).filter(run => run.step === 'code').length, 1);
 });
 
+test('scenario: a fix marked Land this first lands ahead of waiting quick and regular changes', async t => {
+  const f = await fixture(t, 'fix-round');
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote);
+  f.git('push', '-qu', 'origin', 'main');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main',
+    gates: { tests: 'node --test {files}', tests_full_at_landing: true },
+  });
+  await f.store.writeSettings({ ...await f.store.readSettings(), scheduler: 'new' });
+  liveScheduler(f.store, async () => ({ cores: 4, memory: 16 }));
+  const ids: string[] = [];
+  for (const [index, title] of ['Regular change', 'Quick change', 'Fix the landing checks'].entries()) {
+    const task = index === 0 ? f.task : await f.store.createTask('trial', { title, request: 'Add a file' });
+    const base = f.git('rev-parse', 'HEAD'), branch = 'foreman/' + task.id;
+    const worktree = join(f.root, task.id);
+    f.git('worktree', 'add', '-qb', branch, worktree, base);
+    await writeFile(join(worktree, task.id + '.txt'), title);
+    f.git('-C', worktree, 'add', '.');
+    f.git('-C', worktree, 'commit', '-qm', title);
+    await f.store.updateTask(task.id, current => ({ ...current, title, state: 'ready', base, branch, worktree, lane: index === 1 ? 'fast' : 'full' }));
+    assert.ok((await f.store.transition(task.id, 'accept', undefined, undefined, { land_first: index === 2 })).ok);
+    ids.push(task.id);
+  }
+  const landed: string[] = [];
+  f.store.changes.on('transition', (task, event) => {
+    if (event.data.action === 'landed') landed.push(task.id);
+  });
+  await f.start();
+  await until(async () => landed.length === ids.length, 30_000);
+  assert.deepEqual(landed, ids.toReversed());
+  for (const id of ids) {
+    assert.ok((await f.store.readEvents(id)).some(event => event.type === 'gate-started' && event.data.landing));
+  }
+});
+
 test('scenario: the Tests gate keeps its active time across retries and gets its own extension', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const startSpent = 45 * 60000 - 100;

@@ -798,7 +798,7 @@ export class ForemanStore {
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
-  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; feature_message?: unknown; feature_recheck?: boolean; answers?: string[]; waive?: string[]; block_only?: string; landed?: { commit: string; text: string; members: string[]; test_ms: number } } = {}): Promise<TransitionResult> {
+  async transition(id: string, action: Action, note?: string, guard?: { beforeSave?: (task: Task) => Promise<void>; review?: string; epoch?: string; state?: Task['state']; event?: string; after?: string[] }, input: { ask?: import('./owner-asks.ts').OwnerAsk; warning?: string; auto?: boolean; remove_after?: string[]; build?: string; land_first?: boolean; feature_message?: unknown; feature_recheck?: boolean; answers?: string[]; waive?: string[]; block_only?: string; landed?: { commit: string; text: string; members: string[]; test_ms: number } } = {}): Promise<TransitionResult> {
     if (note !== undefined) string(note, 'note');
     if (input.build !== undefined) string(input.build, 'build');
     const landingAction = ['accept', 'accept-anyway', 'use-resolution', 'retry', 'more-budget'].includes(action);
@@ -881,6 +881,7 @@ export class ForemanStore {
         }
       }
       if (action === 'accept' || action === 'accept-anyway') {
+        if (typeof input.land_first === 'boolean') result.task.land_first = input.land_first || undefined;
         result.task.build = task.feature || task.feature_work ? undefined : input.build?.trim() || undefined;
         if (result.task.build) await withLock(join(this.root, 'project-input'), async () => {
           await this.writeProject({ ...await this.getProject(task.project), last_build: result.task.build });

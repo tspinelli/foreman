@@ -1,4 +1,5 @@
 import { api, esc } from "./view-helpers.js";
+import { landingPriorityControl } from "./page-task-changes.js";
 import { compactStageRail, duration } from "./stage-rail.js";
 
 const taskLink = id => "/t/" + encodeURIComponent(id);
@@ -61,7 +62,7 @@ export function featureFinishHtml(review, { project, projectName, dot, task, nex
     <p>${accepted} of ${stories.length} stories accepted. ${esc(checkSummary)}.${current === true && !done ? ` Up to date with ${esc(base)}.` : ""}</p>
     ${reason ? `<p class="${stopped ? "stage-failure" : "stage-decision"}" role="status">${esc(reason)}</p>` : ""}
     <form id="feature-finish-form" class="stack">
-      <div class="actions">${action}
+      <div class="actions">${action}${ready ? landingPriorityControl(task) : ""}
         ${!task && !closed ? '<button class="quiet" type="submit" value="try">Try the whole feature</button>'
           : ["ready", "stuck"].includes(task?.state) ? '<button class="quiet" type="button" data-feature-try>Try the whole feature</button>' : ""}
         ${done || cancelled ? "" : `<a href="${back}">Not yet</a>`}
@@ -117,7 +118,7 @@ export function bindFeatureFinish(root, { project, review, task, go, refresh }) 
         }
         await api(`/api/tasks/${encodeURIComponent(task.id)}/actions/${action === "cancel" ? "cancel" : "accept"}`, {
           method: "POST", body: action === "recheck" ? { feature_recheck: true, feature_message: message?.trim() ? message : undefined }
-            : action === "land" ? { feature_message: message } : {},
+            : action === "land" ? { feature_message: message, land_first: form.elements.namedItem("land_first").checked } : {},
         });
         await refresh();
       } else {

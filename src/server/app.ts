@@ -904,7 +904,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const history = view === null || view === 'history' || task.kind === 'research' || task.kind === 'batch';
       const checks = view === null || view === 'checks';
       const active = ['stuck', 'decision'].includes(task.state) && Boolean(gate);
-      const [{ events, runs, staged }, reviews, features] = await Promise.all([
+      const [{ events, runs, staged, landing_position }, reviews, features] = await Promise.all([
         stages.detail(task),
         history || checks || ['decision', 'done'].includes(task.state) ? store.readReviews(task.id) : [],
         task.feature || can_move_to_feature ? featuresFor(store, task.project) : [],
@@ -938,7 +938,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       } : undefined;
       const feature_review = task.feature_work?.action === 'finish'
         ? await featureReview(store, await store.getProject(task.project), task.feature_work.branch, task) : undefined;
-      return send(res, { task: { ...task, ...staged }, feature_review, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;
@@ -967,7 +967,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (!(ownerActions as readonly string[]).includes(match[2])) throw new ForemanError('Choose one of the actions offered for this task.');
       const input = await body(req);
       const guard = match[2] === 'use-resolution' ? { review: String(input.review ?? '') } : undefined;
-      const result = await store.transition(match[1], match[2] as Action, match[2] === 'answer' ? undefined : input.note, guard, { build: input.build, feature_message: input.feature_message, feature_recheck: input.feature_recheck === true, answers: input.answers, ...(match[2] === 'choose' ? { waive: input.waive, block_only: input.block_only } : {}) });
+      const result = await store.transition(match[1], match[2] as Action, match[2] === 'answer' ? undefined : input.note, guard, { build: input.build, land_first: input.land_first, feature_message: input.feature_message, feature_recheck: input.feature_recheck === true, answers: input.answers, ...(match[2] === 'choose' ? { waive: input.waive, block_only: input.block_only } : {}) });
       if (!result.ok) throw new ForemanError(result.error.message, 409, result.error.code);
       return send(res, { task: result.task });
     }

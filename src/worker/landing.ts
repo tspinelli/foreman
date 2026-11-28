@@ -34,7 +34,11 @@ export class Interrupted extends Error {}
 export const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split('\n').find(s => s.trim())?.trim().slice(0, 240).replace(/[.!]+$/, '') || 'The command failed';
 const landingNetworkLine = (error: unknown) => networkErrorLine(error instanceof Error ? error.message : String(error));
 export const landingQueuedAt = (task: Task) => task.landing_queued_at ?? task.updated;
-export const landingOrder = (a: Task, b: Task) => landingQueuedAt(a).localeCompare(landingQueuedAt(b)) || a.id.localeCompare(b.id);
+const landingPriority = (task: Task) => task.land_first ? 0 : task.lane === 'fast' ? 1 : 2;
+export const landingOrder = (a: Task, b: Task) =>
+  Number(Boolean(b.landing?.batch)) - Number(Boolean(a.landing?.batch)) ||
+  landingPriority(a) - landingPriority(b) ||
+  landingQueuedAt(a).localeCompare(landingQueuedAt(b)) || a.id.localeCompare(b.id);
 export function landingCheckWait(origin: 'task-check' | 'landing-check' | 'landing-batch' | undefined, checksPending?: boolean) {
   if (origin === 'landing-check') return checksPending ? 'Waiting to run the tests after merging newer work.' : 'Waiting to run the landing checks.';
   if (origin === 'landing-batch') return 'Waiting to run the tests for the tasks landing together.';
@@ -48,8 +52,9 @@ export function compatibleLandingTargets(task: Task, other: Task) {
   return !(task.feature || other.feature) || landingKey(task) === landingKey(other);
 }
 
-export function baseCheckLandingQueue(tasks: Task[], active: ReadonlyMap<string, unknown>) {
-  const landings = tasks.filter(task => task.state === 'landing').sort(landingOrder);
+export function baseCheckLandingQueue(tasks: readonly Readonly<Task>[], active: { has(id: string): boolean }) {
+  const activeFirst = (a: Task, b: Task) => Number(active.has(b.id)) - Number(active.has(a.id));
+  const landings = tasks.filter(task => task.state === 'landing').sort((a, b) => activeFirst(a, b) || landingOrder(a, b));
   const reservations = new Map<string, Task>();
   for (const task of tasks) {
     if (!task.base_check_priority || !['checking', 'ready', 'landing'].includes(task.state)) continue;
@@ -66,9 +71,12 @@ export function baseCheckLandingQueue(tasks: Task[], active: ReadonlyMap<string,
   };
   const nextLanding = new Map<string, Task>();
   for (const task of landings) {
-    if (!held(task) && !nextLanding.has(landingKey(task))) nextLanding.set(landingKey(task), task);
+    if ((active.has(task.id) || !held(task)) && !nextLanding.has(landingKey(task))) nextLanding.set(landingKey(task), task);
   }
-  return { nextLanding, held, wait(task: Task) {
+  return { nextLanding, held, line(task: Task) {
+    return landings.filter(other => landingKey(other) === landingKey(task)).sort((a, b) =>
+      activeFirst(a, b) || Number(Boolean(held(a))) - Number(Boolean(held(b))));
+  }, wait(task: Task) {
     if (task.state === 'checking' && task.base_check_priority &&
         (reservations.get(task.project)?.id !== task.id ||
           landings.some(landing => landing.project === task.project && ahead(landing, task)))) {
@@ -98,7 +106,9 @@ export async function landBatch(host: LandingHost, ctx: Context, project: Projec
   const tasks = await host.store.listTasks();
   const { held } = baseCheckLandingQueue(tasks, host.active);
   const queue = tasks.filter(task => landingKey(task) === landingKey(first) && task.state === 'landing' &&
-    (first.landing?.batch || !held(task))).sort(landingOrder);
+    (first.landing?.batch ? task.landing?.batch?.tip === first.landing.batch.tip
+      : !held(task) && landingPriority(task) === landingPriority(first))).sort((a, b) =>
+    Number(b.id === first.id) - Number(a.id === first.id) || landingOrder(a, b));
   if (queue[0]?.id !== first.id || !first.landing?.batch && queue.length < 2) return false;
 
   const signal = ctx.controller.signal;
