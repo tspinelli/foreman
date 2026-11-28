@@ -6,16 +6,9 @@ import { modelRule } from '../worker/config.ts';
 export type Live = ReturnType<Worker['live']>;
 export const kinds = ['running', 'needs', 'backlog', 'next', 'status'] as const;
 export type Kind = typeof kinds[number];
-export function parseRequest(input: string): { kind: Kind | 'start' | 'card' | 'stop' | 'tobacklog'; phrase?: boolean; arg: string } | undefined {
-  const text = input.trim().toLowerCase().replace(/[?!.]+$/, '').replace(/’/g, "'");
-  const command = /^\/(running|needs|backlog|next|status|stop|backlog[_-]task|start[_-]task)(?:@\w+)?(?:\s+(.+))?$/.exec(text);
-  if (command) return { kind: command[1].startsWith('start') ? 'start' : /^backlog[_-]/.test(command[1]) ? 'tobacklog' : command[1] as Kind | 'stop', arg: command[2]?.trim() || '' };
-  const stop = /^(?:please )?(?:stop|pause) (.+?)(?: and (?:put|move) it back (?:on|in|to) the backlog)?$/.exec(text);
-  if (stop) return { kind: 'stop', arg: stop[1], phrase: true };
-  const ref = /^(start\s+)?((?:[a-z0-9]+-)?0*\d{1,4})$/.exec(text);
-  if (ref) return { kind: ref[1] ? 'start' : 'card', arg: ref[2] };
-  const phrases: Record<string, Kind> = { "what's running": 'running', 'what is running': 'running', 'in progress': 'running', 'what needs me': 'needs', 'waiting on me': 'needs', backlog: 'backlog', 'show the backlog': 'backlog', "what's next": 'next', 'what is next': 'next', 'up next': 'next', status: 'status' };
-  if (Object.hasOwn(phrases, text)) return { kind: phrases[text], arg: '' };
+export function parseRequest(input: string): { kind: 'status' | 'card'; arg: string } | undefined {
+  const command = /^\/(status|task)(?:@\w+)?(?:\s+([\s\S]+))?$/.exec(input.trim());
+  if (command) return { kind: command[1] === 'task' ? 'card' : 'status', arg: command[2]?.trim().toLowerCase() || '' };
 }
 export function visibleProjects(projects: Project[], secrets: Secrets, sender: number) {
   return projects.filter(p => {
@@ -92,7 +85,7 @@ export function render(kind: Kind, board: Board, projects: Project[], requested:
   const next: Section = ['Next', waiting.filter(t => !reason(t)), t => 'starts next · ' + t.title];
   const canStart: Section = ['Could start now from the backlog', backlog.filter(t => !reason(t)), saved[2]];
   const held: Section = ['Waiting to start', waiting.filter(t => reason(t)), queue[2]];
-  const sections = { running: [running, queue], needs: [owner], backlog: [saved], next: [next, held, canStart], status: [running, queue, owner, saved, next] }[kind];
+  const sections = { running: [running, queue], needs: [owner], backlog: [saved], next: [next, held, canStart], status: [running, owner] }[kind];
   const total = sections.reduce((n,s) => n + s[1].length, 0);
   const pages = kind === 'status' ? 1 : Math.max(1, Math.ceil(total / 10));
   const page = Math.max(0, Math.min(requested, pages - 1));
@@ -104,11 +97,14 @@ export function render(kind: Kind, board: Board, projects: Project[], requested:
     const rows = kind === 'status' ? tasks.slice(0, 3) : tasks.filter((_,i) => Math.floor((i + offset) / 10) === page);
     offset += tasks.length;
     if (!rows.length && tasks.length) continue;
-    lines.push('<b>' + heading + '</b> (' + tasks.length + ')');
+    lines.push((kind === 'status' ? heading : '<b>' + heading + '</b>') + ' (' + tasks.length + ')');
     if (!tasks.length) lines.push('None.');
     const groups = Map.groupBy(rows, t => t.project);
     for (const [id, group] of groups) {
-      if (projects.length > 1) lines.push('<b>' + escape(projects.find(p => p.id === id)!.name.slice(0,80)) + '</b>');
+      if (projects.length > 1) {
+        const name = escape(projects.find(p => p.id === id)!.name.slice(0, 80));
+        lines.push(kind === 'status' ? name : '<b>' + name + '</b>');
+      }
       for (const t of group) {
         lines.push(escape(t.id + ' ' + detail(t).replace(/\s+/g,' ').slice(0, kind === 'status' ? 130 : 220)));
         items.push(t);
@@ -116,6 +112,6 @@ export function render(kind: Kind, board: Board, projects: Project[], requested:
     }
   }
   if (pages > 1) lines.push('Page ' + (page + 1) + ' of ' + pages + (total > (page+1)*10 ? ' · and ' + (total-(page+1)*10) + ' more' : ''));
-  lines.push('<i>Updated ' + new Date().toLocaleTimeString() + '</i>');
+  if (kind !== 'status') lines.push('<i>Updated ' + new Date().toLocaleTimeString() + '</i>');
   return { text: lines.join('\n'), items, pages, page };
 }

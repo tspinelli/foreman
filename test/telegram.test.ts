@@ -1,11 +1,10 @@
-import { fallbackTitle, type inferIntake } from '../src/worker/intake.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './server-fixture.ts';
 import { fakeHTTP } from './integration-fixture.ts';
 import { Telegram, html } from '../src/integrations/telegram.ts';
 import { Jira } from '../src/integrations/jira.ts';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { readSecrets } from '../src/core/settings.ts';
 import { makeAsk } from '../src/core/owner-asks.ts';
 
@@ -16,24 +15,21 @@ async function until(check: () => Promise<any>) {
   while (Date.now() < end) { const value = await check().catch(error => { if (error.code === 'NOT_FOUND') return undefined; throw error; }); if (value) return value; await new Promise(resolve => setTimeout(resolve, 15)); }
   throw new Error('Timed out waiting for fake Telegram.');
 }
-const stubIntake: typeof inferIntake = async (_store, _project, text) => ({ title: fallbackTitle(text), project: '', questions: [] });
-async function telegramFixture(t: test.TestContext, forum = false, intake = stubIntake) {
+async function telegramFixture(t: test.TestContext, forum = false) {
   const live = { active: [] as string[], chats: [] as string[], improvements: 0, closed: false, paused: false };
-  let unchanged = false;
+  const jiraRequests: string[] = [];
   const calls: { method: string; body: any }[] = []; const updates: any[] = []; let nextId = 100; let nextThread = 77; let fail = false;
   const remote = await fakeHTTP(t, (path, body, req, res) => {
-    if (path.startsWith('/rest/api/3/search/jql')) return { issues: [{ key: 'HELP-57', fields: { summary: 'Ticket to import', status: { name: 'Open' } } }] };
-    if (path === '/rest/api/3/issue/HELP-57') return { fields: { summary: 'Ticket to import', description: { type: 'doc', content: [] }, attachment: [] } };
-    if (path.startsWith('/rest/api/3/issue/HELP-57/comment')) return { comments: [], total: 0 };
+    if (path.startsWith('/rest/api/')) {
+      jiraRequests.push(path);
+      return {};
+    }
     const method = path.split('/').at(-1)!; calls.push({ method, body });
-    if (unchanged && method === 'editMessageText') { res.statusCode = 400; return { ok: false, error_code: 400, description: 'Bad Request: message is not modified' }; }
     if (fail) { res.statusCode = 401; return { ok: false }; }
     if (method === 'getMe') return { ok: true, result: { id: 8, username: 'foreman_test_bot' } };
     if (method === 'getUpdates') return { ok: true, result: updates.splice(0) };
     if (method === 'getChat') return { ok: true, result: { id: 10, title: 'Team', is_forum: forum } };
     if (method === 'createForumTopic') return { ok: true, result: { message_thread_id: nextThread++ } };
-    if (method === 'getFile') return { ok: true, result: { file_path: 'photos/photo.jpg', file_size: 3 } };
-    if (path.includes('/file/')) { res.end('jpg'); return; }
     return { ok: true, result: { message_id: nextId++, chat: { id: 10 } } };
   });
   let activePolls = 0, peakPolls = 0;
@@ -48,7 +44,7 @@ async function telegramFixture(t: test.TestContext, forum = false, intake = stub
   let telegram!: Telegram; let jira!: Jira;
   const { store, json, beforeClose } = await fixture(t, store => {
     jira = new Jira(store, { fetch: remote.fetch });
-    telegram = new Telegram(store, jira, { fetch: transport, intake, live: () => live }); return { telegram };
+    telegram = new Telegram(store, jira, { fetch: transport, live: () => live }); return { telegram };
   });
   t.after(() => telegram.stop());
   const connection = (await json('/api/projects/ibird-react/telegram', 'PUT', { token: 'fixture-private' })).data;
@@ -61,7 +57,26 @@ async function telegramFixture(t: test.TestContext, forum = false, intake = stub
   await until(async () => (await readSecrets(store)).projects?.['ibird-react']?.telegram?.owner_id === 1);
   await until(async () => calls.some(c => c.method === 'sendMessage' && c.body.text === '<b>Paired.</b>'));
   const callback = (data: string, message_id: number, owner = 1) => updates.push({ update_id: updateId++, callback_query: { id: 'cb-' + updateId, from: { id: owner }, data, message: message('', { message_id }) } });
-  return { live, setUnchanged: () => { unchanged = true; }, store, json, beforeClose, telegram, jira, transport, peakPolls: () => peakPolls, calls, push, message, callback, setForum: (value: boolean) => { forum = value; }, setFailed: (value: boolean) => { fail = value; } };
+  return { live, jiraRequests, store, json, beforeClose, telegram, jira, transport, peakPolls: () => peakPolls, calls, push, message, callback, setForum: (value: boolean) => { forum = value; }, setFailed: (value: boolean) => { fail = value; } };
+}
+
+async function assertOpenLink(f: Awaited<ReturnType<typeof telegramFixture>>, message: number, data: string, path: string) {
+  const from = f.calls.length;
+  f.callback(data, message);
+  const answer = await until(async () => f.calls.slice(from).find(c => c.method === 'answerCallbackQuery'));
+  assert.equal(answer.body.text, undefined);
+  const reply = f.calls.slice(from).find(c => c.method === 'sendMessage' && c.body.reply_parameters?.message_id === message);
+  assert.equal(reply?.body.text.split('\n').at(-1), `Open on your Mac: http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}${path}`);
+}
+
+async function pressOldButton(f: Awaited<ReturnType<typeof telegramFixture>>, route: { id: string; message: number }, action: string) {
+  const from = f.calls.length;
+  f.callback(`f:${route.id}:${action}`, route.message);
+  const reply = await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage' && c.body.reply_parameters?.message_id === route.message));
+  const board = 'This is done on the board now. Nothing was changed.';
+  assert.equal(f.calls.slice(from).find(c => c.method === 'answerCallbackQuery')?.body.text, board);
+  assert.ok(reply.body.text.includes(board));
+  return reply.body;
 }
 
 test('Telegram acknowledges a queued chat once in the same thread and sends the answer', async t => {
@@ -110,7 +125,7 @@ test('Telegram pairs once, ignores non-owner, sends needs-you once and applies b
   const configured = (await f.json('/api/projects/ibird-react/connections')).data.telegram;
   assert.equal(configured.configured, true); assert.equal(configured.bot_username, 'foreman_test_bot');
   assert.ok(!JSON.stringify(configured).includes('fixture-private'));
-  const task = await f.store.createTask('ibird-react', { title: 'Scroll', request: 'Fix' });
+  const task = await f.store.createTask('ibird-react', { title: 'Scroll', request: 'Fix', lane: 'full' });
   await f.store.transition(task.id, 'start-planning');
   await f.store.updateTask(task.id, task => ({ ...task, questions: ['Which screen?', 'Which view?'] }));
   await f.store.transition(task.id, 'ask'); await f.telegram.idle();
@@ -119,27 +134,26 @@ test('Telegram pairs once, ignores non-owner, sends needs-you once and applies b
   f.push(f.message('Why these questions?', { reply_to_message: { message_id: questionMessage.message } }));
   await until(async () => (await f.store.readChat('task', task.id)).length);
   assert.equal((await f.store.getTask(task.id)).state, 'questions');
-  f.callback(`f:${questionMessage.id}:answer`, questionMessage.message);
-  const answerPrompt = await until(async () => (await routing(f.store)).messages.find((r: any) => r.note === 'answer'));
-  f.push(f.message('The Guide screen, portrait view.', { reply_to_message: { message_id: answerPrompt.message } }));
-  await until(async () => (await f.store.getTask(task.id)).state === 'planning');
+  await f.store.transition(task.id, 'answer', 'The Guide screen, portrait view.');
   assert.match((await f.store.getTask(task.id)).owner_notes, /The Guide screen, portrait view/);
   await f.store.updateTask(task.id, task => ({ ...task, plan: '1. Fix scroll.\n2. Check it.' }));
   await f.store.transition(task.id, 'plan-ready'); await f.telegram.idle();
+  const answered = f.calls.find(c => c.method === 'editMessageText' && c.body.message_id === questionMessage.message && c.body.text.includes('Chosen:'))!;
+  assert.deepEqual(answered.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Open']);
+  await assertOpenLink(f, questionMessage.message, answered.body.reply_markup.inline_keyboard[0][0].callback_data, '/t/' + task.id);
   const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Plan:'))!;
   assert.equal(sent.body.message_thread_id, 77); assert.match(sent.body.text, /Fix scroll/);
   assert.equal(f.calls.filter(c => c.method === 'createForumTopic').length, 1);
-  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Approve the plan', 'Approve and save to backlog', 'Change the plan', 'Cancel this task', 'To backlog', 'Open']);
+  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['To backlog', 'Open']);
   await f.store.activity(task.id, 'Reading a file'); await f.telegram.idle();
   assert.equal(f.calls.filter(c => c.method === 'sendMessage' && c.body.text.includes('Plan:')).length, 1);
-  const approval = sent.body.reply_markup.inline_keyboard[0][0].callback_data;
-  const msgId = (await routing(f.store)).messages.find((r: any) => r.task === task.id && r.state === 'plan-ready')!.message;
-  f.callback(approval, msgId, 2); await new Promise(resolve => setTimeout(resolve, 80));
+  const msgId = (await routing(f.store)).messages.find((r: any) => r.task === task.id && r.state === 'plan-ready');
+  const before = f.calls.length;
+  f.callback(`f:${msgId.id}:approve`, msgId.message);
+  const redirect = await until(async () => f.calls.slice(before).find(c => c.method === 'sendMessage' && c.body.reply_parameters?.message_id === msgId.message));
+  assert.match(redirect.body.text, /This is done on the board now\. Nothing was changed\./);
+  assert.ok(redirect.body.text.endsWith('/t/' + task.id));
   assert.equal((await f.store.getTask(task.id)).state, 'plan-ready');
-  f.callback(approval, msgId);
-  await until(async () => (await f.store.getTask(task.id)).state === 'queued');
-  const chosen = await until(async () => f.calls.find(c => c.method === 'editMessageText' && c.body.text.includes('Chosen: Approve the plan')));
-  assert.deepEqual(chosen.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Open']);
   f.push(f.message('/new Unauthorized', { message_thread_id: 77 }, 2));
   await new Promise(resolve => setTimeout(resolve, 80)); assert.equal((await f.store.listTasks()).length, 1);
   assert.equal((await f.json('/api/projects/ibird-react/telegram', 'DELETE')).data.configured, false);
@@ -190,94 +204,49 @@ test('Telegram leaves merge resolution approval to the portal', async t => {
   const notice = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes(task.id))!;
   const actions = notice.body.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
   assert.ok(actions.includes(`f:${ref.id}:open`));
-  assert.ok(actions.includes(`f:${ref.id}:resolve-myself`));
   assert.ok(!actions.includes(`f:${ref.id}:use-resolution`));
-});
-
-test('Telegram note prompts/replies, stale actions, private /new photos and done messages', async t => {
-  const f = await telegramFixture(t);
-  const original = f.message('', { caption: '/new ibird-react: Photo bug\nReproduce this screenshot.', photo: [{ file_id: 'photo1', file_unique_id: 'unique', file_size: 3 }] });
-  f.push(original);
-  const task = await until(async () => (await f.store.listTasks())[0]);
-  await until(async () => (await f.store.getTask(task.id)).attachments.length);
-  assert.equal(task.title, 'Photo bug'); assert.match(task.request, /Reproduce/);
-  assert.equal((await f.store.readAttachment(task.id, 'telegram-unique.jpg')).toString(), 'jpg');
-  f.push(f.message('', { reply_to_message: { message_id: original.message_id }, photo: [{ file_id: 'follow-up', file_unique_id: 'followup', file_size: 3 }] }));
-  await until(async () => (await f.store.getTask(task.id)).attachments.length === 2);
-  await f.store.transition(task.id, 'start-planning'); await f.store.transition(task.id, 'plan-ready'); await f.store.transition(task.id, 'approve');
-  await f.store.transition(task.id, 'start'); await f.store.transition(task.id, 'check');
-  await f.store.updateTask(task.id, task => ({ ...task, result: 'Fixed.\nHow to test: Open it.', check_steps: ['Open the species screen and tap Description.'] }));
-  await f.store.transition(task.id, 'ready'); await f.telegram.idle();
-  const sent = f.calls.filter(c => c.method === 'sendMessage' && c.body.reply_markup?.inline_keyboard?.flat().some((b: any) => b.text === 'Request changes')).at(-1)!;
-  assert.match(sent.body.text, new RegExp(`^${task.id} \\(iBird React\\)\\nReady for you\\nPhoto bug\\nFixed\\.\\n\\d+ min working, \\d+ min waiting$`));
-  const ref = (await routing(f.store)).messages.filter((r: any) => r.task === task.id && r.state === 'ready').at(-1)!;
-  f.callback(sent.body.reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Request changes').callback_data, ref.message);
-  await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text === `${task.id} (iBird React)\nSend your note as a reply to this message.`));
-  const prompt = await until(async () => (await routing(f.store)).messages.find((r: any) => r.note === 'request-changes'));
-  const note = f.message('Cover landscape too.', { reply_to_message: { message_id: prompt.message } });
-  f.push(note);
-  await until(async () => (await f.store.getTask(task.id)).state === 'queued');
-  assert.ok(f.calls.some(c => c.method === 'sendMessage' && c.body.text === 'Received. Foreman has your note.' && c.body.reply_parameters?.message_id === note.message_id));
-  assert.match((await f.store.getTask(task.id)).owner_notes, /Cover landscape/);
-  f.callback(sent.body.reply_markup.inline_keyboard[0][0].callback_data, ref.message);
-  await new Promise(resolve => setTimeout(resolve, 80)); assert.equal((await f.store.getTask(task.id)).state, 'queued');
-  await f.store.transition(task.id, 'start'); await f.store.transition(task.id, 'stuck', 'Ran out of its time budget.'); await f.telegram.idle();
-  const stuck = (await routing(f.store)).messages.filter((r: any) => r.task === task.id && r.state === 'stuck').at(-1)!;
-  const stuckMessage = f.calls.filter(c => c.method === 'sendMessage' && c.body.reply_markup?.inline_keyboard?.flat().some((b: any) => b.text === 'Give it more time')).at(-1)!;
-  assert.ok(stuckMessage);
-  f.push(f.message('Try the helper.', { reply_to_message: { message_id: stuck.message } }));
-  await until(async () => (await f.store.readChat('task', task.id)).some(m => m.text === 'Try the helper.'));
-  assert.equal((await f.store.getTask(task.id)).state, 'stuck');
-  assert.equal((await f.store.readChat('task', task.id)).find(m => m.text === 'Try the helper.')!.suggest_action, 'retry');
-  await f.store.transition(task.id, 'retry');
-  await f.store.transition(task.id, 'start'); await f.store.transition(task.id, 'check'); await f.store.transition(task.id, 'ready');
-  await f.telegram.idle();
-  f.push(f.message('Also check contrast.', { reply_to_message: { message_id: original.message_id } }));
-  await until(async () => (await f.store.readChat('task', task.id)).some(m => m.text === 'Also check contrast.'));
-  assert.equal((await f.store.getTask(task.id)).state, 'ready');
-  await f.store.saveChat('task', task.id, { id: 'agent-reply', t: new Date().toISOString(), role: 'agent', text: 'The contrast is unchanged.', state: 'answered', reply_to: (await f.store.readChat('task', task.id)).at(-1)!.id });
-  await f.telegram.idle();
-  assert.ok(f.calls.some(c => c.method === 'sendMessage' && c.body.text === `${task.id} (iBird React)\nThe contrast is unchanged.` && c.body.reply_parameters.message_id));
-  await f.telegram.idle(); await f.store.transition(task.id, 'accept'); await f.store.transition(task.id, 'landed'); await f.telegram.idle();
-  assert.ok(f.calls.some(c => c.method === 'sendMessage' && c.body.text === `${task.id} (iBird React)\nLanded\nPhoto bug`));
-  f.push(f.message('/status')); await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Needs you')));
-  f.setFailed(true); await assert.rejects(f.telegram.connect('ibird-react', { token: 'bad' }), /Telegram didn't accept/);
-  assert.equal((await readSecrets(f.store)).projects?.['ibird-react']?.telegram?.owner_id, 1);
+  assert.deepEqual(actions, [`f:${ref.id}:open`]);
+  await assertOpenLink(f, ref.message, actions[0], '/t/' + task.id);
 });
 
 test('Telegram persisted routes survive restart and ticket imports use Jira core tasks', async t => {
   const f = await telegramFixture(t, true);
   await f.jira.connect('ibird-react', { site: 'https://jira.example', email: 'test@example.com', token: 'jira-fixture' });
   await f.store.writeProject({ ...await f.store.getProject('ibird-react'), jira: { project: 'HELP' } });
+  f.jiraRequests.length = 0;
   const task = await f.store.createTask('ibird-react', { title: 'Persisted task', request: 'Fix' });
   await f.store.transition(task.id, 'stuck', 'The check failed.'); await f.telegram.idle();
-  const ref = (await routing(f.store)).messages.find((r: any) => r.task === task.id)!;
+  const ref = (await routing(f.store)).messages.find((r: any) => r.task === task.id);
   const sentBefore = f.calls.filter(c => c.method === 'sendMessage' && c.body.text.includes('Persisted task')).length;
   await f.telegram.stop();
-  const restarted = new Telegram(f.store, f.jira, { fetch: f.transport, intake: stubIntake }); restarted.start(); f.beforeClose(() => restarted.stop());
+  const routes = await routing(f.store);
+  const ticket = { id: 'face', message: 900, bot: ref.bot, chat: ref.chat, thread: ref.thread, project: task.project, ticket: 'HELP-57', active: true };
+  routes.messages.push(ticket);
+  await writeFile(await f.store.path('telegram-state.json'), JSON.stringify(routes));
+  const restarted = new Telegram(f.store, f.jira, { fetch: f.transport }); restarted.start(); f.beforeClose(() => restarted.stop());
   // A worker checkpoint save must not stale a notification or send it again.
   await f.store.updateTask(task.id, task => task); await restarted.idle();
   assert.equal(f.calls.filter(c => c.method === 'sendMessage' && c.body.text.includes('Persisted task')).length, sentBefore);
-  f.push(f.message('', { reply_to_message: { message_id: ref.message }, photo: [{ file_id: 'reply-photo', file_unique_id: 'replyunique', file_size: 3 }] }));
-  await until(async () => (await f.store.getTask(task.id)).attachments.length === 1);
+  await assertOpenLink(f, ref.message, `f:${ref.id}:open`, '/t/' + task.id);
+  for (let press = 0; press < 2; press++) {
+    const reply = await pressOldButton(f, ticket, 'import');
+    assert.ok(reply.text.endsWith('/p/' + task.project));
+    assert.equal(reply.message_thread_id, ref.thread);
+  }
+  assert.deepEqual((await f.store.listTasks()).map(t => t.id), [task.id]);
+  await f.jira.idle();
+  assert.deepEqual(f.jiraRequests, []);
+  f.push(f.message('What failed?', { reply_to_message: { message_id: ref.message }, message_thread_id: ref.thread }));
+  await until(async () => (await f.store.readChat('task', task.id)).some(m => m.text === 'What failed?'));
+  assert.equal((await f.store.getTask(task.id)).state, 'stuck');
   f.push(f.message('Explain this project.', { message_thread_id: 77 }));
   await until(async () => (await f.store.readChat('project', 'ibird-react')).length);
   assert.equal((await f.store.readChat('project', 'ibird-react'))[0].text, 'Explain this project.');
   await f.store.saveChat('project', 'ibird-react', { ...(await f.store.readChat('project', 'ibird-react'))[0], state: 'answered' });
-  f.push(f.message('/task', { message_thread_id: 77 }));
-  const conversationTask = await until(async () => (await f.store.listTasks()).find(task => task.title === 'Explain this project.'));
-  assert.equal(conversationTask.state, 'inbox');
-  f.push(f.message('/tickets', { message_thread_id: 77 }));
-  const ticketRef = await until(async () => (await routing(f.store)).messages.find((r: any) => r.ticket === 'HELP-57'));
-  f.callback(`f:${ticketRef.id}:import`, ticketRef.message);
-  const imported = await until(async () => (await f.store.listTasks()).find(task => task.jira_key === 'HELP-57'));
-  assert.equal(imported.source, 'jira');
-  f.callback(`f:${ticketRef.id}:import`, ticketRef.message);
-  await new Promise(resolve => setTimeout(resolve, 80));
-  assert.equal((await f.store.listTasks()).filter(task => task.jira_key === 'HELP-57').length, 1);
   f.push(f.message('/new Another issue\nCheck this.', { message_thread_id: 77 }));
   const created = await until(async () => (await f.store.listTasks()).find(task => task.title === 'Another issue'));
   assert.equal(created.project, 'ibird-react'); assert.equal(created.request, 'Another issue\nCheck this.');
+  assert.equal(created.backlog, true);
 });
 
 test('Telegram reconnects after polling failure and ignores another pairing attempt', async t => {
@@ -292,27 +261,32 @@ test('Telegram reconnects after polling failure and ignores another pairing atte
   assert.equal((await readSecrets(f.store)).projects?.['ibird-react']?.telegram?.owner_id, 1);
 });
 
-test('Telegram sends proposal buttons in the project topic and remembers owner rejection', async t => {
+test('Telegram links to proposals in the project topic', async t => {
   const f = await telegramFixture(t, true);
-  const { propose, getProposal } = await import('../src/core/proposals.ts');
+  const { propose, getProposal, decideProposal } = await import('../src/core/proposals.ts');
   await f.store.writeProject({ ...await f.store.getProject('ibird-react'), repo: f.store.root });
   const p = await propose(f.store, 'ibird-react', { kind: 'rule-add', title: 'Use project checks', why: 'Two corrections.', after: 'Use project checks.' });
   await f.telegram.idle();
   const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Use project checks'));
   assert.ok(sent); assert.equal(sent.body.message_thread_id, 77);
-  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Approve', 'Reject', 'Open']);
+  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Open']);
   const ref = (await routing(f.store)).messages.find((r: any) => r.proposal === p.id);
-  f.callback(sent.body.reply_markup.inline_keyboard[0][1].callback_data, ref.message);
-  await until(async () => (await getProposal(f.store, p.id)).status === 'rejected');
-  const repeated = await propose(f.store, 'ibird-react', { kind: 'rule-add', title: 'Same suggestion', why: 'Again.', after: 'Use project checks.' });
-  assert.equal(repeated.id, p.id); assert.equal(repeated.status, 'rejected');
+  for (const action of ['approve', 'reject']) {
+    const from = f.calls.length;
+    f.callback(`f:${ref.id}:${action}`, ref.message);
+    const redirect = await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage' && c.body.reply_parameters?.message_id === ref.message));
+    assert.match(redirect.body.text, /This is done on the board now\. Nothing was changed\./);
+    assert.ok(redirect.body.text.endsWith('/p/ibird-react'));
+    assert.equal((await getProposal(f.store, p.id)).status, 'open');
+  }
+  await decideProposal(f.store, p.id, false); await f.telegram.idle();
+  const rejected = f.calls.find(c => c.method === 'editMessageText' && c.body.message_id === ref.message && c.body.text.includes('Chosen: Rejected'))!;
+  await assertOpenLink(f, ref.message, rejected.body.reply_markup.inline_keyboard[0][0].callback_data, '/p/ibird-react/context');
 });
 
 
 test('projects sharing a bot poll once and pairing codes bind the correct chat and topic', async t => {
-  const f = await telegramFixture(t, true, async (_store, _project, text) => ({
-    title: fallbackTitle(text), project: text.includes('export') ? 'second' : '', questions: text === 'Fix it' ? ['What should change?'] : [],
-  }));
+  const f = await telegramFixture(t, true);
   await f.store.writeProject({ ...await f.store.getProject('ibird-react'), id: 'second', name: 'Second' });
   await f.json('/api/projects/second/telegram', 'PUT', { token: 'fixture-private' });
   const { data: second } = await f.json('/api/projects/second/telegram', 'PUT', { same_as: 'ibird-react' });
@@ -353,15 +327,10 @@ test('projects sharing a bot poll once and pairing codes bind the correct chat a
   await until(async () => (await readSecrets(f.store)).projects?.second?.telegram?.thread === 79);
   f.push(f.message('/new Shared topic', { message_thread_id: 79 }));
   await until(async () => (await f.store.listTasks()).some(task => task.title === 'Shared topic' && task.project === 'second'));
-  f.push(f.message('/new Fix export'));
-  await until(async () => (await f.store.listTasks()).some(task => task.title === 'Fix export' && task.project === 'second'));
-  f.push(f.message('/new Fix it'));
-  const choice = await until(async () => (await routing(f.store)).messages.find((r: any) => r.choices && r.draft.text === 'Fix it'));
-  f.callback(`f:${choice.id}:pick-${choice.choices.indexOf('second')}`, choice.message);
-  const prompt = await until(async () => (await routing(f.store)).messages.find((r: any) => !r.choices && r.draft?.text === 'Fix it'));
+  f.push(f.message('/new Fix it', { chat: { id: 20 }, message_thread_id: 78 }, 2));
+  f.push(f.message('/new second: Fix export', { message_thread_id: 1 }));
+  await until(async () => (await f.store.listTasks()).some(task => task.title === 'Fix export' && task.project === 'second' && task.backlog));
   assert.ok(!(await f.store.listTasks()).some(task => task.title === 'Fix it'));
-  f.push(f.message('Restore the export button.', { reply_to_message: { message_id: prompt.message } }));
-  await until(async () => (await f.store.listTasks()).some(task => task.project === 'second' && task.request === 'Fix it\n\nAnswers:\nRestore the export button.'));
   // Plain chats need a project only when more than one connection matches.
   f.setForum(false);
   const firstPlain = (await f.json('/api/projects/ibird-react/telegram', 'PUT', { same_as: 'second' })).data;
@@ -370,45 +339,20 @@ test('projects sharing a bot poll once and pairing codes bind the correct chat a
   f.push(f.message('/pair ' + secondPlain.pairing_code));
   await until(async () => (await readSecrets(f.store)).projects?.second?.telegram?.owner_id === 1);
   assert.equal((await f.json('/api/projects/second/connections')).data.telegram.pairing_code, undefined);
-  f.push(f.message('/new Ambiguous'));
-  await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Which project do you mean?')));
+  f.push(f.message('/new Fix it'));
+  const hint = await until(async () => f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Which project do you mean?')));
+  assert.match(hint.body.text, /Name it with \/new project: text or \/status project\./);
+  assert.equal(hint.body.reply_markup, undefined);
   f.push(f.message('/new second: Plain task'));
   await until(async () => (await f.store.listTasks()).some(task => task.title === 'Plain task' && task.project === 'second'));
-  await until(async () => f.calls.some(c => c.method === 'sendMessage' && /Plain task.*Project: Second.*Kind: change/s.test(c.body.text)));
-  assert.ok(!(await f.store.listTasks()).some(task => task.title === 'Ambiguous'));
+  await until(async () => f.calls.some(c => c.method === 'sendMessage' && /Saved second-\d+ to the backlog: Plain task/.test(c.body.text)));
+  assert.ok(!(await f.store.listTasks()).some(task => task.title === 'Fix it'));
   await f.json('/api/projects/second/telegram', 'DELETE');
   assert.equal(Object.keys((await readSecrets(f.store)).bots ?? {}).length, 1);
   await f.json('/api/projects/ibird-react/telegram', 'DELETE');
   assert.equal(Object.keys((await readSecrets(f.store)).bots ?? {}).length, 0);
 });
 
-
-test('Telegram cancellation explains deletion and requires a fresh confirmation', async t => {
-  const f = await telegramFixture(t);
-  const task = await f.store.createTask('ibird-react', { title: 'Cancel safely', request: 'Fix' });
-  await f.store.updateTask(task.id, task => ({ ...task, worktree: '/tmp/fixture-task', branch: 'foreman/' + task.id }));
-  await f.store.transition(task.id, 'stuck', 'Check failed.'); await f.telegram.idle();
-  const ref = (await routing(f.store)).messages.find((r: any) => r.task === task.id);
-  f.callback(`f:${ref.id}:cancel`, ref.message);
-  const prompt = await until(async () => (await routing(f.store)).messages.find((r: any) => r.confirmCancel));
-  const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('permanently deletes'))!;
-  assert.match(sent.body.text, /stops all its work/);
-  assert.match(sent.body.text, /\/tmp\/fixture-task/);
-  assert.ok(sent.body.text.includes('foreman/' + task.id));
-  assert.match(sent.body.text, /history and usage are kept/);
-  assert.equal((await f.store.getTask(task.id)).state, 'stuck');
-  await f.store.transition(task.id, 'retry');
-  f.callback(`f:${prompt.id}:confirm-cancel`, prompt.message);
-  await until(async () => f.calls.some(c => c.method === 'answerCallbackQuery' && c.body.text === 'That action is no longer available.'));
-  assert.equal((await f.store.getTask(task.id)).state, 'queued');
-  await f.store.transition(task.id, 'start'); await f.store.transition(task.id, 'stuck', 'Check failed again.'); await f.telegram.idle();
-  const fresh = (await routing(f.store)).messages.filter((r: any) => r.task === task.id && r.active && !r.confirmCancel).at(-1);
-  f.callback(`f:${fresh.id}:cancel`, fresh.message);
-  const confirmation = await until(async () => (await routing(f.store)).messages.find((r: any) => r.confirmCancel && r.active && r.id !== prompt.id));
-  assert.equal((await f.store.getTask(task.id)).state, 'stuck');
-  f.callback(`f:${confirmation.id}:confirm-cancel`, confirmation.message);
-  await until(async () => (await f.store.getTask(task.id)).state === 'cancelled');
-});
 
 test('Telegram retries rejected HTML once as plain text, preserving literal text', async t => {
   const f = await telegramFixture(t);
@@ -430,7 +374,7 @@ test('Telegram retries rejected HTML once as plain text, preserving literal text
 test('Telegram puts the portal recommendation first and applies that decision', async t => {
   const f = await telegramFixture(t);
   const task = await f.store.createTask('ibird-react', { title: 'Pick a fix', request: 'Fix it' });
-  const choices = [{ label: 'Patch it', effect: 'Change the broken part.' }, { label: 'Try the fallback', effect: 'Use the stable path.' }];
+  const choices = [{ label: 'Patch it', effect: 'Change the broken part.', action: 'code' }, { label: 'Try the fallback', effect: 'Use the stable path.', action: 'report' }];
   const decision = { headline: 'The current approach is blocked', report: 'The old service is unavailable.\n\n| Name | N |\n| --- | --- |', choices };
   const running = await f.store.updateTask(task.id, task => ({ ...task, state: 'running', decision }));
   const ask = makeAsk('decide', running, '', { head: '', base: '', dirty: false });
@@ -444,7 +388,7 @@ test('Telegram puts the portal recommendation first and applies that decision', 
   await f.store.transition(task.id, 'decide', undefined, undefined, { ask }); await f.telegram.idle();
   const sent = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Recommended: Try the fallback'))!;
   assert.equal(sent.body.text, `${task.id} (iBird React)\nNeeds your decision\nPick a fix\nThe current approach is blocked.\nThe old service is unavailable.\nRecommended: Try the fallback`);
-  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Try the fallback', 'Patch it', 'Answer in my own words', 'Stop here, nothing more needed', 'Cancel and clean up', 'Open']);
+  assert.deepEqual(sent.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Try the fallback', 'Patch it', 'Open']);
   const ref = (await routing(f.store)).messages.find((r: any) => r.task === task.id && r.state === 'decision');
   f.callback(sent.body.reply_markup.inline_keyboard[0][0].callback_data, ref.message);
   await until(async () => (await f.store.getTask(task.id)).state === 'queued');
@@ -465,198 +409,300 @@ test('Telegram announces only the finished successful release in the project top
   assert.equal(sent[0].body.message_thread_id, 77);
 });
 
-test('Telegram infers a title without altering the request and keeps a fallback when inference fails', async t => {
-  const f = await telegramFixture(t, false, async (_store, _project, text) => {
-    if (text.startsWith('Add')) throw new Error('Unavailable');
-    return { title: 'Compare agent settings', project: '', questions: [] };
-  });
-  const question = 'Compare “agent” settings.\r\n  Which options fit?  ';
-  f.push(f.message('/new backlog: ' + question));
-  const research = await until(async () => (await f.store.listTasks()).find(t => t.title === 'Compare agent settings'));
-  assert.equal(research.request, question);
-  assert.equal(research.kind, 'research');
-  assert.equal(research.backlog, true);
-  await until(async () => f.calls.some(c => c.method === 'sendMessage' && c.body.text.includes('Kind: research')));
-  const confirmation = await until(async () => (await routing(f.store)).messages.find((r: any) => r.intake && !r.incoming && r.task === research.id));
-  f.push(f.message('Include the current choices.', { reply_to_message: { message_id: confirmation.message } }));
-  await until(async () => (await f.store.getTask(research.id)).request.endsWith('Include the current choices.'));
-  f.push(f.message('/new Add settings. Keep both agents available.'));
-  const change = await until(async () => (await f.store.listTasks()).find(t => t.title === 'Add settings.'));
-  assert.equal(change.kind, undefined);
+test('Telegram backlog pages keep their order and refresh the same message', async t => {
+  const f = await telegramFixture(t);
+  const ids = [];
+  for (let i = 0; i < 45; i++) ids.push((await f.store.createTask('ibird-react', { title: 'Saved ' + i, request: '', backlog: true })).id);
+  const tasks = await f.store.listTasks();
+  const routes = await routing(f.store);
+  const list = { id: 'face', chat: 10, message: 900, project: 'ibird-react', active: true, list: { kind: 'backlog', filter: '', page: 0 }, items: ids.slice(0, 10) };
+  routes.messages.push(list);
+  await writeFile(await f.store.path('telegram-state.json'), JSON.stringify(routes));
+  const from = f.calls.length;
+  f.push(f.message('/backlog'));
+  const unknown = await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage'));
+  assert.equal(unknown.body.text, 'I don’t know /backlog. Send /help to see what I can do.');
+  assert.equal(unknown.body.reply_markup, undefined);
+  for (const action of ['page-1', 'page-2', 'page-3', 'page-4', 'refresh', 'refresh', 'start-0']) {
+    const reply = await pressOldButton(f, list, action);
+    assert.ok(reply.text.endsWith('/p/ibird-react'));
+    assert.equal(reply.reply_markup, undefined);
+  }
+  assert.ok(!f.calls.slice(from).some(c => c.method.startsWith('editMessage')));
+  assert.deepEqual(await routing(f.store), routes);
+  assert.deepEqual(await f.store.listTasks(), tasks);
 });
 
-test('Telegram scopes live lists, task cards and actions to the paired owner', async t => {
+test('Telegram moves tasks through cards, lists, commands and confirmed stop proposals', async t => {
   const f = await telegramFixture(t, true);
-  const first = await f.store.getProject('ibird-react');
-  for (const id of ['second','hidden']) await f.store.writeProject({ ...first, id, name: id });
-  const other = (await f.json('/api/projects/hidden/telegram', 'PUT', { same_as: first.id })).data;
-  f.push(f.message('/pair ' + other.pairing_code, { chat: { id: 20, is_forum: true } }, 2));
-  await until(async () => (await readSecrets(f.store)).projects?.hidden?.telegram?.owner_id === 2);
-  const make = (project: string, title: string, backlog = false) => f.store.createTask(project, { title, request: title, backlog });
-  const working = await make(first.id, 'Agent at work');
-  await f.store.transition(working.id, 'start-planning');
-  await f.store.appendEvent(working.id, { t: new Date(Date.now() - 365000).toISOString(), type: 'transition', text: 'Planning', data: { to: 'planning' } });
-  f.live.active.push(working.id);
-  const waiting = await make('second', 'Waiting for chat');
-  f.live.chats.push('task:' + waiting.id);
-  const hidden = await make('hidden', 'Other owner', true);
-  const saved = await make('second', 'Saved for later', true);
-  const review = await make('second', 'Review plan');
-  await f.store.transition(review.id, 'start-planning');
-  await f.store.transition(review.id, 'plan-ready');
-  const stuck = await make(first.id, 'Check stopped');
-  await f.store.transition(stuck.id, 'stuck', 'Check failed.');
-  await f.telegram.idle();
+  for (const source of ['notice', 'card']) {
+    const task = await f.store.createTask('ibird-react', { title: 'Upgrade', request: 'Upgrade it', lane: 'full' });
+    const from = f.calls.length;
+    if (source === 'notice') {
+      await f.store.transition(task.id, 'start-planning');
+      await f.store.transition(task.id, 'plan-ready');
+      await f.telegram.idle();
+    } else {
+      f.push(f.message('/task ' + task.id, { message_thread_id: 77 }));
+    }
+    const { body } = await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage'));
+    const [move, open, ...otherButtons] = body.reply_markup.inline_keyboard.flat();
+    assert.equal(move.text, 'To backlog');
+    assert.equal(open.text, 'Open');
+    assert.deepEqual(otherButtons, []);
+    const route = await until(async () => (await routing(f.store)).messages.find((r: any) => move.callback_data.startsWith('f:' + r.id + ':')));
+    f.callback(move.callback_data, route.message, 2);
+    f.push(f.message('/help', { message_thread_id: 77 }));
+    await until(async () => f.calls.slice(from).some(c => c.method === 'sendMessage' && c.body.text.includes('What you can send here:')));
+    assert.ok(!(await f.store.getTask(task.id)).backlog);
+    f.callback(move.callback_data, route.message);
+    const edited = await until(async () => f.calls.slice(from).find(c => c.method === 'editMessageText' && c.body.message_id === route.message && c.body.text.includes('moved to the backlog')));
+    assert.deepEqual(edited.body.reply_markup.inline_keyboard, []);
+    assert.equal((await f.store.getTask(task.id)).backlog, true);
+    assert.equal((await f.store.readEvents(task.id)).at(-1)?.type, 'backlogged');
+  }
+  const task = await f.store.createTask('ibird-react', { title: 'Upgrade in progress', request: 'Upgrade it' });
+  await f.store.updateTask(task.id, saved => ({ ...saved, state: 'running' }));
+  const tasks = await f.store.listTasks();
+  const events = await f.store.readEvents(task.id);
+  const send = async (text: string) => {
+    const from = f.calls.length;
+    f.push(f.message(text, { message_thread_id: 77 }));
+    return (await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage'))).body;
+  };
+  const card = await send('/task ' + task.id);
+  assert.deepEqual(card.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ['Open']);
+  const routes = await until(async () => {
+    const saved = await routing(f.store);
+    if (saved.messages.some((r: any) => r.task === task.id && r.card)) return saved;
+  });
+  const { bot, chat, thread, project, state, version } = routes.messages.find((r: any) => r.task === task.id && r.card);
+  const stop = { id: 'fade', message: 900, bot, chat, thread, project, task: task.id, state, version, stopChoice: true, active: true };
+  const confirm = { ...stop, id: 'cafe', message: 901, confirmCancel: true };
+  const group = { id: 'aced', message: 902, bot, chat, thread, project, active: true, stops: [task.id], groupStop: true, versions: [version + '/' + state] };
+  routes.messages.push(stop, confirm, group);
+  await writeFile(await f.store.path('telegram-state.json'), JSON.stringify(routes));
+  for (const [ref, action] of [[group, 'stop-0'], [group, 'stop-all'], [stop, 'stop-backlog'], [stop, 'cancel'], [stop, 'never-mind'], [confirm, 'confirm-cancel']] as const) {
+    const reply = await pressOldButton(f, ref, action);
+    assert.ok(reply.text.endsWith(ref === group ? '/p/' + project : '/t/' + task.id));
+  }
+  assert.deepEqual(await routing(f.store), routes);
+  const number = String(Number(task.id.split('-').at(-1)));
+  for (const command of ['/running', '/needs', '/next', '/backlog_task ' + number, '/backlog-task ' + number, '/stop ' + number, '/stop', '/stop all']) {
+    const reply = await send(command);
+    assert.equal(reply.text, `I don’t know ${command.split(' ')[0]}. Send /help to see what I can do.`);
+    assert.equal(reply.reply_markup, undefined);
+  }
+  const status = await send('/status');
+  assert.match(status.text, /Working now/);
+  assert.equal(status.reply_markup, undefined);
+  const phrases = [task.id, 'stop everything on iBird', 'stop ibird ' + number + ' and put it back on the backlog', 'pause the upgrade task', 'start ' + task.id];
+  for (const phrase of phrases) assert.match((await send(phrase)).text, /^Received\./);
+  assert.deepEqual((await f.store.readChat('project', project)).map(m => m.text), phrases);
+  assert.deepEqual(await f.store.listTasks(), tasks);
+  assert.deepEqual(await f.store.readEvents(task.id), events);
+});
+
+test('Telegram answers removed buttons with a board link and acts only on the kept actions', async t => {
+  const f = await telegramFixture(t);
+  const project = 'ibird-react';
+  await f.jira.connect(project, { site: 'https://jira.example', email: 'test@example.com', token: 'jira-fixture' });
+  await f.store.writeProject({ ...await f.store.getProject(project), jira: { project: 'HELP', start_status: 'In Progress' } });
+  f.jiraRequests.length = 0;
+  f.jira.start();
+  f.beforeClose(() => f.jira.stop());
+
+  const keyboard = (body: any) => body.reply_markup.inline_keyboard.flat().map((b: any) => b.text);
   const send = async (text: string, extra = {}) => {
     const from = f.calls.length;
     f.push(f.message(text, extra));
     return (await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage'))).body;
   };
-  const running = (await send('What is running?')).text;
-  assert.match(running, new RegExp(working.id + ' planning, 6 min'));
-  assert.ok(running.indexOf(waiting.id) > running.indexOf('Waiting to start'));
-  assert.match(running, /waiting for its chat to finish/);
-  assert.deepEqual(await f.store.readChat('project', first.id), []);
-  assert.ok(!(await send('/running', { message_thread_id: 77 })).text.includes(waiting.id));
-  assert.ok(!(await send('/running second')).text.includes(working.id));
-  const needs = (await send('/needs')).text;
-  assert.ok(needs.indexOf(stuck.id) >= 0 && needs.indexOf(stuck.id) < needs.indexOf(review.id));
-  assert.match((await send('/next')).text, new RegExp('Could start now from the backlog[\\s\\S]*' + saved.id));
-  f.live.improvements = 3;
-  assert.match((await send('/next')).text, /slots busy/i);
-  f.live.improvements = 0;
-  const list = await send('/backlog');
-  assert.ok(!list.text.includes(hidden.id));
-  assert.match((await send('/start-task ' + hidden.id)).text, /No matching task/);
-  const button = list.reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Start ' + saved.id);
-  const route = await until(async () => (await routing(f.store)).messages.find((r: any) => button.callback_data.startsWith('f:' + r.id + ':')));
-  const before = f.calls.filter(c => ['sendMessage','answerCallbackQuery'].includes(c.method)).length;
-  f.push(f.message('/running', {}, 2)); f.push(f.message(saved.id, {}, 2)); f.callback(button.callback_data, route.message, 2);
-  await send('/foo').then(body => assert.match(body.text, /\/help/));
-  assert.equal(f.calls.filter(c => ['sendMessage','answerCallbackQuery'].includes(c.method)).length, before + 1);
-  assert.equal((await f.store.getTask(saved.id)).backlog, true);
-  f.callback(button.callback_data, route.message);
-  await until(async () => f.calls.some(c => c.body.text?.includes('Started ' + saved.id + '. Planning now.')));
-  assert.equal((await f.store.getTask(saved.id)).backlog, false);
-  assert.match((await send('/start_task ' + saved.id)).text, /already started/);
-  const another = await make('second', 'Queued by command', true);
-  assert.match((await send('/start_task second-' + Number(another.id.split('-')[1]))).text, /Planning now/);
-  const batchItem = await make('second', 'Plan together', true);
-  const batchPeer = await make('second', 'Related change', true);
-  await f.json('/api/projects/second/batches', 'POST', { tasks: [batchItem.id, batchPeer.id] });
-  assert.match((await send('start ' + batchItem.id)).text, /open batch/);
-  assert.equal((await f.store.getTask(batchItem.id)).backlog, true);
-  const dependent = await f.store.createTask('second', { title: 'Build after review', request: '', kind: 'research', after: [review.id], backlog: true });
-  assert.match((await send('start ' + dependent.id)).text, new RegExp('waits for ' + review.id));
-  assert.match((await send('/running')).text, new RegExp(dependent.id + ' waits for ' + review.id));
-  const card = await send(review.id);
-  assert.match(card.text, /Open on your Mac/);
-  const cardRoute = await until(async () => (await routing(f.store)).messages.find((r: any) => r.card && r.task === review.id));
-  f.callback('f:' + cardRoute.id + ':change-plan', cardRoute.message);
-  const prompt = await until(async () => (await routing(f.store)).messages.find((r: any) => r.note === 'change-plan'));
-  f.push(f.message('Include the missing detail', { reply_to_message: { message_id: prompt.message } }));
-  await until(async () => (await f.store.getTask(review.id)).state === 'planning');
-  await f.store.transition(review.id, 'plan-ready');
-  await send(review.id);
-  const refreshed = await until(async () => (await routing(f.store)).messages.findLast((r: any) => r.card && r.task === review.id && r.state === 'plan-ready' && r.id !== cardRoute.id && !r.note));
-  f.callback('f:' + refreshed.id + ':approve', refreshed.message);
-  await until(async () => (await f.store.getTask(review.id)).state === 'queued');
-});
+  const notice = (task: string, text: string) => f.calls.find(c => c.method === 'sendMessage' && c.body.text.startsWith(task + ' (') && c.body.text.includes(text))!.body;
+  const photo = [{ file_id: 'fixture-photo' }];
+  const task = await f.store.createTask(project, { title: 'Waiting to retry', request: 'Fix it', jira_key: 'HELP-57' });
+  const reason = 'Ran out of its time budget.';
+  await f.store.transition(task.id, 'stuck', reason);
+  const landing = await f.store.createTask(project, { title: 'Waiting to land', request: 'Fix it' });
+  await f.store.updateTask(landing.id, t => ({ ...t, state: 'landing', landing: { checks_pending: true } }));
+  await f.store.transition(landing.id, 'stuck', reason);
+  await f.telegram.idle();
+  assert.deepEqual(keyboard(notice(task.id, reason)), ['Give it more time', 'Try again', 'Open']);
+  assert.deepEqual(keyboard(notice(landing.id, reason)), ['Open']);
 
-test('Telegram backlog pages keep their order and refresh the same message', async t => {
-  const f = await telegramFixture(t);
-  const ids = [];
-  for (let i = 0; i < 45; i++) ids.push((await f.store.createTask('ibird-react', { title: 'Saved ' + i, request: '', backlog: true })).id);
-  f.push(f.message('/backlog'));
-  const page = (n: number) => until(async () => (await routing(f.store)).messages.find((r: any) => r.list?.page === n));
-  let route = await page(0);
-  const message = route.message;
-  assert.deepEqual(route.items, ids.slice(0, 10));
-  for (let i = 1; i <= 4; i++) {
-    f.callback('f:' + route.id + ':page-' + i, message);
-    route = await page(i);
-    assert.equal(route.message, message);
-    assert.deepEqual(route.items, ids.slice(i * 10, i * 10 + 10));
+  const choices = [
+    { label: 'Close it', effect: 'Finish with a report.', action: 'none' },
+    { label: 'Accept the earlier work', effect: 'Continue from the earlier work.', action: 'code' },
+    { label: 'Leave it here', effect: 'Keep the report.' },
+  ];
+  const decision = { headline: 'Pick a path', report: 'The earlier work is available to continue.', choices };
+  const decisionTask = await f.store.createTask(project, { title: 'Pick a path', request: 'Fix it' });
+  const review = await f.store.createTask(project, { title: 'Review gate', request: 'Fix it' });
+  for (const [draft, gate] of [[decisionTask, undefined], [review, 'review']] as const) {
+    await f.store.updateTask(draft.id, t => ({ ...t, state: 'running', decision: { ...decision, gate } }));
+    await f.store.transition(draft.id, 'decide');
   }
-  const edits = f.calls.filter(c => c.method === 'editMessageText');
-  assert.ok(edits.every(c => c.body.message_id === message));
-  assert.match(edits.at(-1)!.body.text, /Page 5 of 5/);
-  await until(async () => f.calls.filter(c => c.method === 'answerCallbackQuery').length === 4);
-  f.setUnchanged();
-  f.callback('f:' + route.id + ':refresh', message); f.callback('f:' + route.id + ':refresh', message);
-  await until(async () => f.calls.filter(c => c.method === 'answerCallbackQuery').length === 6);
-  assert.ok(f.calls.filter(c => c.method === 'answerCallbackQuery').every(c => !c.body.text));
-});
+  await f.telegram.idle();
+  assert.deepEqual(keyboard(notice(decisionTask.id, 'Pick a path')), ['Accept the earlier work', 'Open']);
+  assert.deepEqual(keyboard(notice(review.id, 'Review gate')), ['Open']);
 
-test('Telegram moves tasks through cards, lists, commands and confirmed stop proposals', async t => {
-  const f = await telegramFixture(t, true);
-  const project = 'ibird-react';
-  const cases = [
-    ['notification', 'plan-ready', 'to-backlog'], ['ID', 'inbox', 'to-backlog'],
-    ['/running', 'planning', 'stop-0', 'stop-backlog'], ['/needs', 'plan-ready', 'tobacklog-0'],
-    ['/next', 'inbox', 'tobacklog-0'], ['/status', 'inbox', 'tobacklog-0'],
-    ['/backlog_task N', 'inbox'], ['/backlog-task N', 'inbox'],
-    ['/stop N', 'running', 'stop-backlog'], ['/stop', 'planning', 'stop-0', 'stop-backlog'],
-    ['/stop all', 'running', 'stop-all'], ['stop everything on iBird', 'running', 'stop-all'],
-    ['stop ibird N and put it back on the backlog', 'planning', 'stop-backlog'],
-    ['pause the upgrade task', 'running', 'stop-backlog'],
-    ['/stop N', 'running', 'cancel', 'never-mind'], ['/stop N', 'running', 'cancel', 'confirm-cancel'],
-    ['/stop N', 'checking'], ['/backlog_task N', 'release'],
-  ] as const;
-  for (const [command, state, ...buttons] of cases) {
-    const task = await f.store.createTask(project, { title: 'Upgrade', request: 'Upgrade it' });
+  const routes = await routing(f.store);
+  const stuck = routes.messages.find((r: any) => r.task === task.id && r.state === 'stuck');
+  const pick = routes.messages.find((r: any) => r.task === decisionTask.id);
+  const seed = (message: number, fields: object) => {
+    const route = { id: message.toString(16), bot: stuck.bot, chat: stuck.chat, project, message, active: true, ...fields };
+    routes.messages.push(route);
+    return route;
+  };
+  const list = seed(900, { list: { kind: 'backlog', filter: '', page: 0 }, items: [task.id, landing.id] });
+  const picker = seed(901, { draft: {}, choices: [project] });
+  const ticket = seed(902, { ticket: 'HELP-57' });
+  const intake = seed(903, { task: task.id, intake: true });
+  const prompt = seed(904, { task: task.id, note: 'retry', active: false });
+  const rename = seed(905, { task: task.id, rename: true });
+  const draft = seed(906, { draft: { source: 907 } });
+  const inactive = seed(908, { task: task.id, active: false });
+  await writeFile(await f.store.path('telegram-state.json'), JSON.stringify(routes));
+
+  const board = 'This is done on the board now. Nothing was changed.';
+  for (const [ref, action] of [
+    [stuck, 'accept'], [stuck, 'cancel'], [stuck, 'retry-note'], [stuck, 'confirm-cancel'], [stuck, 'approve'],
+    [pick, 'choose-0'], [list, 'page-1'], [list, 'refresh'], [picker, 'pick-0'], [ticket, 'import'], [intake, 'rename'], [intake, 'open'],
+    [inactive, 'retry'], [{ id: 'dead', message: 909 }, 'retry'],
+  ] as const) {
     const from = f.calls.length;
-    if (command === 'notification') {
-      await f.store.transition(task.id, 'start-planning');
-      await f.store.transition(task.id, 'plan-ready');
-      await f.telegram.idle();
-    } else {
-      await f.store.updateTask(task.id, saved => ({ ...saved, state: state === 'release' ? 'inbox' : state, needs_you: state === 'plan-ready' }));
-      f.live.active = [task.id];
-      if (command === '/next' || command === '/status') f.live.active = [];
-      if (state === 'release') {
-        const releaseFile = await f.store.path('projects', project, 'release.json');
-        await writeFile(releaseFile, '{"running":true}');
-        f.beforeClose(() => rm(releaseFile, { force: true }));
-      }
-      if (command === '/backlog-task N') await f.store.createTask(project, { title: 'Dependent', request: '', after: [task.id], backlog: true });
-      const text = command.replace('ID', task.id).replace('N', String(Number(task.id.split('-')[1])));
-      f.push(f.message('/backlog_task ' + task.id, {}, 2));
-      f.push(f.message(text, { message_thread_id: command.startsWith('stop ') ? 1 : 77 }));
-    }
-    let body = (await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage'))).body;
-    let messageId: number | undefined;
-    for (const action of buttons) {
-      const button = body.reply_markup.inline_keyboard.flat().find((b: any) => b.callback_data.endsWith(':' + action));
-      assert.ok(button, command + ' should offer ' + action);
-      const route = await until(async () => (await routing(f.store)).messages.find((r: any) => button.callback_data.startsWith('f:' + r.id + ':')));
-      messageId ??= route.message;
-      assert.equal(route.message, messageId);
-      assert.ok(!(await f.store.getTask(task.id)).backlog);
-      const edits = f.calls.length;
-      f.callback(button.callback_data, route.message, 2);
-      f.callback(button.callback_data, route.message);
-      body = (await until(async () => f.calls.slice(edits).find(c => c.method === 'editMessageText' && c.body.message_id === messageId))).body;
-      if (action === 'cancel') assert.match(body.text, /permanently deletes.*branch/);
-    }
-    if (!buttons.length) body = (await until(async () => f.calls.slice(from).find(c => c.method === 'editMessageText'))).body;
-    assert.deepEqual(body.reply_markup.inline_keyboard, []);
-    assert.equal(f.calls.slice(from).filter(c => c.method === 'sendMessage').length, 1);
-    const saved = await f.store.getTask(task.id);
-    if (state === 'checking' || state === 'release') {
-      assert.match(body.text, state === 'checking' ? /It is checking the work/ : /A release is running/);
-      assert.ok(!saved.backlog);
-    } else if (buttons.at(-1) === 'never-mind') {
-      assert.match(body.text, /Nothing was stopped/);
-      assert.equal(saved.state, 'running');
-      await f.store.updateTask(task.id, t => ({ ...t, state: 'done' }));
-    } else if (buttons.at(-1) === 'confirm-cancel') {
-      assert.equal(saved.state, 'cancelled');
-      assert.match(body.text, /cancelled and cleaned up/);
-    } else {
-      assert.equal(saved.backlog, true);
-      assert.equal((await f.store.readEvents(task.id)).at(-1)?.type, 'backlogged');
-      if (command === '/backlog-task N') assert.match(body.text, /was waiting for this/);
+    f.callback(`f:${ref.id}:${action}`, ref.message);
+    const reply = (await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage' && c.body.reply_parameters?.message_id === ref.message))).body;
+    assert.match(reply.text, /This is done on the board now\. Nothing was changed\./);
+    assert.ok(reply.text.includes('Open on your Mac: http://127.0.0.1:'));
+    assert.ok(reply.text.endsWith(ref.task ? '/t/' + ref.task : '/p/' + project));
+    assert.ok(f.calls.slice(from).some(c => c.method === 'answerCallbackQuery' && c.body.text === board));
+  }
+  assert.deepEqual(await routing(f.store), routes);
+  assert.ok(!f.calls.some(c => c.method === 'editMessageText' && c.body.message_id === list.message));
+  assert.equal((await f.store.getTask(task.id)).state, 'stuck');
+  assert.equal((await f.store.getTask(decisionTask.id)).state, 'decision');
+
+  for (const old of [prompt, rename, intake, draft]) {
+    const reply = await send(old === prompt ? 'Please change this.' : '/new https://example.com/old-reply', { reply_to_message: { message_id: old.message }, photo });
+    if (old === draft) assert.match(reply.text, /^Send \/new with the whole description/);
+    else {
+      assert.ok(reply.text.includes(board));
+      assert.ok(reply.text.endsWith('/t/' + task.id));
     }
   }
+  assert.equal((await f.store.readChat('project', project)).length, 0);
+  assert.equal((await f.store.readChat('task', task.id)).length, 0);
+  assert.equal((await f.store.getTask(task.id)).request, 'Fix it');
+  assert.equal((await f.store.listTasks()).length, 4);
+
+  const plain = ['stop ' + task.id, 'pause it', 'start ' + task.id, task.id, 'what needs me', "what's running"];
+  for (const text of plain) assert.match((await send(text)).text, /^Received\./);
+  const projectChat = await f.store.readChat('project', project);
+  assert.deepEqual(projectChat.map(message => message.text), plain);
+  assert.equal((await f.store.getTask(task.id)).state, 'stuck');
+  assert.equal((await f.store.getTask(decisionTask.id)).state, 'decision');
+  assert.equal((await f.store.listTasks()).length, 4);
+  const running = 'No tasks are running. Two are stuck, and two are waiting for a decision.';
+  await f.store.saveChat('project', project, { ...projectChat.at(-1)!, id: 'status-reply', role: 'agent', state: 'answered', text: running, reply_to: projectChat.at(-1)!.id });
+  await f.telegram.idle();
+  const runningReply = f.calls.find(c => c.method === 'sendMessage' && c.body.text.endsWith(running));
+  assert.ok(runningReply);
+  assert.equal(runningReply.body.reply_markup, undefined);
+  await send('', { caption: 'Try the helper.', reply_to_message: { message_id: stuck.message }, photo });
+  const [question] = await f.store.readChat('task', task.id);
+  assert.equal(question.text, 'Try the helper.');
+  assert.equal(question.suggest_action, 'retry');
+  await f.store.saveChat('task', task.id, { ...question, id: 'agent-reply', role: 'agent', state: 'answered', text: 'The helper could work.', reply_to: question.id });
+  await f.telegram.idle();
+  assert.equal(notice(task.id, 'The helper could work.').reply_markup, undefined);
+  const answer = (await routing(f.store)).messages.findLast((r: any) => r.task === task.id && !r.incoming && r.id !== stuck.id);
+  await send('How would that work?', { reply_to_message: { message_id: answer.message } });
+  assert.equal((await f.store.readChat('task', task.id)).at(-1)?.text, 'How would that work?');
+  assert.deepEqual((await f.store.getTask(task.id)).attachments, []);
+  assert.ok(!f.calls.some(c => c.method === 'getFile'));
+
+  const status = await send('/status ibird-react');
+  assert.equal(status.reply_markup, undefined);
+  assert.equal(status.parse_mode, undefined);
+  assert.match(status.text, /Working now \(0\)\nNone\.\nNeeds you \(4\)/);
+  assert.ok(status.text.includes(task.id));
+  assert.deepEqual(f.calls.find(c => c.method === 'setMyCommands')?.body.commands.map((c: any) => c.command), ['status', 'task', 'new', 'help']);
+  assert.equal((await send('/help')).text.split('\n')[0], 'You can simply write to Foreman in plain words.');
+  assert.equal((await send('/start')).text, "To connect this chat, send /pair and the six-digit code from the project's Telegram settings.");
+  assert.equal((await send('/task')).text, 'No matching task. Send a task number such as ibird-0042.');
+  for (const removed of ['/research', '/tickets', '/running', '/needs', '/backlog', '/next', '/stop', '/backlog_task', '/start_task']) {
+    assert.equal((await send(removed)).text, `I don’t know ${removed}. Send /help to see what I can do.`);
+  }
+  const request = 'Could the board show more details?\n  Keep this spacing. ';
+  const createdReply = await send('', { caption: '/new full: ' + request, photo });
+  const created = (await f.store.listTasks()).find(t => t.request === request);
+  assert.ok(created);
+  assert.equal(created.title, 'Could the board show more details?');
+  assert.equal(created.kind, undefined);
+  assert.equal(created.lane, 'full');
+  assert.equal(created.state, 'inbox');
+  assert.equal(created.backlog, true);
+  assert.deepEqual(created.attachments, []);
+  assert.match(createdReply.text, /Saved .* to the backlog:.*\nNothing starts until you start it on the board\./);
+  assert.match(createdReply.text, /The picture was not saved/);
+  assert.equal(createdReply.reply_markup, undefined);
+
+  const runningRoute = (await routing(f.store)).messages.find((r: any) => r.answer?.id === 'status-reply');
+  await send('Add a board summary.', { reply_to_message: { message_id: runningRoute.message } });
+  const idea = (await f.store.readChat('project', project)).at(-1)!;
+  assert.equal(idea.text, 'Add a board summary.');
+  const suggested = { type: 'task' as const, title: 'Add a board summary', request: 'Show the current tasks at a glance.' };
+  await f.store.saveChat('project', project, {
+    ...idea, id: 'suggested-task', role: 'agent', state: 'answered', text: 'A board summary could help.', reply_to: idea.id,
+    suggestions: [{ type: 'rule', text: 'Use summaries.' }, suggested, { ...suggested, title: 'Another idea' }],
+  });
+  await f.telegram.idle();
+  const suggestionCalls = () => f.calls.filter(c => c.method === 'sendMessage' && c.body.text.endsWith('A board summary could help.'));
+  assert.deepEqual(keyboard(suggestionCalls()[0].body), ['Save to backlog']);
+  const saveButton = suggestionCalls()[0].body.reply_markup.inline_keyboard[0][0];
+  const saveRoute = (await routing(f.store)).messages.find((r: any) => r.answer?.id === 'suggested-task');
+  const savedTasks = async () => (await f.store.listTasks()).filter(t => t.request === suggested.request);
+  assert.equal((await savedTasks()).length, 0);
+  f.callback(saveButton.callback_data, saveRoute.message);
+  const saved = await until(async () => (await savedTasks())[0]);
+  assert.equal(saved.title, suggested.title);
+  assert.equal(saved.state, 'inbox');
+  assert.equal(saved.backlog, true);
+  assert.equal(saved.project, project);
+  await until(async () => f.calls.some(c => c.method === 'editMessageReplyMarkup' && c.body.message_id === saveRoute.message));
+  const beforeRepeat = f.calls.length;
+  f.callback(saveButton.callback_data, saveRoute.message);
+  await until(async () => f.calls.slice(beforeRepeat).some(c => c.method === 'answerCallbackQuery'));
+  await f.telegram.idle();
+  assert.equal((await savedTasks()).length, 1);
+  assert.equal(suggestionCalls().length, 1);
+
+  await f.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'stuck', text: 'Still stuck.', data: { from: 'stuck', to: 'stuck' } });
+  const from = f.calls.length;
+  f.callback(`f:${stuck.id}:retry`, stuck.message);
+  await until(async () => f.calls.slice(from).some(c => c.method === 'answerCallbackQuery' && c.body.text === 'That action is no longer available.'));
+  assert.equal((await f.store.getTask(task.id)).state, 'stuck');
+  const card = await send('/task ' + task.id);
+  assert.deepEqual(keyboard(card), ['Give it more time', 'Try again', 'Open']);
+  const retry = card.reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Try again');
+  const fresh = await until(async () => (await routing(f.store)).messages.find((r: any) => r.card && r.task === task.id));
+  // A checkpoint can change the effect of retry without changing its transition stamp.
+  const markLanding = async () => { await f.store.updateTask(task.id, t => ({ ...t, landing: { checks_pending: true } })); };
+  f.store.changes.on('before-transition', markLanding);
+  const beforeLanding = f.calls.length;
+  f.callback(retry.callback_data, fresh.message);
+  await until(async () => f.calls.slice(beforeLanding).some(c => c.method === 'answerCallbackQuery' && c.body.text === 'That action is no longer available.'));
+  f.store.changes.off('before-transition', markLanding);
+  assert.equal((await f.store.getTask(task.id)).state, 'stuck');
+  await f.store.updateTask(task.id, t => ({ ...t, landing: undefined }));
+  f.callback(retry.callback_data, fresh.message);
+  await until(async () => (await f.store.getTask(task.id)).state === 'queued');
+  await f.jira.idle();
+  assert.deepEqual(f.jiraRequests, []);
+
+  await f.store.updateTask(landing.id, t => ({ ...t, state: 'landing' }));
+  await f.store.transition(landing.id, 'landed');
+  await f.telegram.idle();
+  assert.deepEqual(keyboard(notice(landing.id, '\nLanded\n')), ['Open']);
 });
