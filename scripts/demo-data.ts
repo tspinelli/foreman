@@ -322,6 +322,7 @@ async function seedAtlas(store: ForemanStore) {
     const created = now - (taskCount - i) * 2 * 3_600_000 - draw(3_600_000);
     const stamp = (minutes: number) => new Date(created + minutes * 60_000).toISOString();
     let task: Task = { id, project: project.id, title: `Update the ${bird} ${feature}`, state: 'inbox',
+      ...(state === 'inbox' && i < 2 * taskStates.length ? { backlog: true } : {}),
       source: 'direct', size: 'medium', lane: 'full', steps: ['plan', 'code', 'check'], agent: project.agent, model: '', budget,
       needs_you: false, needs_you_reason: '', created: stamp(0), updated: stamp(0),
       request: `Show ${season} observations in the ${bird} ${feature} and retain the selected region.`,

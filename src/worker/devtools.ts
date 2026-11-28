@@ -188,6 +188,16 @@ export async function openBrowser(browser: string, origin: string, profile: stri
       const { data } = await page('Page.captureScreenshot', { format: 'png' });
       return Buffer.from(data, 'base64');
     },
+    async press(expression: string): Promise<'pressed' | 'too-few' | 'no-button' | undefined> {
+      const reply = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      idleSince = performance.now();
+      const until = idleSince + 5000;
+      while (performance.now() < until && (inFlight.size || performance.now() - idleSince < 500)) {
+        await pause(50);
+      }
+      const result = reply.result?.value;
+      if (result === 'pressed' || result === 'too-few' || result === 'no-button') return result;
+    },
     async speed(): Promise<Timing | undefined> {
       try {
         const reply = await page('Runtime.evaluate', { expression: SPEED_SCRIPT, awaitPromise: true, returnByValue: true });

@@ -63,6 +63,11 @@ export const pagePaths = {
   "featureFinish": "/p/ibird-react/finish?branch=feature%2Fspecies-navigation"
 };
 
+// List only actions that change the demo's own data.
+export const pageActions = {
+  "tickets": { "label": "Start these", "pick": "[data-batch-pick]", "count": 2, "press": "#queue-start button[type=\"submit\"]" }
+};
+
 export const ownScreenFiles = {
   "src/ui/graph.js": true,
   "src/ui/graph-folders.js": true,

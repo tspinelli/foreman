@@ -83,9 +83,9 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
 }
 
 test('page checks read mapped routes from the task copy and use each demo’s own ids', async t => {
-  const { pageFiles, pagePaths, ownScreenFiles } = await import('../src/ui/routes.js');
+  const { pageFiles, pagePaths, ownScreenFiles, pageActions } = await import('../src/ui/routes.js');
   const table = await readRouteTable(join(import.meta.dirname, '..'));
-  assert.deepEqual(table, { pageFiles, pagePaths, ownScreenFiles });
+  assert.deepEqual(table, { pageFiles, pagePaths, ownScreenFiles, pageActions });
   const files = ['context', 'board', 'release', 'notes'].map(name => 'src/ui/page-' + name + '.js');
   assert.deepEqual(checkedPages([...files, 'src/core/task.ts'], '//elsewhere', table), ['context', 'home', 'release', 'notes']);
   assert.deepEqual(checkedPages(['src/ui/app.js'], undefined, table), ['home', 'project', 'task']);
@@ -161,6 +161,45 @@ test('page check compares problems on both copies', async t => {
   await assert.rejects(savePageCheckVerdict(store, task.id, { item: 'unknown', verdict: 'false' }), /Choose a problem/);
   await assert.rejects(savePageCheckVerdict(store, task.id, { item, verdict: 'unknown' }), /Choose Real fault/);
   assert.deepEqual((await store.getTask(task.id)).page_check?.verdicts, { [item]: 'real' });
+});
+
+test('page check presses mapped actions after capture and compares their problems in trial mode', async t => {
+  const { store, git, repo, root } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Check backlog actions', request: 'Check Start these.' });
+  const input = { ...task, base: git('rev-parse', 'HEAD'), worktree: repo };
+  const routes = [
+    'export const pageFiles = {\n  "src/ui/routes.js": "tickets"\n};',
+    'export const pagePaths = {\n  "tickets": "/p/{project}/tickets"\n};',
+    'export const ownScreenFiles = {\n};',
+  ].join('\n');
+  const actions = '\nexport const pageActions = {\n  "tickets": {"label":"Start these","pick":"[data-batch-pick]","count":2,"press":"#queue-start button"}\n};';
+  await mkdir(join(root, 'src/ui'), { recursive: true });
+  await mkdir(join(repo, 'src/ui'), { recursive: true });
+  await writeFile(join(root, 'src/ui/routes.js'), routes);
+  await writeFile(join(repo, 'src/ui/routes.js'), routes + actions);
+  git('add', 'src/ui/routes.js');
+  const project = { ...await store.getProject('trial'), try: [{ name: 'Demo', full: 'demo {port}' }] };
+  const path = '/p/atlas/tickets', failed = '404 /api/projects/atlas/start-selection';
+  const pressed: string[] = [];
+  const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
+    let captures = 0;
+    const problems: PageProblem[] = [];
+    await visit({ tree: side === 'before' ? root : repo, tasks: async () => [{ project: 'atlas', id: 'atlas-1' }], speed: async () => undefined,
+      capture: async () => { captures++; return Buffer.from('image'); }, problems: () => problems.splice(0),
+      press: async expression => {
+        assert.equal(captures, 5);
+        assert.ok(expression.includes('"#queue-start button"'));
+        pressed.push(side);
+        if (side === 'before') return 'too-few';
+        problems.push({ kind: 'request', text: failed });
+        return 'pressed';
+      } });
+  });
+  assert.ok(check && !check.incomplete);
+  assert.deepEqual(pressed, ['before', 'after']);
+  assert.deepEqual(check.would_block, [path + ': After pressing Start these: ' + failed]);
+  assert.ok(check.notes.includes(`Could not press Start these on ${path} on the base copy: fewer than 2 items to pick.`));
+  assert.equal(PAGE_CHECK_RULES.actions.blocks, false);
 });
 
 test('page speed compares only matching data on idle copies and never blocks', async t => {

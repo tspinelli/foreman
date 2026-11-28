@@ -15,15 +15,17 @@ import { changedFilesFrom, git, workdir } from './git.ts';
 import { prepareCopy } from './preparation.ts';
 import { compareSpeed, dataPrint, type Baseline } from './page-speed.ts';
 import { compareProblems } from './page-problems.ts';
+import { pressActions, validActions, type PageActions } from './page-actions.ts';
 import { openBrowser } from './devtools.ts';
 
-export const PAGE_CHECK_RULES = { errors: { trial_since: '2026-11-28', blocks: false }, speed: { trial_since: '2026-11-28', blocks: false } };
+export const PAGE_CHECK_RULES = { errors: { trial_since: '2026-11-28', blocks: false }, speed: { trial_since: '2026-11-28', blocks: false },
+  actions: { trial_since: '2026-11-28', blocks: false } };
 
 type PageCheck = NonNullable<Task['page_check']>;
 type Side = 'before' | 'after';
 const variants = [1280, 390].flatMap(width => (['light', 'dark'] as const).map(theme => ({ width, theme })));
-type RouteTable = { pageFiles: Record<string, string>; pagePaths: Record<string, string>; ownScreenFiles: Record<string, boolean> };
-const fallback: RouteTable = { pageFiles: {}, pagePaths: { home: '/', project: '/p/{project}', task: '/t/{task}' }, ownScreenFiles: {} };
+type RouteTable = { pageFiles: Record<string, string>; pagePaths: Record<string, string>; ownScreenFiles: Record<string, boolean>; pageActions: PageActions };
+const fallback: RouteTable = { pageFiles: {}, pagePaths: { home: '/', project: '/p/{project}', task: '/t/{task}' }, ownScreenFiles: {}, pageActions: {} };
 const ownScreen = 'This change affects drawing, animation or layout. A headless browser cannot show how it feels on your display. Open Try it (it uses the large demo) and check it on your screen.';
 const uiFile = (file: string) => !testPath(file) && /(?:^|\/)ui\/|\.(?:css|html|jsx|tsx|vue|svelte)$/i.test(file);
 const localPath = (path: unknown): path is string => typeof path === 'string' && /^\/(?!\/)/.test(path) && !/[\\\x00-\x1f\x7f]/.test(path);
@@ -34,8 +36,9 @@ export async function readRouteTable(tree: string): Promise<RouteTable | undefin
   if (!info) return;
   if (!info.isFile() || info.size > 1024 * 1024) throw new Error('Invalid route table.');
   const source = await readFile(file, 'utf8');
-  function literal(name: string) {
+  function literal(name: string, optional = false) {
     const match = new RegExp('^export const ' + name + ' = (\\{[\\s\\S]*?^\\});$', 'm').exec(source);
+    if (!match && optional) return {};
     if (!match) throw new Error('Missing route table.');
     return JSON.parse(match[1]);
   }
@@ -44,7 +47,7 @@ export async function readRouteTable(tree: string): Promise<RouteTable | undefin
       !Object.entries(pagePaths).every(([name, path]) => /^[a-zA-Z0-9_-]{1,64}$/.test(name) && localPath(path)) ||
       !Object.values(pageFiles).every(name => typeof name === 'string' && Object.hasOwn(pagePaths, name)) ||
       !Object.values(ownScreenFiles).every(value => typeof value === 'boolean')) throw new Error('Invalid route table.');
-  return { pageFiles, pagePaths, ownScreenFiles };
+  return { pageFiles, pagePaths, ownScreenFiles, pageActions: validActions(literal('pageActions', true), pagePaths) };
 }
 
 export function checkedPages(files: string[], requested?: string, table?: RouteTable): string[] {
@@ -97,7 +100,8 @@ async function startServer(store: ForemanStore, project: Project, tree: string, 
   throw new Error('The demo did not start serving its home page.');
 }
 
-type Demo = { tree: string; tasks(): Promise<Parameters<typeof dataPrint>[0]> } & Pick<Awaited<ReturnType<typeof openBrowser>>, 'capture' | 'problems' | 'speed'>;
+type Browser = Awaited<ReturnType<typeof openBrowser>>;
+type Demo = { tree: string; tasks(): Promise<Parameters<typeof dataPrint>[0]>; press?: Browser['press'] } & Pick<Browser, 'capture' | 'problems' | 'speed'>;
 export type WithDemo = (store: ForemanStore, project: Project, task: Task, command: string, side: Side, temp: string,
   signal: AbortSignal, visit: (demo: Demo) => Promise<void>) => Promise<void>;
 
@@ -118,7 +122,7 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
       const session = await openBrowser(browser, server.origin, profile,
         { cwd: temp, env: server.env, job: { store, project: project.id, kind: 'background' }, signal });
       try {
-        await visit({ tree, capture: session.capture, speed: session.speed, problems: session.problems,
+        await visit({ tree, capture: session.capture, speed: session.speed, problems: session.problems, press: session.press,
           async tasks() {
             const response = await fetch(server.origin + '/api/tasks', { signal, redirect: 'error' });
             if (!response.ok) throw new Error('The demo could not list its open tasks.');
@@ -133,11 +137,11 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
   }
 };
 
-async function capturePages(store: ForemanStore, task: Task, side: Side, demo: Demo, table: RouteTable | undefined, check: PageCheck, signal: AbortSignal) {
+async function capturePages(store: ForemanStore, task: Task, side: Side, demo: Demo, table: RouteTable | undefined, check: PageCheck, signal: AbortSignal, newPages?: Set<string>) {
   const pattern = (page: string) => table && Object.hasOwn(table.pagePaths, page) ? table.pagePaths[page] : page;
   const idle = await demo.speed();
   const tasks = await demo.tasks().catch(() => undefined);
-  const baseline = { newPages: new Set<string>(), idle_frames: idle?.frames, data: Array.isArray(tasks) ? dataPrint(tasks) : undefined };
+  const baseline = { newPages: new Set(newPages), idle_frames: idle?.frames, data: Array.isArray(tasks) ? dataPrint(tasks) : undefined };
   let ids: { project: string; id: string } | undefined;
   if (check.pages.some(page => /\{(project|task)\}/.test(pattern(page)))) {
     ids = tasks?.find(t => t.project === 'atlas') ?? tasks?.[0];
@@ -179,6 +183,7 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
       }
     }
   }
+  if (table) await pressActions(check, side, demo, table.pageActions, baseline);
   return baseline;
 }
 
@@ -211,7 +216,7 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
           check.problems = check.problems!.filter(p => p.side !== side);
           check.speed = check.speed!.filter(s => s.side !== side);
           await open(store, project, task, command, side, temp, signal, async demo => {
-            baselines[side] = await capturePages(store, task, side, demo, table, check, signal);
+            baselines[side] = await capturePages(store, task, side, demo, table, check, signal, side === 'after' ? baselines.before.newPages : undefined);
           });
         }
       } finally { await rm(temp, { recursive: true, force: true }); }

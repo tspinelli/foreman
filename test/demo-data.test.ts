@@ -29,6 +29,7 @@ async function atlasSnapshot(store: ForemanStore) {
   assert.equal(project.repo, '/private/tmp/foreman-demo-atlas');
   const tasks = (await store.listTasks('atlas')).sort((a, b) => a.id.localeCompare(b.id));
   assert.equal(tasks.length, 300);
+  assert.equal(tasks.filter(t => t.backlog).length, 2);
   assert.deepEqual(new Set(tasks.map(t => t.state)), new Set(states));
   const first = Date.parse(tasks[0].created);
   assert.ok(first > Date.now() - 30 * 86_400_000 && first < Date.now() - 7 * 86_400_000);

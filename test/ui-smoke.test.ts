@@ -11,7 +11,7 @@ import { ForemanStore } from '../src/core/index.ts';
 import { createServer } from '../src/server/app.ts';
 import { httpFetch, memoryAgent } from './http-fixture.ts';
 
-import { demoPaths, pageFiles } from '../src/ui/routes.js';
+import { demoPaths, pageActions, pageFiles } from '../src/ui/routes.js';
 
 const ui = new URL('../src/ui/', import.meta.url);
 const noop = () => {};
@@ -332,25 +332,26 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
   }
 
   await t.test('Start these starts two selected backlog tasks through the server', async () => {
-    const picked = await Promise.all(['Check map labels', 'Check download labels'].map(title =>
-      store.createTask(task.project, { title, request: title, backlog: true })));
+    const action = pageActions.tickets;
+    const picked = await Promise.all(Array.from({ length: action.count }, (_, i) =>
+      store.createTask(task.project, { title: `Check label ${i + 1}`, request: 'Check the label.', backlog: true })));
     await open(paths.tickets);
-    for (const item of picked) {
-      const checkbox = view.querySelector(`[data-batch-pick="${item.id}"]`) as Element & { onchange: () => void };
-      assert.ok(checkbox, `expected a pick box for ${item.title}`);
+    const boxes = view.querySelectorAll(action.pick).slice(0, action.count) as (Element & { onchange: () => void })[];
+    assert.equal(boxes.length, action.count);
+    for (const checkbox of boxes) {
       checkbox.checked = true;
       checkbox.onchange();
     }
-    const form = view.querySelector('#queue-start') as Element & { onsubmit: (event: Event) => Promise<void> };
+    const button = view.querySelector(action.press);
+    assert.equal(button?.textContent, action.label);
+    assert.ok(button && !button.hasAttribute('disabled'));
+    const form = button.closest('form') as Element & { onsubmit: (event: Event) => Promise<void> };
     assert.ok(form, 'expected the start form');
-    const button = form.querySelector('button[type="submit"]')!;
-    assert.equal(button.textContent, 'Start these');
-    assert.ok(!button.hasAttribute('disabled'));
     allowStartSelection = true;
     try {
       await form.onsubmit(new Event('submit', { cancelable: true }));
       assert.ok(requests.includes('/api/projects/field-guide/start-selection'));
-      assert.equal(view.querySelector('#queue-message')!.textContent, 'Started 2 tasks.');
+      assert.equal(view.querySelector('#queue-message')!.textContent, `Started ${action.count} ${action.count === 1 ? 'task' : 'tasks'}.`);
       for (const item of picked) assert.ok(!(await store.getTask(item.id)).backlog);
     } finally {
       allowStartSelection = false;
