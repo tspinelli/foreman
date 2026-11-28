@@ -36,4 +36,7 @@
 - For every UI change, list owner steps under how to check it: the page path to open on that demo board, what to look for, and a check in both light and dark themes.
 - In the UI, use the system font stacks in `src/ui/styles.css` (`--font-ui`, `--font-mono`). Do not bundle, download or reference web fonts, even when a mock-up names them.
 - In UI text, do not chain items with middle dots (`·`). Use separate quiet items or a short sentence.
+- When planning work that has several pieces, plan only the first piece that can land and be tested on its own. List later pieces under Left out, not as committed work.
+- In every plan, state the lines the change removes next to the lines it adds, with rough counts per file.
+- When the owner corrects a plan, change only what the correction lists and add no scope.
 <!-- foreman:end -->
