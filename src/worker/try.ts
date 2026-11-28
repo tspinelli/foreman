@@ -322,7 +322,7 @@ export class TryManager {
       const writer = createWriteStream(ctx.value.log!, { flags: 'a' });
       const written = finished(writer); written.catch(() => {});
       const started = Date.now();
-      const child = heldCommand(command, cwd, { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: folder,
+      const child = heldCommand(command, cwd, { ...subscriptionEnvironment(), FOREMAN_DEMO_SIZE: 'large', FOREMAN_BUILD_DIR: folder,
         ...(verification ? { FOREMAN_TRY_PORT: String(verification.port) } : {}),
         GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' });
       const measured = trackJob(child, tryJob(this.store, project.id, ctx.value, owner));

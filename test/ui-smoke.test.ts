@@ -11,6 +11,8 @@ import { ForemanStore } from '../src/core/index.ts';
 import { createServer } from '../src/server/app.ts';
 import { httpFetch, memoryAgent } from './http-fixture.ts';
 
+import { demoPaths, pageFiles } from '../src/ui/routes.js';
+
 const ui = new URL('../src/ui/', import.meta.url);
 const noop = () => {};
 const voidTags = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
@@ -181,7 +183,7 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
   let dispose = async () => {};
   t.after(async () => { try { await dispose(); } finally { await rm(dir, { recursive: true, force: true }); } });
   await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../scripts/demo-data.ts', import.meta.url)), dir], {
-    env: { ...process.env, FOREMAN_DATA: dir, FOREMAN_WORKER: 'off' }, timeout: 5000,
+    env: { ...process.env, FOREMAN_DATA: dir, FOREMAN_CACHE: join(dir, 'cache'), FOREMAN_DEMO_SIZE: 'small', FOREMAN_WORKER: 'off' }, timeout: 5000,
   });
   const store = await ForemanStore.open(dir, { watch: false });
   for (const project of await store.listProjects())
@@ -253,22 +255,21 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
   assert.doesNotMatch(view.textContent, /Reload the page to try again/);
   const task = (await store.listTasks()).find(task => task.project === 'field-guide' && task.state === 'planning');
   assert.ok(task, 'demo data includes a Field Guide task');
-  const project = '/p/field-guide';
-  const paths: Record<string, string> = {
-    home: '/', project, task: '/t/' + task.id, projectEdit: project + '/settings', settings: '/settings',
-    usage: '/usage', machine: '/machine', context: project + '/context', notes: project + '/notes', search: '/search?q=offline',
-    graph: project + '/graph', release: project + '/release', projectChat: project + '/chat',
-    projectNew: '/projects/new', tickets: project + '/tickets',
-    featureFinish: '/p/ibird-react/finish?branch=feature%2Fspecies-navigation',
-  };
+  const paths = demoPaths({ project: task.project, task: task.id }), project = paths.project;
+  await store.updateTask(task.id, current => ({ ...current, page_check: {
+    at: new Date().toISOString(), pages: ['graph'], screenshots: [{ page: 'graph', path: paths.graph, side: 'before', name: 'page-graph-1280-before.png' }],
+    notes: ['Page check could not run: the browser stopped.'], incomplete: true, unchecked: ['graph'], own_screen: false, would_block: [], verdicts: {},
+  } }));
   const modules = new Map<string, { load: Function }>();
   for (const file of (await readdir(ui)).filter(file => /^page-.*\.js$/.test(file))) {
+    if (file !== 'page-missing.js') assert.ok(Object.hasOwn(pageFiles, 'src/ui/' + file), 'Map ' + file + ' to a page check');
     const exports = await import(new URL(file, ui).href);
     // A page module exports one object with load(); its export name is its route name.
     // Files that only hold a part of a page (models, merge review) export no such object.
     const found = Object.entries(exports).find(([, value]) => !!value && typeof (value as { load?: unknown }).load === 'function') as [string, { load: Function }] | undefined;
     if (!found || found[0] === 'missing') continue; // "missing" is shown for unknown addresses and has no route.
     const name = found[0] === 'projectSettings' ? 'projectEdit' : found[0];
+    assert.equal(pageFiles['src/ui/' + file], name);
     const path = paths[name];
     const route = path && shell.routes.find(([pattern, routeName]) => routeName === name && pattern.test(new URL(path, origin).pathname));
     assert.ok(route && path, `Provide a demo URL for ${file}`);
@@ -297,6 +298,12 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       // The board opened once at start-up, and the router keeps the load function it imported then,
       // so a later mock on the module is not seen for it. Its heading is still checked by open().
       if (load && name !== 'home') assert.equal(load.mock.callCount(), 1, 'the discovered page module loaded through the router');
+      if (name === 'task') {
+        const card = view.querySelector('#page-check')!;
+        assert.match(card.textContent, /on trial and blocks nothing/);
+        assert.match(card.textContent, /Page check could not run.*Pages still to check in Try it: graph/s);
+        assert.equal(card.querySelector('img')!.getAttribute('src'), `/api/tasks/${task.id}/attachments/page-graph-1280-before.png`);
+      }
       if (name === 'usage') {
         assert.ok(requests.includes('/api/usage'));
         assert.match(view.querySelector('#usage-body')!.textContent, /Test minutes per task/);

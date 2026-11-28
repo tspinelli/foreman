@@ -2,11 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, utimes, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
-import { ForemanStore, atomicWrite } from '../src/core/index.ts';
+import { ForemanStore, atomicWrite, states as taskStates, transition } from '../src/core/index.ts';
+import { markdown, taskBody } from '../src/core/files.ts';
 import { propose } from '../src/core/proposals.ts';
 import { renderResearch } from '../src/core/research.ts';
 import type { ResearchReport } from '../src/core/types.ts';
-import type { Action, State } from '../src/core/index.ts';
+import type { Action, State, Task, TaskEvent } from '../src/core/index.ts';
 
 // Give the ready demo task a local diff without consulting any real project checkout.
 async function demoChanges(root: string, taskId: string) {
@@ -37,10 +38,22 @@ async function demoChanges(root: string, taskId: string) {
   } };
 }
 
+const paths = {
+  inbox: [], planning: ['start-planning'], 'plan-ready': ['start-planning', 'plan-ready'],
+  queued: ['start-planning', 'plan-ready', 'approve'],
+  running: ['start-planning', 'plan-ready', 'approve', 'start'],
+  checking: ['start-planning', 'plan-ready', 'approve', 'start', 'check'],
+  ready: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready'],
+  stuck: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'stuck'],
+  done: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready', 'accept', 'landed'],
+  cancelled: ['cancel'],
+} satisfies Partial<Record<State, Action[]>>;
+
 const destination = process.argv[2];
-if (!destination) { console.error('Usage: node scripts/demo-data.ts <data-dir> [--update=N]'); process.exitCode = 1; }
+if (!destination) { console.error('Usage: node scripts/demo-data.ts <data-dir> [--size=large] [--update=N]'); process.exitCode = 1; }
 else {
-  const store = await ForemanStore.open(resolve(destination), { watch: false });
+  const { large, updateCount } = demoOptions(process.argv.slice(3));
+  const store = await ForemanStore.open(resolve(destination), { watch: false, cache: process.env.FOREMAN_CACHE });
   try {
     if ((await store.listTasks()).length) throw new Error('Use a data folder without tasks so existing work stays safe.');
     await store.writeProject({ ...(await store.getProject('ibird-react')),
@@ -109,16 +122,6 @@ else {
       ['Keep filter choices when returning to results', 'Retain the region and season filters after opening a bird.'],
       ['Remove the duplicate save button', 'The new toolbar already includes Save, so remove the extra action below the photo.'],
     ];
-    const paths = {
-      inbox: [], planning: ['start-planning'], 'plan-ready': ['start-planning', 'plan-ready'],
-      queued: ['start-planning', 'plan-ready', 'approve'],
-      running: ['start-planning', 'plan-ready', 'approve', 'start'],
-      checking: ['start-planning', 'plan-ready', 'approve', 'start', 'check'],
-      ready: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready'],
-      stuck: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'stuck'],
-      done: ['start-planning', 'plan-ready', 'approve', 'start', 'check', 'ready', 'accept', 'landed'],
-      cancelled: ['cancel'],
-    } satisfies Partial<Record<State, Action[]>>;
     const states = Object.keys(paths) as (keyof typeof paths)[];
     for (const [index, state] of states.entries()) {
       const project = index % 3 === 1 ? 'field-guide' : 'ibird-react';
@@ -241,11 +244,10 @@ else {
       await store.writeNote('field-guide', note, content);
       await store.updateTask(task.id, current => ({ ...current, state: 'ready', result: content, research: { report, note } }));
     }
-    if (process.argv[3]) {
-      const match = /^--update=([1-9]\d*)$/.exec(process.argv[3]);
-      if (!match) throw new Error('Use --update=N with a positive task count.');
+    if (large) await seedAtlas(store);
+    if (updateCount) {
       const tasks = [];
-      for (let i = 0; i < Number(match[1]); i++) {
+      for (let i = 0; i < updateCount; i++) {
         const [example, request] = examples[i % examples.length];
         const title = i === 0 ? 'When I open a downloaded guide, return to the bird I last viewed and keep its description visible on smaller screens' : example;
         const task = await store.createTask('field-guide', { title, request });
@@ -255,7 +257,104 @@ else {
       await atomicWrite(await store.path('self-update.json'), JSON.stringify({ state: 'applied', project: 'field-guide', at: new Date().toISOString(),
         current: 'e170d8f', previous: '5d7f1b3', tasks, restart: false }));
     }
-    console.log(`Created ${states.length + 2} demo tasks across two projects in ${store.root}.`);
+    if (large) console.log(`Created demo data in ${store.root}. Bird Atlas has 300 tasks and 80 notes.`);
+    else console.log(`Created ${states.length + 2} demo tasks across two projects in ${store.root}.`);
   } catch (error) { console.error(error instanceof Error ? error.message : 'The demo data could not be written.'); process.exitCode = 1; }
   finally { store.close(); }
+}
+
+function demoOptions(args: string[]) {
+  let size = process.env.FOREMAN_DEMO_SIZE ?? 'small';
+  let updateCount = 0;
+  for (const arg of args) {
+    if (arg.startsWith('--size=')) size = arg.slice('--size='.length);
+    else if (/^--update=[1-9]\d*$/.test(arg)) updateCount = Number(arg.slice('--update='.length));
+    else throw new Error('Use --size=large or --update=N with a positive task count.');
+  }
+  if (!['small', 'large'].includes(size)) throw new Error('Choose --size=small or --size=large.');
+  if (!Number.isSafeInteger(updateCount)) throw new Error('Use --update=N with a positive task count.');
+  return { large: size === 'large', updateCount };
+}
+
+async function seedAtlas(store: ForemanStore) {
+  const birds = ['avocet', 'bittern', 'bunting', 'chickadee', 'curlew', 'dipper', 'egret', 'finch', 'gannet', 'grouse',
+    'harrier', 'heron', 'kingfisher', 'lapwing', 'nuthatch', 'oriole', 'osprey', 'plover', 'sandpiper', 'wren'];
+  const features = [
+    ['maps', 'breeding range'], ['media', 'call recording'], ['migration', 'migration calendar'], ['maps', 'winter range'],
+    ['ecology', 'nesting habitat'], ['identification', 'field marks'], ['surveys', 'sighting history'],
+    ['identification', 'flight pattern'], ['identification', 'juvenile plumage'], ['media', 'photo gallery'],
+    ['surveys', 'survey transect'], ['surveys', 'flock count'], ['ecology', 'feeding habitat'],
+    ['migration', 'seasonal abundance'], ['migration', 'arrival forecast'],
+  ];
+  const seasons = ['spring', 'summer', 'autumn', 'winter'];
+  const atlasPaths: Record<State, Action[]> = { ...paths, questions: ['start-planning', 'ask'],
+    landing: [...paths.ready, 'accept'], decision: [...paths.running, 'decide'] };
+  const taskCount = birds.length * features.length;
+  const now = Date.now();
+  // Mulberry32 keeps timing offsets, run lengths and usage reproducible across processes.
+  let seed = 316;
+  const draw = (limit: number) => {
+    seed = (seed + 0x6D2B79F5) >>> 0;
+    let value = Math.imul(seed ^ (seed >>> 15), seed | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return Math.floor(((value ^ (value >>> 14)) >>> 0) / 2 ** 32 * limit);
+  };
+  const project = await store.writeProject({ id: 'atlas', name: 'Bird Atlas', repo: '/private/tmp/foreman-demo-atlas',
+    subdir: '', base: 'main', setup: '', checks: [], agent: 'codex', rules: 'Label observations by species, season and region.' });
+  const { budget } = await store.readSettings();
+  const notes = new Map<string, string[]>();
+  for (let i = 0; i < taskCount; i++) {
+    const bird = birds[i % birds.length];
+    const featureIndex = Math.floor(i / birds.length);
+    const [area, feature] = features[featureIndex];
+    const folder = feature.replaceAll(' ', '-');
+    const id = `atlas-${String(i + 1).padStart(4, '0')}`;
+    const state = taskStates[i % taskStates.length];
+    const files = [`src/${area}/${folder}/${bird}.ts`, `src/${area}/${folder}/${bird}-view.tsx`, `test/${folder}/${bird}.test.ts`,
+      `test/${folder}/${bird}-observations.ts`, `docs/${folder}/${bird}.md`];
+    const season = seasons[featureIndex % seasons.length];
+    const nextSeason = seasons[(featureIndex + 1) % seasons.length];
+    const note = `${bird}-${season}.md`;
+    if (!notes.has(note)) notes.set(note, [`# ${bird[0].toUpperCase() + bird.slice(1)} observations in ${season}`, '',
+      `For observations from the following season, see [${nextSeason} field notes](${bird}-${nextSeason}.md).`, '']);
+    notes.get(note)!.push(`- ${id} covers ${feature}. See \`${files[0]}\` and \`${files[4]}\`.`);
+
+    const created = now - (taskCount - i) * 2 * 3_600_000 - draw(3_600_000);
+    const stamp = (minutes: number) => new Date(created + minutes * 60_000).toISOString();
+    let task: Task = { id, project: project.id, title: `Update the ${bird} ${feature}`, state: 'inbox',
+      source: 'direct', size: 'medium', lane: 'full', steps: ['plan', 'code', 'check'], agent: project.agent, model: '', budget,
+      needs_you: false, needs_you_reason: '', created: stamp(0), updated: stamp(0),
+      request: `Show ${season} observations in the ${bird} ${feature} and retain the selected region.`,
+      plan: `Read the observations in ${note.slice(0, -3)}. Update \`${files[0]}\` and \`${files[1]}\`. Cover the selected region in \`${files[2]}\`.`,
+      result: ['ready', 'landing', 'done'].includes(state) ? `The selected region now appears in the ${feature}. Verified with \`${files[2]}\` and documented in \`${files[4]}\`.` : '',
+      ...(state === 'questions' ? { questions: ['Which region should appear first?'] } : {}),
+      ...(state === 'decision' ? { decision: { headline: 'Which observations should appear first?',
+        report: 'The most recent sighting comes from outside the selected region.', choices: [
+          { label: 'Selected region first', effect: 'Show nearby observations at the top.' },
+          { label: 'Newest first', effect: 'Keep the list in date order.' }] } } : {}),
+      files, owner_notes: '', attachments: [] };
+    const events: TaskEvent[] = [{ t: stamp(0), type: 'created', text: `Created the task with examples from \`${files[3]}\` and \`${files[4]}\`.`, data: {} }];
+    // Replay real transitions in memory so an entire history can be dated relative to the same clock.
+    for (const action of atlasPaths[state]) {
+      const result = transition(task, action, action === 'stuck' ? `The regional fixture in ${files[3]} is missing its season.` : undefined);
+      if (!result.ok) throw new Error(`${id}: ${result.error.message}`);
+      const t = stamp(events.length * 5);
+      task = { ...result.task, updated: t };
+      if (action === 'start') task.started_at = t;
+      if (action === 'accept') task.landing_queued_at = t;
+      events.push({ ...result.event, t });
+    }
+    const { request, plan, result, owner_notes, attachments, ...header } = task;
+    const dir = await store.path('projects', project.id, 'tasks', `${id}-${bird}-${folder}`);
+    await Promise.all([atomicWrite(join(dir, 'task.md'), markdown(header, taskBody({ request, plan, result, owner_notes }))),
+      atomicWrite(join(dir, 'events.jsonl'), events.map(event => JSON.stringify(event)).join('\n') + '\n')]);
+    const started = task.started_at ?? events.find(e => e.type === 'plan-started')?.t;
+    if (started) {
+      const ended = state === 'running' || state === 'planning' ? null : new Date(Date.parse(started) + (1 + draw(4)) * 60_000).toISOString();
+      await store.recordRun(id, { run: 1, agent: task.agent, model: 'subscription-default', step: task.started_at ? 'code' : 'plan',
+        started, ended, exit: ended ? (state === 'stuck' ? 1 : 0) : null,
+        tokens: { input: 10_000 + draw(30_000), cached: 2500 + draw(6500), output: 500 + draw(8000) }, commits: [], session_id: `demo-${id}` });
+    }
+  }
+  for (const [name, lines] of notes) await store.writeNote(project.id, name, lines.join('\n') + '\n');
 }

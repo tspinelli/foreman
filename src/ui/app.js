@@ -1,6 +1,7 @@
 // Foreman board. No build step: ES modules, server-sent events for live updates.
 // Rule: every click answers at once (optimistic), the server confirms afterwards.
 
+import { routes } from "./routes.js";
 import { paintMachineMeter } from "./machine-meter.js";
 import { planApprovalActions } from "./page-plan-approval.js";
 import { fitText, imagePreview, boardMac } from "./ui-helpers.js";
@@ -523,7 +524,7 @@ function actionsFor(t) {
   if (t.kind === "batch" && t.state === "ready") return [{ key: "cancel", action: "cancel", label: "Cancel batch", busy: "Cancelling…", quiet: true }];
   if (t.kind === "batch" && t.state === "done") return [];
   if (t.state === "decision") return [
-    ...t.decision.choices.map(({ label, effect }, i) => ({ key: "choose-" + i, action: "choose", label, effect, answer: label + " — " + effect, busy: "Queuing…" })),
+    ...t.decision.choices.map(({ label, effect }, i) => ({ key: "choose-" + i, action: "choose", label, effect: t.screenshots_missing ? "Mark this task Ready." : effect, answer: label + " — " + effect, busy: t.screenshots_missing ? "Marking Ready…" : "Queuing…" })),
     { key: "choose-own", action: "choose", label: "Answer in my own words", note: "What should happen next?", send: "Continue with my answer", busy: "Queuing…" },
     { key: "stop-here", action: "stop-here", label: codeDecision ? "Stop here and get the code ready to land" : "Stop here, nothing more needed", busy: "Finishing…", effect: codeDecision && "Nothing more is coded. Foreman checks the changes and brings them back ready for you to accept. If nothing is left to land, the task finishes." },
     ...(codeDecision && t.branch ? [{ key: "finish-unlanded", action: "finish-unlanded", quiet: true, label: `Finish without landing the code (${t.unlanded === 1 ? "1 changed file stays" : t.unlanded ? t.unlanded + " files changed stay" : "the changed files stay"} on the branch)`, busy: "Finishing…" }] : []),
@@ -1553,12 +1554,6 @@ const openChats = [];
 function openChat(host, options) { const c = chatModule.mountChat(host, { ...options, patch: (el, html, repaint) => patch(el, html, repaint, true), onSeen: (scope, id, messages) => { if (chatFocused()) markSeen(scope, id, messages); } }); openChats.push(c); return c; }
 
 // ---------- routing ----------
-const routes = [
-  [/^\/search$/, "search", []],
-  [/^\/$/, "home", []], [/^\/p\/([^/]+)$/, "project", ["p"]], [/^\/p\/([^/]+)\/notes(?:\/([^/]+))?$/, "notes", ["p", "file"]],
-  [/^\/p\/([^/]+)\/finish$/, "featureFinish", ["p"]], [/^\/p\/([^/]+)\/graph$/, "graph", ["p"]], [/^\/p\/([^/]+)\/context$/, "context", ["p"]], [/^\/t\/([^/]+)$/, "task", ["id"]], [/^\/usage$/, "usage", []], [/^\/machine$/, "machine", []],
-  [/^\/projects\/new$/, "projectNew", []], [/^\/p\/([^/]+)\/settings$/, "projectEdit", ["p"]], [/^\/settings$/, "settings", []], [/^\/p\/([^/]+)\/tickets$/, "tickets", ["p"]], [/^\/p\/([^/]+)\/release$/, "release", ["p"]], [/^\/p\/([^/]+)\/chat$/, "projectChat", ["p"]],
-];
 let current = views.home;
 async function render() {
   queued.clear();

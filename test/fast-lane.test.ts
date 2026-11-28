@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Task } from '../src/core/types.ts';
 import { Worker } from '../src/worker/index.ts';
 import { fastLaneExit } from '../src/worker/config.ts';
 import { diffStats } from '../src/worker/git.ts';
-import { captureBeforeAfter, screenshotPage } from '../src/worker/screenshot.ts';
+import { checkedPages, readRouteTable, runPageCheck } from '../src/worker/screenshot.ts';
 import { proposeLaneTightening, reworkReport } from '../src/server/rework.ts';
 import { parseLane } from '../src/worker/intake.ts';
 import { fixture } from './context-fixture.ts';
@@ -30,18 +30,15 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
     await store.writeSettings({ ...await store.readSettings(), worker: { worktree_root: join(root, 'trees'), poll_ms: 25, stagger_ms: 0, executables: { codex: cli, claude: cli } } });
     await store.noteAllowance('codex', { percent: 0, checked: Date.now(), source: 'probe' });
     let task = await store.createTask('trial', { title: 'Change a label', request: 'Quick fixture ' + scenario, lane: scenario === 'full' ? 'full' : undefined });
-    const closed: string[] = [];
-    const worker = new Worker(store, { capturePage: (store, _project, task, _command, page) => captureBeforeAfter({
-      makeBaseCopy: async () => 'base',
-      removeCopy: async copy => { closed.push(copy); },
-      startServer: async tree => ({ url: tree + page, stop: async () => { closed.push(tree); } }),
-      capture: async url => {
-        assert.ok(url.endsWith('/example'));
-        if (scenario === 'missing screenshots' && url.startsWith(task.worktree!)) throw new Error('The browser stopped.');
-        return Buffer.from(url);
-      },
-      writeAttachment: (name, image) => store.writeAttachment(task.id, { name, base64: image.toString('base64') }),
-    }, task.worktree!, page) });
+    const opened: string[] = [];
+    const worker = new Worker(store, { capturePage: async (_store, _project, _task, _command, side, _temp, _signal, visit) => {
+      opened.push(side);
+      await visit({ tree: repo, tasks: async () => [], capture: async path => {
+        assert.equal(path, scenario === 'ui' ? '/' : '/example');
+        if (scenario === 'missing screenshots' && side === 'after') throw new Error('The browser stopped.');
+        return Buffer.from(side + path);
+      } });
+    } });
     try {
       await worker.start();
       const deadline = Date.now() + 60000;
@@ -50,25 +47,25 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
         task = await store.getTask(task.id);
       }
       const events = await store.readEvents(task.id), runs = await store.readRuns(task.id);
-      assert.equal(task.state, scenario === 'missing screenshots' ? 'decision' : 'ready', task.needs_you_reason);
+      assert.equal(task.state, 'ready', task.needs_you_reason);
       assert.equal(runs.some(r => r.step === 'plan'), scenario === 'full');
       if (scenario === 'ui' || scenario === 'missing screenshots') {
         assert.equal(task.lane, 'fast');
         assert.deepEqual(runs.map(r => r.step), ['code']);
         assert.deepEqual(task.gates?.map(g => [g.key, g.status]), [['types', 'passed'], ['lint', 'passed'], ['tests', 'passed']]);
-        assert.deepEqual(closed, ['base', task.worktree, 'base']);
+        assert.deepEqual(opened, scenario === 'ui' ? ['before', 'after'] : ['before', 'after', 'before', 'after']);
         if (scenario === 'ui') {
-          assert.deepEqual(task.attachments.map(a => a.name).sort(), ['after.png', 'before.png']);
+          assert.deepEqual(task.attachments.map(a => a.name).sort(), ['page-path.0-1280-after.png', 'page-path.0-1280-before.png']);
           const ready = events.find(e => e.data.to === 'ready')!;
           t.diagnostic('Stub coding to Ready: ' + (Date.parse(ready.t) - Date.parse(task.started_at!)) + ' ms');
         } else {
-          assert.match(events.find(e => e.type === 'screenshots-missing')!.text, /browser stopped/);
-          assert.equal((await store.transition(task.id, 'choose', 'Use attached screenshots')).ok, false);
-          assert.ok((await store.transition(task.id, 'choose', 'Approve without screenshots')).ok);
-          assert.equal((await store.getTask(task.id)).state, 'ready');
+          assert.match(events.find(e => e.type === 'page-check')!.text, /Page check could not run: The browser stopped/);
+          assert.deepEqual(task.page_check?.unchecked, ['/example']);
+          assert.ok(task.page_check?.own_screen && task.check_steps?.some(step => step.includes('your display')));
         }
       } else {
         assert.equal(task.lane, 'full');
+        if (scenario === 'full' || scenario === 'large') assert.deepEqual(opened, ['before', 'after']);
         assert.ok(task.gates?.some(g => g.key === 'check-0'));
         if (scenario !== 'full') {
           assert.ok(events.some(e => e.type === 'lane-changed' && e.text.includes(task.lane_exit!)));
@@ -79,6 +76,67 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
     } finally { await worker.stop(); }
   });
 }
+
+test('page checks read mapped routes from the task copy and use each demo’s own ids', async t => {
+  const { pageFiles, pagePaths, ownScreenFiles } = await import('../src/ui/routes.js');
+  const table = await readRouteTable(join(import.meta.dirname, '..'));
+  assert.deepEqual(table, { pageFiles, pagePaths, ownScreenFiles });
+  const files = ['context', 'board', 'release', 'notes'].map(name => 'src/ui/page-' + name + '.js');
+  assert.deepEqual(checkedPages([...files, 'src/core/task.ts'], '//elsewhere', table), ['context', 'home', 'release', 'notes']);
+  assert.deepEqual(checkedPages(['src/ui/app.js'], undefined, table), ['home', 'project', 'task']);
+  assert.deepEqual(checkedPages(['test/page.test.ts'], '/', table), []);
+
+  const { repo, git, store, root } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Add a page', request: 'Show birds.' });
+  const base = git('rev-parse', 'HEAD');
+  await store.writeAttachment(task.id, { name: 'page-birds-1280-before.png', base64: Buffer.from('owner image').toString('base64') });
+  git('switch', '-qc', 'task');
+  await mkdir(join(repo, 'src/ui'), { recursive: true });
+  await writeFile(join(repo, 'src/ui/page-birds.js'), 'export const birds = true;');
+  await writeFile(join(repo, 'src/ui/routes.js'), [
+    'throw new Error("Never execute task code in the worker");',
+    'export const pageFiles = {\n  "src/ui/page-birds.js": "birds"\n};',
+    'export const pagePaths = {\n  "birds": "/p/{project}/birds?task={task}"\n};',
+    'export const ownScreenFiles = {\n  "src/ui/page-birds.js": true\n};',
+  ].join('\n'));
+  git('add', '.'); git('commit', '-qm', 'Add a new route');
+  const project = { ...await store.getProject('trial'), try: [{ name: 'Demo', full: 'demo {port}' }] };
+  const input = { ...await store.getTask(task.id), base, worktree: repo };
+  const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
+    const tasks = [{ project: 'guide', id: 'guide-1' }];
+    if (side === 'after') tasks.push({ project: 'atlas', id: 'atlas-1' });
+    await visit({ tree: side === 'before' ? root : repo, tasks: async () => tasks, capture: async path => Buffer.from(path) });
+  });
+  assert.deepEqual(check?.screenshots.map(s => s.path), ['/p/guide/birds?task=guide-1', '/p/atlas/birds?task=atlas-1']);
+  assert.equal((await store.readAttachment(task.id, 'page-birds-1280-before.png')).toString(), 'owner image');
+  assert.ok(check?.own_screen && !check.incomplete && check.notes.some(note => note.startsWith('New page: no before')));
+  assert.deepEqual(await readdir(await store.path('cache', 'page-check')), []);
+
+  const now = Date.now(), clock = t.mock.method(Date, 'now', () => now);
+  let attempts = 0;
+  const failed = await runPageCheck(store, project, input, new AbortController().signal, async () => {
+    attempts++;
+    clock.mock.mockImplementation(() => now + 41_000);
+    throw new Error('Demo startup failed.');
+  });
+  assert.equal(attempts, 1);
+  assert.ok(failed?.incomplete);
+  assert.deepEqual(failed.unchecked, ['birds']);
+});
+
+test('either saved screenshot decision moves an older task to Ready', async t => {
+  const { store } = await fixture(t);
+  const choices = ['Use attached screenshots', 'Approve without screenshots'].map(label => ({ label, effect: 'Finish the check.' }));
+  for (const choice of choices) {
+    const task = await store.createTask('trial', { title: 'Review screenshots', request: 'Check the page.' });
+    await store.updateTask(task.id, current => ({ ...current, state: 'decision', needs_you: true,
+      screenshots_missing: 'Capture failed.', decision: { report: 'Capture failed.', choices } }));
+    const result = await store.transition(task.id, 'choose', choice.label);
+    assert.ok(result.ok);
+    assert.equal(result.task.state, 'ready');
+    assert.equal(result.task.screenshots_missing, undefined);
+  }
+});
 
 test('diff accounting includes both rename paths and untracked lines without staging', async t => {
   const { git, repo, store } = await fixture(t);
@@ -102,8 +160,6 @@ test('diff accounting includes both rename paths and untracked lines without sta
   assert.match(fastLaneExit(project, task, { ok: false, files: [] })!, /measure/);
   await writeFile(join(repo, 'another.spec.ts'), Buffer.from([0]));
   assert.match(fastLaneExit(project, task, await diffStats(task, '', AbortSignal.timeout(10000)))!, /binary/);
-  assert.equal(screenshotPage(['src/ui/page-demo.js', 'test/demo.test.ts'], '//elsewhere'), '/demo');
-  assert.equal(screenshotPage(['src/model.ts', 'style.css']), undefined);
   assert.deepEqual(parseLane('quick: backlog: change this'), { lane: 'fast', backlog: true, text: 'change this' });
   assert.deepEqual(parseLane('later full: change this'), { lane: 'full', backlog: true, text: 'change this' });
 });

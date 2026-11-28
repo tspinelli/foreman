@@ -5,7 +5,7 @@ export type State = typeof states[number];
 export type Agent = 'codex' | 'claude';
 export type Independence = 'other-provider' | 'other-model' | 'fresh-session';
 export type Step = 'research' | 'plan' | 'code' | 'check' | 'review' | 'security';
-export type Action = 'quick' | 'screenshots-missing' | 'wait-for' | 'plan-stale' | 'plan-wrong' | 'replan' | 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
+export type Action = 'quick' | 'wait-for' | 'plan-stale' | 'plan-wrong' | 'replan' | 'research' | 'report-ready' | 'follow-up' | 'finish' | 'start-planning' | 'ask' | 'answer' | 'plan-ready' | 'queue' | 'approve' | 'approve-later' | 'change-plan' | 'start' |
   'check' | 'ready' | 'landed' | 'accept' | 'accept-anyway' | 'request-changes' | 'use-resolution' | 'resolve-myself' | 'retry' | 'more-budget' | 'decide' | 'choose' | 'stop-here' | 'finish-unlanded' | 'nothing-to-land' | 'land' | 'stuck' | 'cancel';
 export const ownerActions = ['choose', 'stop-here', 'finish-unlanded', 'land', 'follow-up', 'finish', 'answer', 'approve', 'approve-later', 'change-plan', 'use-resolution', 'resolve-myself', 'retry', 'accept', 'accept-anyway', 'request-changes', 'cancel', 'more-budget'] as const;
 export interface Budget { minutes: number; tokens: number }
@@ -151,7 +151,9 @@ export interface Task {
   lane_source?: 'owner' | 'auto';
   lane_exit?: string;
   started_at?: string;
-  screenshots_missing?: string;
+  screenshots_missing?: string; // Legacy decision created before page checks.
+  page_check?: { at: string; pages: string[]; screenshots: { page: string; path: string; side: 'before' | 'after'; name: string }[];
+    notes: string[]; incomplete: boolean; unchecked: string[]; own_screen: boolean; would_block: string[]; verdicts: Record<string, 'real' | 'false'> };
   escalation?: { rung: number; trigger: number; history: { at: string; reason: string; rule: ModelRule }[] };
   files?: string[];
   areas?: Record<string, string[]>;

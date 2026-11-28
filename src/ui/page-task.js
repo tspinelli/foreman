@@ -13,16 +13,31 @@ function taskLinks(t) {
 function taskEditor(t) {
   const full = t.state === "inbox";
   const suggest = t.title.length > 70 && readChatStorage("foreman-keep-title-" + t.id, "") !== t.title;
-  return `<details class="adv" id="task-edit" data-mode="${full ? "full" : "title"}"><summary>${t.screenshots_missing ? "Attach screenshots" : full ? "Edit task" : "Rename task"}</summary><form class="form" id="task-edit-form">
+  return `<details class="adv" id="task-edit" data-mode="${full ? "full" : "title"}"><summary>${full ? "Edit task" : "Rename task"}</summary><form class="form" id="task-edit-form">
     <label for="edit-title">Title</label><input id="edit-title" data-keep="edit-title" value="${esc(t.title)}" required maxlength="140">
     <p class="hint">Edit the title and choose Save to rename this task.</p>
     ${suggest ? '<div id="short-title"><p class="hint">This title is long. You can review a shorter version before saving.</p><button type="button" class="quiet" data-suggest>Suggest a shorter title</button><p aria-live="polite" hidden></p><button type="button" class="quiet" data-use hidden>Use this title</button><button type="button" class="quiet" data-keep-title hidden>Keep current</button></div>' : ""}
     ${full ? `<label for="edit-request">Details</label><textarea id="edit-request" data-keep="edit-request" rows="4">${esc(t.request)}</textarea>
     <label for="edit-links">Links</label><textarea id="edit-links" data-keep="edit-links" rows="3">${esc((t.links || []).join("\n"))}</textarea><p class="hint">One website link or task ID per line, up to 20.</p>` : ""}
-    ${t.screenshots_missing ? '<p class="hint">Select before.png and after.png, save them, then choose Use attached screenshots.</p>' : ""}
-    ${full || t.screenshots_missing ? `<label for="edit-images">Add images</label><input id="edit-images" data-keep="edit-images" type="file" accept="image/*" multiple>` : ""}
+    ${full ? `<label for="edit-images">Add images</label><input id="edit-images" data-keep="edit-images" type="file" accept="image/*" multiple>` : ""}
     <button class="primary">Save</button><p class="inline-error" role="alert" id="edit-error"></p>
   </form></details>`;
+}
+function pageCheck(t) {
+  const check = t.page_check;
+  if (!check) return "";
+  return `<details class="adv card prose" id="page-check"><summary>Page check</summary>
+    <p class="hint">This check is on trial and blocks nothing. Open an image to see it at its original size.</p>
+    ${check.pages.map(page => {
+      const images = check.screenshots.filter(s => s.page === page);
+      return images.length ? `<div class="snapshot-pair">${images.map(s => {
+        const label = (s.side === "before" ? "Before" : "After") + " " + s.path;
+        return `<figure><figcaption>${esc(label)}</figcaption>${imagePreview(`/api/tasks/${encodeURIComponent(t.id)}/attachments/${encodeURIComponent(s.name)}`, label)}</figure>`;
+      }).join("")}</div>` : "";
+    }).join("")}
+    ${check.notes.map(note => `<p class="hint">${esc(note)}</p>`).join("")}
+    ${check.unchecked.length ? `<p class="hint">Pages still to check in Try it: ${esc(check.unchecked.join(", "))}.</p>` : ""}
+  </details>`;
 }
 function wireTaskEditor(t, refresh) {
   const editor = document.getElementById("task-edit-form");
@@ -300,6 +315,7 @@ export const task = {
           <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
         ${finishOverview && trySection ? `<details class="adv card" id="feature-try-panel"><summary>Try it</summary>${trySection}</details>` : trySection}
+        ${pageCheck(t)}
         ${t.check_steps?.length ? section("How to check it", null, `<div class="prose"><ol>${t.check_steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>${t.watch_for?.length ? `<h3>Also watch for</h3><ul>${t.watch_for.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`) : ""}
         ${t.options?.length ? section("Choose one alternative", t.options.length, suggestionList("tasks", t.id, "options")) : ""}
         ${reviewing ? `<p class="hint">Review round ${(lastReview?.round ?? 0) + 1} is in progress.</p>` : ""}

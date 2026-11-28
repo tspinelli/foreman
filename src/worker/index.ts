@@ -60,7 +60,7 @@ import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-qu
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
 import { reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
 import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
-import { captureTaskPage, screenshotPage } from './screenshot.ts';
+import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, firstLine, Interrupted, landBatch, landTask, landingCheckWait, landingKey, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { expectedMinutes, overlapHold, overlapShared } from './overlap.ts';
@@ -225,10 +225,10 @@ export class Worker {
   #orphanStops = new Map<number, number>();
   #waiting = new Set<string>();
   #authGraceMs: number;
-  #capturePage: typeof captureTaskPage;
+  #capturePage?: WithDemo;
   releasing?: () => unknown;
-  constructor(store: ForemanStore, options: { authGraceMs?: number; releasing?: () => unknown; capturePage?: typeof captureTaskPage } = {}) {
-    this.#capturePage = options.capturePage ?? captureTaskPage;
+  constructor(store: ForemanStore, options: { authGraceMs?: number; releasing?: () => unknown; capturePage?: WithDemo } = {}) {
+    this.#capturePage = options.capturePage;
     this.releasing = options.releasing;
     this.#authGraceMs = options.authGraceMs ?? 5 * 60000;
     this.store = store;
@@ -1183,26 +1183,9 @@ export class Worker {
     await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     await saveTopicLearnings(this.store, project.id, result.learned, task.plan);
     task = await this.#task(ctx);
-    const target = task.lane === 'fast' && project.try?.find(t => t.full.includes('{port}'));
-    if (target) {
-      const page = screenshotPage(await changedFiles(task, project, ctx.controller.signal, ''), result.screenshot_path);
-      if (page) {
-        const error = await this.#capturePage(this.store, project, task, target.full, page, ctx.controller.signal).catch(() => 'Foreman could not prepare or clean up the screenshot session.');
-        ctx.controller.signal.throwIfAborted();
-        if (error) {
-          const reason = 'Could not capture ' + page + '. ' + error;
-          await this.#save(ctx, t => ({ ...t, screenshots_missing: reason, decision: {
-            headline: 'Screenshots need your attention.', report: reason, choices: [
-              { label: 'Use attached screenshots', effect: 'Attach before.png and after.png, then mark this task Ready.' },
-              { label: 'Approve without screenshots', effect: 'Mark this task Ready with the checks already completed.' },
-            ],
-          } }));
-          await this.#move(ctx, 'screenshots-missing', reason);
-          return;
-        }
-        await this.#event(ctx.id, 'screenshots-attached', 'Attached before.png and after.png for ' + page + '.');
-      }
-    }
+    const check = await runPageCheck(this.store, project, task, ctx.controller.signal, this.#capturePage);
+    if (check || task.page_check) await this.#save(ctx, t => savePageCheck(t, check));
+    if (check) await this.#event(ctx.id, 'page-check', check.notes.at(-1) ?? 'Captured the changed pages on both copies.');
     await this.#move(ctx, 'ready');
   }
   async #prepareRevert(ctx: Context, project: Project, task: Task) {

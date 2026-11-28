@@ -2,6 +2,7 @@ import { stageCommand } from './stage-command.ts';
 import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
 import { defaultGeneratedPairs, packageLocks } from '../core/repositories.ts';
 import { setTimeout as delay } from 'node:timers/promises';
+import { aborted } from 'node:util';
 import { missingLocalSpecs, podChanges, podConflict, podTable, podsToMove, readPodFacts, validPod, withoutGemNoise } from './pods.ts';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile, readdir, lstat, realpath, rm, rename, chmod, utimes } from 'node:fs/promises';
@@ -165,7 +166,7 @@ async function missingFiles(root: string, info: PreparationInfo): Promise<string
 /** One preparation pass per copy/key; validation and at most one repair on every subsequent use. */
 export async function prepareCopy(store: ForemanStore, project: Project, tree: string, options: {
   kind?: 'try-owner' | 'landing-check' | 'landing-batch' | 'task-check' | 'prepare';
-  podRetryMs?: number; onSlotWait?: (waiting: boolean) => void | Promise<void>; onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
+  pageCheckState?: string; podRetryMs?: number; onSlotWait?: (waiting: boolean) => void | Promise<void>; onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown; slotHeld?: boolean; slot?: BuildRelease; base?: string; signal?: AbortSignal; taskId?: string; acceptPodfileLock?: boolean; podfileLocks?: string[]; force?: 'dependencies' | 'pods' | 'all'; log?: (text: string) => Promise<void>;
 } = {}): Promise<PreparationInfo> {
   const redone: string[] = [];
   const signal = options.signal ?? new AbortController().signal;
@@ -176,7 +177,7 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
   const force = options.force ?? (options.acceptPodfileLock ? 'pods' : undefined);
   let key: string | undefined;
   const cacheRoot = await store.path('cache', 'prepared', project.id);
-  const stateRoot = await store.path('cache', 'copies', project.id);
+  const stateRoot = options.pageCheckState ?? await store.path('cache', 'copies', project.id);
   const state = join(stateRoot, createHash('sha256').update(actual).digest('hex') + '.json');
   const logFile = options.taskId ? join(dirname(await store.taskFile(options.taskId)), 'preparation.log') : join(stateRoot, createHash('sha256').update(actual).digest('hex') + '.log');
   const artifacts = [...info.packages.map(folder => join(folder, 'node_modules')), ...info.pods.map(folder => join(folder, 'Pods')), ...info.generated];
@@ -208,7 +209,9 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
   let release: BuildRelease | undefined;
   const needsSlot = () => !options.slotHeld && !release;
   const prepare = () => {
-    return withLock(cacheRoot, async () => {
+    let entered = false;
+    const pass = withLock(cacheRoot, async () => {
+      entered = true;
       signal.throwIfAborted();
       await mkdir(cacheRoot, { recursive: true });
       const pairs = generatedPairs(project, info);
@@ -476,11 +479,18 @@ export async function prepareCopy(store: ForemanStore, project: Project, tree: s
       await log('This task’s copy is ready.'); await save();
       return { ...info, key, log: logFile, redone };
     });
+    // A page check may time out while another task holds the cache lock. The
+    // queued callback checks the signal before touching its discarded checkout.
+    return options.pageCheckState ? Promise.race([pass, aborted(signal, pass).then(() => {
+      if (!entered) throw signal.reason;
+      return pass;
+    })]) : pass;
   };
   try {
     for (;;) {
       const prepared = await prepare();
       if (typeof prepared !== 'string') return prepared;
+      if (options.pageCheckState) throw new PreparationError('This demo needs preparation that is unavailable in the local cache.');
       // A preparation command is needed. Drop the cache lock
       // before waiting for a slot, then validate again under the lock on admission.
       options.onSlotWait?.(true);

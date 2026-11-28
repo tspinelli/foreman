@@ -836,11 +836,6 @@ export class ForemanStore {
         if (result.event.data.hiccup) input = { auto: true };
         if ((result.event.data.landing_network === 'exhausted' || result.event.data.base_check_exhausted) && input.ask?.quiet) input = { ...input, ask: { ...input.ask, quiet: false } };
       }
-      if (task.screenshots_missing && action === 'choose' && result.task.state === 'ready' && note?.startsWith('Use attached screenshots')) {
-        for (const name of ['before.png', 'after.png']) {
-          if (!(await this.readAttachment(id, name)).length) throw new ForemanError('One of the screenshots is empty. Attach both images again.');
-        }
-      }
       if (result.event.type === 'stuck' && task.worktree) {
         try { result.event.data.head = (await run('git', ['rev-parse', 'HEAD'], { cwd: task.worktree, timeout: 5000 })).stdout.trim(); } catch {}
         try {
@@ -902,7 +897,7 @@ export class ForemanStore {
       }
       await guard?.beforeSave?.(task);
       await this.#appendEvent(id, result.event);
-      if (note?.trim() && !['stuck', 'screenshots-missing', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
+      if (note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action)) await this.#appendEvent(id, { t: result.event.t, type: 'owner-note', text: note.trim(), data: {} });
       await this.#saveTask(await this.taskFile(id), result.task);
       const saved = await this.getTask(id);
       this.changes.emit('transition', saved, result.event);

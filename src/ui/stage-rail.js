@@ -242,7 +242,7 @@ export function taskTop(page, {
       ${t.from_research ? `<p>From research <a href="/t/${esc(t.from_research)}">${tnum(t.from_research)}${esc(data.research_title || "Research")}</a></p>` : ""}
       ${t.jira_key ? `<p class="soft" aria-live="polite">${esc(t.jira_key)}${jira ? ", in Jira: " + esc(jira.status) : jiraError ? "" : ", checking Jira…"}</p>` : ""}
       ${t.lane_exit ? `<p class="hint">Left the quick lane: ${esc(t.lane_exit)}.</p>` : ""}
-      ${t.screenshots_missing ? `<p class="hint">${esc(t.screenshots_missing)} Attach before.png and after.png or choose to approve without them.</p>` : ""}
+      ${t.screenshots_missing ? `<p class="hint">This older screenshot stop no longer blocks. Choose either option to mark the task Ready.</p>` : ""}
       ${categoryControls}${trialBadge}
       ${latestRetry ? `<p class="hint">${esc(latestRetry.text)}</p>` : ""}
       ${t.jira_key ? jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}

@@ -7,7 +7,7 @@ import { isCodeTask } from './decision.ts';
 import { randomUUID } from 'node:crypto';
 
 const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
-  quick: { inbox: 'queued' }, 'screenshots-missing': { checking: 'decision' },
+  quick: { inbox: 'queued' },
   'wait-for': { planning: 'inbox', running: 'queued' },
   'plan-stale': { queued: 'plan-ready' }, replan: { checking: 'planning' }, 'plan-wrong': { checking: 'plan-ready' },
   decide: { running: 'decision', checking: 'decision' }, choose: { decision: 'queued' }, 'stop-here': { decision: 'done' },
@@ -22,7 +22,7 @@ const table: Partial<Record<Action, Partial<Record<State, State>>>> = {
   'more-budget': { stuck: 'queued' },
 };
 const eventTypes: Record<Action, string> = {
-  quick: 'queued', 'screenshots-missing': 'screenshots-missing', 'wait-for': 'waiting', 'plan-stale': 'plan-stale', replan: 'replan', 'plan-wrong': 'plan-wrong',
+  quick: 'queued', 'wait-for': 'waiting', 'plan-stale': 'plan-stale', replan: 'replan', 'plan-wrong': 'plan-wrong',
   decide: 'decision-needed', choose: 'decided', 'stop-here': 'done',
   'finish-unlanded': 'done', land: 'queued', 'nothing-to-land': 'done',
   research: 'research-started', 'report-ready': 'report-ready', 'follow-up': 'research-started', finish: 'done',
@@ -32,7 +32,7 @@ const eventTypes: Record<Action, string> = {
 };
 export const actions = Object.keys(eventTypes) as Action[];
 const copy: Record<Action, string> = {
-  quick: 'Quick change: skipping the separate plan step.', 'screenshots-missing': 'Screenshots need your attention.',
+  quick: 'Quick change: skipping the separate plan step.',
   'wait-for': 'Waiting for the tasks it depends on to land.',
   'plan-stale': 'Foreman changed how tasks run after this plan was approved.', replan: 'Planning again to correct an impossible plan.', 'plan-wrong': 'The corrected plan needs your approval.',
   decide: 'Needs your decision.', choose: 'Queued the task with your decision.', 'stop-here': 'Finished with the report as the result.',
@@ -61,13 +61,8 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (task.kind && ['decide', 'choose', 'stop-here', 'finish-unlanded', 'land', 'nothing-to-land', 'accept', 'accept-anyway', 'request-changes', 'approve', 'approve-later', 'start-planning', 'start', 'check', 'ready', 'queue', 'landed'].includes(action) || !task.kind && ['research', 'report-ready', 'follow-up', 'finish'].includes(action) || action === 'follow-up' && !note?.trim()) state = undefined;
   if (task.kind === 'batch' && (action === 'follow-up' || action === 'finish' && !task.batch?.approved?.length)) state = undefined;
   if (action === 'quick' && (task.kind || task.lane !== 'fast' || task.after?.length)) state = undefined;
-  if (action === 'screenshots-missing' && (!task.decision || task.lane !== 'fast')) state = undefined;
-  if (task.state === 'decision' && action === 'choose' && task.worker?.result && task.screenshots_missing && task.decision) {
-    const choice = task.decision.choices.find(c => note === c.label || note === c.label + ' — ' + c.effect);
-    if (choice?.label === 'Approve without screenshots' || choice?.label === 'Use attached screenshots' &&
-      ['before.png', 'after.png'].every(name => task.attachments.some(a => a.name === name))) state = 'ready';
-    else if (choice?.label === 'Use attached screenshots') return { ok: false, error: { code: 'INVALID_ACTION', message: 'Attach before.png and after.png to the task, then choose this option again.' } };
-  }
+  if (task.state === 'decision' && action === 'choose' && task.screenshots_missing && task.decision?.choices.some(c =>
+    ['Use attached screenshots', 'Approve without screenshots'].includes(c.label) && (note === c.label || note === c.label + ' — ' + c.effect))) state = 'ready';
   if (action === 'choose' && !note?.trim() || action === 'decide' && !task.decision) state = undefined;
   const checkBeforeStopping = action === 'stop-here' && state === 'done' && isCodeTask(task) && (task.branch || task.worktree);
   if (checkBeforeStopping) state = 'queued';
@@ -104,7 +99,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const waive = Array.isArray(input.waive) && input.waive.every(id => typeof id === 'string') ? input.waive : [];
   const scopedChoice = (reviewGate === 'review' || reviewGate === 'security') && (input.block_only === 'P1' || waive.length > 0);
   if (scopedChoice) note = `For the ${reviewGate === 'review' ? 'adversarial' : 'security'} review only: ${note!.trim()}`;
-  const ownerNote = note?.trim() && !['stuck', 'screenshots-missing', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
+  const ownerNote = note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
   const retryRange = action === 'retry' && ['absorbed-work', 'fork-point'].includes(stuckReason(task.needs_you_reason).key);
   const retryReview = action === 'retry' && task.gates?.some(g => (g.key === 'review' || g.key === 'security') && g.commit && (
     ['failed', 'pending'].includes(g.status) && task.needs_you_reason.startsWith(g.name + ' still fails, and the fix attempt changed nothing,') ||
@@ -166,7 +161,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || task.needs_you_reason.startsWith("Screenshot update stopped:") || retryReview || retryRange || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
-  const text = action === 'screenshots-missing' ? note || copy[action] : action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
+  const text = action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
   return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith('The checks failed after merging newer work:') ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 

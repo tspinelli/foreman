@@ -1,119 +1,226 @@
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, rmdir, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { aborted } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
+import { missing, safePath } from '../core/files.ts';
 import { tryPort } from '../core/repositories.ts';
 import type { ForemanStore } from '../core/store.ts';
 import type { Project, Task } from '../core/types.ts';
-import { temporaryCopy, removeCopy } from './cleanup.ts';
+import { fileList } from '../core/validation.ts';
 import { trackJob } from './job-needs.ts';
 import { heldCommand, stopCommand } from './command.ts';
 import { testPath } from './config.ts';
-import { git, workdir } from './git.ts';
+import { changedFilesFrom, git, workdir } from './git.ts';
 import { prepareCopy } from './preparation.ts';
-import { runProcess, subscriptionEnvironment } from './runner.ts';
+import { runProcess } from './runner.ts';
 
-export function screenshotPage(files: string[], requested?: string) {
-  const ui = files.filter(file => !testPath(file));
-  if (!ui.length || !ui.every(file => /(?:^|\/)ui\/|\.(?:css|html|jsx|tsx|vue|svelte)$/i.test(file))) return;
-  if (requested?.startsWith('/') && !/^\/\/|[\\\x00-\x1f]/.test(requested)) return requested;
-  return '/' + (ui.map(file => file.match(/(?:^|\/)src\/ui\/page-([\w-]+)\.js$/)?.[1]).find(Boolean) ?? '');
+type PageCheck = NonNullable<Task['page_check']>;
+type Side = 'before' | 'after';
+type RouteTable = { pageFiles: Record<string, string>; pagePaths: Record<string, string>; ownScreenFiles: Record<string, boolean> };
+const fallback: RouteTable = { pageFiles: {}, pagePaths: { home: '/', project: '/p/{project}', task: '/t/{task}' }, ownScreenFiles: {} };
+const ownScreen = 'This change affects drawing, animation or layout. A headless browser cannot show how it feels on your display. Open Try it (it uses the large demo) and check it on your screen.';
+const uiFile = (file: string) => !testPath(file) && /(?:^|\/)ui\/|\.(?:css|html|jsx|tsx|vue|svelte)$/i.test(file);
+const localPath = (path: unknown): path is string => typeof path === 'string' && /^\/(?!\/)/.test(path) && !/[\\\x00-\x1f\x7f]/.test(path);
+
+export async function readRouteTable(tree: string): Promise<RouteTable | undefined> {
+  const file = await safePath(tree, 'src/ui/routes.js');
+  const info = await stat(file).catch(error => { if (!missing(error)) throw error; });
+  if (!info) return;
+  if (!info.isFile() || info.size > 1024 * 1024) throw new Error('Invalid route table.');
+  const source = await readFile(file, 'utf8');
+  function literal(name: string) {
+    const match = new RegExp('^export const ' + name + ' = (\\{[\\s\\S]*?^\\});$', 'm').exec(source);
+    if (!match) throw new Error('Missing route table.');
+    return JSON.parse(match[1]);
+  }
+  const pageFiles = literal('pageFiles'), pagePaths = literal('pagePaths'), ownScreenFiles = literal('ownScreenFiles');
+  if (!fileList(Object.keys(pageFiles)) || !fileList(Object.keys(ownScreenFiles)) || !Object.keys(pagePaths).length ||
+      !Object.entries(pagePaths).every(([name, path]) => /^[a-zA-Z0-9_-]{1,64}$/.test(name) && localPath(path)) ||
+      !Object.values(pageFiles).every(name => typeof name === 'string' && Object.hasOwn(pagePaths, name)) ||
+      !Object.values(ownScreenFiles).every(value => typeof value === 'boolean')) throw new Error('Invalid route table.');
+  return { pageFiles, pagePaths, ownScreenFiles };
 }
 
-type CaptureDeps = {
-  makeBaseCopy(): Promise<string>;
-  removeCopy(copy: string): Promise<unknown>;
-  startServer(tree: string, page: string): Promise<{ url: string; stop(): Promise<void> }>;
-  capture(url: string): Promise<Buffer>;
-  writeAttachment(name: string, image: Buffer): Promise<unknown>;
+export function checkedPages(files: string[], requested?: string, table?: RouteTable): string[] {
+  const ui = files.filter(uiFile);
+  if (!ui.length) return [];
+  if (!table) return [localPath(requested) ? requested : '/'];
+  const pages = new Set(ui.filter(file => Object.hasOwn(table.pageFiles, file)).map(file => table.pageFiles[file]));
+  if (!pages.size) for (const name of ['home', 'project', 'task']) if (Object.hasOwn(table.pagePaths, name)) pages.add(name);
+  if (localPath(requested)) pages.add(Object.keys(table.pagePaths).find(name => table.pagePaths[name] === requested) ?? requested);
+  return pages.size ? [...pages] : ['/'];
+}
+
+async function needsOwnScreen(task: Task, files: string[], table: RouteTable | undefined, signal: AbortSignal) {
+  if (files.some(file => table?.ownScreenFiles[file] === true)) return true;
+  const touches = async (paths: string[], pattern: string) => paths.length > 0 && !!await git(task.worktree!, [
+    '--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', '-G', pattern, task.base!, 'HEAD', '--', ...paths,
+  ], signal);
+  return await touches(files.filter(f => uiFile(f) && /\.css$/i.test(f)), '(^|[^[:alnum:]_-])(display|grid[-a-z]*|flex[-a-z]*|((row|column)-)?gap|(min-|max-)[a-z-]+|height|width|padding[-a-z]*|margin[-a-z]*|position|inset[-a-z]*|top|left|right|bottom|transform[-a-z]*|transition[-a-z]*|animation[-a-z]*|overflow[-a-z]*|aspect-ratio|contain)[[:space:]]*:|@keyframes') ||
+    await touches(files.filter(uiFile), '<canvas|<svg|getContext[[:space:]]*[(]|requestAnimationFrame|ResizeObserver');
+}
+
+async function startServer(store: ForemanStore, project: Project, tree: string, command: string, temp: string, signal: AbortSignal) {
+  const port = await tryPort();
+  if (port === 4317) throw new Error('The demo needs a spare port.');
+  const origin = 'http://127.0.0.1:' + port;
+  const cwd = await workdir(tree, project.subdir);
+  const data = await mkdtemp(join(temp, 'data-'));
+  const home = await mkdtemp(join(temp, 'home-'));
+  const env = { PATH: process.env.PATH, HOME: home, TMPDIR: temp, FOREMAN_PORT: String(port),
+    FOREMAN_WORKER: 'off', FOREMAN_DATA: data, FOREMAN_CACHE: join(data, 'cache'), FOREMAN_DEMO_SIZE: 'large' };
+  signal.throwIfAborted();
+  const child = heldCommand(command.replaceAll('{port}', String(port)), cwd, env, true);
+  trackJob(child, { store, project: project.id, kind: 'background' });
+  let exited = false;
+  child.once('error', () => { exited = true; });
+  child.once('exit', () => { exited = true; });
+  child.stdout.resume(); child.stderr.resume();
+  child.stdin.end('start\n');
+  const stop = async () => { if (child.pid) await stopCommand(child.pid, 1000); };
+  const ready = AbortSignal.any([signal, AbortSignal.timeout(25000)]);
+  try {
+    while (!exited && !ready.aborted) {
+      const response = await fetch(origin, { signal: AbortSignal.any([ready, AbortSignal.timeout(1000)]), redirect: 'manual' }).catch(() => undefined);
+      await response?.body?.cancel();
+      if (response?.status === 200 && !exited) return { origin, stop, env };
+      await delay(150, undefined, { signal: ready });
+    }
+  } catch { /* Stop the group even if a readiness probe was cancelled. */ }
+  await stop();
+  throw new Error('The demo did not start serving its home page.');
+}
+
+type Demo = { tree: string; tasks(): Promise<{ project: string; id: string }[]>; capture(path: string, name: string): Promise<Buffer> };
+export type WithDemo = (store: ForemanStore, project: Project, task: Task, command: string, side: Side, temp: string,
+  signal: AbortSignal, visit: (demo: Demo) => Promise<void>) => Promise<void>;
+
+const withDemo: WithDemo = async (store, project, task, command, side, temp, signal, visit) => {
+  const tree = join(temp, side);
+  const ref = side === 'before' ? task.base! : await git(task.worktree!, ['rev-parse', 'HEAD'], signal);
+  let registered = false;
+  try {
+    await git(project.repo, ['worktree', 'add', '--detach', tree, ref], signal);
+    registered = true;
+    await prepareCopy(store, project, tree, { base: ref, signal, pageCheckState: join(temp, 'preparation') });
+    const browsers = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium', '/opt/homebrew/bin/chromium', '/usr/bin/chromium', '/usr/bin/google-chrome'];
+    const browser = (await Promise.all(browsers.map(async path => await access(path, constants.X_OK).then(() => path, () => undefined)))).find(Boolean);
+    if (!browser) throw new Error('Google Chrome or Chromium is needed to take screenshots.');
+    const server = await startServer(store, project, tree, command, temp, signal);
+    try {
+      const profile = await mkdtemp(join(temp, 'browser-'));
+      await visit({ tree,
+        async tasks() {
+          const response = await fetch(server.origin + '/api/tasks', { signal, redirect: 'error' });
+          if (!response.ok) throw new Error('The demo could not list its open tasks.');
+          return (await response.json()).tasks;
+        },
+        async capture(path, name) {
+          const url = new URL(path, server.origin);
+          if (url.origin !== server.origin) throw new Error('Choose a page on the local demo site.');
+          const file = join(profile, name);
+          const result = await runProcess(browser, ['--headless', '--disable-gpu', '--no-first-run', '--disable-background-networking',
+            '--proxy-server=127.0.0.1:9', `--proxy-bypass-list=<-loopback>;127.0.0.1:${server.env.FOREMAN_PORT};localhost:${server.env.FOREMAN_PORT}`, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
+            '--user-data-dir=' + profile, '--window-size=1280,900', '--virtual-time-budget=5000', '--screenshot=' + file, url.href],
+            { cwd: temp, env: server.env, background: true, job: { store, project: project.id, kind: 'background' }, signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
+          if (result.exit) throw new Error('The browser could not capture ' + path + '.');
+          return readFile(file);
+        },
+      });
+    } finally { await server.stop(); }
+  } finally {
+    // Unregister the disposable checkout even when the check's deadline or task signal expired.
+    await git(project.repo, ['worktree', 'remove', '--force', tree], AbortSignal.timeout(10000)).catch(error => { if (registered) throw error; });
+  }
 };
 
-export async function captureBeforeAfter(deps: CaptureDeps, tree: string, page: string) {
-  const take = async (copy: string) => {
-    const server = await deps.startServer(copy, page);
-    try {
-      const image = await deps.capture(server.url);
-      if (!image.length) throw new Error('The browser returned an empty screenshot.');
-      return image;
-    } finally { await server.stop(); }
-  };
-  try {
-    const base = await deps.makeBaseCopy();
-    try {
-      const before = await take(base);
-      const after = await take(tree);
-      await deps.writeAttachment('before.png', before);
-      await deps.writeAttachment('after.png', after);
-    } finally { await deps.removeCopy(base); }
-  } catch (error) { return error instanceof Error && error.message.trim() ? error.message : 'Screenshot capture failed.'; }
+async function capturePages(store: ForemanStore, task: Task, side: Side, demo: Demo, table: RouteTable | undefined, check: PageCheck, signal: AbortSignal) {
+  const pattern = (page: string) => table && Object.hasOwn(table.pagePaths, page) ? table.pagePaths[page] : page;
+  let ids: { project: string; id: string } | undefined;
+  if (check.pages.some(page => /\{(project|task)\}/.test(pattern(page)))) {
+    const tasks = await demo.tasks();
+    ids = tasks.find(t => t.project === 'atlas') ?? tasks[0];
+    if (!ids?.project || !ids.id) throw new Error('The demo needs an open task to check these pages.');
+  }
+  const prior = side === 'before' && table ? await readRouteTable(demo.tree).catch(() => undefined) : undefined;
+  for (const [index, page] of check.pages.entries()) {
+    signal.throwIfAborted();
+    const path = pattern(page).replaceAll('{project}', encodeURIComponent(ids?.project ?? '')).replaceAll('{task}', encodeURIComponent(ids?.id ?? ''));
+    const stem = 'page-' + (localPath(page) ? 'path.' + index : page) + '-1280-' + side;
+    let name = stem + '.png';
+    // An owner attachment can happen to share the generated name.
+    for (let n = 2; task.attachments.some(a => a.name === name) && !task.page_check?.screenshots.some(s => s.name === name); n++) name = stem + '-' + n + '.png';
+    const image = await demo.capture(path, name);
+    if (!image.length) throw new Error('The browser returned an empty screenshot.');
+    signal.throwIfAborted();
+    await store.writeAttachment(task.id, { name, base64: image.toString('base64') });
+    // A retry can fail earlier than the first attempt. Keep any images it did not replace.
+    check.screenshots = check.screenshots.filter(s => s.page !== page || s.side !== side);
+    check.screenshots.push({ page, path, side, name });
+    if (side === 'before' && table && !localPath(page)) {
+      const modules = Object.keys(table.pageFiles).filter(file => table.pageFiles[file] === page);
+      const newPage = prior ? !Object.hasOwn(prior.pagePaths, page) : modules.length && !(await Promise.all(
+        modules.map(async file => access(await safePath(demo.tree, file)).then(() => true, () => false)))).some(Boolean);
+      const note = 'New page: no before for ' + path + '. The base image shows its missing-page view.';
+      if (newPage && !check.notes.includes(note)) check.notes.push(note);
+    }
+  }
 }
 
-export async function captureTaskPage(store: ForemanStore, project: Project, task: Task, command: string, page: string, signal: AbortSignal) {
-  if (task.attachments.some(a => ['before.png', 'after.png'].includes(a.name)) &&
-      !(await store.readEvents(task.id)).some(e => e.type === 'screenshots-attached')) {
-    return 'An existing attachment already uses a screenshot filename. Review the attached images or replace them.';
-  }
-  const temp = await mkdtemp(join(tmpdir(), 'foreman-screenshots-'));
-  const discard = (copy: string) => removeCopy(store, project, { worktree: copy, force: true });
-  async function preparedCopy(ref: string) {
-    const copy = await temporaryCopy(store, project, 'screenshot');
+export async function runPageCheck(store: ForemanStore, project: Project, task: Task, taskSignal: AbortSignal, open: WithDemo = withDemo) {
+  const end = Date.now() + 60000, deadline = AbortSignal.timeout(60000);
+  const signal = AbortSignal.any([taskSignal, deadline]);
+  const check: PageCheck = { at: new Date().toISOString(), pages: [], screenshots: [], notes: [], incomplete: false,
+    unchecked: [], own_screen: false, would_block: [], verdicts: {} };
+  async function inspect() {
+    signal.throwIfAborted();
+    const files = await changedFilesFrom(task, task.base!, '', signal);
+    if (!files.some(uiFile)) return;
+    const table = await readRouteTable(task.worktree!).catch(() => {
+      check.notes.push('The route table in src/ui/routes.js could not be read.');
+      return fallback;
+    });
+    check.pages = checkedPages(files, task.worker?.result?.screenshot_path, table);
+    check.own_screen = await needsOwnScreen(task, files, table, signal);
+    if (check.own_screen) check.notes.push(ownScreen);
+    const command = project.try?.find(target => target.full.includes('{port}'))?.full;
+    if (!command) throw new Error('This project needs a Try it command that serves pages on {port}.');
+    const root = await store.path('cache', 'page-check', task.id);
+    await mkdir(root, { recursive: true });
+    const attempt = async () => {
+      signal.throwIfAborted();
+      const temp = await mkdtemp(join(root, 'run-'));
+      try {
+        for (const side of ['before', 'after'] as const) {
+          await open(store, project, task, command, side, temp, signal, demo => capturePages(store, task, side, demo, table, check, signal));
+        }
+      } finally { await rm(temp, { recursive: true, force: true }); }
+    };
     try {
-      await git(project.repo, ['worktree', 'add', '--detach', copy, ref], signal);
-      await prepareCopy(store, project, copy, { base: ref, signal });
-      return copy;
-    } catch (error) { await discard(copy); throw error; }
+      await attempt().catch(error => {
+        if (signal.aborted || end - Date.now() < 20000) throw error;
+        return attempt();
+      });
+      signal.throwIfAborted();
+    } finally { await rmdir(root).catch(error => { if (!missing(error) && error.code !== 'ENOTEMPTY') throw error; }); }
+    return check;
   }
-  let after: string | undefined;
   try {
-    // A demo command can write files. Run both revisions away from the branch that passed its gates.
-    after = await preparedCopy(await git(task.worktree!, ['rev-parse', 'HEAD'], signal));
-    return await captureBeforeAfter({
-      makeBaseCopy: () => preparedCopy(task.base!),
-      removeCopy: discard,
-      async startServer(tree, path) {
-        const port = await tryPort();
-        if (port === 4317) throw new Error('The demo needs a spare port.');
-        const origin = 'http://127.0.0.1:' + port;
-        const url = new URL(path, origin);
-        if (url.origin !== origin) throw new Error('Choose a page on the local demo site.');
-        const cwd = await workdir(tree, project.subdir);
-        const data = await mkdtemp(join(temp, 'data-'));
-        const env = { ...subscriptionEnvironment(), FOREMAN_PORT: String(port), FOREMAN_WORKER: 'off', FOREMAN_DATA: data };
-        const child = heldCommand(command.replaceAll('{port}', String(port)), cwd, env);
-        trackJob(child, { store, project: project.id, kind: 'background' });
-        let exited = false;
-        child.once('error', () => { exited = true; });
-        child.once('exit', () => { exited = true; });
-        child.stdout.resume(); child.stderr.resume();
-        child.stdin.end('start\n');
-        const stop = async () => { if (child.pid) await stopCommand(child.pid, 1000); };
-        const ready = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
-        try {
-          while (!ready.aborted && !exited) {
-            const response = await fetch(url, { signal: AbortSignal.any([ready, AbortSignal.timeout(1000)]), redirect: 'manual' }).catch(() => undefined);
-            await response?.body?.cancel();
-            if (response?.status === 200 && !exited) return { url: url.href, stop };
-            await delay(150, undefined, { signal: ready });
-          }
-          throw new Error();
-        } catch { await stop(); throw new Error('The demo did not serve the requested page within a minute.'); }
-      },
-      async capture(url) {
-        const browsers = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium', '/opt/homebrew/bin/chromium', '/usr/bin/chromium', '/usr/bin/google-chrome'];
-        const browser = (await Promise.all(browsers.map(async path => await access(path, constants.X_OK).then(() => path, () => undefined)))).find(Boolean);
-        if (!browser) throw new Error('Google Chrome or Chromium is needed to take screenshots.');
-        const profile = await mkdtemp(join(temp, 'browser-')), file = join(profile, 'capture.png');
-        const result = await runProcess(browser, ['--headless', '--disable-gpu', '--no-first-run', '--disable-background-networking',
-          '--user-data-dir=' + profile, '--window-size=1280,900', '--virtual-time-budget=5000', '--screenshot=' + file, url],
-          { cwd: temp, job: { store, project: project.id, kind: 'background' }, signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
-        if (result.exit) throw new Error('The browser could not capture the demo page.');
-        return readFile(file).catch(() => { throw new Error('The browser did not produce an image.'); });
-      },
-      writeAttachment: (name, image) => store.writeAttachment(task.id, { name, base64: image.toString('base64') }),
-    }, after, page);
-  } finally {
-    try { if (after) await discard(after); }
-    finally { await rm(temp, { recursive: true, force: true }); }
+    // Preparation can be waiting on another job's cache lock. Its own finally
+    // cleans up the checkout; Verify can return as soon as this budget expires.
+    return await Promise.race([inspect(), aborted(signal, check).then((): never => { throw signal.reason; })]);
+  } catch (error) {
+    taskSignal.throwIfAborted();
+    check.incomplete = true;
+    check.unchecked = check.pages.filter(page => !['before', 'after'].every(side => check.screenshots.some(s => s.page === page && s.side === side)));
+    check.notes.push('Page check could not run: ' + (deadline.aborted ? 'the one-minute deadline expired.' : error instanceof Error ? error.message.split('\n')[0].slice(0, 400) : 'capture failed.'));
   }
+  taskSignal.throwIfAborted();
+  return structuredClone(check);
+}
+
+export function savePageCheck(task: Task, check?: PageCheck) {
+  const steps = (task.check_steps ?? []).filter(step => step !== ownScreen);
+  return { ...task, page_check: check, check_steps: check?.own_screen ? [...steps, ownScreen] : steps };
 }
