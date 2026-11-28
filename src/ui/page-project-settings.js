@@ -165,7 +165,6 @@ function mountTestIsolation(section, url) {
 async function mountProjectTuning(project) {
   const p = project.id, host = document.getElementById("project-tuning");
   const tableHost = document.getElementById("project-model-table");
-  const projectUrl = "/api/projects/" + encodeURIComponent(p);
   const routingUrl = "/api/providers?project=" + encodeURIComponent(p);
   let data, providerInfo, global, catalog, error = "";
   host.insertAdjacentHTML("beforebegin", saveFeedback);
@@ -173,7 +172,7 @@ async function mountProjectTuning(project) {
   try {
     catalog = await api("/api/models").catch(() => null);
     for (const agent of ["claude", "codex"]) if (catalog?.agents?.[agent]?.some(model => model.id)) MODELS[agent] = catalog.agents[agent];
-    [data, providerInfo, global] = await Promise.all([api(projectUrl + "/tuning"), api(routingUrl), api("/api/settings")]);
+    [data, providerInfo, global] = await Promise.all([api(`/api/projects/${encodeURIComponent(p)}/tuning`), api(routingUrl), api("/api/settings")]);
   } catch (e) {
     const message = `<p class="inline-error" role="alert">${esc(e.message)} Reopen Project settings to try again.</p>`;
     tableHost.innerHTML = message;
@@ -185,7 +184,7 @@ async function mountProjectTuning(project) {
   if (!host.isConnected) return;
   const table = mountModelTable(tableHost, {
     catalog: catalog?.agents || data.catalog, global, own: project, save,
-    write: async body => (await api(projectUrl, { method: "PUT", body })).project,
+    write: async body => (await api(`/api/projects/${encodeURIComponent(p)}`, { method: "PUT", body })).project,
     changed: () => {
       void api(routingUrl).then(info => {
         if (!host.isConnected) return;
@@ -235,7 +234,7 @@ async function mountProjectTuning(project) {
     const revision = table.revision;
     try {
       const [next, settings, updated] = await Promise.all([
-        state || api(projectUrl + "/tuning"), api("/api/settings"), api(projectUrl + "?view=settings"),
+        state || api(`/api/projects/${encodeURIComponent(p)}/tuning`), api("/api/settings"), api(`/api/projects/${encodeURIComponent(p)}?view=settings`),
       ]);
       if (id !== refreshId || table.busy || table.revision !== revision || !host.isConnected) return;
       table.render({ global: settings, own: updated.project });
