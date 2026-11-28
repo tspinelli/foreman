@@ -13,6 +13,7 @@ export const pageFiles = {
   "src/ui/page-graph.js": "graph",
   "src/ui/page-machine.js": "machine",
   "src/ui/page-merge-review.js": "task",
+  "src/ui/model-table.js": "settings",
   "src/ui/page-models.js": "settings",
   "src/ui/page-notes.js": "notes",
   "src/ui/page-plan-approval.js": "task",

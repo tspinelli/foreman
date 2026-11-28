@@ -357,10 +357,10 @@ test('Project settings give every existing field one home across six sections', 
   const ids = (markup: string) => [...markup.matchAll(/ id="([^"]+)"/g)].map(([, id]) => id);
   const expected = {
     basics: ['pf-name', 'pf-base', 'pf-keep-local', 'pf-color-label'],
-    checks: ['pf-g-types', 'pf-g-tests', 'pf-build-enabled', 'project-review-model', 'pf-g-sens'],
+    checks: ['pf-g-types', 'pf-g-tests', 'pf-build-enabled', 'pf-g-sens'],
     release: ['pf-try', 'pf-release', 'pf-release-checks', 'pf-release-style', 'pf-exports'],
     connections: ['pf-jira-connection', 'pf-jira', 'pf-tg-connection'],
-    agents: ['pf-agent', 'pf-quick-lines', 'pf-plan-critic', 'pf-research-web', 'project-tuning', 'kind-models'],
+    agents: ['pf-agent', 'pf-quick-lines', 'pf-plan-critic', 'pf-research-web', 'project-model-table', 'project-tuning', 'kind-models'],
     preparation: ['pf-setup-review', 'pf-packages', 'pf-share', 'pf-rules', 'pf-map'],
   };
   const nav = settingsNav(render.sections, 'Project settings sections');

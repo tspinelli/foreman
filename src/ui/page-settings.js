@@ -1,6 +1,7 @@
-import { view, current, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, MODEL_STEPS, modelLabel, modelRuleFields, setModelFields, readModelRule, wireModelRule, refreshModelInheritance, routingRows } from "./app.js";
+import { view, current, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, routingRows } from "./app.js";
 import { api, esc, when, numberOptions, testFileLimits, timeOptions } from "./view-helpers.js";
 import { settingRow, layoutSettingRows, panelSaves, saveFeedback, bindSetting, mountSettingsSections, settingsNav } from "./settings-controls.js";
+import { mountModelTable } from "./model-table.js";
 
 const sections = {
   appearance: "Appearance and alerts",
@@ -105,7 +106,7 @@ export const settings = {
   },
 
   async mount() {
-    const d = this.data, mr = d.model_rules || {}, notification = notificationStatus();
+    const d = this.data, notification = notificationStatus();
     const suggestion = this.machine?.suggestion;
     view.innerHTML = `<div class="page-head"><h1>Settings</h1></div><div class="settings-layout" id="settings-layout">
       ${settingsNav(sections, "Settings sections")}
@@ -133,10 +134,8 @@ export const settings = {
         </div>`)}
         ${panel("agents", `<section class="card form" id="providers"><h3>AI providers</h3><div id="provider-rows" class="form">${providerRows(this.providers, d.ceilings)}</div>
           <div class="actions"><button type="button" class="quiet" id="models-refresh">Check for new models</button><span class="hint" id="model-list-status" role="status"></span></div></section>
-          <section class="card form" id="work"><h3>Default models</h3><p class="hint">Project settings can override these defaults.</p>
-            ${MODEL_STEPS.map(step => modelRuleFields(step, step, mr[step])).join("")}
-            <div id="global-routing">${routingRows(this.providers)}</div>
-            <details class="adv" id="global-small-models"><summary>Small tasks</summary><div class="form">${MODEL_STEPS.map(step => modelRuleFields(`small-${step}`, step, d.model_rules_small?.[step], mr[step])).join("")}</div></details>
+          <section class="card form" id="global-model-table"></section>
+          <section class="card form" id="work"><div id="global-routing">${routingRows(this.providers)}</div>
             <details class="adv"><summary>When a task keeps failing</summary><div class="form">
               ${settingRow("retry-on", "Raise coding effort or switch models", "Move up one setting when a fix fails again or a task gets stuck twice for the same reason.", toggle("retry-on", !d.escalation?.off))}
               ${["codex", "claude"].map(agent => settingRow("retry-limit-" + agent, "Strongest retry model for " + (agent === "codex" ? "Codex" : "Claude"), "Foreman can retry with models up to this one.", select("retry-limit-" + agent, `<option value="">Default (${esc(d.default_escalation_ceiling?.[agent] || "")})</option>${d.escalation?.ceiling?.[agent] && !d.retry_models?.[agent]?.includes(d.escalation.ceiling[agent]) ? `<option selected disabled value="${esc(d.escalation.ceiling[agent])}">Saved limit unavailable — choose another</option>` : ""}${(this.models?.agents?.[agent] || []).filter(m => d.retry_models?.[agent]?.includes(m.id)).map(m => `<option value="${esc(m.id)}" ${m.id === d.escalation?.ceiling?.[agent] ? "selected" : ""}>${esc(m.name)}</option>`).join("")}`))).join("")}
@@ -157,10 +156,10 @@ export const settings = {
     const root = this.root;
     mountSettingsSections(root, location, history, sections, "/settings", { "#health": "data", "#providers": "agents" });
     layoutSettingRows(root.querySelector("#work"));
-    settings.bindInputs.call(this);
+    const refreshModelInfo = settings.bindInputs.call(this);
     const { mountKindModels } = await import("./page-models.js");
     if (!root.isConnected) return;
-    this.refreshKinds = await mountKindModels(root.querySelector("#kind-models"));
+    this.refreshKinds = await mountKindModels(root.querySelector("#kind-models"), null, null, refreshModelInfo);
     if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
   },
 
@@ -290,8 +289,11 @@ export const settings = {
     };
     showModelInfo(this.data);
     const refreshModelInfo = async () => {
+      const revision = table.revision;
       const data = await api("/api/settings").catch(() => null);
-      if (data && root.isConnected) showModelInfo(data);
+      if (!data || !root.isConnected || revision !== table.revision || table.busy) return;
+      table.render({ global: data });
+      showModelInfo(data);
     };
     const retry = async change => {
       const before = this.data.escalation;
@@ -301,50 +303,27 @@ export const settings = {
     field("retry-on", "agents", on => retry({ off: !on }));
     for (const agent of ["codex", "claude"]) field("retry-limit-" + agent, "agents", next => retry({ ceiling: { [agent]: next } }));
 
-    const updateSmall = step => refreshModelInheritance(`small-${step}`, step, readModelRule(step));
-    for (const step of MODEL_STEPS) {
-      wireModelRule(step, step);
-      wireModelRule(`small-${step}`, step, () => readModelRule(step));
-      for (const [prefix, key] of [[step, "model_rules"], [`small-${step}`, "model_rules_small"]]) {
-        for (const part of ["a", "slot", "e"]) el(`mr-${prefix}-${part}`).addEventListener("change", () => {
-          const next = readModelRule(prefix);
-          if (prefix === step) updateSmall(step);
-          const restore = rule => {
-            const inherited = prefix === step ? null : readModelRule(step);
-            setModelFields(prefix, step, rule, inherited);
-            if (prefix === step) updateSmall(step);
-          };
-          const write = async rule => {
-            await put({ [key]: { [step]: rule } });
-            void api("/api/models/seen", { method: "POST" }).catch(() => {});
-            void updateRoutes();
-            void refreshModelInfo();
-            void this.refreshKinds?.();
-          };
-          atRow("agents", el(`mr-${prefix}-${part}`))(async () => {
-            const before = this.data[key]?.[step] ?? null;
-            await write(next);
-            return async () => {
-              await write(before);
-              if (root.isConnected && JSON.stringify(readModelRule(prefix)) === JSON.stringify(next)) {
-                restore(before);
-                el(`mr-${prefix}-a`).focus();
-              }
-            };
-          }, () => { if (root.isConnected && JSON.stringify(readModelRule(prefix)) === JSON.stringify(next)) restore(this.data[key]?.[step] ?? null); });
-        });
-      }
-    }
+    const host = el("global-model-table");
+    const table = mountModelTable(host, {
+      catalog: this.models?.agents || {}, global: this.data, write: put,
+      save: (...args) => {
+        host.after(el("settings-agents").querySelector(".setting-feedback"));
+        return save.agents(...args);
+      },
+      changed: () => {
+        void api("/api/models/seen", { method: "POST" }).catch(() => {});
+        void updateRoutes();
+        void refreshModelInfo();
+        void this.refreshKinds?.();
+      },
+    });
     const listStatus = models => models ? `Checked ${when(models.checked)}${models.stale ? ". The CLI is unavailable, so Foreman is showing its last list." : "."}` : "No model list is available. Check again to refresh it.";
     el("model-list-status").textContent = listStatus(this.models);
     action("models-refresh", async () => {
       const models = await api("/api/models?refresh=1");
       for (const agent of ["claude", "codex"]) if (models.agents?.[agent]?.some(m => m.id)) MODELS[agent] = models.agents[agent];
       this.models = models;
-      for (const step of MODEL_STEPS) {
-        setModelFields(step, step, readModelRule(step));
-        setModelFields(`small-${step}`, step, readModelRule(`small-${step}`), readModelRule(step));
-      }
+      table.render({ catalog: models.agents });
       const data = await api("/api/settings");
       for (const agent of ["codex", "claude"]) {
         const input = el("retry-limit-" + agent), active = input.value;
@@ -362,5 +341,6 @@ export const settings = {
       el("model-list-status").textContent = listStatus(models);
       await this.refreshKinds?.();
     }, el("model-list-status"));
+    return refreshModelInfo;
   },
 };

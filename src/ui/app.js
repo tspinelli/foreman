@@ -1322,7 +1322,6 @@ const MODELS = {
   ],
 };
 const RECOMMENDED = { plan: { claude: "opus", codex: "gpt-6.1-sol" }, execute: { claude: "sonnet", codex: "gpt-6.1-sol" }, review: { claude: "opus", codex: "gpt-6.1-sol" } };
-const MODEL_STEPS = ["plan", "execute", "review"];
 const modelStepName = (step) => ({ research: "Research", plan: "Planning", execute: "Coding", review: "Review" })[step];
 const modelLabel = (rule) => `${rule?.agent === "codex" ? "Codex" : "Claude"} ${rule?.model || "default"}`;
 function modelPicker(step, agent, model, prefix = step, inherit = "") {
@@ -1366,37 +1365,12 @@ function readModelRule(prefix) {
   const effort = document.getElementById(`mr-${prefix}-e`).value;
   return agent === "__inherit" || model === "__inherit" ? null : { agent, model, ...(effort ? { effort } : {}) };
 }
-function wireModelRule(prefix, step, inherited, inheritLabel = "Same as above") {
-  const agent = document.getElementById(`mr-${prefix}-a`), slot = document.getElementById(`mr-${prefix}-slot`);
-  const fallback = () => inherited?.();
-  const label = () => inherited ? `${inheritLabel} (currently ${modelLabel(fallback())})` : "";
-  bind(agent, "change", () => {
-    const a = agent.value === "__inherit" ? fallback().agent : agent.value;
-    const model = agent.value === "__inherit" ? "__inherit" : (MODELS[a] || []).some((m) => m.id === RECOMMENDED[step][a]) ? RECOMMENDED[step][a] : (MODELS[a] || [])[0]?.id || "";
-    slot.innerHTML = modelPicker(step, a, model, prefix, label());
-  });
-  bind(slot, "change", (e) => {
-    const model = e.target.value;
-    if (model === "__inherit") agent.value = "__inherit";
-    else if (agent.value === "__inherit") agent.value = fallback().agent;
-    const focused = e.target === document.activeElement;
-    slot.innerHTML = modelPicker(step, agent.value === "__inherit" ? fallback().agent : agent.value, model, prefix, label());
-    if (focused) slot.querySelector("select").focus();
-  });
-}
 function setModelFields(prefix, step, rule, inherited, inheritLabel = "Same as above") {
   const agent = document.getElementById(`mr-${prefix}-a`);
   agent.value = rule?.agent ?? "__inherit";
   const label = inherited ? (step === "research" ? inheritLabel : `${inheritLabel} (currently ${modelLabel(inherited)})`) : "";
   document.getElementById(`mr-${prefix}-slot`).innerHTML = modelPicker(step, rule?.agent || inherited?.agent || "claude", rule?.model ?? "__inherit", prefix, label);
   document.getElementById(`mr-${prefix}-e`).value = rule?.effort || "";
-}
-function refreshModelInheritance(prefix, step, inherited, inheritLabel = "Same as above") {
-  const agent = document.getElementById(`mr-${prefix}-a`), slot = document.getElementById(`mr-${prefix}-slot`);
-  const label = `${inheritLabel} (currently ${modelLabel(inherited)})`;
-  agent.querySelector('option[value="__inherit"]').textContent = label;
-  if (agent.value === "__inherit") slot.innerHTML = modelPicker(step, inherited.agent, "__inherit", prefix, label);
-  else slot.querySelector('option[value="__inherit"]').textContent = label;
 }
 // "Get help writing a rule": a short back-and-forth with a read-only agent; the result lands in the Rules box.
 function wireRuleHelp(p) {
@@ -1923,4 +1897,4 @@ async function start() {
 }
 const started = start();
 
-export { started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, MODEL_STEPS, modelLabel, modelRuleFields, readModelRule, wireModelRule, setModelFields, refreshModelInheritance, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, go, dragsFiles, loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateSentence, updateList, overviewError, remember, pmark, ticket, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll, chatFocused, markSeen, stateClass, stateWord, LIVE, fallbackText, statusSentence, actionsHtml, agentNote, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, refreshOnReconnect, render };
+export { started, routes, backlogControls, view, store, esc, folderPath, api, patch, pc, pdot, projectName, bind, allowanceSection, cacheUsage, section, tokens, dayLabel, tnum, knownTasks, current, trail, mountDiff, pollWhenVisible, setupModule, insightsModule, loadOverview, when, md, healthCard, cliUpdatesCard, selfUpdateCard, theme, setTheme, alertsOn, setReplyAlerts, notificationStatus, MODELS, modelLabel, modelRuleFields, readModelRule, setModelFields, routingRows, numberOptions, testFileLimits, timeOptions, pcOf, PROJECT_COLORS, jiraKeys, readProjectFields, paintJiraOptions, paintJiraPicker, wireRuleHelp, paintProjectConnections, go, dragsFiles, loadingLine, overviewDirty, overviewRequest, rememberDependencies, recentRows, updateSentence, updateList, overviewError, remember, pmark, ticket, waitingRow, steady, row, finishedRow, featuresModule, mergeReviewModule, researchModule, holdAnchor, unreadFor, hasPlan, readChatStorage, resetConsolePoll, chatFocused, markSeen, stateClass, stateWord, LIVE, fallbackText, statusSentence, actionsHtml, agentNote, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, refreshOnReconnect, render };

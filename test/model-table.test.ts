@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { clearedRule } from '../src/ui/model-table.js';
 import { storedTable } from '../src/core/model-table-load.ts';
 import type { ModelTable } from '../src/core/model-table.ts';
 import type { ModelCatalog } from '../src/core/models.ts';
@@ -209,6 +210,28 @@ test('model table matches current routing except Research-kind Code and Check', 
   assert.equal(modelRule(settings, foreman, 'code', 'medium', 'logic').model, 'gpt-6.2-sol', 'global Logic beats project Code');
   assert.equal(modelRule(settings, foreman, 'review', 'small', 'foreman'), foreman.model_rules_by_category?.foreman?.review,
     'Foreman-kind Review beats small Review and keeps the stored rule object');
+});
+
+test('cleared cells show the rule routing uses', () => {
+  const global = { ...settings, model_rules_small: { execute: codex('gpt-6-luna', 'low') } };
+  assert.equal(clearedRule(global, projectFixtures.foreman, 'code', 'small').label, "Same as this project's medium or large");
+  assert.equal(clearedRule(global, projectFixtures.shared, 'code', 'small').label, 'Same as global');
+  for (const own of [undefined, ...Object.values(projectFixtures)]) {
+    for (const row of ['plan', 'code', 'review'] as const) for (const size of sizes) {
+      for (const kind of [undefined, 'deps', 'logic'] as const) {
+        const column = size === 'small' ? 'small' : 'large';
+        const key = row === 'code' ? 'execute' : row;
+        const clearedGlobal = structuredClone(global);
+        const clearedProject = structuredClone(own ?? {}) as Project;
+        const source: Settings | Project = own ? clearedProject : clearedGlobal;
+        const rules = kind ? source.model_rules_by_category?.[kind] : column === 'small' ? source.model_rules_small : source.model_rules;
+        if (rules && !Array.isArray(rules)) delete rules[key];
+        const { rule } = clearedRule(global, own, row, column, kind);
+        assert.deepEqual(rule, modelRule(clearedGlobal, clearedProject, row, size, kind),
+          `${own ? 'project' : 'global'} ${kind ?? 'ordinary'} ${row} ${size}`);
+      }
+    }
+  }
 });
 
 test('stored Research model still routes the research step', () => {

@@ -974,6 +974,19 @@ html { overflow-anchor: none; }
 .setting-control :is(input, select, textarea) { max-width: 100%; }
 .setting-control input[type="checkbox"] { min-height: auto; }
 .setting-control .state { margin-inline-end: var(--s2); }
+#global-model-table, #project-model-table { container-type: inline-size; gap: var(--s2); }
+.model-grid { display: grid; grid-template-columns: 10rem repeat(2, minmax(0, 1fr)); gap: var(--s2) var(--s3); align-items: center; }
+.model-kinds { grid-template-columns: 10rem repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); padding-top: var(--s3); }
+.model-grid .hint { margin: 0; line-height: 1.35; }
+.model-cell { display: grid; grid-template-columns: minmax(0, 1fr) min(42%, 7.5rem); gap: var(--s1); align-items: center; }
+.model-cell select { font-size: .8125rem; padding-inline: var(--s2) var(--s5); background-position: right var(--s2) center; }
+.model-cell > span { display: none; }
+@container (max-width: 49rem) {
+  .model-grid { grid-template-columns: minmax(0, 1fr); }
+  .model-grid .model-heading { display: none; }
+  .model-cell { grid-template-columns: min(22%, 7rem) minmax(0, 1fr) min(30%, 7.5rem); }
+  .model-cell > span { display: block; }
+}
 .setting-feedback:has([data-save-status]:empty):has([data-undo-setting][hidden]) { display: none; }
 #machine-reading .rows li { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .settings-layout > *, #pe > *, #pe .form > * { min-width: 0; }
