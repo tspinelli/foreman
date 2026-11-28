@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Alerts } from '../src/server/alerts.ts';
 import { historySummary } from '../src/server/machine-page.ts';
 import { renderMachine } from '../src/ui/page-machine.js';
 import { shadowJob, shadowReading } from '../src/worker/scheduler-shadow.ts';
@@ -28,6 +29,35 @@ test('Machine renders Mac readings, jobs, history, and the shadow comparison', (
     'class="machine-allowed"', 'class="machine-server"', '<circle', '40%', 'Task slots are full.', '1 min sooner in shadow',
     'Core budget exceeded.', 'Field Guide', 'Tasks at once', 'The cache needs attention.', (600000).toLocaleString(),
     'fseventsd', '95% of one CPU core', `${(4.3).toLocaleString()} GB before and ${(1.1).toLocaleString()} GB after`, '<details class="adv"><summary>System process readings']) assert.ok(html.includes(text), text);
+});
+
+test('Machine shows warning trials and offers silence only for the three cache thresholds', async t => {
+  const { store, json } = await fixture(t);
+  let now = Date.UTC(2026, 10, 27, 12);
+  const alerts = new Alerts(store, { async sendForemanNotice() { return false; } }, { now: () => now });
+  await alerts.report('cache-indexing', { firing: true, value: 'Indexing allowed', text: 'Spotlight can index the cache.' });
+  for (let i = 0; i < 3; i++, now += 86_400_000) {
+    await alerts.report('cache-backup', { firing: true, value: 'Included', text: 'Time Machine is backing up the cache.' });
+  }
+  const page = async () => {
+    const response = await json('/api/machine/page');
+    assert.equal(response.status, 200);
+    return renderMachine(response.data);
+  };
+  const act = (id: string, action: string) => json('/api/alerts', 'POST', { id, action });
+  const html = await page();
+  for (const text of ['Warnings and limits', 'Being tried out since', 'Needs your look: fired on 3 days', 'Sends at once, cannot be silenced',
+    'Limit 25 GB', 'Last fired:', 'Last sent:', '<details class="adv"><summary>Trial message for Spotlight can index the cache',
+    'Looks right, allow messages', 'Last seen: Never']) assert.ok(html.includes(text), text);
+  assert.deepEqual([...html.matchAll(/data-alert-id="([^"]+)" data-alert-action="silence" aria-pressed="false"/g)].map(match => match[1]),
+    ['cache-backup', 'cache-indexing', 'cache-size']);
+  assert.deepEqual(await act('scheduler-idle', 'silence'), { status: 400, data: { error: 'Safety alarms cannot be silenced.' } });
+  assert.equal((await act('cache-indexing', 'seen')).status, 200);
+  assert.match(await page(), /Can send messages/);
+  assert.equal((await act('cache-indexing', 'silence')).status, 200);
+  assert.match(await page(), /data-alert-id="cache-indexing" data-alert-action="unsilence" aria-pressed="true"/);
+  assert.equal((await act('cache-indexing', 'unsilence')).status, 200);
+  assert.match(await page(), /data-alert-id="cache-indexing" data-alert-action="silence" aria-pressed="false"/);
 });
 
 test('Machine history keeps minute peaks and idle waits while using raw readings for totals', () => {

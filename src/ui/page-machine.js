@@ -92,7 +92,29 @@ function cachePanel(cache, pruning, topProcess) {
     </details>`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, scheduler = "old", scheduler_notice, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one }) {
+function warningsPanel(alerts) {
+  const stamp = value => value == null ? "Never" : esc(new Date(value).toLocaleString());
+  return `<p class="hint">Warnings in trial record what they would send. You can allow messages, or Foreman can do so after seven quiet days. A warning that fires on three days needs your review. Silence pauses messages for that warning. Safety alarms can send immediately and cannot be silenced. A continuing warning or alarm can send once a day. A new incident can send as soon as it fires.</p>
+    ${list(alerts, ({ id, title, measure, value, firing, lastSeenOnly, lastFiredAt, lastSentAt, trial, canSilence, silenced }) => {
+      const trying = trial && trial.endedAt == null;
+      const status = !canSilence ? "Sends at once, cannot be silenced"
+        : trying ? (trial.days.length >= 3 ? "Needs your look: fired on 3 days" : "Being tried out since " + stamp(trial.startedAt))
+        : silenced ? "Silenced" : "Can send messages";
+      return `<div class="prose">
+        <strong>${esc(title)}</strong>
+        <p>${lastSeenOnly ? `Last seen: ${stamp(lastFiredAt)}` : [measure, value, canSilence && firing ? "Firing now" : ""].filter(Boolean).map(esc).join(". ")}</p>
+        <p class="hint">${status}.${trying && silenced ? " Silenced." : ""}</p>
+        <p class="hint">${lastSeenOnly ? "" : `Last fired: ${stamp(lastFiredAt)}. `}Last sent: ${stamp(lastSentAt)}.</p>
+        ${trial?.text ? `<details class="adv"><summary>Trial message for ${esc(title)}</summary><p class="prose">${esc(trial.text)}</p><p class="hint">Recorded ${trial.count} ${trial.count === 1 ? "time" : "times"} during the trial.</p></details>` : ""}
+        ${canSilence ? `<div class="actions flush">
+          ${trying ? `<button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="seen" aria-label="Looks right, allow messages for ${esc(title)}">Looks right, allow messages</button>` : ""}
+          <button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="${silenced ? "unsilence" : "silence"}" aria-pressed="${Boolean(silenced)}" aria-label="${silenced ? "Turn back on" : "Silence"} messages for ${esc(title)}">${silenced ? "Turn back on" : "Silence"}</button>
+        </div>` : ""}
+      </div>`;
+    }, "No warnings are listed yet. Keep this page open for the next reading.")}`;
+}
+
+export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, scheduler = "old", scheduler_notice, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [] }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
@@ -101,6 +123,7 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
   const card = (title, content) => `<section class="card stack"><h2>${title}</h2>${content}</section>`;
   return `${card("Now", nowPanel(reading, cpu_percent, load_one))}
     ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
+    ${card("Warnings and limits", warningsPanel(alerts))}
     ${card("Running", list(running, job => {
       const usual = costs.find(cost => cost.project === job.project && cost.kind === job.kind)?.usualSeconds;
       return `<div>${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><span>${duration(now - job.at)} running. Usual time: ${duration(usual == null ? null : usual * 1000)}.</span>`;
@@ -162,14 +185,20 @@ export const machine = {
     this.cleanup = () => { clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
     document.addEventListener("visibilitychange", visible);
     content.addEventListener("click", async event => {
-      const button = event.target.closest("[data-machine-front]");
+      const button = event.target.closest("[data-machine-front], [data-alert-action]");
       if (!button || moved) return;
       moved = true;
       button.disabled = true;
       delete feedback.dataset.refreshError;
       try {
-        const result = await api("/api/machine/front", { method: "POST", body: { id: button.dataset.machineFront } });
-        feedback.textContent = result.scheduler === "new" ? "Moved to the front of the queue." : "Moved to the front of the shadow comparison.";
+        const action = button.dataset.alertAction;
+        if (action) {
+          await api("/api/alerts", { method: "POST", body: { id: button.dataset.alertId, action } });
+          feedback.textContent = action === "silence" ? "Messages silenced." : action === "unsilence" ? "Messages turned back on." : "Trial marked as seen.";
+        } else {
+          const result = await api("/api/machine/front", { method: "POST", body: { id: button.dataset.machineFront } });
+          feedback.textContent = result.scheduler === "new" ? "Moved to the front of the queue." : "Moved to the front of the shadow comparison.";
+        }
       } catch (error) {
         feedback.textContent = error.message;
       } finally {

@@ -19,6 +19,7 @@ import { checkProvider, providerLines, providerNotices, providerView } from './p
 import { providerState } from '../worker/providers.ts';
 import { mapReviewState } from '../core/map-usage.ts';
 import { waitingItems } from './waiting.ts';
+import { Alerts, schedulerAlerts } from './alerts.ts';
 import { CacheHealth } from './cache-health.ts';
 import { HealthCheck } from './health.ts';
 import { CliUpdates } from './cli-updates.ts';
@@ -45,7 +46,6 @@ import { proposeReviewRule } from './review-suggestions.ts';
 import { machineCosts } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
 import { providerQueueNotices } from '../worker/provider-levels.ts';
-import { providerNoticeDestinations } from '../core/settings.ts';
 import { shadowReport } from '../worker/scheduler-shadow.ts';
 import { machineReport, readMachine } from '../worker/machine.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
@@ -137,14 +137,14 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   let ui = uiSnapshot(uiDir);
   const uiVersions = new Map([[ui.version, ui.files]]);
   const stream = new LiveStream(store);
-  const onSchedulerNotice = (message?: string) => {
+  const alerts = new Alerts(store, telegram, { changed: () => stream.refreshOverview() });
+  const onSchedulerNotice = (message?: string, kind?: string) => {
     stream.refreshOverview();
-    if (!message) return;
-    void providerNoticeDestinations(store).then(destinations =>
-      Promise.allSettled([...destinations.values()].map(project => telegram.sendForemanNotice(project, message))))
-      .catch(error => store.changes.emit('warning', String(error)));
+    const report = message ? alerts.report(kind, { firing: true, value: 'Firing', text: message })
+      : Promise.all(schedulerAlerts.map(id => alerts.report(id, { firing: false, value: 'Clear' })));
+    void report.catch(error => store.changes.emit('warning', String(error)));
   };
-  const cacheHealth = new CacheHealth(store, telegram, () => stream.refreshOverview(), () => cleanup.failure());
+  const cacheHealth = new CacheHealth(store, alerts, () => cleanup.failure());
   const contextCache = new Map<string, { value: ReturnType<typeof projectContext>; expires: number }>();
   const onStoreChange = (change: Change) => {
     stages.changed(change);
@@ -222,11 +222,11 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   }, releasing: () => releases.alive, restartBlocked, restartBusy, restartWork, resume: resumeAfterRestartCheck });
   async function readOverview() {
     const records = store.listTaskSummaries(undefined, task => task);
-    const [waiting, overview, notices, providers, tasks] = await Promise.all([
+    const [waiting, overview, notices, providers, tasks, alertNotices] = await Promise.all([
       waitingItems(store), store.overview(task => task, records), models.notices(),
       Promise.all([store.readSettings(), records])
         .then(([settings, tasks]) => providerState(store, settings, false, tasks)),
-      records,
+      records, alerts.notices(),
     ]);
     const modern = (await store.readSettings()).scheduler === 'new';
     const schedulerWarnings = [schedulerNotice(store), ...(modern ? providerQueueNotices(store) : [])].filter(Boolean).map(text => ({ kind: 'machine', text, href: '/machine' }));
@@ -238,7 +238,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     ]);
     const landedReleases = cuts.filter(cut => cut && Date.parse(cut.at) >= today && Date.parse(cut.at) <= now);
     const { checked_at, items } = healthView;
-    return { ...overview, ...staged, scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...cacheHealth.notices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
+    return { ...overview, ...staged, scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -310,12 +310,18 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (path === '/api/projects/setup-draft' && method === 'POST') return send(res, await draftSetup(store, await body(req)));
     if (path === '/api/projects' && method === 'POST') return send(res, { project: await store.saveProject(await body(req)) }, 201);
     if (path === '/api/machine/page' && method === 'GET') {
-      const [page, reading] = await Promise.all([machinePage(store), readMachine()]);
+      const [page, reading, warnings] = await Promise.all([machinePage(store), readMachine(), alerts.view()]);
       const prepared_pruning = await Promise.all(page.projects.map(async project => ({
         project: project.name, ...await preparedPruneReport(store, project.id).catch(() => undefined),
       })));
       return send(res, { ...page, cpu_percent: reading.cpuPercent, load_one: reading.load[0], top_process: reading.topProcess, cache: cacheHealth.report,
-        prepared_pruning: prepared_pruning.filter(row => row.at) });
+        prepared_pruning: prepared_pruning.filter(row => row.at), alerts: warnings });
+    }
+    if (path === '/api/alerts' && method === 'POST') {
+      const { id, action } = await body(req);
+      await alerts.act(id, action);
+      stream.refreshOverview();
+      return send(res, { ok: true });
     }
     if (path === '/api/machine/front' && method === 'POST') {
       const { id } = await body(req);

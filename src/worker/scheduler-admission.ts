@@ -16,7 +16,7 @@ type Services = {
   budget: () => Promise<SchedulerBudget>;
   mode: () => Promise<Mode>;
   fallBack: () => Promise<boolean>;
-  notice: (text: string) => void;
+  notice: (text: string, kind: 'scheduler-idle' | 'scheduler-fallback' | 'scheduler-error') => void;
   clearNotice?: () => void;
 };
 
@@ -107,7 +107,7 @@ export class SchedulerAdmission {
 
   #reportError(message: string, error: unknown) {
     const reason = message + '. ' + String(error).split('\n')[0];
-    if (this.#reportedErrors.get(message) !== reason) this.services.notice(reason);
+    if (this.#reportedErrors.get(message) !== reason) this.services.notice(reason, 'scheduler-error');
     this.#reportedErrors.set(message, reason);
     this.#error = reason;
   }
@@ -153,14 +153,14 @@ export class SchedulerAdmission {
     const age = now - this.#idleSince;
     const reason = this.#error ?? waiting[0].reason;
     if (age >= 120_000 && !this.#warned) {
-      this.services.notice(`Foreman has work waiting and no jobs running for two minutes. ${waiting[0].label}. ${reason}`);
+      this.services.notice(`Foreman has work waiting and no jobs running for two minutes. ${waiting[0].label}. ${reason}`, 'scheduler-idle');
       this.#warned = true;
     }
     this.#newIdleSince = mode === 'new' ? this.#newIdleSince ?? now : undefined;
     if (this.#newIdleSince !== undefined && now - this.#newIdleSince >= 600_000) {
       try {
         if (await this.services.fallBack()) {
-          this.services.notice(`Foreman switched back to the old scheduler after ten minutes without a job starting. ${reason}`);
+          this.services.notice(`Foreman switched back to the old scheduler after ten minutes without a job starting. ${reason}`, 'scheduler-fallback');
           this.#resetIdle();
           return this.#mode = 'old';
         }
@@ -198,10 +198,10 @@ export function liveScheduler(store: ForemanStore, budget = () => machineBudget(
       budget,
       fallBack: () => store.restoreOldScheduler(),
       clearNotice,
-      notice: text => {
+      notice: (text, kind) => {
         clearTimeout(expiry);
         notices.set(store, text);
-        store.changes.emit('scheduler-notice', text);
+        store.changes.emit('scheduler-notice', text, kind);
         expiry = setTimeout(clearNotice, 120_000).unref();
       },
     });

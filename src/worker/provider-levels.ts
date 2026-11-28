@@ -93,7 +93,7 @@ export function providerQueued(store: ForemanStore, agent: Agent, until = 0) {
   const sameIncident = previous && now < (previous.until > previous.seen ? previous.until : previous.seen + queueWindow);
   queued[agent] = { seen: now, until: Math.max(until, sameIncident ? previous.until : 0) };
   notices.set(store, queued);
-  if (!sameIncident) store.changes.emit('scheduler-notice', providerWaitReason(agent));
+  if (!sameIncident) store.changes.emit('scheduler-notice', providerWaitReason(agent), 'provider-turns');
 }
 
 export function providerQueueNotices(store: ForemanStore) {
