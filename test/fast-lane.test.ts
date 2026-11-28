@@ -43,10 +43,20 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
     } });
     try {
       await worker.start();
-      const deadline = Date.now() + 60000;
-      while (!task.needs_you && Date.now() < deadline) {
-        await delay(40);
-        task = await store.getTask(task.id);
+      const waitForOwner = async () => {
+        const deadline = Date.now() + 60000;
+        while (!task.needs_you && Date.now() < deadline) {
+          await delay(40);
+          task = await store.getTask(task.id);
+        }
+      };
+      await waitForOwner();
+      if (scenario === 'full') {
+        assert.equal(task.state, 'plan-ready', task.needs_you_reason);
+        const approved = await store.transition(task.id, 'approve');
+        assert.ok(approved.ok);
+        task = approved.task;
+        await waitForOwner();
       }
       const events = await store.readEvents(task.id), runs = await store.readRuns(task.id);
       assert.equal(task.state, 'ready', task.needs_you_reason);

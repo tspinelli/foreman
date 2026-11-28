@@ -999,6 +999,18 @@ test('scenario: project chat reports the test queue while a read-only question s
   assert.equal((await until(() => replies(editId), 15000)).state, 'answered');
 });
 
+test('scenario: a small plan waits for approval when the owner chose Full process', async t => {
+  const { store, task: automatic } = await fixture(t);
+  const owner = await store.createTask('trial', { title: 'Fix the answer', request: automatic.request, lane: 'full' });
+  for (const [task, expected] of [[owner, 'plan-ready'], [automatic, 'queued']] as const) {
+    assert.equal(task.lane, 'full');
+    assert.ok((await store.transition(task.id, 'start-planning')).ok);
+    await store.updateTask(task.id, current => ({ ...current, size: 'small' }));
+    assert.ok((await store.transition(task.id, 'plan-ready')).ok);
+    assert.equal((await store.getTask(task.id)).state, expected);
+  }
+});
+
 test('scenario: an ordered suggestion waits for landing and asks for approval even for a small plan', async t => {
   const f = await fixture(t);
   const remote = join(f.root, 'remote.git');

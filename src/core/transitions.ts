@@ -75,7 +75,9 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if ((action === 'start' || action === 'research') && task.after?.length) state = undefined;
   if (action === 'queue' && task.state === 'planning' && task.size === 'small' && !task.jira_key) state = 'queued';
   if (action === 'accept' && task.state === 'stuck' && !task.kind && task.needs_you_reason === 'The agent finished without changing anything.' && !task.mismatch && !task.landing && (task.gates || []).every(g => ['passed', 'skipped'].includes(g.status))) state = 'landing';
-  if (action === 'plan-ready' && task.state === 'planning' && !task.after_hint?.length && !task.plan_findings?.length && (task.replan ? task.replan.same_scope : task.size === 'small' && !task.jira_key && !task.from_research && !task.suggested_from || task.auto_plan)) state = 'queued'; // Jira tickets always wait for the owner to read the plan
+  if (action === 'plan-ready' && task.state === 'planning' && !task.after_hint?.length && !task.plan_findings?.length &&
+      (task.replan ? task.replan.same_scope : task.auto_plan || task.size === 'small' &&
+        !(task.lane === 'full' && task.lane_source === 'owner') && !task.jira_key && !task.from_research && !task.suggested_from)) state = 'queued';
   if (action === 'accept-anyway' && !task.gates?.some(g => g.status === 'failed' && (task.state === 'decision' ? task.decision?.gate === g.key : g.rounds === 2 && task.needs_you_reason.startsWith(`${g.name} still fails after two fix attempts:`) || task.needs_you_reason.startsWith(`${g.name} still fails, and the fix attempt changed nothing,`) || g.detail.startsWith("The check itself couldn't run:") && task.needs_you_reason === g.detail || (task.landing || task.worker?.landing_fix?.gate === g.key) && task.needs_you_reason.startsWith(landingCheckStop)))) state = undefined;
   if (task.feature_work) {
     const allowed = task.feature_work.action === 'try' ? ['cancel'] :
