@@ -146,6 +146,17 @@ test('each hiccup uses its declared retry steps and then gives up', () => {
   }
 });
 
+test('createTask refuses to save a task prepared in the stuck state', async t => {
+  const { store } = await fixture(t);
+  const state: Task['state'] = 'stuck';
+
+  await assert.rejects(store.createTask('trial', { title: 'Direct stop', request: '' }, task => ({ ...task, state })), {
+    name: ForemanError.name,
+    message: 'A task can only be stopped through the stop sorter.',
+  });
+  assert.deepEqual(await store.listTasks(), []);
+});
+
 test('updateTask refuses to save a newly stuck state', async t => {
   const { store } = await fixture(t);
   const { id } = await store.createTask('trial', { title: 'Direct stop', request: '' });

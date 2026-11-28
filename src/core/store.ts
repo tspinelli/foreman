@@ -548,6 +548,7 @@ export class ForemanStore {
         task.landing = { checks_pending: true };
       }
       if (prepare) task = prepare(task);
+      if (task.state === 'stuck') throw new ForemanError('A task can only be stopped through the stop sorter.');
       // Prepared children and chat hand-offs already have their own plan or workflow.
       if (!prepare && !task.kind && !task.reverts && !proposalId && !task.jira_key && task.source === 'direct') {
         if (input.lane === 'fast' && p.fast_lane?.off) throw new ForemanError('Quick changes are turned off in Project settings. Choose Full process.');

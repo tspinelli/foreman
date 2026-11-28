@@ -467,9 +467,10 @@ test('project stages stay lightweight while board stages reuse cached task histo
   // The live stream can read events in response to filesystem notifications independently of HTTP.
   store.close();
   const task = await store.createTask('ibird-react', { title: 'Stopped at review', request: '' }, row => ({
-    ...row, state: 'stuck', needs_you: true, needs_you_reason: 'Review found a blocker.',
+    ...row, state: 'checking',
     gates: [{ key: 'review', name: 'Review', why: '', detail: '', rounds: 1, status: 'failed' }],
   }));
+  assert.ok((await store.transition(task.id, 'stuck', 'Review found a blocker.')).ok);
   store.changes.emit('change', { path: join(await store.path('projects', 'ibird-react', 'tasks'), task.id), external: true, taskId: task.id });
   const events = t.mock.method(store, 'readEvents');
   const runs = t.mock.method(store, 'readRuns');
