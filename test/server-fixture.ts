@@ -7,6 +7,8 @@ import { once } from 'node:events';
 import type { Agent } from 'node:http';
 import { ForemanStore } from '../src/core/index.ts';
 import { createServer } from '../src/server/app.ts';
+import { MorningSummary } from '../src/server/summary.ts';
+import { recordProviderProbe } from '../src/worker/providers.ts';
 import { memoryAgent, httpFetch } from './http-fixture.ts';
 
 export async function fixture(t: test.TestContext, options: (store: ForemanStore) => Parameters<typeof createServer>[1] = () => ({})) {
@@ -15,8 +17,15 @@ export async function fixture(t: test.TestContext, options: (store: ForemanStore
   await store.writeProject({ ...await store.getProject('ibird-react'), repo: dir, shared_rules: '' });
   const settings = await store.readSettings();
   const cli = { command: process.execPath, args: [join(import.meta.dirname, 'fixtures/agent.mjs')] };
-  await store.writeSettings({ ...settings, worker: { ...settings.worker, executables: { codex: cli, claude: cli }, worktree_root: join(dir, 'worktrees') } });
+  const fixtureSettings = { ...settings, worker: { ...settings.worker, executables: { codex: cli, claude: cli }, worktree_root: join(dir, 'worktrees') } };
+  await store.writeSettings(fixtureSettings);
+  // Explicit summary ticks use healthy fake providers.
+  for (const agent of ['codex', 'claude'] as const) {
+    await recordProviderProbe(store, fixtureSettings, agent, { installed: true, signed_in: true, version: '1.0.0' });
+  }
   const services = options(store);
+  // Tests drive summary ticks explicitly. A startup tick can race seeded alerts and teardown.
+  t.mock.method(MorningSummary.prototype, 'start', () => {});
   const server = createServer(store, { ...services, models: { codex: '/usr/bin/false', claude: '/usr/bin/false', ...services?.models }, loginItem: { home: dir, checkout: dir, launchctl: '/usr/bin/false', loginPath: '/usr/bin:/bin', exit: () => {}, ...services?.loginItem } });
   const cleanups: (() => void | Promise<void>)[] = [];
   const beforeClose = (cleanup: () => void | Promise<void>) => cleanups.push(cleanup);
