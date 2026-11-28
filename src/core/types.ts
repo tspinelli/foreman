@@ -72,7 +72,7 @@ export interface ReviewRecord {
   generated_paths?: string[]; reused_from?: string; previous_id?: string; resolved?: number[]; withdrawn?: number[];
 }
 export interface TryTarget { name: string; full: string; fast?: string; native?: string[] }
-export const mapOn = (project: Project) => project.project_map ?? ['ibird-react', 'db'].includes(project.id);
+export const mapOn = (project: Project) => project.project_map ?? ['ibird-react', 'db-manager'].includes(project.id);
 export interface Project {
   fast_lane?: { off?: boolean; lines?: number; files?: number };
   project_map?: boolean;

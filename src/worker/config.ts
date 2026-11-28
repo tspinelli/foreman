@@ -145,7 +145,7 @@ export function sensitivePath(project: Project, file: string): boolean {
 function sensitiveWord(project: Project, file: string) {
   // Split camelCase, punctuation and path segments; do not match auth inside author.
   const parts = file.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase();
-  return (project.gates?.sensitive ?? sensitiveDefaults).find(word => {
+  return (project.gates?.sensitive?.length ? project.gates.sensitive : sensitiveDefaults).find(word => {
     const escaped = word.toLowerCase().replace(/^[^a-z0-9]+/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return new RegExp(`(?:^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`).test(parts) || new RegExp(`(?:^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`).test(file.toLowerCase());
   });
