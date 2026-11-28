@@ -1,9 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openBrowser } from '../src/worker/devtools.ts';
+import { demoNetworkFlags, openBrowser } from '../src/worker/devtools.ts';
 
 const origin = 'http://127.0.0.1:4399';
 const png = Buffer.from('screenshot');
+
+test('Chrome exempts the demo host from resolver blocking and only the demo origin from proxying', () => {
+  assert.deepEqual(demoNetworkFlags(origin), [
+    '--proxy-server=127.0.0.1:9',
+    '--proxy-bypass-list=<-loopback>;http://127.0.0.1:4399',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+  ]);
+});
 
 function fakeBrowser(ignore?: string) {
   const calls: { id: number; method: string; params?: any; sessionId?: string }[] = [];

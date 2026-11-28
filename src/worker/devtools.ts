@@ -13,13 +13,21 @@ type BrowserDeps = {
   callMs?: number;
 };
 
+export function demoNetworkFlags(origin: string) {
+  return [
+    '--proxy-server=127.0.0.1:9',
+    '--proxy-bypass-list=<-loopback>;' + origin,
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ' + new URL(origin).hostname,
+  ];
+}
+
 const realDeps: BrowserDeps = {
   async launch(browser, origin, profile, options) {
     const controller = new AbortController();
     const signal = AbortSignal.any([options.signal, controller.signal]);
     const exited = new AbortController();
     const done = runProcess(browser, ['--headless', '--disable-gpu', '--no-first-run', '--use-mock-keychain', '--password-store=basic', '--disable-background-networking',
-      '--proxy-server=127.0.0.1:9', '--proxy-bypass-list=<-loopback>;' + origin, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
+      ...demoNetworkFlags(origin),
       '--user-data-dir=' + profile, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', 'about:blank'],
       { ...options, background: true, signal }).then(() => exited.abort(), () => exited.abort());
     const stop = async () => { controller.abort(); await done; };
