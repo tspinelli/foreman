@@ -22,6 +22,7 @@ const done = value => {
       tests_added: 0, outside_request: '',
     };
     if (!request.includes('missing-check-steps') || prompt.includes('FOREMAN_CHECK_STEPS_ONLY')) Object.assign(value, { check_steps: ['Open the answer screen. Expect 42.'], watch_for: ['Other answers still open.'] });
+    if (request.includes('owner-only-rule')) value.check_steps.push('Open the question. Expect its title.', 'Open the board. Expect the task card.');
   }
   if (step === 'review' && value.blocking && prompt.includes('This is a fix review.')) {
     const earlier = prompt.split(/Previous blocking findings at [^\n]+:\n/).at(-1).split('This is a fix review.')[0];

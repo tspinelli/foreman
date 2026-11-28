@@ -1,3 +1,4 @@
+import { ownerCheckSteps } from '../core/owner-checks.ts';
 import { access, mkdir, mkdtemp, readFile, rm, rmdir, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
@@ -26,7 +27,7 @@ type Side = 'before' | 'after';
 const variants = [1280, 390].flatMap(width => (['light', 'dark'] as const).map(theme => ({ width, theme })));
 type RouteTable = { pageFiles: Record<string, string>; pagePaths: Record<string, string>; ownScreenFiles: Record<string, boolean>; pageActions: PageActions };
 const fallback: RouteTable = { pageFiles: {}, pagePaths: { home: '/', project: '/p/{project}', task: '/t/{task}' }, ownScreenFiles: {}, pageActions: {} };
-const ownScreen = 'This change affects drawing, animation or layout. A headless browser cannot show how it feels on your display. Open Try it (it uses the large demo) and check it on your screen.';
+const ownScreen = 'On your screen: On a test copy (Try it), inspect the changed page and confirm the drawing, animation or layout looks right on your display.';
 const uiFile = (file: string) => !testPath(file) && /(?:^|\/)ui\/|\.(?:css|html|jsx|tsx|vue|svelte)$/i.test(file);
 const localPath = (path: unknown): path is string => typeof path === 'string' && /^\/(?!\/)/.test(path) && !/[\\\x00-\x1f\x7f]/.test(path);
 
@@ -210,7 +211,6 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
     clearTimeout(timer);
     timer = setTimeout(expire, Math.max(0, end - Date.now())).unref();
     check.own_screen = await needsOwnScreen(task, files, table, signal);
-    if (check.own_screen) check.notes.push(ownScreen);
     const command = project.try?.find(target => target.full.includes('{port}'))?.full;
     if (!command) throw new Error('This project needs a Try it command that serves pages on {port}.');
     const root = await store.path('cache', 'page-check', task.id);
@@ -265,5 +265,5 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
 
 export function savePageCheck(task: Task, check?: PageCheck) {
   const steps = (task.check_steps ?? []).filter(step => step !== ownScreen);
-  return { ...task, page_check: check, check_steps: check?.own_screen ? [...steps, ownScreen] : steps };
+  return { ...task, page_check: check, check_steps: check?.own_screen && !steps.some(step => step.startsWith('On your screen:')) ? ownerCheckSteps([...steps.slice(0, 2), ownScreen]) : steps };
 }

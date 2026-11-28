@@ -1,3 +1,4 @@
+import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
 import { Paused, verifyJobs } from './verify-jobs.ts';
 import { evaluateGate } from './verify-gate.ts';
 import { providerQueued } from './provider-levels.ts';
@@ -79,7 +80,7 @@ async function runAvailableAgent(store: ForemanStore, settings: Settings, option
   }
 }
 const researchSlug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'question';
-import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary } from './prompts.ts';
+import { promptContext, promptFor, troubleshootingPrompt, agentBuildBoundary, ownerCheckInstructions } from './prompts.ts';
 function dependencyIds(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 10 && value.every(id => typeof id === 'string' && /^[a-z0-9]+-\d{4}$/.test(id));
 }
@@ -181,7 +182,6 @@ async function planPodSection(project: Project, tree: string, cwd: string, files
   }
   return sections.length ? '\n\n## Native dependencies\n\nThese are provisional. Actual old and new versions appear in the result and diff after Foreman prepares the copy.\n\n' + sections.join('\n\n') : '';
 }
-const ownerChecks = (result: CodeResult) => `How to check it:\n${result.check_steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}\n\nAlso watch for:\n${result.watch_for.length ? result.watch_for.map(step => `- ${step}`).join('\n') : 'No nearby behaviour identified.'}`;
 const codeResult = (value: any, requireSteps = true): CodeResult => {
   if (!value || typeof value.summary !== 'string' || !value.summary.trim() || typeof value.how_to_test !== 'string' || !Array.isArray(value.learned) || !value.learned.every((s: unknown) => typeof s === 'string')) throw new Error('The agent did not return the required result JSON.');
   if (requireSteps && !hasCheckSteps(value)) throw new Error('The agent did not supply steps for checking the app.');
@@ -1180,11 +1180,11 @@ export class Worker {
     if (!result) throw new Error('No saved result was found; retry to run the code step again.');
     const outcomes = gateOutcomes(task);
     const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
-    await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     await saveTopicLearnings(this.store, project.id, result.learned, task.plan);
     task = await this.#task(ctx);
     const check = await runPageCheck(this.store, project, task, ctx.controller.signal, this.#capturePage);
     if (check || task.page_check) await this.#save(ctx, t => savePageCheck(t, check));
+    await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(task)}\n\nBranch: \`${task.branch}\`\nBase: \`${task.base}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${outcomes}` }));
     if (check) await this.#event(ctx.id, 'page-check', check.notes.at(-1) ?? 'Captured the changed pages on both copies.');
     await this.#move(ctx, 'ready');
   }
@@ -1970,13 +1970,13 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   async #codingResult(ctx: Context, project: Project, step: 'code' | 'fix', cwd: string, extra = '', completed?: CodeResult): Promise<CodeResult> {
     let value = completed ?? await this.#agent(ctx, project, step, cwd, extra);
     if (!hasCheckSteps(value)) {
-      const supplied = await this.#agent(ctx, project, 'code', cwd, `FOREMAN_CHECK_STEPS_ONLY: Do not edit files. Supply the missing owner instructions for the completed change. Return STRICT JSON only: {"check_steps":["Open this screen, tap this, expect this"],"watch_for":["Nearby behaviour to check"]}. At least one check step is required.\nCompleted result:\n${JSON.stringify(value)}`, true);
+      const supplied = await this.#agent(ctx, project, 'code', cwd, `FOREMAN_CHECK_STEPS_ONLY: Do not edit files. Supply the missing owner instructions for the completed change. Return STRICT JSON only: {"check_steps":["Open this screen, tap this, expect this"],"watch_for":["Nearby behaviour to check"]}. At least one check step is required. ${ownerCheckInstructions}\nCompleted result:\n${JSON.stringify(value)}`, true);
       value = { ...value, check_steps: supplied?.check_steps, watch_for: supplied?.watch_for };
     }
     const result = codeResult(value);
-    const ownerSteps = (await this.#task(ctx)).check_steps?.filter(text => text.startsWith('Needs a device check: ')) ?? [];
-    result.check_steps = [...new Set([...result.check_steps, ...ownerSteps])];
-    return result;
+    const task = await this.#task(ctx);
+    if (step === 'fix' && /^The requested work is already in the task copy\./i.test(result.summary)) result.summary = task.worker?.result?.summary ?? result.summary;
+    return { ...result, check_steps: ownerCheckSteps([...(task.check_steps?.filter(text => /^(?:On your screen|Needs a device check):/.test(text)) ?? []), ...result.check_steps]), watch_for: ownerWatchFor(result.watch_for) };
   }
   async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> {
     const task = await this.#task(ctx);

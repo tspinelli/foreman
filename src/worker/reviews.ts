@@ -1,3 +1,4 @@
+import { ownerCheckSteps } from '../core/owner-checks.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -367,7 +368,7 @@ export async function runReview(host: ReviewHost, ctx: Context, project: Project
       : [...ownerChecks].map(text => 'Needs a device check: ' + text);
     record.notes = [...new Set<string>([...review.notes, ...ownerSteps])];
     if (ownerSteps.length) await host.save(ctx, current => {
-      current.check_steps = [...new Set([...(current.check_steps ?? []), ...ownerSteps])];
+      current.check_steps = ownerCheckSteps([...ownerSteps, ...(current.check_steps ?? [])]);
       if (current.worker!.result) current.worker!.result.check_steps = current.check_steps;
       return current;
     });

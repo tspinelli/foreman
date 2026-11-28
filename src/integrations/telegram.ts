@@ -1,3 +1,4 @@
+import { ownerChecks } from '../core/owner-checks.ts';
 import { collect, inBacklog, parseRequest, render, scope, visibleProjects, type Kind, type Live } from './telegram-lists.ts';
 import { fallbackTitle, inferIntake } from '../worker/intake.ts';
 import { getProposal, listProposals } from '../core/proposals.ts';
@@ -142,8 +143,7 @@ function taskNotice(task: Task, project: string, staged: ReturnType<typeof taskS
   if (task.state === 'ready') {
     const { working_ms, waiting_ms } = staged.stage_time;
     const summary = plainLines(task.result.split(/^[ \t]*(?:How to check it:|Branch:)/m, 1)[0]);
-    const steps = task.check_steps?.map((step, i) => `${i + 1}. ${plainLines(step)}`);
-    return fitNotice([header], [steps?.length ? `How to check it:\n${steps.join('\n')}` : '',
+    return fitNotice([header], [ownerChecks({ check_steps: task.check_steps?.map(plainLines), watch_for: task.watch_for?.map(plainLines) }),
       `${telegramMinutes(working_ms)} working, ${telegramMinutes(waiting_ms)} waiting`, open], summary || 'Open Foreman to see the result.');
   }
   if (task.state === 'stuck' || task.state === 'decision') {

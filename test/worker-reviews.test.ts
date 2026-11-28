@@ -116,12 +116,12 @@ test('scenario: an observed Try it replay is saved as an owner check at Ready', 
   const f = await fixture(t, 'review-needed owner-only-rule');
   await f.start();
   const task = await f.state('ready');
-  const step = 'Needs a device check: Watch the Try it replay.';
-  assert.equal(task.check_steps.filter((text: string) => text === step).length, 1);
+  const step = 'On your screen: Watch the Try it replay.';
+  assert.deepEqual(task.check_steps, [step, 'Open the answer screen. Expect 42.', 'Open the question. Expect its title.']);
   assert.ok(task.result.includes(step));
   const review = (await f.store.readReviews(task.id)).at(-1)!;
   assert.equal(review.result, 'passed');
-  assert.ok(review.notes.includes(step));
+  assert.ok(review.notes.includes('Needs a device check: Watch the Try it replay.'));
 });
 
 async function arbitrationFixture(t: any, request: string, security = false) {
