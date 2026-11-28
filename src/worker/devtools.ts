@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { PageProblem } from './page-problems.ts';
 import { runProcess } from './runner.ts';
 
 type RunOptions = Parameters<typeof runProcess>[2];
@@ -47,7 +48,12 @@ export async function openBrowser(browser: string, origin: string, profile: stri
   const chrome = await deps.launch(browser, origin, profile, options);
   const controller = new AbortController();
   const pending = new Map<number, { resolve(result: any): void; reject(error: Error): void }>();
-  const inFlight = new Set<string>();
+  const inFlight = new Map<string, string>();
+  const problems: PageProblem[] = [];
+  function requestProblem(url: string | undefined, reason: string) {
+    const parsed = url && URL.parse(url);
+    if (parsed && parsed.origin === origin) problems.push({ kind: 'request', text: reason + ' ' + parsed.pathname });
+  }
   const loaded = new Set<string>();
   let idleSince = performance.now();
   let socket: BrowserSocket | undefined, stopped: Promise<void> | undefined;
@@ -101,11 +107,21 @@ export async function openBrowser(browser: string, origin: string, profile: stri
             : page('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
           // Chrome can cancel a paused request before it receives our answer.
           void respond.catch(() => {});
+        } else if (method === 'Runtime.exceptionThrown') {
+          const { exception, text } = params.exceptionDetails;
+          problems.push({ kind: 'exception', text: String(exception?.description ?? exception?.value ?? text).split('\n')[0] });
+        } else if (method === 'Runtime.consoleAPICalled' && params.type === 'error') {
+          problems.push({ kind: 'console', text: params.args.map((arg: any) => String(arg.value ?? arg.unserializableValue ?? arg.description ?? arg.subtype ?? arg.type)).join(' ') });
+        } else if (method === 'Log.entryAdded' && params.entry.level === 'error' && params.entry.source !== 'network') {
+          problems.push({ kind: 'log', text: params.entry.text });
+        } else if (method === 'Network.responseReceived' && params.response.status >= 400) {
+          requestProblem(params.response.url, String(params.response.status));
         } else if (method === 'Page.lifecycleEvent' && params.name === 'load') {
           loaded.add(params.loaderId);
         } else if (method === 'Network.requestWillBeSent') {
-          inFlight.add(params.requestId);
+          inFlight.set(params.requestId, params.request.url);
         } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+          if (method === 'Network.loadingFailed' && !params.canceled) requestProblem(inFlight.get(params.requestId), params.errorText);
           if (inFlight.delete(params.requestId) && !inFlight.size) idleSince = performance.now();
         }
       } catch { shutdown(new Error('Chrome sent an invalid DevTools message.')); }
@@ -118,6 +134,8 @@ export async function openBrowser(browser: string, origin: string, profile: stri
     if (socket.readyState !== WebSocket.OPEN) throw closed;
     const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
     ({ sessionId } = await call('Target.attachToTarget', { targetId, flatten: true }));
+    await page('Runtime.enable');
+    await page('Log.enable');
     await page('Page.enable');
     await page('Page.setLifecycleEventsEnabled', { enabled: true });
     await page('Network.enable');
@@ -139,7 +157,8 @@ export async function openBrowser(browser: string, origin: string, profile: stri
       if (!allowedRequest(url, origin)) throw new Error('Choose a page on the local demo site.');
       await page('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 900, mobile: width === 390, deviceScaleFactor: 1 });
       await page('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
-      if (path !== currentPath) {
+      const navigating = path !== currentPath;
+      if (navigating) {
         loaded.clear();
         const { loaderId, errorText } = await page('Page.navigate', { url });
         if (errorText) throw new Error('Chrome could not open ' + path + '.');
@@ -153,9 +172,14 @@ export async function openBrowser(browser: string, origin: string, profile: stri
       }
       const painted = await page('Runtime.evaluate', { expression: 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))', awaitPromise: true });
       if (painted.exceptionDetails) throw new Error('Chrome could not wait for the page to paint.');
+      if (navigating) {
+        const heading = await page('Runtime.evaluate', { expression: "!!document.querySelector('h1')?.textContent.trim()" });
+        if (heading.result.value === false) problems.push({ kind: 'heading', text: 'No page heading (h1) after loading' });
+      }
       const { data } = await page('Page.captureScreenshot', { format: 'png' });
       return Buffer.from(data, 'base64');
     },
+    problems: () => problems.splice(0),
     async close() {
       try { if (!stopped) await call('Browser.close'); }
       catch (error) { if (error !== closed) throw error; }

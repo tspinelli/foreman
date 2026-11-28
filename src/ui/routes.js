@@ -8,6 +8,7 @@ export const routes = [
 // The worker reads these JSON literals as text from the checkout being checked.
 export const pageFiles = {
   "src/ui/page-board.js": "home",
+  "src/ui/page-check-verdicts.js": "task",
   "src/ui/page-context.js": "context",
   "src/ui/page-feature-finish.js": "featureFinish",
   "src/ui/page-graph.js": "graph",

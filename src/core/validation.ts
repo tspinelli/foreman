@@ -1,3 +1,4 @@
+import { PROBLEM_KINDS } from '../worker/page-problems.ts';
 import { isCategory } from './task-kinds.ts';
 import { parseDecision } from './decision.ts';
 import type { ModelCatalog } from './models.ts';
@@ -143,6 +144,8 @@ export function taskFile(value: any): asserts value is Task {
   const check = value.page_check;
   validFile(check === undefined || object(check) && date(check.at) && [check.pages, check.notes, check.unchecked, check.would_block].every(strings) &&
     typeof check.incomplete === 'boolean' && typeof check.own_screen === 'boolean' && object(check.verdicts) && Object.values(check.verdicts).every(v => v === 'real' || v === 'false') &&
+    (check.problems === undefined || Array.isArray(check.problems) && check.problems.every((p: any) => object(p) &&
+      ['before', 'after'].includes(p.side) && PROBLEM_KINDS.includes(p.kind) && typeof p.page === 'string' && typeof p.text === 'string')) &&
     Array.isArray(check.screenshots) && check.screenshots.every((s: any) => object(s) && check.pages.includes(s.page) && typeof s.path === 'string' && ['before', 'after'].includes(s.side) && typeof s.name === 'string' &&
       (s.width === undefined || Number.isSafeInteger(s.width) && s.width > 0) && (s.theme === undefined || ['light', 'dark'].includes(s.theme))), 'page check');
   validFile(value.base_check_priority === undefined || date(value.base_check_priority), 'base check priority');

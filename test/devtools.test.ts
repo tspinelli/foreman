@@ -11,6 +11,7 @@ function fakeBrowser(ignore?: string) {
   const replies: Record<string, object> = {
     'Target.createTarget': { targetId: 'page' },
     'Target.attachToTarget': { sessionId: 'session' },
+    'Runtime.evaluate': { result: { value: true } },
     'Page.navigate': { loaderId: 'page-load' },
     'Page.captureScreenshot': { data: png.toString('base64') },
   };
@@ -37,7 +38,7 @@ function fakeBrowser(ignore?: string) {
     callMs: ignore ? 50 : undefined,
   };
   return {
-    socket, count: () => ({ launches, stops }), calls: (method: string) => calls.filter(call => call.method === method),
+    socket, replies, count: () => ({ launches, stops }), calls: (method: string) => calls.filter(call => call.method === method),
     open: () => openBrowser('fake-chrome', origin, 'unused-profile', { cwd: '.', signal: new AbortController().signal }, deps),
   };
 }
@@ -75,6 +76,32 @@ test('DevTools continues demo requests and fails requests to other origins', asy
       fake.socket.message({ id: fake.calls(method)[0].id, error: { message: 'Invalid InterceptionId' } });
     }
     assert.deepEqual(await session.capture('/a', 1280, 'light'), png);
+  } finally { await session.close(); }
+});
+
+test('DevTools drains page errors, own-origin request failures and a missing heading', async () => {
+  const fake = fakeBrowser();
+  fake.replies['Runtime.evaluate'] = { result: { value: false } };
+  const session = await fake.open();
+  const emit = (method: string, params: object) => fake.socket.message({ sessionId: 'session', method, params });
+  try {
+    emit('Runtime.exceptionThrown', { exceptionDetails: { text: 'Uncaught', exception: { description: 'TypeError: missing method' } } });
+    emit('Runtime.consoleAPICalled', { type: 'error', args: [{ value: 'Bad row' }, { value: 2 }] });
+    for (const url of [origin, 'http://example.com']) emit('Network.responseReceived', { response: { url: url + '/api/x', status: 404 } });
+    emit('Network.requestWillBeSent', { requestId: '1', request: { url: origin + '/cancelled' } });
+    emit('Network.loadingFailed', { requestId: '1', canceled: true, errorText: 'aborted' });
+    emit('Log.entryAdded', { entry: { level: 'error', source: 'network', text: 'duplicate' } });
+    await session.capture('/a', 1280, 'light');
+    await session.capture('/a', 390, 'dark');
+    assert.deepEqual(session.problems(), [
+      { kind: 'exception', text: 'TypeError: missing method' }, { kind: 'console', text: 'Bad row 2' },
+      { kind: 'request', text: '404 /api/x' }, { kind: 'heading', text: 'No page heading (h1) after loading' },
+    ]);
+    assert.deepEqual(session.problems(), []);
+    emit('Log.entryAdded', { entry: { level: 'error', source: 'javascript', text: 'Script failed' } });
+    emit('Network.requestWillBeSent', { requestId: '2', request: { url: origin + '/load' } });
+    emit('Network.loadingFailed', { requestId: '2', errorText: 'net::ERR_FAILED' });
+    assert.deepEqual(session.problems(), [{ kind: 'log', text: 'Script failed' }, { kind: 'request', text: 'net::ERR_FAILED /load' }]);
   } finally { await session.close(); }
 });
 

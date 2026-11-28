@@ -1,4 +1,5 @@
 import { readChatStorage, bind, store, knownTasks, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
+import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
 import { imagePreview } from "./ui-helpers.js";
 import { taskTop, stageRail, bindStageRail } from "./stage-rail.js";
 import { changeActionLabel, changeActionsBelowDiff } from "./page-task-changes.js";
@@ -35,6 +36,7 @@ function pageCheck(t) {
         return `<figure><figcaption>${esc(label)}</figcaption>${imagePreview(`/api/tasks/${encodeURIComponent(t.id)}/attachments/${encodeURIComponent(s.name)}`, label)}</figure>`;
       }).join("")}</div>`).join("");
     }).join("")}
+    ${wouldBlockHtml(t)}
     ${check.notes.map(note => `<p class="hint">${esc(note)}</p>`).join("")}
     ${check.unchecked.length ? `<p class="hint">Pages still to check in Try it: ${esc(check.unchecked.join(", "))}.</p>` : ""}
   </details>`;
@@ -404,6 +406,7 @@ export const task = {
       patch(document.getElementById("task-rest"), waitingForTab
         ? this.tabError ? `<p class="inline-error" role="alert">${esc(this.tabError)} Select the tab again to retry.</p>` : loadingLine
         : pages[tab]());
+      bindVerdicts(t, () => this.id === t.id && this.refresh());
       document.querySelectorAll("#task [data-wrong-finding], #task-rest [data-wrong-finding]").forEach(button => {
         button.onclick = async () => {
           button.disabled = true;

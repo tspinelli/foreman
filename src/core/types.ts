@@ -153,6 +153,7 @@ export interface Task {
   started_at?: string;
   screenshots_missing?: string; // Legacy decision created before page checks.
   page_check?: { at: string; pages: string[]; screenshots: { page: string; path: string; side: 'before' | 'after'; name: string; width?: number; theme?: 'light' | 'dark' }[];
+    problems?: (import('../worker/page-problems.ts').PageProblem & { side: 'before' | 'after'; page: string })[];
     notes: string[]; incomplete: boolean; unchecked: string[]; own_screen: boolean; would_block: string[]; verdicts: Record<string, 'real' | 'false'> };
   escalation?: { rung: number; trigger: number; history: { at: string; reason: string; rule: ModelRule }[] };
   files?: string[];

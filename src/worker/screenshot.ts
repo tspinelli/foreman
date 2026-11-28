@@ -13,7 +13,10 @@ import { heldCommand, stopCommand } from './command.ts';
 import { testPath } from './config.ts';
 import { changedFilesFrom, git, workdir } from './git.ts';
 import { prepareCopy } from './preparation.ts';
+import { compareProblems } from './page-problems.ts';
 import { openBrowser } from './devtools.ts';
+
+export const PAGE_CHECK_RULES = { errors: { trial_since: '2026-11-28', blocks: false } };
 
 type PageCheck = NonNullable<Task['page_check']>;
 type Side = 'before' | 'after';
@@ -93,7 +96,7 @@ async function startServer(store: ForemanStore, project: Project, tree: string, 
   throw new Error('The demo did not start serving its home page.');
 }
 
-type Demo = { tree: string; tasks(): Promise<{ project: string; id: string }[]>; capture: Awaited<ReturnType<typeof openBrowser>>['capture'] };
+type Demo = { tree: string; tasks(): Promise<{ project: string; id: string }[]> } & Pick<Awaited<ReturnType<typeof openBrowser>>, 'capture' | 'problems'>;
 export type WithDemo = (store: ForemanStore, project: Project, task: Task, command: string, side: Side, temp: string,
   signal: AbortSignal, visit: (demo: Demo) => Promise<void>) => Promise<void>;
 
@@ -114,7 +117,7 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
       const session = await openBrowser(browser, server.origin, profile,
         { cwd: temp, env: server.env, job: { store, project: project.id, kind: 'background' }, signal });
       try {
-        await visit({ tree, capture: session.capture,
+        await visit({ tree, capture: session.capture, problems: session.problems,
           async tasks() {
             const response = await fetch(server.origin + '/api/tasks', { signal, redirect: 'error' });
             if (!response.ok) throw new Error('The demo could not list its open tasks.');
@@ -156,6 +159,7 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
       if (previous < 0) check.screenshots.push(screenshot);
       else check.screenshots[previous] = screenshot;
     }
+    for (const problem of demo.problems()) check.problems!.push({ ...problem, side, page });
     if (side === 'before' && table && !localPath(page)) {
       const modules = Object.keys(table.pageFiles).filter(file => table.pageFiles[file] === page);
       const newPage = prior ? !Object.hasOwn(prior.pagePaths, page) : modules.length && !(await Promise.all(
@@ -170,7 +174,7 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
   const end = Date.now() + 60000, deadline = AbortSignal.timeout(60000);
   const signal = AbortSignal.any([taskSignal, deadline]);
   const check: PageCheck = { at: new Date().toISOString(), pages: [], screenshots: [], notes: [], incomplete: false,
-    unchecked: [], own_screen: false, would_block: [], verdicts: {} };
+    unchecked: [], problems: [], own_screen: false, would_block: [], verdicts: {} };
   async function inspect() {
     signal.throwIfAborted();
     const files = await changedFilesFrom(task, task.base!, '', signal);
@@ -191,6 +195,7 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
       const temp = await mkdtemp(join(root, 'run-'));
       try {
         for (const side of ['before', 'after'] as const) {
+          check.problems = check.problems!.filter(p => p.side !== side);
           await open(store, project, task, command, side, temp, signal, demo => capturePages(store, task, side, demo, table, check, signal));
         }
       } finally { await rm(temp, { recursive: true, force: true }); }
@@ -202,6 +207,7 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
       });
       signal.throwIfAborted();
     } finally { await rmdir(root).catch(error => { if (!missing(error) && error.code !== 'ENOTEMPTY') throw error; }); }
+    compareProblems(check);
     return check;
   }
   try {

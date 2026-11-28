@@ -7,7 +7,9 @@ import type { Task } from '../src/core/types.ts';
 import { Worker } from '../src/worker/index.ts';
 import { fastLaneExit } from '../src/worker/config.ts';
 import { diffStats } from '../src/worker/git.ts';
-import { checkedPages, readRouteTable, runPageCheck } from '../src/worker/screenshot.ts';
+import { PROBLEM_KINDS, type PageProblem } from '../src/worker/page-problems.ts';
+import { savePageCheckVerdict } from '../src/server/page-check.ts';
+import { PAGE_CHECK_RULES, checkedPages, readRouteTable, runPageCheck } from '../src/worker/screenshot.ts';
 import { proposeLaneTightening, reworkReport } from '../src/server/rework.ts';
 import { parseLane } from '../src/worker/intake.ts';
 import { fixture } from './context-fixture.ts';
@@ -33,7 +35,7 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
     const opened: string[] = [];
     const worker = new Worker(store, { capturePage: async (_store, _project, _task, _command, side, _temp, _signal, visit) => {
       opened.push(side);
-      await visit({ tree: repo, tasks: async () => [], capture: async (path, width, theme) => {
+      await visit({ tree: repo, problems: () => [], tasks: async () => [], capture: async (path, width, theme) => {
         assert.equal(path, scenario === 'ui' ? '/' : '/example');
         if (scenario === 'missing screenshots' && side === 'after' && width === 390 && theme === 'dark') throw new Error('The browser stopped.');
         return Buffer.from(side + path);
@@ -108,7 +110,7 @@ test('page checks read mapped routes from the task copy and use each demo’s ow
   const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
     const tasks = [{ project: 'guide', id: 'guide-1' }];
     if (side === 'after') tasks.push({ project: 'atlas', id: 'atlas-1' });
-    await visit({ tree: side === 'before' ? root : repo, tasks: async () => tasks, capture: async path => Buffer.from(path) });
+    await visit({ tree: side === 'before' ? root : repo, problems: () => [], tasks: async () => tasks, capture: async path => Buffer.from(path) });
   });
   assert.deepEqual(check?.screenshots.map(s => [s.path, s.width, s.theme]), ['/p/guide/birds?task=guide-1', '/p/atlas/birds?task=atlas-1']
     .flatMap(path => [1280, 390].flatMap(width => ['light', 'dark'].map(theme => [path, width, theme]))));
@@ -127,6 +129,38 @@ test('page checks read mapped routes from the task copy and use each demo’s ow
   assert.equal(attempts, 1);
   assert.ok(failed?.incomplete);
   assert.deepEqual(failed.unchecked, ['birds']);
+});
+
+test('page check compares problems on both copies', async t => {
+  const { store, git, repo } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Check usage', request: 'Check the page.' });
+  const input = { ...task, base: git('rev-parse', 'HEAD'), worktree: repo };
+  await writeFile(join(repo, 'usage.html'), '<h1>Usage</h1>');
+  git('add', 'usage.html');
+  const project = { ...await store.getProject('trial'), try: [{ name: 'Demo', full: 'demo {port}' }] };
+  const extra: PageProblem[] = [
+    { kind: 'exception', text: 'TypeError: this.paintBreakdown is not a function' },
+    { kind: 'request', text: '404 /api/x' },
+    { kind: 'heading', text: 'No page heading (h1) after loading' },
+  ];
+  const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
+    const location = side === 'before' ? '4398/app.js:1:2' : '4399/app.js:3:4';
+    const problems: PageProblem[] = [{ kind: 'exception', text: 'Error at http://127.0.0.1:' + location }];
+    if (side === 'after') problems.push(...extra);
+    await visit({ tree: repo, tasks: async () => [], capture: async () => Buffer.from('image'), problems: () => problems });
+  });
+  assert.ok(check && !check.incomplete);
+  assert.equal(PAGE_CHECK_RULES.errors.blocks, false);
+  assert.deepEqual(check.would_block, extra.map(p => '/: ' + p.text));
+  assert.equal(check.notes.filter(note => note.startsWith('Already on the base copy: /: Error at')).length, 1);
+  assert.deepEqual(check.problems?.map(p => p.side), ['before', 'after', 'after', 'after', 'after']);
+  assert.ok(check.problems?.every(p => p.page === '/' && PROBLEM_KINDS.includes(p.kind)));
+  await store.updateTask(task.id, current => ({ ...current, page_check: check }));
+  const item = check.would_block[0];
+  await savePageCheckVerdict(store, task.id, { item, verdict: 'real' });
+  await assert.rejects(savePageCheckVerdict(store, task.id, { item: 'unknown', verdict: 'false' }), /Choose a problem/);
+  await assert.rejects(savePageCheckVerdict(store, task.id, { item, verdict: 'unknown' }), /Choose Real fault/);
+  assert.deepEqual((await store.getTask(task.id)).page_check?.verdicts, { [item]: 'real' });
 });
 
 test('either saved screenshot decision moves an older task to Ready', async t => {

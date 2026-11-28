@@ -1,3 +1,4 @@
+import { savePageCheckVerdict } from './page-check.ts';
 import { machinePage } from './machine-page.ts';
 import { moveMachineJob } from '../worker/machine-jobs.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
@@ -762,6 +763,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       await store.appendEvent(id, { type: 'done', t: new Date().toISOString(), text: 'Approved the batch plan.', data: { from: 'ready', to: 'done' } });
       return send(res, { task });
     }
+    if ((match = path.match(/^\/api\/tasks\/([^/]+)\/page-check\/verdict$/)) && method === 'POST') return send(res, { task: await savePageCheckVerdict(store, match[1], await body(req)) });
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/seen$/)) && method === 'POST') {
       return send(res, { task: await store.updateTask(match[1], task => task.kind === 'research' && task.state === 'ready' ? { ...task, needs_you: false, needs_you_reason: '', research: { ...task.research, seen: true } } : task) });
     }
