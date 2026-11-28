@@ -17,8 +17,8 @@ export function weight(kind: HeavyKind | LightKind) {
   const priority = priorities[kind as HeavyKind];
   return { lane: priority === undefined ? 'light' : 'heavy', priority: priority ?? 0, background: priority === 4 };
 }
-export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: string, signal: AbortSignal, work: (slot: BuildRelease) => Promise<T>, onWait?: (reason: string) => Promise<void>, check?: 'wait' | 'reject') {
-  const release = await acquireBuildSlot(label, signal, undefined, { shadow: { store, project: null, kind: kind === 'release' ? 'release' : kind === 'task-check' ? 'test' : 'background', ...(kind === 'release' ? { resource: 'machine' } : {}) }, kind, label, capacity: (await store.readSettings()).heavy_at_once, onWait, checkScope: check ? store.root : undefined, rejectOnRestart: check === 'reject' });
+export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: string, signal: AbortSignal, work: (slot: BuildRelease) => Promise<T>, onWait?: (reason: string) => Promise<void>, check?: 'wait' | 'reject', checkProject?: string) {
+  const release = await acquireBuildSlot(label, signal, undefined, { shadow: { store, project: null, kind: kind === 'release' ? 'release' : kind === 'task-check' ? 'test' : 'background', ...(kind === 'release' ? { resource: 'machine' } : {}) }, kind, label, capacity: (await store.readSettings()).heavy_at_once, onWait, checkScope: check ? store.root : undefined, checkProject, rejectOnRestart: check === 'reject' });
   try {
     signal.throwIfAborted();
     return await (kind === 'health' || kind === 'maintenance'

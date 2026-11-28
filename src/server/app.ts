@@ -209,7 +209,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   const restartBlocked = () => trying.alive ? 'Wait until Try it finishes before restarting.'
     : releases.alive ? 'Wait until the release or make finishes before restarting.' : undefined;
   const holdsChecks = () => selfUpdate.holdsChecks();
-  const restartWork = () => runningChecks(store.root) ? 'check' : undefined;
+  const restartWork = () => runningChecks(store.root);
   const restartBusy = () => agentRunsActive() || commandsActive();
   Object.assign(selfUpdate.options, { exit: (reexec?: boolean) => { changingLoginItem = true; updateExit?.(reexec); }, idle: async urgent => {
     if (cliReserved || cliMaintenance || changingLoginItem || activeRequests || restartBlocked() || !urgent && restartBusy()) return false;

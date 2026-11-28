@@ -88,7 +88,8 @@ test('an owner Try it jumps queued checks, which keep their arrival order', asyn
 test('a pending restart holds new checks while the running check finishes', async t => {
   const scope = 'draining test board', signal = AbortSignal.timeout(5000);
   setMachineReader(() => idle); t.after(() => setMachineReader());
-  const first = await acquireBuildSlot('running', signal, undefined, { checkScope: scope });
+  const before = Date.now();
+  const first = await acquireBuildSlot('running', signal, undefined, { checkScope: scope, project: 'example' });
   t.after(first);
   checkAdmission.set(scope, () => true);
   t.after(() => { checkAdmission.delete(scope); });
@@ -97,10 +98,13 @@ test('a pending restart holds new checks while the running check finishes', asyn
     checkScope: scope, onWait: reason => { if (reason.includes('restart')) paused.resolve(); },
   });
   void second.ready.catch(paused.reject);
-  assert.equal(runningChecks(scope), true);
+  const [check] = runningChecks(scope);
+  assert.equal(check?.token, first.token);
+  assert.equal(check.project, 'example');
+  assert.ok(check.started >= before && check.started <= Date.now());
   await first();
   await paused.promise;
-  assert.equal(runningChecks(scope), false);
+  assert.deepEqual(runningChecks(scope), []);
   checkAdmission.delete(scope);
   await (await second.ready)();
 });

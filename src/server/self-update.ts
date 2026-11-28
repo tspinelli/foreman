@@ -10,13 +10,37 @@ import type { ForemanStore } from '../core/index.ts';
 import { git } from '../worker/git.ts';
 import { smokeTest } from './smoke.ts';
 import { subscriptionEnvironment } from '../worker/runner.ts';
+import type { RunningCheck } from '../worker/build-queue.ts';
 
 type Receipt = { previous: string; since: string; updates: number; tasks: { id: string; title: string }[] };
 type Update = { pending_since?: string; pending_latest?: string; pending_changes?: number; restart_requested?: boolean; restart_notice?: string; prior?: Receipt; updates?: number; since?: string; dismissed?: boolean; previous: string; current: string; project: string; tasks: { id: string; title: string }[]; restart: boolean; at: string; state: string; message?: string; recovery?: string; changed?: boolean; smoke?: { commit: string; error: string; fixes: string[] } };
-type Options = { smoke?: typeof smokeTest; root?: string; enabled?: boolean; exit?: (reexec?: boolean) => void; reexec?: boolean; launchd?: () => Promise<boolean>; idle?: (urgent: boolean) => Promise<boolean>; releasing?: () => boolean; restartBlocked?: () => string | undefined; restartBusy?: () => boolean; restartWork?: () => 'check' | undefined; resume?: () => void; refreshUi?: () => void };
-const restartWait = 5 * 60000;
-const protectedWait = 15 * 60000;
+type Options = { smoke?: typeof smokeTest; root?: string; enabled?: boolean; exit?: (reexec?: boolean) => void; reexec?: boolean; launchd?: () => Promise<boolean>; idle?: (urgent: boolean) => Promise<boolean>; releasing?: () => boolean; restartBlocked?: () => string | undefined; restartBusy?: () => boolean; restartWork?: () => RunningCheck[]; resume?: () => void; refreshUi?: () => void };
+const minute = 60000;
+const restartWait = 5 * minute;
+const minimumCheckLimit = 60 * minute;
+const checkMargin = 15 * minute;
+const checkHistoryWindow = 7 * 24 * 60 * minute;
 const landingQuiet = 60000;
+async function checkLimit(store: ForemanStore, project?: string) {
+  if (!project) return minimumCheckLimit;
+  const now = Date.now(), since = now - checkHistoryWindow;
+  const tasks = await store.listTaskSummaries(project, ({ id }) => id);
+  let longest = 0;
+  for (const id of tasks) {
+    const starts = new Map<string, number>();
+    for (const { type, t, data } of await store.readEvents(id)) {
+      if (typeof data.command !== 'string' || !['task-check', 'landing-check', 'landing-batch'].includes(String(data.origin))) continue;
+      const at = Date.parse(t);
+      if (type === 'stage-command-start') starts.set(data.command, at);
+      if (type === 'stage-command-end') {
+        const started = starts.get(data.command);
+        if (started !== undefined && at >= since && at <= now && at >= started) longest = Math.max(longest, at - started);
+        starts.delete(data.command);
+      }
+    }
+  }
+  return Math.max(minimumCheckLimit, longest + checkMargin);
+}
 function scratchUpdates(root: string) {
   const { FOREMAN_SELF_UPDATE, FOREMAN_DATA, FOREMAN_PORT } = process.env;
   if (FOREMAN_SELF_UPDATE !== 'on' || !FOREMAN_DATA || !FOREMAN_PORT || Number(FOREMAN_PORT) === 4317) return false;
@@ -32,6 +56,9 @@ export class SelfUpdate {
   store: ForemanStore; options: Options; root: string; enabled: boolean;
   #project?: string; #state?: Update; #running = ''; #queue: Promise<unknown> = Promise.resolve(); #timer?: ReturnType<typeof setInterval>; #seen = new Set<string>();
   #restartTick = false;
+  #restartCheckoutChanged = false;
+  #checkLimits = new Map<string, number>();
+  #checkWait?: { pendingSince: string; finishedAt?: number };
   constructor(store: ForemanStore, options: Options = {}) {
     this.store = store; this.options = options;
     this.root = resolve(options.root ?? fileURLToPath(new URL('../../', import.meta.url)));
@@ -51,23 +78,26 @@ export class SelfUpdate {
   }
   holdsChecks() {
     const state = this.#state;
-    return this.enabled && Boolean(state && !this.#workExpired(state) && !this.#restartBlocked() && (['restart-pending', 'restarting'].includes(state.state)
+    return this.enabled && Boolean(state && !this.#restartBlocked() && !state.message?.endsWith('Restart Foreman to finish updating') && (state.state === 'restarting' || state.state === 'restart-pending' && !this.#restartCheckoutChanged
       || state.state === 'available' && state.pending_since && state.message === 'Applying Foreman update'));
   }
   view() {
     const s = this.#state;
     const pending = s?.state === 'restart-pending';
     const count = s?.pending_changes ?? s?.tasks.length ?? 0;
+    const changes = count === 1 ? '1 landed change' : `${count} landed changes`;
     let message = s?.message;
-    if (pending && !s.recovery && !message?.includes('Restart Foreman to finish updating')) {
+    if (pending && this.#restartCheckoutChanged) {
+      message = 'Foreman cannot restart from its current checkout. Switch back to the updated checkout to finish updating.';
+    } else if (pending && this.#runningChecks().some(check => !this.#checkExpired(check)) && !this.#restartBlocked()) {
+      message = `Foreman is waiting for the running check to finish before restarting to pick up ${changes}.` +
+        (s.recovery || s.smoke ? ` ${s.message ?? ''}` : '');
+    } else if (pending && !s.recovery && !message?.includes('Restart Foreman to finish updating')) {
       const remaining = this.#restartDeadline(s) - Date.now();
       const blocked = this.#restartBlocked();
-      const work = this.options.restartWork?.();
-      const changes = count === 1 ? '1 landed change' : `${count} landed changes`;
       const timing = blocked ? `Foreman will restart after ${blocked.includes('Try it') ? 'Try it' : 'the release or make'} finishes`
-        : work && !this.#workExpired(s) ? `Foreman is waiting for the running ${work} to finish`
-        : !s.restart_requested && remaining > 0 ? `Restarting in about ${Math.ceil(remaining / 60000)} min` : 'Restarting as soon as possible';
-      const sooner = !blocked && !work && !s.restart_requested && remaining > 0 ? ' Foreman can restart sooner between steps.' : '';
+        : !s.restart_requested && remaining > 0 ? `Restarting in about ${Math.ceil(remaining / minute)} min` : 'Restarting as soon as possible';
+      const sooner = !blocked && !s.restart_requested && remaining > 0 ? ' Foreman can restart sooner between steps.' : '';
       message = `${timing} to pick up ${changes}.${sooner}` + (s.smoke ? ` ${s.message ?? ''}` : '');
     }
     return { self_project: this.#project, state: !this.enabled && s?.state !== 'applied' ? 'disabled' : s?.state, message: !this.enabled && s?.state !== 'applied' ? 'Self-update is off for this test copy of Foreman.' : message,
@@ -239,9 +269,18 @@ export class SelfUpdate {
     return this.view();
   }); }
   maybeRestart() { return this.#serial(() => this.#maybeRestart()); }
-  #restartDeadline(state: Update) { return Date.parse(state.pending_since ?? state.at) + restartWait; }
-  #workExpired(state: Update) { return Date.now() >= Date.parse(state.pending_since ?? state.at) + protectedWait; }
+  #restartDeadline(state: Update) {
+    const pendingSince = state.pending_since ?? state.at;
+    const finishedAt = this.#checkWait?.pendingSince === pendingSince ? this.#checkWait.finishedAt : undefined;
+    return (finishedAt ?? Date.parse(pendingSince)) + restartWait;
+  }
+  #runningChecks() { return this.options.restartWork?.() ?? []; }
+  #checkExpired(check: RunningCheck) { return Date.now() - check.started > (this.#checkLimits.get(check.token) ?? Infinity); }
   #restartBlocked() { return this.options.restartBlocked?.() ?? (this.options.releasing?.() ? 'Wait until the release or make finishes before restarting.' : undefined); }
+  async #restartCheckoutMatches(state: Update) {
+    this.#restartCheckoutChanged = await this.#git(['rev-parse', 'HEAD']).catch(() => '') !== state.current;
+    return !this.#restartCheckoutChanged;
+  }
   async #maybeRestart(force = false) {
     if (!this.enabled || !this.#project || this.#state?.state !== 'restart-pending') return;
     let state = this.#state;
@@ -254,9 +293,23 @@ export class SelfUpdate {
       state = { ...state, restart_requested: true };
       await this.#save(state);
     }
-    if (this.options.restartWork?.() && !this.#workExpired(state)) return;
-    const urgent = force || state.restart_requested === true || Date.now() >= this.#restartDeadline(state);
-    if (!urgent && !state.recovery && Date.now() - Date.parse(state.pending_latest ?? state.at) < landingQuiet) return;
+    if (!await this.#restartCheckoutMatches(state)) return;
+    const checks = this.#runningChecks();
+    const pendingSince = state.pending_since ?? state.at;
+    if (checks.length) this.#checkWait = { pendingSince };
+    for (const token of this.#checkLimits.keys()) if (!checks.some(check => check.token === token)) this.#checkLimits.delete(token);
+    for (const check of checks) {
+      if (!this.#checkLimits.has(check.token) && Date.now() - check.started > minimumCheckLimit) {
+        this.#checkLimits.set(check.token, await checkLimit(this.store, check.project).catch(() => minimumCheckLimit));
+      }
+    }
+    let running = this.#runningChecks();
+    if (running.some(check => !this.#checkExpired(check))) return;
+    const waitedForCheck = this.#checkWait?.pendingSince === pendingSince;
+    if (!running.length && this.#checkWait?.pendingSince === pendingSince) this.#checkWait.finishedAt ??= Date.now();
+    const ordinaryDeadline = force || state.restart_requested === true || !running.length && Date.now() >= this.#restartDeadline(state);
+    const urgent = running.length > 0 || ordinaryDeadline;
+    if (!urgent && !waitedForCheck && !state.recovery && Date.now() - Date.parse(state.pending_latest ?? state.at) < landingQuiet) return;
     if (!urgent && this.options.restartBusy?.()) return;
     const managed = await this.options.launchd?.();
     if (!managed && !this.options.reexec) {
@@ -265,19 +318,21 @@ export class SelfUpdate {
       if (state.message !== message) await this.#save({ ...state, message });
       return;
     }
-    if (await this.#git(['rev-parse', 'HEAD']) !== state.current) return;
+    if (!await this.#restartCheckoutMatches(state)) return;
     const protection = this.#restartBlocked();
     if (protection && force) throw new ForemanError(protection, 409);
     if (protection) return;
-    const work = this.options.restartWork?.();
-    if (work && !this.#workExpired(state) || !await this.options.idle?.(urgent)) return;
+    running = this.#runningChecks();
+    if (running.some(check => !this.#checkExpired(check)) || !await this.options.idle?.(running.length > 0 || ordinaryDeadline)) return;
     try {
-      const unfinished = this.options.restartWork?.();
-      const restart_notice = unfinished && this.#workExpired(state)
-        ? `Foreman restarted after waiting 15 minutes for a running ${unfinished} to finish. Foreman will pick up the interrupted work.` : undefined;
+      const unfinished = this.#runningChecks();
+      const limit = Math.max(...unfinished.map(check => this.#checkLimits.get(check.token) ?? Infinity));
+      const restart_notice = unfinished.length && Number.isFinite(limit)
+        ? `Foreman restarted because a running check exceeded its safety limit of ${Math.round(limit / minute * 10) / 10} minutes. The limit is at least 60 minutes and allows 15 minutes beyond the project's longest recorded check in the past week. Foreman will pick up the interrupted work.` : undefined;
       await this.#save({ ...state, restart_notice, state: 'restarting' });
       const protection = this.#restartBlocked();
-      if (protection || this.options.restartWork?.() && !this.#workExpired(state) || !urgent && this.options.restartBusy?.()) {
+      running = this.#runningChecks();
+      if (protection || running.some(check => !this.#checkExpired(check)) || !running.length && !ordinaryDeadline && this.options.restartBusy?.()) {
         await this.#save(state);
         this.options.resume?.();
         if (protection && force) throw new ForemanError(protection, 409);

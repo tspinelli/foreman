@@ -505,15 +505,25 @@ test('scenario: eight preparations start during a test, including setup for anot
   }
 });
 
-test('scenario: a pending restart hold does not block new-scheduler checks', async t => {
+test('scenario: a pending restart holds new-scheduler checks until the hold clears', async t => {
   const { store } = await fixture(t);
   liveScheduler(store, async () => ({ cores: 4, memory: 16 }));
   await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
   checkAdmission.set(store.root, () => true);
   try {
-    const release = await acquireBuildSlot('trial-check', AbortSignal.timeout(5000), undefined, {
-      shadow: { store, project: 'trial', kind: 'test' }, checkScope: store.root, rejectOnRestart: true,
+    const signal = AbortSignal.timeout(5000);
+    const options = { shadow: { store, project: 'trial', kind: 'test' as const }, checkScope: store.root };
+    await assert.rejects(acquireBuildSlot('trial-check', signal, undefined, {
+      ...options, rejectOnRestart: true,
+    }), { status: 409 });
+    const paused = Promise.withResolvers<void>();
+    const ready = acquireBuildSlot('trial-check', signal, undefined, {
+      ...options, onWait: reason => { if (reason.includes('restart')) paused.resolve(); },
     });
+    void ready.then(release => { t.after(release); paused.reject(new Error('Check started before the restart hold cleared')); }, paused.reject);
+    await paused.promise;
+    checkAdmission.delete(store.root);
+    const release = await ready;
     assert.equal(release.modern, true);
     await release();
   } finally { checkAdmission.delete(store.root); }

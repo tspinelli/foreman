@@ -76,6 +76,32 @@ for (const mode of ['dirty', 'diverged', 'off-base']) test(`${mode} folder is le
   assert.equal(await f.git(f.root, 'rev-parse', 'HEAD'), old); assert.equal(f.updater.view().state, 'blocked');
   assert.match(f.updater.view().message!, mode === 'dirty' ? /uncommitted/ : mode === 'diverged' ? /diverged/ : /Switch back/); assert.equal(f.exits(), 0);
 });
+test('scenario: moving the checkout releases a pending restart hold on checks', async t => {
+  const f = await fixture(t);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const previous = await f.git(f.root, 'rev-parse', 'HEAD');
+  let running = [{ token: 'active', started: now }];
+  f.updater.options.restartWork = () => running;
+  await f.change('src/server/example.ts');
+  await f.updater.check('landed');
+  assert.equal(f.updater.holdsChecks(), true);
+
+  await f.git(f.root, 'switch', '-c', 'owner-work', previous);
+  await f.updater.check('owner');
+  await f.updater.maybeRestart();
+  assert.equal(f.updater.holdsChecks(), false);
+  assert.match(f.updater.view().message!, /cannot restart from its current checkout/);
+  assert.equal(f.exits(), 0);
+
+  await f.git(f.root, 'switch', 'main');
+  await f.updater.maybeRestart();
+  assert.equal(f.updater.holdsChecks(), true);
+  assert.equal(f.exits(), 0);
+  running = [];
+  await f.updater.restartNow();
+  assert.equal(f.exits(), 1);
+});
 test('scenario: a five-minute fallback interrupts busy work, and a release holds restart indefinitely', async t => {
   const f = await fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
@@ -94,26 +120,45 @@ test('scenario: a five-minute fallback interrupts busy work, and a release holds
   g.finishRelease(); await g.updater.maybeRestart();
   assert.equal(g.exits(), 1);
 });
-for (const expires of [false, true]) test(`scenario: a restart waits for a running check until ${expires ? 'the 15-minute deadline' : 'it finishes'}`, async t => {
+for (const mode of ['fallback', 'requested', 60, 80] as const) test(`scenario: a running check protects restart until ${typeof mode === 'number' ? `it exceeds ${mode} minutes` : `it finishes and the ${mode} restart can proceed`}`, async t => {
   const f = await fixture(t);
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  let running = true;
-  f.updater.options.restartWork = () => running ? 'check' : undefined;
+  const limit = typeof mode === 'number' ? mode : 0;
+  const now = Date.now(), minute = 60000;
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const project = 'ibird-react';
+  if (limit === 80) {
+    const past = await f.store.createTask(project, { title: 'Earlier landing checks', request: '' });
+    for (const [command, duration, age] of [['recent', 65, minute], ['older', 120, 8 * 24 * 60 * minute]] as const) {
+      for (const [type, time] of [['stage-command-start', now - age - duration * minute], ['stage-command-end', now - age]] as const) {
+        await f.store.appendEvent(past.id, { t: new Date(time).toISOString(), type, text: 'Recorded a landing check.', data: { command, origin: 'landing-check' } });
+      }
+    }
+  }
+  let running = [{ token: 'active', started: now - 10 * minute, project }];
+  f.updater.options.restartWork = () => running;
+  f.updater.options.restartBusy = () => true;
+  f.busy();
   await f.change('src/server/example.ts');
   await f.updater.check('landed');
-  await f.updater.restartNow();
-  t.mock.timers.tick(15 * 60000 - 1);
+  if (mode === 'requested' || limit) await f.updater.restartNow();
+  t.mock.timers.tick(((limit || 26) - 10) * minute);
   await f.updater.maybeRestart();
   assert.equal(f.exits(), 0);
   assert.equal(f.updater.holdsChecks(), true);
   assert.match(f.updater.view().message!, /waiting for the running/);
-  if (expires) {
+  if (limit) {
     t.mock.timers.tick(1);
-    assert.equal(f.updater.holdsChecks(), false);
-  } else running = false;
+  } else running = [];
+  if (mode === 'fallback') {
+    await f.updater.maybeRestart();
+    t.mock.timers.tick(5 * minute - 1);
+    await f.updater.maybeRestart();
+    assert.equal(f.exits(), 0);
+    t.mock.timers.tick(1);
+  }
   await f.updater.maybeRestart();
   assert.equal(f.exits(), 1);
-  if (expires) assert.match(f.updater.view().restart_notice!, /15 minutes.*check/);
+  if (limit) assert.match(f.updater.view().restart_notice!, new RegExp(`check exceeded its safety limit of ${limit} minutes`));
   else assert.equal(f.updater.view().restart_notice, undefined);
 });
 
