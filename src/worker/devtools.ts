@@ -16,7 +16,7 @@ const realDeps: BrowserDeps = {
     const controller = new AbortController();
     const signal = AbortSignal.any([options.signal, controller.signal]);
     const exited = new AbortController();
-    const done = runProcess(browser, ['--headless', '--disable-gpu', '--no-first-run', '--disable-background-networking',
+    const done = runProcess(browser, ['--headless', '--disable-gpu', '--no-first-run', '--use-mock-keychain', '--password-store=basic', '--disable-background-networking',
       '--proxy-server=127.0.0.1:9', '--proxy-bypass-list=<-loopback>;' + origin, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
       '--user-data-dir=' + profile, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', 'about:blank'],
       { ...options, background: true, signal }).then(() => exited.abort(), () => exited.abort());
