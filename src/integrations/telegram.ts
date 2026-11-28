@@ -3,6 +3,7 @@ import { fallbackTitle, inferIntake } from '../worker/intake.ts';
 import { getProposal, listProposals } from '../core/proposals.ts';
 import type { Proposal } from '../core/proposals.ts';
 import { randomInt, randomBytes, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ForemanError, atomicWrite, withLock, transitionStamp, transition } from '../core/index.ts';
 import type { ForemanStore, Task, TaskEvent, Action, State, Change } from '../core/index.ts';
@@ -45,9 +46,11 @@ interface MessageRoute {
   confirmCancel?: boolean; proposal?: string; task?: string; chatMessage?: string; chatNoticeAt?: number; chatNoticeReason?: string; chatFollowedUp?: boolean; prefill?: string; state?: State; version?: string; note?: Action; parent?: string; ticket?: string; active: boolean;
 }
 interface Routing { messages: MessageRoute[]; notified: Record<string, string> }
-const labels: Record<string, string> = { stop: 'Stop', 'to-backlog': 'To backlog', choose: 'Answered', 'choose-own': 'Answer in my own words', 'stop-here': 'Stop here, nothing more needed', 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve the plan', 'approve-later': 'Approve and save to backlog', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', 'use-resolution': 'Approve this result and land', 'resolve-myself': "I'll resolve it myself", cancel: 'Cancel and clean up', import: 'Import', open: 'Open' };
+const labels: Record<string, string> = { stop: 'Stop', 'to-backlog': 'To backlog', choose: 'Answered', 'choose-own': 'Answer in my own words', 'stop-here': 'Stop here, nothing more needed', 'follow-up': 'Ask a follow-up', finish: 'Done', answer: 'Answer questions', approve: 'Approve plan', 'approve-later': 'Approve to backlog', 'change-plan': 'Change the plan', accept: 'Accept', 'accept-anyway': 'Accept anyway', 'request-changes': 'Request changes', retry: 'Try again', 'retry-note': 'Try again with a note', 'more-budget': 'Give it more time', 'use-resolution': 'Approve this result and land', 'resolve-myself': "I'll resolve it myself", cancel: 'Cancel and clean up', import: 'Import', open: 'Open' };
 const messageTextLimit = 4000;
-const keptActions = ['more-budget', 'retry', 'to-backlog'];
+const approvalActions = ['approve', 'approve-later'] as const;
+const isApproval = (key: string): key is typeof approvalActions[number] => approvalActions.some(action => action === key);
+const keptActions = ['more-budget', 'retry', 'to-backlog', ...approvalActions];
 const pairingHint = "To connect this chat, send /pair and the six-digit code from the project's Telegram settings.";
 const unavailable = 'That action is no longer available.';
 
@@ -72,6 +75,54 @@ function preview(text: string) {
   return telegramLine((line ?? '').replace(/^\s*(?:[-*]|\d+\.)\s+/, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*|`/g, ''));
 }
 
+function plainLines(md: string) {
+  return md.split(/\r?\n/).flatMap(line => {
+    const clean = line.replace(/^\s*#{1,6}\s+/, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*|`/g, '');
+    if (!clean.trimStart().startsWith('|')) return [clean];
+    const cells = clean.split('|').map(cell => cell.trim()).filter(Boolean);
+    return cells.every(cell => /^:?-+:?$/.test(cell)) ? [] : [cells.join(', ')];
+  }).join('\n').trim();
+}
+
+function cutAtSentence(text: string, max: number) {
+  if (!text || html(text).length <= max) return text;
+  const more = 'More on the board.';
+  let end = 0;
+  for (const sentence of text.matchAll(/[.!?…](?=\s|$)/g)) {
+    if (html(text.slice(0, sentence.index + 1)).length + more.length + 1 > max) break;
+    end = sentence.index + 1;
+  }
+  return end ? `${text.slice(0, end)} ${more}` : more;
+}
+
+function fitNotice(before: string[], after: string[], summary = '', label = '') {
+  const room = messageTextLimit - html([...before, ...after].join('\n') + label).length - 200;
+  const lines = [...before, summary && label + cutAtSentence(summary, Math.min(600, room)), ...after].filter(Boolean).join('\n').split('\n');
+  const messages: string[] = [];
+  let message = '';
+  for (let line of lines) {
+    if (message && html(`${message}\n${line}`).length > messageTextLimit) {
+      messages.push(message);
+      message = '';
+    }
+    while (html(line).length > messageTextLimit) {
+      let length = 0, end = 0;
+      for (const character of line) {
+        length += html(character).length;
+        if (length > messageTextLimit) break;
+        end += character.length;
+      }
+      const prefix = line.slice(0, end);
+      const cut = (prefix.match(/^.*[.!?…]\s/) ?? prefix.match(/^.*\s/))?.[0].length ?? end;
+      messages.push(line.slice(0, cut));
+      line = line.slice(cut);
+    }
+    message += (message ? '\n' : '') + line;
+  }
+  if (message) messages.push(message);
+  return messages;
+}
+
 export function telegramState(task: Task, stage: string) {
   const words: Partial<Record<State, string>> = {
     ready: task.kind === 'research' ? 'Report ready' : task.kind === 'batch' ? 'Batch plan ready' : 'Ready for you',
@@ -81,29 +132,50 @@ export function telegramState(task: Task, stage: string) {
   return words[task.state] ?? stage;
 }
 
-const taskSubject = (id: string, project: string) => `${id} (${telegramLine(project, 80)})`;
+const taskSubject = (id: string, project: string, limit = 80) => `${id} (${telegramLine(project, limit)})`;
 
-function taskNotice(task: Task, project: string, staged: ReturnType<typeof taskStages>, recommended?: string) {
+function taskNotice(task: Task, project: string, staged: ReturnType<typeof taskStages>, url: string, recommended?: string) {
   const state = task.state === 'done' ? 'Landed' : telegramState(task, staged.current_stage);
-  const header = `${taskSubject(task.id, project)}\n${state}\n${telegramLine(task.title, 100)}`;
-  if (task.state === 'done') return header;
+  const header = `${taskSubject(task.id, project, Infinity)}\n${state}\n${telegramLine(task.title, Infinity)}`;
+  const open = `Open on your Mac: ${url}`;
+  if (task.state === 'done') return fitNotice([header], [open]);
   if (task.state === 'ready') {
     const { working_ms, waiting_ms } = staged.stage_time;
-    return `${header}\n${preview(task.result) || 'Open Foreman to see the result.'}\n${telegramMinutes(working_ms)} working, ${telegramMinutes(waiting_ms)} waiting`;
+    const summary = plainLines(task.result.split(/^[ \t]*(?:How to check it:|Branch:)/m, 1)[0]);
+    const steps = task.check_steps?.map((step, i) => `${i + 1}. ${plainLines(step)}`);
+    return fitNotice([header], [steps?.length ? `How to check it:\n${steps.join('\n')}` : '',
+      `${telegramMinutes(working_ms)} working, ${telegramMinutes(waiting_ms)} waiting`, open], summary || 'Open Foreman to see the result.');
   }
   if (task.state === 'stuck' || task.state === 'decision') {
-    const reason = preview(task.decision?.headline || task.needs_you_reason);
-    const [first, second] = reason.split(/(?<=[.!?])\s+/);
+    const reason = plainLines(task.decision?.headline || task.needs_you_reason);
+    const [first, rest] = reason.match(/^([\s\S]*?[.!?])\s+([\s\S]+)$/)?.slice(1) ?? [reason, ''];
     const sentence = (text: string) => text + (/[.!?…]$/.test(text) ? '' : '.');
     const why = first ? sentence(first) : 'Foreman paused this task.';
     const detail = preview(task.decision?.report ?? '').split(/(?<=[.!?])\s+/, 1)[0];
-    const next = second ? sentence(second) : detail && detail !== first ? sentence(detail)
+    const next = rest ? sentence(rest) : detail && sentence(detail) !== sentence(first) ? sentence(detail)
       : task.decision?.gate ? 'Open the task to see the findings and move work to a follow-up.'
       : task.gates?.some(gate => gate.status === 'failed') ? 'Open the task to see what failed.' : 'Foreman is waiting for you to choose how to continue.';
-    return `${header}\n${why}\n${next}\n${recommended ? 'Recommended: ' + telegramLine(recommended) : 'No recommendation yet.'}`;
+    const choices = task.state === 'decision' ? (task.decision?.choices ?? []).map(({ label, effect }) => plainLines(`${label}: ${effect}`).replace(/\s*\n\s*/g, ' ')) : [];
+    return fitNotice([header, why, next, recommended ? 'Recommended: ' + telegramLine(recommended) : 'No recommendation yet.', ...choices], [open]);
   }
-  if (task.state === 'questions') return `${header}\n${(task.questions ?? []).slice(0, 4).map((question, i) => `${i + 1}. ${telegramLine(question, 120)}`).join('\n')}\nOpen the task in Foreman to answer them.`;
-  return `${header}\nPlan: ${preview(task.plan) || 'Open Foreman to review the plan.'}`;
+  if (task.state === 'questions') return fitNotice([header, ...(task.questions ?? []).slice(0, 4).map((question, i) => `${i + 1}. ${telegramLine(question, 120)}`), 'Open the task in Foreman to answer them.'], [open]);
+
+  const [intro, ...parts] = task.plan.split(/^##[ \t]+(.+)$/m);
+  const sections: { name: string; body: string }[] = [];
+  for (let i = 0; i < parts.length; i += 2) sections.push({ name: parts[i].trim().toLowerCase(), body: parts[i + 1].trim() });
+  const section = (name: string) => sections.findLast(part => part.name === name)?.body ?? '';
+  const paragraphs = (md: string) => md.split(/\n[ \t\r]*\n/).map(plainLines).filter(Boolean);
+  const outcome = paragraphs(sections.find(part => part.name === 'outcome')?.body ?? '')[0];
+  const prose = (text: string) => !/^\s*(?:[-*]|\d+\.)\s/.test(text) && (text.length >= 40 || /[.!?…]$/.test(text));
+  const context = sections.filter(part => ['context', 'outcome'].includes(part.name)).flatMap(part => paragraphs(part.body))
+    .find(text => prose(text) && text !== 'A report with choices for you (no code changes)' && text !== 'A research report saved in project notes');
+  const other = sections.filter(part => !/^(before you approve|needs approval|outcome|steps|testing notes|left out|files expected to change|done when)$/.test(part.name));
+  const summary = plainLines(section('summary')) || context || [intro, ...other.map(part => part.body)].flatMap(paragraphs).find(prose)
+    || plainLines(intro).split('\n', 1)[0].replace(/^\s*(?:[-*]|\d+\.)\s+/, '');
+  const findings = plainLines(task.plan_findings?.length ? task.plan_findings.map(finding => `- ${finding.problem} — Suggested fix: ${finding.suggestion}`).join('\n') : section('before you approve'));
+  const approval = plainLines(section('needs approval')), done = plainLines(section('done when'));
+  return fitNotice([header, findings && `Before you approve:\n${findings}`], [approval && `Needs approval:\n${approval}`,
+    `Plan: ${outcome || 'Open Foreman to review the plan.'}`, `Files expected to change: ${task.files?.length ?? 0}`, done && `Done when: ${done}`, open], summary, 'What it will do: ');
 }
 
 export const telegramBuild = (build: string) => build ? `Build ${telegramLine(build, 32)} is out` : 'A new build is out';
@@ -137,6 +209,9 @@ function queues(task: Task, action: Action, note?: string) {
 const choiceNote = (choice: { label: string; effect: string }) => choice.label + ' — ' + choice.effect;
 
 function taskActions(task: Task): string[] {
+  if (task.state === 'plan-ready' && !task.merge_review && !task.landing && !task.check_merge) {
+    return approvalActions.filter(action => queues(task, action));
+  }
   if (task.state === 'decision' && task.decision && !task.decision.gate) {
     return task.decision.choices.flatMap((choice, i) =>
       (choice.action === 'code' || choice.action === 'report') && queues(task, 'choose', choiceNote(choice)) ? ['choose-' + i] : []);
@@ -456,8 +531,10 @@ export class Telegram {
   async #notify(task: Task, expectedVersion?: string) {
     const connection = await this.#connection(task.project);
     if (!connection?.owner_id || !connection.chat_id) return;
-    const current = await this.store.getTask(task.id); if (current.state !== task.state) return;
-    const events = await this.store.readEvents(task.id);
+    // Read the notice content and its transition stamp under the same lock as approval.
+    const [current, events] = await withLock(join(this.store.root, task.id), async () =>
+      [await this.store.getTask(task.id), await this.store.readEvents(task.id)] as const);
+    if (current.state !== task.state) return;
     const version = transitionStamp(events);
     if (expectedVersion && version !== expectedVersion) return;
     task = current;
@@ -473,10 +550,13 @@ export class Telegram {
     const keys = [...telegramActions(task), 'open'];
     const first = recommended ? keys.includes(recommended) ? recommended : 'open' : keys[0];
     const recommendationText = recommended ? `${actionLabel(task, recommended)}${first === 'open' ? '. Tap Open to use this choice.' : ''}` : undefined;
-    const notice = taskNotice(task, project.name, staged, recommendationText);
+    const [notice, ...replies] = taskNotice(task, project.name, staged, this.#taskURL(task.id), recommendationText);
     const keyboard = [first, ...keys.filter(key => key !== first)].map(key => [{ text: telegramLine(actionLabel(task, key), 64), callback_data: `f:${id}:${key}` }]);
     const result = await this.#send(connection, html(notice), thread, { reply_markup: { inline_keyboard: keyboard } }, '');
     await this.#updateRouting(state => { state.notified[task.id] = version; state.messages.push({ id, bot: connection.bot, chat: connection.chat_id!, message: result.message_id, thread, project: task.project, task: task.id, state: task.state, version, active: keys.length > 0 }); });
+    // The first message and its buttons already work; a failed follow-up must not resend the notice.
+    for (const reply of replies) await this.#send(connection, html(reply), thread, { reply_parameters: { message_id: result.message_id } }, '').catch(() =>
+      this.store.appendEvent(task.id, { t: new Date().toISOString(), type: 'telegram-error', text: "Couldn't send the rest of the Telegram notice. Open the task on the board to see it all.", data: {} }).catch(() => {}));
   }
   async #poll(botId: string, token: string, signal: AbortSignal) {
     void this.#call(token, 'setMyCommands', { commands: COMMANDS }, signal).catch(() => {}); // fills Telegram's "/" menu; best effort
@@ -770,7 +850,7 @@ export class Telegram {
     }
   }
   #cardActions(task: Task) {
-    return [...telegramActions(task), 'open'];
+    return [...telegramActions(task).filter(key => !isApproval(key)), 'open'];
   }
   async #card(connection: Connection, thread: number | undefined, task: Task, old?: MessageRoute) {
     const board = await collect(this.store, await this.#visible(connection), this.#live?.());
@@ -801,11 +881,12 @@ export class Telegram {
       return;
     }
     if (!ref?.active || oldRoute) {
+      if (isApproval(action)) throw new ForemanError(unavailable, 409);
       await this.#onBoard(connection, callback.message, ref, callback.id);
       return;
     }
     const save = action === 'save-backlog' && ref.answer?.suggestion !== undefined;
-    if (!save && (!ref.task || ref.answer || ref.proposal || !(keptActions.includes(action) || /^choose-\d+$/.test(action)))) {
+    if (!save && (!ref.task || ref.answer || ref.proposal || isApproval(action) && (ref.card || ref.state !== 'plan-ready') || !(keptActions.includes(action) || /^choose-\d+$/.test(action)))) {
       await this.#onBoard(connection, callback.message, ref, callback.id);
       return;
     }
@@ -821,6 +902,7 @@ export class Telegram {
       await this.#closeRoute(ref);
       await this.#call(connection.token, 'editMessageReplyMarkup', { chat_id: ref.chat, message_id: ref.message, reply_markup: { inline_keyboard: [] } }).catch(() => {});
     } else if (!task || !telegramActions(task).includes(action)) {
+      if (isApproval(action)) throw new ForemanError(unavailable, 409);
       await this.#onBoard(connection, callback.message, ref, callback.id);
       return;
     } else if (action === 'to-backlog') await this.#moveBack(connection, ref, task, false);
@@ -839,7 +921,7 @@ export class Telegram {
   #portalURL(path: string) { return `http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}${path}`; }
   #taskURL(id: string) { return this.#portalURL(`/t/${encodeURIComponent(id)}`); }
   async #apply(connection: Connection, ref: MessageRoute, task: Task, button: string) {
-    const action = button === 'retry' || button === 'more-budget' ? button : 'choose';
+    const action = button === 'retry' || button === 'more-budget' || isApproval(button) ? button : 'choose';
     const index = Number(button.slice(7));
     const note = action === 'choose' ? choiceNote(task.decision!.choices[index]) : undefined;
     const result = await this.store.transition(task.id, action, note, {
