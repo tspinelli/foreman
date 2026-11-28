@@ -24,10 +24,10 @@ type VerifyHost = {
   event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<unknown>;
   runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'review' | 'security', round: number): Promise<ReviewRecord | undefined>;
   shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, build?: boolean): Promise<{ exit: number; output: string; ms?: number; at?: string; commit?: string; releaseInterrupted: boolean }>;
-  runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>): Promise<{ exit: number; output: string; busy: boolean; detail: string; load_related?: Gate['load_related'] }>;
+  runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; detail: string; load_related?: Gate['load_related'] }>;
   stopScreenshots(ctx: Context, gate: string, reason: string, log?: string): Promise<never>;
   baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[]): Promise<{ problems: string[]; unusable?: string }>;
-  confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean): Promise<Confirmation>;
+  confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean, testsGate?: boolean): Promise<Confirmation>;
   buildCommand(command: string, project: Project): unknown;
   updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, matches: ReturnType<typeof sortFailures>, tests?: TestRun): Promise<{ detail: string; output: string }>;
 };
@@ -105,7 +105,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
     await prepare(ctx);
     ctx.controller.signal.throwIfAborted();
     let tree = tests && await cleanTree(cwd, ctx.controller.signal);
-    let output = await host.runCheck(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), 'task-check', undefined, tests, true, ctx.parallelParent ? fail : undefined);
+    let output = await host.runCheck(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), 'task-check', undefined, tests, true, ctx.parallelParent ? fail : undefined, gate.key === 'tests');
     ctx.controller.signal.throwIfAborted();
     command = tests?.command ?? command;
     loadRelated = output.load_related;
@@ -132,7 +132,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
           failure = detail + '\n' + problems.join('\n');
           sorted = sortedFix(output.output, failure, []);
         } else if (added.length || !problems.length || (tests?.node && output.busy) || parallelFiles(tests).length) {
-          const rerun = await host.confirmProblems(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests, output.busy);
+          const rerun = await host.confirmProblems(ctx, command, cwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log), output.output, roots, added, baseline.problems, project, 'task-check', loadRelated?.retried ? output : undefined, tests, output.busy, gate.key === 'tests');
           projectProblem = Boolean(rerun.cannotRun);
           unrelated ||= rerun.flaky.length > 0;
           failure = rerun.confirmed.join('\n');

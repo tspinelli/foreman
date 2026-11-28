@@ -551,6 +551,44 @@ test('scenario: an accepted task starts while queued checks spend no time budget
   assert.equal((await f.store.readRuns(queued.id)).filter(run => run.step === 'code').length, 1);
 });
 
+test('scenario: the Tests gate keeps its active time across retries and gets its own extension', async t => {
+  const f = await fixture(t, 'Fix answer.js', true);
+  const startSpent = 45 * 60000 - 100;
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], gates: { tests: 'sleep 0.3' } });
+  await f.store.updateTask(f.task.id, task => ({ ...task, tests_spent_ms: startSpent }));
+  await f.start();
+  const stopped = await f.state('stuck');
+  assert.equal(stopped.needs_you_reason, 'The Tests gate ran out of its time budget.');
+  assert.ok(stopped.tests_spent_ms! >= startSpent + 100);
+  assert.ok(stopped.worker?.result);
+
+  assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
+  const retried = await f.state('stuck');
+  assert.equal(retried.tests_spent_ms, stopped.tests_spent_ms);
+  assert.deepEqual(retried.budget, stopped.budget);
+  assert.equal(retried.worker?.spent_ms, stopped.worker?.spent_ms);
+
+  const extended = await f.store.transition(f.task.id, 'more-budget');
+  assert.ok(extended.ok);
+  assert.equal(extended.task.tests_budget_minutes, 90);
+  assert.deepEqual(extended.task.budget, stopped.budget);
+  const ready = await f.state('ready');
+  assert.ok(ready.tests_spent_ms! > retried.tests_spent_ms!);
+  assert.equal(ready.worker?.spent_ms, stopped.worker?.spent_ms);
+  assert.equal((await f.store.readRuns(ready.id)).filter(run => run.step === 'code').length, 1);
+
+  const exhausted = extended.task.tests_budget_minutes! * 60000;
+  const revised = transition({ ...ready, tests_spent_ms: exhausted }, 'request-changes', 'Revise the answer.');
+  assert.ok(revised.ok);
+  assert.deepEqual([revised.task.tests_spent_ms, revised.task.tests_budget_minutes], [undefined, undefined]);
+  await f.store.writeProject({ ...await f.store.getProject('trial'), gates: { tests: 'node --test {files}', tests_full_at_landing: true } });
+  await f.store.updateTask(ready.id, task => ({ ...task, tests_spent_ms: exhausted }));
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const done = await f.state('done');
+  assert.equal(done.tests_spent_ms, exhausted);
+  assert.ok((await f.store.readEvents(done.id)).some(event => event.type === 'gate-started' && event.data.gate === 'tests' && event.data.landing));
+});
+
 test('scenario: a release leaves room for other work and the owner can move a waiter to the front', async t => {
   const { store } = await fixture(t);
   const scheduler = liveScheduler(store, async () => ({ cores: 9, memory: 16 }));

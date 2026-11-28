@@ -1,3 +1,4 @@
+import { testsBudgetMinutes, testsBudgetStop } from '../core/stuck-reasons.ts';
 import type { Task } from '../core/index.ts';
 import type { Context } from './index.ts';
 
@@ -7,30 +8,50 @@ type Running = NonNullable<Context['running']>;
 const concurrent = new WeakMap<Context, Set<Running>>();
 const elapsed = (run: Running) => Math.round(performance.now() - run.since);
 const running = (ctx: Context) => ctx.running ? [ctx.running] : [...concurrent.get(ctx) ?? []];
-const activeTime = (ctx: Context, checks: boolean) => running(ctx).reduce((ms, run) => ms + (checks || !run.check ? elapsed(run) : 0), 0);
+const activeTime = (runs: Running[]) => runs.reduce((ms, run) => ms + elapsed(run), 0);
 
 export function checkpointTime(ctx: Context) {
-  // A check is replayed from scratch after a restart. Keep its time provisional until it ends.
-  return ctx.spent + activeTime(ctx, false);
+  // Keep non-test checks provisional until they finish, as they replay after a restart.
+  return ctx.spent + activeTime(running(ctx).filter(run => !run.check));
+}
+
+// Replayed tests still share the allowance with the time already used before a restart.
+export function checkpointTestsTime(ctx: Context) {
+  return ctx.testsSpent + activeTime(running(ctx).filter(run => run.tests));
+}
+
+function testsLimit(task: Task) {
+  return (task.tests_budget_minutes ?? testsBudgetMinutes) * 60000;
+}
+
+export function requireTestsTime(ctx: Context, task: Task) {
+  if (checkpointTestsTime(ctx.parallelParent ?? ctx) < testsLimit(task)) return;
+  const error = new BudgetStop(testsBudgetStop);
+  ctx.controller.abort(error);
+  throw error;
 }
 
 export function budgetReason(ctx: Context, task: Task): string | undefined {
-  if (task.state === 'landing' || !running(ctx).length) return;
-  if (ctx.spent + activeTime(ctx, true) >= task.budget.minutes * 60000) return 'Ran out of its time budget.';
+  const runs = running(ctx);
+  if (runs.some(run => run.tests) && checkpointTestsTime(ctx) >= testsLimit(task)) return testsBudgetStop;
+  const work = runs.filter(run => !run.tests);
+  if (task.state === 'landing' || !work.length) return;
+  if (ctx.spent + activeTime(work) >= task.budget.minutes * 60000) return 'Ran out of its time budget.';
   if (ctx.tokens >= task.budget.tokens) return 'Ran out of its token budget.';
 }
 
-export function timeProcess(ctx: Context, task: Task, discardCheck?: () => boolean) {
+export function timeProcess(ctx: Context, task: Task, discardCheck?: () => boolean, tests = false) {
   return () => {
     const parent = ctx.parallelParent ?? ctx;
-    const run = { since: performance.now(), check: discardCheck !== undefined };
+    const run = { since: performance.now(), check: discardCheck !== undefined, tests };
     const jobs = ctx.parallelParent ? concurrent.get(parent) ?? new Set<Running>() : undefined;
     if (jobs) { jobs.add(run); concurrent.set(parent, jobs); }
     else ctx.running = run;
     return () => {
-      if (!discardCheck?.()) {
+      if (tests || !discardCheck?.()) {
         const reason = !ctx.controller.signal.aborted && budgetReason(parent, task);
-        parent.spent += elapsed(run);
+        if (tests) parent.testsSpent += elapsed(run);
+        else parent.spent += elapsed(run);
         if (reason) ctx.controller.abort(new BudgetStop(reason));
       }
       if (jobs) jobs.delete(run);

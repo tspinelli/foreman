@@ -1,6 +1,6 @@
 import { hiccup } from './task-stop.ts';
 import { featureReviewDefault } from './owner-asks.ts';
-import { stuckReason } from './stuck-reasons.ts';
+import { stuckReason, testsBudgetMinutes, testsBudgetStop } from './stuck-reasons.ts';
 import { arbitrationChoice } from './arbitration.ts';
 import type { Task, Action, TransitionResult, State, TaskEvent } from './types.ts';
 import { isCodeTask } from './decision.ts';
@@ -89,6 +89,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
   const landingFix = action === 'retry' && task.needs_you_reason.startsWith('The checks failed after merging newer work:') ? task.landing?.failed_check : undefined;
   if (['retry', 'more-budget'].includes(action) && task.state === 'stuck' && task.landing && !landingFix) state = 'landing';
+  const retryTests = ['retry', 'more-budget'].includes(action) && task.needs_you_reason.startsWith(testsBudgetStop);
   const resumeCheckMerge = task.check_merge && ['use-resolution', 'retry', 'more-budget'].includes(action);
   const resumeHiccupCheck = ['retry', 'more-budget'].includes(action) && state === 'queued' &&
     task.worker?.result && (hiccup(task.needs_you_reason) === 'base-moved' ||
@@ -149,7 +150,9 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(action === 'follow-up' ? { research: { ...task.research, follow_up: note!.trim(), seen: false }, worker: undefined } : {}),
     ...(action === 'approve-later' ? { backlog: true } : {}),
     owner_notes: ownerNote ? [task.owner_notes, ownerNote].filter(Boolean).join('\n\n') : task.owner_notes,
-    budget: action === 'more-budget' ? { minutes: task.budget.minutes + 45, tokens: task.budget.tokens + 2000000 } : { ...task.budget },
+    ...(['request-changes', 'change-plan', 'answer', 'replan', 'plan-wrong'].includes(action) ? { tests_spent_ms: undefined, tests_budget_minutes: undefined } : {}),
+    ...(retryTests && action === 'more-budget' ? { tests_budget_minutes: (task.tests_budget_minutes ?? testsBudgetMinutes) + testsBudgetMinutes } : {}),
+    budget: action === 'more-budget' && !retryTests ? { minutes: task.budget.minutes + 45, tokens: task.budget.tokens + 2000000 } : { ...task.budget },
     ...(['answer', 'change-plan'].includes(action) ? { questions: undefined } : {}),
     ...(['retry', 'request-changes', 'cancel'].includes(action) ? { base_check_priority: undefined } : {}),
     ...(state === 'landing' ? { landing_queued_at: now } : {}),
@@ -157,6 +160,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(action === 'accept-anyway' && task.decision?.gate ? { decision: undefined } : {}),
     ...(action === 'accept-anyway' ? { gates: task.gates?.map(g => g.status === 'failed' ? { ...g, status: 'overridden' as const } : g) } : {}),
     ...(['answer', 'accept', 'accept-anyway', 'approve', 'approve-later', 'change-plan', 'request-changes', 'retry', 'more-budget', 'cancel'].includes(action) ? { worker: undefined } : {}),
+    ...(retryTests && task.worker ? { worker: { ...task.worker, epoch: randomUUID() } } : {}),
     ...((resumeCheckMerge || resumeHiccupCheck) && task.worker ? { worker: { ...task.worker, epoch: randomUUID(), spent_ms: 0, tokens: 0 } } : {}),
     ...(landingFix ? { landing: undefined, base: landingFix.base, worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0,
       pending_fix: { kind: 'check' as const, gate: landingFix.gate, extra: landingFix.extra } } } : {}),
@@ -164,7 +168,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(action === 'retry' && (task.needs_you_reason.startsWith("The check itself couldn't run:") || task.needs_you_reason.startsWith("Screenshot update stopped:") || retryReview || retryRange || task.needs_you_reason.includes("Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.")) && task.worker?.result ? { worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } } : {}),
   };
   const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
-  const text = action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
+  const text = action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : retryTests && action === 'more-budget' ? 'Gave the Tests gate 45 more minutes and queued another try.' : copy[action];
   return { ok: true, task: updated, event: { t: now, type: eventType, text: closeReport && !checkBeforeStopping ? copy['stop-here'] : text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith('The checks failed after merging newer work:') ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 

@@ -226,6 +226,7 @@ export interface Task {
   check_merge?: boolean;
   base_check_priority?: string;
   build?: string; landing_queued_at?: string; landing?: { review_head?: string; checks_pending: boolean; failed_check?: { gate: string; failure: string; extra: string; base: string } };
+  tests_spent_ms?: number; tests_budget_minutes?: number;
   worker?: WorkerCheckpoint;
 }
 export interface TaskEvent { t: string; type: string; text: string; data: Record<string, unknown> & { ask?: import('./owner-asks.ts').OwnerAsk; wait_kind?: WaitKind } }

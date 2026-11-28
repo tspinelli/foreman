@@ -1,6 +1,9 @@
 import { hiccups, stopHiccup } from './task-stop.ts';
 import type { TaskEvent } from './types.ts';
 
+export const testsBudgetStop = 'The Tests gate ran out of its time budget.';
+export const testsBudgetMinutes = 45;
+
 const reasons: [RegExp, string, string][] = [
   [/changed since this proposal|Existing CLAUDE\.md does not reference AGENTS\.md|approved (companion manifest|skill manifest|proposal files)|companion target is not a regular file/i, 'proposals', 'Context proposals failing to apply'],
   [/^(Couldn't get the project ready:|Foreman's check failed at|Build blocked at)/i, 'prepare', 'Build blocked or could not prepare'],
@@ -16,6 +19,7 @@ const reasons: [RegExp, string, string][] = [
   [/still fails after the arbiter's scoped round and your extra round/i, 'arbiter-final', 'Review still failing after the extra round'],
   [/still fails after two fix attempts/i, 'fix-rounds', 'Checks or review still failing after two fix rounds'],
   [/^The checks failed after merging newer work:/i, 'after-merge', 'Checks failing after merging newer work'],
+  [/^The Tests gate ran out of its time budget/i, 'tests-budget', 'Tests ran out of time'],
   [/^Ran out of its (time|token) budget/i, 'budget', 'Ran out of budget'],
   [/(?:was|were) cancelled, so this task will not start/i, 'waiting', 'A task it waited for was cancelled'],
   [/^Wrong project: this work belongs in /i, 'mismatch', 'Work belongs in another project'],

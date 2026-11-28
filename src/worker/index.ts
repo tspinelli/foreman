@@ -20,7 +20,7 @@ import { chatSuggestions } from '../server/chat-suggestions.ts';
 import { NightlySuite } from './suite-check.ts';
 import { ImprovementRunner } from './improvement.ts';
 import { FinishedProposals, WorkerPass } from './worker-pass.ts';
-import { BudgetStop, budgetReason, checkpointTime, releaseTaskSlotWait, timeChat, timeProcess } from './task-budget.ts';
+import { BudgetStop, budgetReason, checkpointTestsTime, checkpointTime, requireTestsTime, releaseTaskSlotWait, timeChat, timeProcess } from './task-budget.ts';
 import { prepareProposal, recheckQueuedProposals } from './proposal-refresh.ts';
 import { prepareTaskContext, selectNotes, prepareSkills, appendLesson } from '../core/context.ts';
 import { withheldPaths } from '../core/secrets.ts';
@@ -156,8 +156,8 @@ function projectMismatch(value: any): Task['mismatch'] {
 }
 const mismatchReason = (mismatch: NonNullable<Task['mismatch']>) => `Wrong project: this work belongs in ${mismatch.project}. ${mismatch.reason} Hand it off to that project; nothing was implemented here.`;
 export interface Context {
-  id: string; epoch: string; controller: AbortController; parallelParent?: Context; running?: { since: number; check: boolean };
-  spent: number; tokens: number; lastSave: number; building?: number; // Start of an admission wait for task capacity.
+  id: string; epoch: string; controller: AbortController; parallelParent?: Context; running?: { since: number; check: boolean; tests: boolean };
+  spent: number; testsSpent: number; tokens: number; lastSave: number; building?: number; // Start of an admission wait for task capacity.
   promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string; checkBase?: (cwd: string) => Promise<void>;
 }
 export type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
@@ -723,7 +723,7 @@ export class Worker {
       if (task.worker?.epoch !== ctx.epoch) throw new Interrupted('The owner changed the task.');
       const next = update(task);
       next.worker = { ...next.worker!, spent_ms: checkpointTime(runtime), tokens: runtime.tokens };
-      return next;
+      return { ...next, tests_spent_ms: checkpointTestsTime(runtime) || undefined };
     });
   }
   async #task(ctx: Context): Promise<Task> {
@@ -800,7 +800,7 @@ export class Worker {
       await this.store.updateTask(task.id, latest => ({ ...latest, overlap_ran: [...new Set([...(latest.overlap_ran ?? []), ...parallel])] }));
       await this.#event(task.id, 'overlap-parallel', 'Started alongside ' + parallel.join(', ') + ' with shared files.');
     }
-    const ctx: Context = { id: task.id, admitWaitMs, epoch: checkpoint.epoch, controller: new AbortController(), spent: checkpoint.spent_ms, tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
+    const ctx: Context = { id: task.id, admitWaitMs, epoch: checkpoint.epoch, controller: new AbortController(), spent: checkpoint.spent_ms, testsSpent: current.tests_spent_ms ?? 0, tokens: checkpoint.tokens, lastSave: Date.now(), promise: Promise.resolve() };
     this.#active.set(task.id, ctx); taskShadow(this.store, current, 'start', 'The worker admitted the task.');
     ctx.promise = runTaskStart(this.store, current, () => this.#flow(ctx)).catch(async error => {
       if (error instanceof Paused || error instanceof Interrupted) return;
@@ -1335,9 +1335,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await run(['commit', '--no-edit']);
     return true;
   }
-  async #shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false) {
+  async #shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false) {
     let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string } | undefined;
     const task = await this.#task(ctx), project = await this.store.getProject(task.project);
+    if (testsGate) requireTestsTime(ctx, task);
     const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
     const testSlotInfo = !isolate && !native ? testSlot(tests, command, project) : undefined;
     const refreshTests = !isolate && !native ? refreshQueuedTests(tests, command, project) : undefined;
@@ -1347,10 +1348,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     // Playwright can write a missing baseline while reporting a failure. An ordinary retry must see the same inputs.
     const watchMissing = !native && /\b(?:playwright test|(?:npm|pnpm|yarn) run)\b/.test(command) && !command.includes('--update-snapshots');
     const untrackedSnapshots = async () => (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', ':(glob)**/*-snapshots/**/*'], signal)).split('\0').filter(Boolean);
-    let copyRoot: string | undefined, processPid: number | undefined;
+    let copyRoot: string | undefined, processPid: number | undefined, commit: string | undefined;
     let release: BuildRelease | undefined;
     let clean = false, buildStarted = 0, attemptStarted = 0;
-    let commit: string | undefined;
     let fingerprint: Awaited<ReturnType<typeof nativeFingerprint>> | undefined;
     let releaseTimer: ReturnType<typeof setInterval> | undefined;
     const releaseAbort = new AbortController();
@@ -1406,7 +1406,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
       const testOutput = serialTestOutput(release, output, Boolean(!isolate && !native && (testSlot(tests, command, project)?.cores ?? 0) > 1));
       result = await observeCheck(() => stageCommand(this.store, ctx.id, command, {
-        cwd, signal, slot: release, job: checkJob(this.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }), stdout: testOutput.write, stderr: output, onRunning: timeProcess(ctx, task, () => this.#closed && ctx.controller.signal.aborted),
+        cwd, signal, slot: release, job: checkJob(this.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }), stdout: testOutput.write, stderr: output, onRunning: timeProcess(ctx, task, () => this.#closed && ctx.controller.signal.aborted, testsGate),
         env: { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
         onSpawn: async pid => {
           processPid = pid;
@@ -1832,10 +1832,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     await this.#event(ctx.id, upgradeReason ? 'upgrade-paused' : 'limit-paused', reason ?? upgradeReason ?? (pause.kind === 'auth' ? `Paused: ${name} isn't signed in. Sign in on this Mac and it will resume.` : `Paused: the ${name} limit was reached. Resuming at ${new Date(until).toISOString()}.`), { agent, until: new Date(until).toISOString(), kind: pause.kind });
     throw new Paused();
   }
-  async #runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check', tests?: TestRun, confirmFiles = true, onFailure?: () => Promise<void>) {
+  async #runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check', tests?: TestRun, confirmFiles = true, onFailure?: () => Promise<void>, testsGate = false) {
     try {
       const result = await retryBusyCheck(async (retry, clearBy) => {
-        const output = await this.#shell(ctx, retry && tests?.refreshIsolation ? tests.command : command, cwd, retry ? log.replace(/\.log$/, '-rerun.log') : log, origin, clearBy, false, retry && tests ? { ...tests, refreshIsolation: undefined } : tests);
+        const output = await this.#shell(ctx, retry && tests?.refreshIsolation ? tests.command : command, cwd, retry ? log.replace(/\.log$/, '-rerun.log') : log, origin, clearBy, false, retry && tests ? { ...tests, refreshIsolation: undefined } : tests, false, testsGate);
         if (output.exit && onFailure) { await onFailure(); ctx.controller.signal.throwIfAborted(); }
         return output;
       },
@@ -1850,10 +1850,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       return { ...result, detail: '' };
     } finally { releaseTaskSlotWait(ctx); }
   }
-  async #confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy = false): Promise<Confirmation> {
+  async #confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy = false, testsGate = false): Promise<Confirmation> {
     if (tests?.node && !retried) {
       const result = await confirmNodeFailures(this.store, project.id, ctx.id, tests, output, cwd, roots, added, baseline, busy,
-        (retry, index) => this.#shell(ctx, retry, cwd, log.replace('.log', '-rerun-' + index + '.log'), origin, undefined, false, tests, true));
+        (retry, index) => this.#shell(ctx, retry, cwd, log.replace('.log', '-rerun-' + index + '.log'), origin, undefined, false, tests, true, testsGate));
       if (result.learned?.length) await this.#event(ctx.id, 'tests-alone', 'Passed alone after failing in parallel on two calm runs: ' + result.learned.join(', '), { files: result.learned });
       return result;
     }
@@ -1861,7 +1861,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (buildCommand(command, project)) return { confirmed: added.length ? added : problemLines(output, roots), flaky: [] };
     const rerunCommand = tests ? baselineCommand(tests, failedTestFiles(tests, output, cwd), project.gates!.tests!) : retryLegacyCheck(command, output);
     if (!rerunCommand) return { confirmed: added.length ? added : [firstLine(output) || 'The test command failed without identifying a test file.'], flaky: [] };
-    const rerun = await this.#shell(ctx, rerunCommand, cwd, log.replace('.log', '-rerun.log'), origin, undefined, false, tests);
+    const rerun = await this.#shell(ctx, rerunCommand, cwd, log.replace('.log', '-rerun.log'), origin, undefined, false, tests, false, testsGate);
     if (rerun.exit && cannotRun(rerun.output)) return { confirmed: [firstLine(rerun.output)], flaky: [], cannotRun: true };
     const problems = rerun.exit ? problemLines(rerun.output, roots) : [];
     // Keep every re-run finding that is not on the baseline, including changed diagnostics.
@@ -2280,7 +2280,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     let activeLog = log;
     const run = async (step: string, cmd: string, message: string) => {
       activeLog = stepLog(step);
-      const result = await this.#shell(ctx, cmd, cwd, join(runs, activeLog), 'task-check', undefined, false, tests);
+      const result = await this.#shell(ctx, cmd, cwd, join(runs, activeLog), 'task-check', undefined, false, tests, false, gate.key === 'tests');
       if (result.exit || /^\s*No tests found\b/im.test(result.output)) throw new Error(message + ': ' + firstLine(problemLines(result.output, [root, cwd]).join('\n') || result.output));
       return result.output;
     };
@@ -2408,7 +2408,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       for (const file of tests ? failed! : files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
       const command = tests ? baselineCommand(tests, baseFiles, project.gates!.tests!) : gateCommand(project, gate, baseFiles).command;
       if (!command) return { problems: [] }; // Missing new files are not evidence of an existing failure.
-      const result = await this.#runCheck(ctx, command, baseCwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false);
+      const result = await this.#runCheck(ctx, command, baseCwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false, undefined, origin === 'task-check' && gate.key === 'tests');
       // An unusable baseline can never prove the task's problems predate the change.
       if (result.load_related?.retried === false) return { problems: [], unusable: result.detail };
       const startupError = (line: string) => cannotRun(line)
