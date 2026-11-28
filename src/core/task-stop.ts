@@ -1,11 +1,10 @@
-import type { Task, TaskEvent, TransitionResult } from './types.ts';
+import type { Budget, Task, TaskEvent, TransitionResult } from './types.ts';
 
 export const restartStop = 'Foreman restarted during this task.';
 export const busyStop = 'The Mac stayed too busy to retry the check.';
 export const movedLandingStop = 'The push was rejected: The base moved while Foreman was landing.';
 export const movedBaseStop = 'The base moved while Foreman was checking.';
 export const landingNetworkRecovered = 'The network was down; landed after it came back.';
-const landingNetworkDelays = [30_000, 180_000];
 const networkError = /\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|connection reset by peer|temporary failure in name resolution|could not resolve host:\s*\S+|failed to connect to \S+ port 443\b)/i;
 
 export function networkErrorLine(output: string) {
@@ -16,83 +15,161 @@ export function waitingForLandingNetwork(task: Task | undefined, now = Date.now(
   return task?.state === 'landing' && (task.worker?.landing_network_retry?.at ?? 0) > now;
 }
 
-const remedies = {
-  'time-budget': 'Gave the task 45 more minutes and tried again.',
-  'token-budget': 'Gave the task two million more tokens and tried again.',
-  restart: 'Picked up the interrupted task again.',
-  busy: 'Put the check back in line to try again.',
-  'base-moved': 'Tried again on the latest work.',
-  'push-moved': 'Tried again on the latest work.',
-  network: 'Tried again after a temporary connection failure.',
-} as const;
+type Hiccup<Step> = {
+  kind: string;
+  label: string;
+  line: RegExp | ((reason: string) => boolean);
+  steps: readonly Step[];
+  gaveUp?: (reason: string, n: number, earlier: TaskEvent) => string;
+};
 
-export function hiccup(reason: string): keyof typeof remedies | undefined {
-  if (/^Ran out of its time budget(?:\.|$)/.test(reason)) return 'time-budget';
-  if (/^Ran out of its token budget(?:\.|$)/.test(reason)) return 'token-budget';
-  if (reason.startsWith(restartStop)) return 'restart';
-  if (reason.startsWith(busyStop)) return 'busy';
-  if (reason.startsWith(movedBaseStop)) return 'base-moved';
-  if (reason.startsWith(movedLandingStop)) return 'push-moved';
-  if (/^(Couldn't (?:finish the task|get the project ready):|Couldn't merge:(?! the latest | it conflicts with newer work)|The push was rejected:)/.test(reason) &&
-      networkError.test(reason)) return 'network';
+type StopStep = {
+  text: (reason: string) => string;
+  event?: string;
+  wait?: keyof typeof waits;
+  delay?: number;
+  data?: TaskEvent['data'];
+};
+type StopHiccup = Hiccup<StopStep> & {
+  runs: 'stop';
+  when?: (task: Task) => boolean;
+  more?: Partial<Budget>;
+  reasonKey?: 'budget';
+  landingNetwork?: true;
+  gaveUpData?: TaskEvent['data'];
+};
+type OperatorStep = {
+  text: (action: string, label: string) => string;
+  action?: string;
+  wait?: 'project idle';
+};
+type OperatorHiccup = Hiccup<OperatorStep> & {
+  runs: 'operator';
+  when: (task: Task, details?: { source: string }) => boolean;
+  remedy: 'repair' | 'retry';
+  recheck?: true;
+  gaveUp: NonNullable<Hiccup<OperatorStep>['gaveUp']>;
+};
+
+const waits = {
+  'landing delay': (task: Task, t: string, n: number, step: StopStep): Partial<Task> => ({
+    landing: task.landing ?? { checks_pending: false },
+    worker: { ...task.worker!, landing_network_retry: { attempts: n + 1, at: Date.parse(t) + step.delay! } },
+  }),
+  'earlier landings': (_task: Task, t: string): Partial<Task> => ({ base_check_priority: t }),
+};
+
+const append = (line: string) => (reason: string) => `${reason.replace(/\s+/g, ' ').replace(/(?<![.!?])$/, '.')} ${line}`;
+const networkStop = (reason: string) =>
+  /^(Couldn't (?:finish the task|get the project ready):|Couldn't merge:(?! the latest | it conflicts with newer work)|The push was rejected:)/.test(reason) &&
+  networkError.test(reason);
+const networkLabel = 'Temporary connection failure';
+const operatorRetry = (action: string, label: string) => `Foreman repaired this itself: ${action} because ${label}.`;
+const operatorGaveUp = (reason: string, _n: number, earlier: TaskEvent) =>
+  `The same problem came back. On ${earlier.t}: ${earlier.text} Current diagnosis: ${reason}`;
+const hasResult = (task: Task) => Boolean(task.worker?.result);
+
+const rows = [
+  { kind: 'time-budget', label: 'Ran out of budget', line: /^Ran out of its time budget(?:\.|$)/, runs: 'stop', reasonKey: 'budget', more: { minutes: 45 },
+    steps: [{ text: append('Gave the task 45 more minutes and tried again.') }] },
+  { kind: 'token-budget', label: 'Ran out of budget', line: /^Ran out of its token budget(?:\.|$)/, runs: 'stop', reasonKey: 'budget', more: { tokens: 2_000_000 },
+    steps: [{ text: append('Gave the task two million more tokens and tried again.') }] },
+  { kind: 'restart', label: 'Foreman restarted during the task', line: reason => reason.startsWith(restartStop), runs: 'stop',
+    steps: [{ text: append('Picked up the interrupted task again.') }] },
+  { kind: 'busy', label: 'The Mac was too busy to retry', line: reason => reason.startsWith(busyStop), runs: 'stop',
+    steps: [{ text: append('Put the check back in line to try again.') }] },
+  { kind: 'base-moved', label: 'The base moved during the task', line: reason => reason.startsWith(movedBaseStop), runs: 'stop',
+    steps: [
+      ...[1, 2].map(n => ({ text: (reason: string) => `${reason} Refreshing and checking again (automatic refresh ${n} of 2).` })),
+      { event: 'base-check-wait', wait: 'earlier landings', text: reason => `${reason} Waiting for earlier project landings before one final refresh and check.` },
+    ],
+    gaveUp: (reason, n) => `${reason} Foreman refreshed ${n} times this attempt, including one final refresh after waiting for other landings. Choose Try again to renew the allowance, or cancel the task.`,
+    gaveUpData: { base_check_exhausted: true } },
+  { kind: 'push-moved', label: 'The base moved while Foreman was landing', line: reason => reason.startsWith(movedLandingStop), runs: 'stop',
+    steps: [{ event: 'landing-retry', data: { attempt: 1 }, text: append('Tried again on the latest work.') }] },
+  { kind: 'network', label: networkLabel, line: networkStop, runs: 'stop', when: task => task.state === 'landing', landingNetwork: true,
+    steps: [
+      { wait: 'landing delay', delay: 30_000, text: () => 'The network is down. Foreman will try landing again in about 30 seconds.' },
+      { wait: 'landing delay', delay: 180_000, text: () => 'The network is down. Foreman will try landing again in about 3 minutes.' },
+    ],
+    gaveUp: reason => `${reason} The network still did not respond after two retries. Check your connection, then choose ${reason.startsWith('The push was rejected:') ? 'Push again' : 'Try again'}.`,
+    gaveUpData: { landing_network: 'exhausted' } },
+  { kind: 'network', label: networkLabel, line: networkStop, runs: 'stop',
+    steps: [{ text: append('Tried again after a temporary connection failure.') }] },
+  { kind: 'project-setup', label: 'Project setup', line: /^Couldn't get the project ready:/i, runs: 'operator', remedy: 'repair',
+    when: (_, details) => details?.source === 'preparation',
+    steps: [{ action: 'retry preparation', wait: 'project idle', text: operatorRetry }], gaveUp: operatorGaveUp },
+  { kind: 'foreman-check', label: "Foreman's check", line: /^Foreman's check failed at/i, runs: 'operator', remedy: 'repair', recheck: true,
+    when: (_, details) => details?.source === 'check',
+    steps: [{ wait: 'project idle', text: operatorRetry }], gaveUp: operatorGaveUp },
+  { kind: 'check-unavailable', label: "The check couldn't run", line: /^The check itself couldn't run:/, runs: 'operator', remedy: 'retry',
+    when: hasResult, steps: [{ action: 'retry checks', text: operatorRetry }], gaveUp: operatorGaveUp },
+  { kind: 'unrelated-failures', label: 'Failures outside this change',
+    line: reason => /still fails after two fix attempts/i.test(reason) && reason.includes('Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.'),
+    runs: 'operator', remedy: 'retry', when: hasResult, steps: [{ action: 'retry checks', text: operatorRetry }], gaveUp: operatorGaveUp },
+] as const satisfies readonly (StopHiccup | OperatorHiccup)[];
+
+export const hiccups: readonly (StopHiccup | OperatorHiccup)[] = rows;
+type StopKind = Extract<typeof rows[number], { runs: 'stop' }>['kind'];
+
+function matches(row: StopHiccup | OperatorHiccup, reason: string) {
+  return row.line instanceof RegExp ? row.line.test(reason) : row.line(reason);
+}
+
+export function stopHiccup(reason: string, task?: Task) {
+  return hiccups.find((row): row is StopHiccup & { kind: StopKind } =>
+    row.runs === 'stop' && matches(row, reason) && (!row.when || !!task && row.when(task)));
+}
+
+export function hiccup(reason: string) {
+  return stopHiccup(reason)?.kind;
+}
+
+export function operatorHiccup(reason: string) {
+  return hiccups.find((row): row is OperatorHiccup => row.runs === 'operator' && matches(row, reason));
+}
+
+export function attemptStart(history: TaskEvent[]) {
+  return history.findLastIndex(event => event.type === 'retried' && event.data.action === 'retry' && !event.data.auto) + 1;
+}
+
+export function retryKind(event: TaskEvent) {
+  // Older landing retries shared the final-check kind.
+  return event.type === 'landing-retry' && event.data.hiccup === 'base-moved' ? 'push-moved' : event.data.hiccup;
+}
+
+export function nextTry<Step>(row: Hiccup<Step> & { runs: 'stop' | 'operator'; landingNetwork?: true }, history: TaskEvent[], from = attemptStart(history)) {
+  let n = 0, earlier: TaskEvent | undefined, operatorKind: string | undefined;
+  for (let i = from; i < history.length; i++) {
+    const event = history[i];
+    if (row.runs === 'operator' && event.type === 'stuck') operatorKind = operatorHiccup(event.text)?.kind;
+    if (!event.data.auto || Boolean(event.data.landing_network) !== Boolean(row.landingNetwork)) continue;
+    // Repairs recorded before they carried a hiccup kind belong to the preceding stop.
+    const kind = retryKind(event) ?? (event.type === 'operator-repair' ? operatorKind : undefined);
+    if (kind !== row.kind) continue;
+    earlier ??= event;
+    n++;
+  }
+  return { n, step: row.steps.at(n), earlier };
 }
 
 export function taskStop(task: Task, stop: Extract<TransitionResult, { ok: true }>, history?: TaskEvent[]): Extract<TransitionResult, { ok: true }> {
-  const reason = stop.task.needs_you_reason;
-  const kind = hiccup(reason);
-  if (!kind || !history || !task.worker || task.merge_review || task.landing?.review_head || task.resolve_files || (task.snapshot_update?.inspect || task.snapshot_update?.state === 'started')) return stop;
-  if (kind === 'network' && task.state === 'landing') {
-    const attempts = task.worker.landing_network_retry?.attempts ?? 0;
-    const delay = landingNetworkDelays[attempts];
-    if (delay === undefined) {
-      const detail = `${reason} The network still did not respond after two retries. Check your connection, then choose ${reason.startsWith('The push was rejected:') ? 'Push again' : 'Try again'}.`;
-      return { ...stop, task: { ...stop.task, needs_you_reason: detail }, event: { ...stop.event, text: detail, data: { ...stop.event.data, landing_network: 'exhausted' } } };
-    }
-    return {
-      ok: true,
-      task: { ...task, landing: task.landing ?? { checks_pending: false }, updated: stop.event.t, needs_you: false, needs_you_reason: '', circling_warning: undefined,
-        worker: { ...task.worker, landing_network_retry: { attempts: attempts + 1, at: Date.parse(stop.event.t) + delay } } },
-      event: { t: stop.event.t, type: 'hiccup-retried', text: `The network is down. Foreman will try landing again in ${attempts === 0 ? 'about 30 seconds' : 'about 3 minutes'}.`,
-        data: { hiccup: kind, auto: true, from: task.state, to: task.state, landing_network: true, note: reason } },
-    };
-  }
-  if (kind === 'base-moved') {
-    const boundary = history.findLastIndex(event => event.type === 'retried' && event.data.action === 'retry' && !event.data.auto);
-    const refreshes = history.slice(boundary + 1).filter(event => event.type === 'hiccup-retried' && event.data.hiccup === kind).length;
-    if (task.base_check_priority) {
-      const detail = `${reason} Foreman refreshed ${refreshes + 1} times this attempt, including one final refresh after waiting for other landings. Choose Try again to renew the allowance, or cancel the task.`;
-      return { ...stop, task: { ...stop.task, needs_you_reason: detail }, event: { ...stop.event, text: detail, data: { ...stop.event.data, base_check_exhausted: true } } };
-    }
-    const waiting = refreshes >= 2;
-    return {
-      ok: true,
-      task: { ...task, updated: stop.event.t, base_check_priority: waiting ? stop.event.t : undefined },
-      event: { t: stop.event.t, type: waiting ? 'base-check-wait' : 'hiccup-retried',
-        text: waiting ? `${reason} Waiting for earlier project landings before one final refresh and check.`
-          : `${reason} Refreshing and checking again (automatic refresh ${refreshes + 1} of 2).`,
-        data: { hiccup: kind, auto: true, from: task.state, to: task.state } },
-    };
-  }
-  const earlier = history.find(event => {
-    // Older landing retries shared the final-check kind.
-    const previousKind = event.type === 'landing-retry' && event.data.hiccup === 'base-moved' ? 'push-moved' : event.data.hiccup;
-    return event.data.auto && !event.data.landing_network && previousKind === kind;
-  });
-  if (earlier) {
-    const next = kind.endsWith('-budget') ? 'Give it more time' : task.landing && reason.startsWith('The push was rejected:') ? 'Push again' : 'Try again';
-    const detail = `${reason} This happened again after Foreman tried once on its own. Earlier: ${earlier.text} Recommended: choose ${next} if you want to continue, or cancel the task.`;
-    return { ...stop, task: { ...stop.task, needs_you_reason: detail }, event: { ...stop.event, text: detail } };
+  if (!history || !task.worker || task.merge_review || task.landing?.review_head || task.resolve_files || (task.snapshot_update?.inspect || task.snapshot_update?.state === 'started')) return stop;
+  const reason = stop.task.needs_you_reason, row = stopHiccup(reason, task);
+  if (!row) return stop;
+  const { n, step, earlier } = nextTry(row, history);
+  if (!step) {
+    const next = row.more ? 'Give it more time' : task.landing && reason.startsWith('The push was rejected:') ? 'Push again' : 'Try again';
+    const detail = row.gaveUp?.(reason, n, earlier!) ?? `${reason} This happened again after Foreman tried once on its own. Earlier: ${earlier!.text} Recommended: choose ${next} if you want to continue, or cancel the task.`;
+    return { ...stop, task: { ...stop.task, needs_you_reason: detail }, event: { ...stop.event, text: detail, data: { ...stop.event.data, ...row.gaveUpData } } };
   }
 
-  const budget = {
-    minutes: task.budget.minutes + (kind === 'time-budget' ? 45 : 0),
-    tokens: task.budget.tokens + (kind === 'token-budget' ? 2000000 : 0),
-  };
-  const landingRace = kind === 'push-moved';
+  const { t } = stop.event;
+  const budget = { minutes: task.budget.minutes + (row.more?.minutes ?? 0), tokens: task.budget.tokens + (row.more?.tokens ?? 0) };
   return {
     ok: true,
-    task: { ...task, budget, updated: stop.event.t, needs_you: false, needs_you_reason: '', circling_warning: undefined },
-    event: { t: stop.event.t, type: landingRace ? 'landing-retry' : 'hiccup-retried', text: `${reason.replace(/\s+/g, ' ').replace(/(?<![.!?])$/, '.')} ${remedies[kind]}`,
-      data: { hiccup: kind, auto: true, from: task.state, to: task.state, ...(landingRace ? { attempt: 1 } : {}) } },
+    task: { ...task, budget, updated: t, needs_you: false, needs_you_reason: '', circling_warning: undefined, ...(step.wait && waits[step.wait](task, t, n, step)) },
+    event: { t, type: step.event ?? 'hiccup-retried', text: step.text(reason),
+      data: { hiccup: row.kind, auto: true, from: task.state, to: task.state, ...(row.landingNetwork && { landing_network: true, note: reason }), ...step.data } },
   };
 }

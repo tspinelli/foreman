@@ -1,4 +1,4 @@
-import { hiccup } from './task-stop.ts';
+import { hiccups, stopHiccup } from './task-stop.ts';
 import type { TaskEvent } from './types.ts';
 
 const reasons: [RegExp, string, string][] = [
@@ -21,13 +21,7 @@ const reasons: [RegExp, string, string][] = [
   [/^Wrong project: this work belongs in /i, 'mismatch', 'Work belongs in another project'],
 ];
 
-const additionalReasons = {
-  restart: 'Foreman restarted during the task', busy: 'The Mac was too busy to retry',
-  'base-moved': 'The base moved during the task', network: 'Temporary connection failure',
-  'push-moved': 'The base moved while Foreman was landing',
-} as const;
-
-export const reasonKeys = [...reasons.map(([, key]) => key), ...Object.keys(additionalReasons), 'other'];
+export const reasonKeys = [...new Set([...reasons.map(([, key]) => key), ...hiccups.flatMap(row => row.runs === 'stop' ? [row.reasonKey ?? row.kind] : []), 'other'])];
 
 export function normalise(text: string) {
   return text.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -39,8 +33,8 @@ export function normaliseReason(text: string) {
 }
 
 export function stuckReason(text: string) {
-  const kind = hiccup(text);
-  if (kind && kind in additionalReasons) return { key: kind, label: additionalReasons[kind as keyof typeof additionalReasons] };
+  const row = stopHiccup(text);
+  if (row) return { key: row.reasonKey ?? row.kind, label: row.label };
   for (const [pattern, key, label] of reasons) if (pattern.test(text)) return { key, label };
   const clause = text.replace(/"[^"]*"|`[^`]*`|(?<!\w)'[^']*'|(?:\.?\.?\/|[\w.-]+\/)[^\s]+|\b[0-9a-f]{7,}\b|\d+/gi, '')
     .split(/[:.\n]/, 1)[0].replace(/\s+/g, ' ').trim();

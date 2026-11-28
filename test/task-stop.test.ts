@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { restartStop } from '../src/core/task-stop.ts';
-import { ForemanError, ownerActions, type Task } from '../src/core/types.ts';
+import { busyStop, movedBaseStop, movedLandingStop, nextTry, operatorHiccup, restartStop, taskStop } from '../src/core/task-stop.ts';
+import { transition } from '../src/core/transitions.ts';
+import { ForemanError, ownerActions, type Task, type TaskEvent } from '../src/core/types.ts';
 import { fixture } from './context-fixture.ts';
 
 test('only the transition table directly sets the stuck state, and stuck is not an owner action', async () => {
@@ -37,7 +38,7 @@ test('only the transition table directly sets the stuck state, and stuck is not 
   assert.ok(!(ownerActions as readonly string[]).includes('stuck'), 'Stuck is reserved for internal transitions.');
 });
 
-test('the store retries a restart once through the stop sorter', async t => {
+test('the stop sorter renews the allowance only when the owner chooses Try again', async t => {
   const { store } = await fixture(t);
   const { id } = await store.createTask('trial', { title: 'Interrupted task', request: '' });
   const epoch = 'interrupted-run';
@@ -48,11 +49,101 @@ test('the store retries a restart once through the stop sorter', async t => {
   const retried = (await store.readEvents(id)).at(-1);
   assert.equal(retried?.type, 'hiccup-retried');
   assert.equal(retried?.data.hiccup, 'restart');
+  for (const { text, data } of [
+    { text: 'Queued the task for another try.', data: { action: 'retry', auto: true } },
+    { text: 'Added more time and tokens and queued another try.', data: { action: 'more-budget' } },
+  ]) {
+    await store.appendEvent(id, { t: new Date().toISOString(), type: 'retried', text, data });
+  }
 
   assert.ok((await store.transition(id, 'stuck', restartStop, { epoch })).ok);
   const stopped = await store.getTask(id);
   assert.equal(stopped.state, 'stuck');
   assert.match(stopped.needs_you_reason, /This happened again/);
+
+  assert.ok((await store.transition(id, 'retry')).ok);
+  await store.updateTask(id, task => ({ ...task, state: 'running', worker: { epoch, spent_ms: 0, tokens: 0 } }));
+  assert.ok((await store.transition(id, 'stuck', restartStop, { epoch })).ok);
+  assert.equal((await store.getTask(id)).state, 'running');
+  assert.equal((await store.readEvents(id)).at(-1)?.type, 'hiccup-retried');
+});
+
+test('each hiccup uses its declared retry steps and then gives up', () => {
+  const task = { state: 'checking', worker: { epoch: 'run', spent_ms: 0, tokens: 0 }, budget: { minutes: 10, tokens: 100 } } as Task;
+  const single = /This happened again after Foreman tried once on its own\. Earlier:/;
+  const network = "Couldn't merge: Could not resolve host: example.com";
+  const stopRows = [
+    { reason: 'Ran out of its time budget', kind: 'time-budget', tries: [/Gave the task 45 more minutes and tried again\.$/], exhausted: single, budget: { minutes: 55, tokens: 100 } },
+    { reason: 'Ran out of its token budget.', kind: 'token-budget', tries: [/Gave the task two million more tokens and tried again\.$/], exhausted: single, budget: { minutes: 10, tokens: 2_000_100 } },
+    { reason: restartStop, kind: 'restart', tries: [/Picked up the interrupted task again\.$/], exhausted: single },
+    { reason: busyStop, kind: 'busy', tries: [/Put the check back in line to try again\.$/], exhausted: single },
+    { reason: movedBaseStop, kind: 'base-moved', tries: [/automatic refresh 1 of 2/, /automatic refresh 2 of 2/, /Waiting for earlier project landings/], exhausted: /Foreman refreshed 3 times this attempt/, data: { base_check_exhausted: true } },
+    { reason: movedLandingStop, kind: 'push-moved', landing: true, tries: [/Tried again on the latest work\.$/], exhausted: single },
+    { reason: network, kind: 'network', landing: true, tries: [/about 30 seconds\.$/, /about 3 minutes\.$/], exhausted: /The network still did not respond after two retries/, data: { landing_network: 'exhausted' } },
+    { reason: network, kind: 'network', tries: [/Tried again after a temporary connection failure\.$/], exhausted: single },
+  ] as const;
+  for (const row of stopRows) {
+    const landing = 'landing' in row && row.landing;
+    let current: Task = { ...task, ...(landing && { state: 'landing', landing: { checks_pending: false } }) };
+    const history: TaskEvent[] = [];
+    if (row.kind === 'network') history.push({ t: new Date().toISOString(), type: 'hiccup-retried', text: '', data: { auto: true, hiccup: 'network', landing_network: !landing } });
+    for (const [i, line] of row.tries.entries()) {
+      const stop = transition(current, 'stuck', row.reason);
+      assert.ok(stop.ok);
+      const result = taskStop(current, stop, history);
+      const finalWait = row.kind === 'base-moved' && i === 2;
+      assert.equal(result.event.type, finalWait ? 'base-check-wait' : row.kind === 'push-moved' ? 'landing-retry' : 'hiccup-retried');
+      assert.equal(result.event.data.hiccup, row.kind);
+      assert.match(result.event.text, line);
+      assert.equal(result.task.state, current.state);
+      assert.equal(result.task.needs_you, false);
+      assert.equal(result.task.base_check_priority, finalWait ? stop.event.t : undefined);
+      assert.deepEqual(result.task.budget, 'budget' in row ? row.budget : task.budget);
+      if (landing && row.kind === 'network') {
+        assert.deepEqual(result.task.worker?.landing_network_retry, { attempts: i + 1, at: Date.parse(stop.event.t) + [30_000, 180_000][i] });
+        assert.equal(result.event.data.landing_network, true);
+      }
+      history.push(result.event);
+      // Replacing the worker or clearing the landing reservation does not renew the allowance.
+      current = { ...result.task, base_check_priority: undefined, worker: { ...task.worker! } };
+    }
+    const stop = transition(current, 'stuck', row.reason);
+    assert.ok(stop.ok);
+    const result = taskStop(current, stop, history);
+    assert.equal(result.event.type, 'stuck');
+    assert.equal(result.task.needs_you_reason, result.event.text);
+    assert.match(result.event.text, row.exhausted);
+    assert.deepEqual(result.event.data, { ...stop.event.data, ...('data' in row ? row.data : {}) });
+  }
+
+  const operatorRows = [
+    ["Couldn't get the project ready: Setup exited early", 'project-setup', 'preparation', 'repair', 'retry preparation'],
+    ["Foreman's check failed at Build: Dependencies missing", 'foreman-check', 'check', 'repair', undefined],
+    ["The check itself couldn't run: Tool missing", 'check-unavailable', undefined, 'retry', 'retry checks'],
+    ['Tests still fails after two fix attempts: test failed. Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.', 'unrelated-failures', undefined, 'retry', 'retry checks'],
+  ] as const;
+  const withResult: Task = { ...task, worker: { ...task.worker!, result: { summary: '', how_to_test: '', check_steps: [], watch_for: [], learned: [] } } };
+  for (const [reason, kind, source, remedy, action] of operatorRows) {
+    const row = operatorHiccup(reason);
+    assert.ok(row);
+    assert.equal(row.kind, kind);
+    assert.equal(row.when(withResult, source ? { source } : undefined), true);
+    assert.equal(row.when(task, { source: 'none' }), false);
+    assert.equal(row.remedy, remedy);
+    const stop = transition(task, 'stuck', reason);
+    assert.ok(stop.ok);
+    const { step } = nextTry(row, [stop.event]);
+    assert.ok(step);
+    assert.equal(step.action, action);
+    const repair = { t: stop.event.t, type: 'operator-repair', text: step.text(action ?? 'Build again', row.label), data: { auto: true } };
+    assert.match(repair.text, /^Foreman repaired this itself:/);
+    for (const event of [repair, { ...repair, data: { ...repair.data, hiccup: kind } }]) {
+      const used = nextTry(row, [stop.event, event]);
+      assert.equal(used.step, undefined);
+      assert.equal(used.n, 1);
+      assert.match(row.gaveUp(reason, used.n, used.earlier!), /^The same problem came back\./);
+    }
+  }
 });
 
 test('updateTask refuses to save a newly stuck state', async t => {

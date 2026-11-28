@@ -61,6 +61,11 @@ function reworkHtml(r) {
   const rows = items => `<ul class="rows">${items.map(item => `<li>${item}</li>`).join('')}</ul>`;
   const gates = Object.entries(r.fix_rounds_by_gate);
   const quick = r.fast_lane, minutes = n => n == null ? "pending" : Number(n.toFixed(1)) + " min";
+  const stopCounts = counts => {
+    const entries = Object.entries(counts).sort(([a], [b]) => a.localeCompare(b));
+    const total = entries.reduce((sum, [, count]) => sum + count, 0);
+    return number(total) + (total ? ` (${entries.map(([label, count]) => `${esc(label)} ${number(count)}`).join(', ')})` : '');
+  };
   return `<section class="card"><details class="adv" id="usage-stuck"><summary>Rework: where tasks got stuck</summary>
     <p>${number(r.stuck_tasks)} of ${number(r.tasks)} tasks got stuck at least once (${number(r.stuck_events)} stuck events, ${number(r.retries)} retries).</p>
     ${quick ? `<p>${number(quick.tasks)} quick changes first reached Ready in this period. Median time from coding to Ready: ${minutes(quick.median_start_to_ready_minutes)}. Median queue time: ${minutes(quick.median_queue_minutes)}. ${number(quick.reopened)} reopened and ${number(quick.undone)} were undone. ${number(quick.left)} left the quick lane in this period. ${quick.other_reopen_rate == null ? "The full-process comparison is pending." : share(quick.other_reopen_rate) + " of full-process tasks were reopened or undone."}</p>` : ""}
@@ -68,6 +73,11 @@ function reworkHtml(r) {
     <p>${number(r.empty_retries)} retries ran the coding agent again with nothing to change, and ${number(r.process_decisions)} agent decisions were only about running Foreman's checks.</p>
     <p class="hint">Tasks count once if they had activity in the selected period. Each stop and each retry counts separately.</p>
     ${r.operator_repairs ? `<p>Automatic repair attempts: ${number(r.operator_repairs)}. Tasks recovered without you: ${number(r.operator_recovered)}.</p><p class="hint">A task counts once when it reaches ready, landing or done after an automatic repair in this period, before it gets stuck again.</p>` : '<p class="empty">No automatic repairs in this period. Select a longer period to see earlier repairs.</p>'}
+    <p class="hint">Each stop below counts once. Foreman handled it if it retried, waited for a final check or ran an automatic repair without handing that stop back to you.</p>
+    ${r.hiccup_weeks?.length ? rows(r.hiccup_weeks.map(({ week, handled, handed }) => {
+      const date = new Date(week + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+      return `Week of ${esc(date)}. Foreman handled ${stopCounts(handled)}. Handed to you ${stopCounts(handed)}.`;
+    })) : '<p class="empty">No stops of these kinds in this period. Select a longer period to see earlier stops.</p>'}
     ${r.stuck_events ? '' : '<p class="empty">No task got stuck in this period.</p>'}
     ${r.reasons.length ? '<h3>Reasons for rework</h3>' + rows(r.reasons.map(row => `${esc(row.label)}: ${number(row.count)}${row.previous === null ? '' : ` (last period: ${number(row.previous)}, ${row.count > row.previous ? 'up' : row.count < row.previous ? 'down' : 'same'})`}`)) : ''}
     ${r.review_counts ? `<h3>Review rounds</h3><p>${number(r.review_counts.rounds)} rounds, ${number(r.review_counts.new)} new findings, ${number(r.review_counts.repeated)} repeated findings</p><p class="hint">Each finding is compared with the previous round of the same review.</p><p>${number(r.review_counts.stalled.length)} non-converging tasks</p><p class="hint">Open a task where the blocking count stayed level or rose.</p>${rows(r.review_counts.stalled.map(id => `<a href="/t/${encodeURIComponent(id)}">${esc(id)}</a>`))}` : ''}

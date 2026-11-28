@@ -2,6 +2,7 @@ import { reviewRounds, stalled } from '../core/review-rounds.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { makeAsk } from '../core/owner-asks.ts';
 import { stuckReason } from '../core/stuck-reasons.ts';
+import { hiccups, operatorHiccup, retryKind, stopHiccup } from '../core/task-stop.ts';
 import type { RunReceipt, Task, TaskEvent } from '../core/types.ts';
 
 type History = { task: Task; events: TaskEvent[]; runs?: RunReceipt[] };
@@ -64,6 +65,16 @@ export function reworkReport(history: History[], since: number, until: number, d
   const review_counts = { rounds: 0, new: 0, repeated: 0, stalled: [] as string[] };
   const weakening = { hits: 0, tasks: 0, in_fix_rounds: 0, manual: 0 };
   const overlap = { held_tasks: 0, held_minutes: 0, parallel_tasks: 0, parallel_conflicts: 0, parallel_resolved: 0, other_conflicts: 0 };
+  const hiccupWeeks = new Map<string, { week: string; handled: Record<string, number>; handed: Record<string, number> }>();
+  function countStop(time: number, label: string, handled: boolean) {
+    const monday = new Date(time);
+    monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
+    const week = `${monday.getFullYear()}-${String(monday.getMonth() + 1).padStart(2, '0')}-${String(monday.getDate()).padStart(2, '0')}`;
+    const row = hiccupWeeks.get(week) ?? { week, handled: {}, handed: {} };
+    const counts = handled ? row.handled : row.handed;
+    counts[label] = (counts[label] ?? 0) + 1;
+    hiccupWeeks.set(week, row);
+  }
   let tasks = 0, retries = 0, empty_retries = 0, process_decisions = 0, stuck_events = 0, operator_repairs = 0, operator_recovered = 0;
   const reviews_by_independence = { 'other-provider': 0, 'other-model': 0, 'fresh-session': 0 };
   for (const { task, events, runs } of history) {
@@ -93,10 +104,28 @@ export function reworkReport(history: History[], since: number, until: number, d
     let flagged = false;
     const counts = new Map<string, number>();
     let awaitingRecovery = false, recovered = false, active = false, stuck = 0, first = Infinity, done = -Infinity;
+    let pendingStop: { time: number; kind: string; label: string; handled: boolean } | undefined;
+    function finishStop() {
+      if (pendingStop) countStop(pendingStop.time, pendingStop.label, pendingStop.handled);
+    }
     for (const e of events) {
       const time = Date.parse(e.t);
       if (time > until) continue;
       const current = time >= since;
+      if (e.type === 'stuck') {
+        finishStop();
+        const row = current && (stopHiccup(e.text) ?? operatorHiccup(e.text));
+        pendingStop = row ? { time, kind: row.kind, label: row.label, handled: false } : undefined;
+      } else if (pendingStop && e.type === 'operator-repair' && e.data.auto === true && (e.data.hiccup ?? pendingStop.kind) === pendingStop.kind) {
+        pendingStop.handled = true;
+      } else if (pendingStop && e.type === 'operator-stopped') {
+        pendingStop.handled = false;
+      }
+      if (current && ['hiccup-retried', 'landing-retry', 'base-check-wait'].includes(e.type) && e.data.auto === true && e.data.hiccup) {
+        const kind = retryKind(e);
+        const row = hiccups.find(row => row.kind === kind);
+        if (row) countStop(time, row.label, true);
+      }
       if (e.type === 'overlap-wait') holdStart ??= time;
       else if (e.type === 'overlap-clear' || e.type === 'backlogged' || e.data.to && e.data.to !== e.data.from || e.type === 'edited' && e.text.includes('Start anyway')) finishHold(time);
       if (e.type === 'overlap-parallel') {
@@ -154,6 +183,7 @@ export function reworkReport(history: History[], since: number, until: number, d
         counts.set(key, (counts.get(key) ?? 0) + 1);
       } else row.previous = (row.previous ?? 0) + 1;
     }
+    finishStop();
     finishHold(until);
     if (held) overlap.held_tasks++;
     if (recovered) operator_recovered++;
@@ -173,6 +203,7 @@ export function reworkReport(history: History[], since: number, until: number, d
   overlap.held_minutes = Math.round(overlap.held_minutes);
   const { affected, ...fast_lane } = quickOutcomes(history, since, until);
   return { review_counts, fast_lane, overlap, reviews_by_independence, test_weakening: weakening, tasks, empty_retries, process_decisions, operator_repairs, operator_recovered, stuck_tasks: worst.length, stuck_events, retries, reasons: [...reasons.values()].sort((a,b) => b.count - a.count || a.label.localeCompare(b.label)),
+    hiccup_weeks: [...hiccupWeeks.values()].sort((a, b) => b.week.localeCompare(a.week)),
     median_hours_to_done: hours.length ? (hours[mid] + hours[Math.floor((hours.length - 1) / 2)]) / 2 : null,
     fix_rounds_by_gate: Object.fromEntries(gates), worst: worst.sort((a,b) => b.stuck - a.stuck || a.id.localeCompare(b.id)).slice(0, 5) };
 }

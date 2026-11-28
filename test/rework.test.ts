@@ -5,6 +5,7 @@ import { circling, stuckReason } from '../src/core/stuck-reasons.ts';
 import { makeAsk } from '../src/core/owner-asks.ts';
 import type { Task, TaskEvent } from '../src/core/types.ts';
 import { proposeStuckFixes, reworkReport, stopRecommendation } from '../src/server/rework.ts';
+import { insightsHtml } from '../src/ui/insights.js';
 
 test('rework compares local periods and drafts one open backlog fix per recurring reason', async t => {
   const { store } = await fixture(t);
@@ -47,6 +48,33 @@ test('rework compares local periods and drafts one open backlog fix per recurrin
   await store.updateTask(drafts[0].id, task => ({ ...task, created: now.toISOString(), state: 'cancelled' }));
   await proposeStuckFixes(store, 'trial', new Date(+now + 3600000));
   assert.equal((await store.listTasks('trial')).length, 4);
+});
+
+test('Usage counts each hiccup once in the local week when it stopped', () => {
+  const task = { id: 'trial-0001', title: 'Hiccups', project: 'trial', created: new Date(2026, 10, 19).toISOString() } as Task;
+  const event = (day: number, type: string, text: string, data: TaskEvent['data'] = {}): TaskEvent =>
+    ({ t: new Date(2026, 10, day, 12).toISOString(), type, text, data });
+  const events = [
+    event(22, 'landing-retry', 'Tried the push again.', { auto: true, hiccup: 'base-moved' }),
+    event(22, 'stuck', "Couldn't get the project ready: Setup exited early"),
+    event(23, 'operator-repair', 'Retried preparation.', { auto: true }),
+    event(23, 'operator-stopped', 'Foreman stopped the repair.'),
+    event(23, 'base-check-wait', 'Waiting for earlier landings.', { auto: true, hiccup: 'base-moved' }),
+    event(23, 'hiccup-retried', 'Gave the task 45 more minutes.', { auto: true, hiccup: 'time-budget' }),
+    event(24, 'stuck', "Foreman's check failed at Build: Dependencies missing"),
+    event(24, 'operator-repair', 'Tried the check again.', { auto: true, hiccup: 'foreman-check' }),
+    event(25, 'stuck', "Couldn't merge: Could not resolve host: example.com"),
+    event(25, 'operator-repair', 'Try again.', { auto: false }),
+  ];
+  const stuck = reworkReport([{ task, events }], +new Date(2026, 10, 19), +new Date(2026, 10, 26), 7, new Map());
+  assert.deepEqual(stuck.hiccup_weeks, [
+    { week: '2026-11-23', handled: { 'The base moved during the task': 1, 'Ran out of budget': 1, "Foreman's check": 1 }, handed: { 'Temporary connection failure': 1 } },
+    { week: '2026-11-16', handled: { 'The base moved while Foreman was landing': 1 }, handed: { 'Project setup': 1 } },
+  ]);
+  const html = insightsHtml({ stuck, rework: {}, totals: { runs: 0 } });
+  assert.equal((html.match(/<li>Week of /g) ?? []).length, 2);
+  assert.match(html, /Foreman handled 3 \([^<]+\)\. Handed to you 1 \(Temporary connection failure 1\)\./);
+  assert.match(html, /Foreman handled 1 \(The base moved while Foreman was landing 1\)\. Handed to you 1 \(Project setup 1\)\./);
 });
 
 test('rework counts time held within the period and separates parallel conflicts', async t => {

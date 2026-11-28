@@ -2,6 +2,7 @@ import { realpath } from 'node:fs/promises';
 import { relative, sep } from 'node:path';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { stuckReason } from '../core/stuck-reasons.ts';
+import { attemptStart, nextTry, operatorHiccup } from '../core/task-stop.ts';
 import { transitionStamp } from '../core/transitions.ts';
 import { git } from '../worker/git.ts';
 import { repairNames } from '../worker/build-errors.ts';
@@ -49,6 +50,7 @@ export class StuckOperator {
     if (ask?.circling || ask?.quiet) return;
     const stamp = transitionStamp(events);
     const { key, label } = stuckReason(diagnosis);
+    const row = operatorHiccup(diagnosis);
     const record = (type: string, text: string, data = {}) => this.store.appendEvent(id, { t: new Date().toISOString(), type, text, data: { reason: key, ...data } });
     try {
       const fixed = await this.store.getProject(task.project).then(project => stuckRecheck(this.store, task, project, events)).catch(() => undefined);
@@ -61,9 +63,7 @@ export class StuckOperator {
       }
       if (events[last].text !== diagnosis || since.some(e => e.type.startsWith('operator-')) || this.skipped.get(id) === stamp) return;
       const adopting = ask?.default === 'adopt-generated';
-      if (!adopting && events.some(e => e.type === 'operator-stopped' && e.data.reason === key)) return;
-      // The guard already allowed one adoption for this copy, so only repairs since the copy last changed count.
-      // The episode starts at the first stop recorded on this copy, as in the guard.
+      // For adoption, the first stop on this copy also bounds the retry count.
       let episode = adopting ? last : 0;
       for (let i = last - 1; adopting && i >= 0; i--) {
         const copy = events[i].data.ask?.copy;
@@ -71,16 +71,11 @@ export class StuckOperator {
         if (['head', 'base', 'dirty'].some(field => copy[field] !== ask.copy[field])) break;
         episode = i;
       }
-      const prior = events.slice(episode).find(e => e.type === 'operator-repair' && e.data.action !== 'may-be-fixed' && e.data.reason === key && (!adopting || e.data.auto && e.data.action === 'accept-lock'));
-      if (prior) {
-        await record('operator-stopped', `The same problem came back. On ${prior.t}: ${prior.text} Current diagnosis: ${diagnosis}`);
-        return;
-      }
-      let action = '', button = '', check = false;
+      let action = '', button = '', details: Awaited<ReturnType<typeof buildDetails>> | undefined;
       if (task.merge_review && ['merge', 'merge-sensitive'].includes(key)) button = 'Approve this result and land';
       else if (key === 'prepare') {
-        const details = await buildDetails(this.store, id);
-        check = details.source === 'check';
+        details = await buildDetails(this.store, id);
+        const check = details.source === 'check';
         if (details.source === 'preparation' || check) {
           action = details.diagnoses?.[0]?.fixes[0] ?? 'build';
           if (diagnosis.startsWith("Foreman's check failed at Build:") && ['offline', 'locale', 'path', 'unknown', 'pod-pinned'].includes(details.diagnoses?.[0]?.id ?? '')) button = 'Run check again';
@@ -88,15 +83,19 @@ export class StuckOperator {
           else if (action === 'accept-lock' && !/Podfile\.lock does not match its dependencies/.test(task.preparation?.error ?? '')) button = 'Try again with a note';
           else if (['accept-lock', 'clear', 'simulator'].includes(action) && !(action === 'accept-lock' && adopting)) button = repairNames[action];
           else if (!check && task.worker?.result && action !== 'accept-lock') button = 'Try again';
-          else if (!check && action === 'build') action = 'retry preparation';
         }
-      } else if (task.worker?.result && (diagnosis.startsWith("The check itself couldn't run:") || key === 'fix-rounds' && diagnosis.includes('Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.'))) action = 'retry checks';
-      if (!action && !button) { this.skipped.set(id, stamp); return; }
-      if (task.landing && !button) button = 'Try again';
+      }
+      const attempt = !button && row?.when(task, details) ? nextTry(row, events, Math.max(attemptStart(events), episode)) : undefined;
+      const step = attempt?.step;
+      const fallback = (step ?? row?.steps[0])?.action;
+      if (attempt && fallback && (!action || action === 'build')) action = fallback;
+      if (!button && task.landing && (attempt || action)) button = 'Try again';
       if (button) {
         await record('operator-repair', `Waiting for you because ${label}. Press “${button}”.`, { action: action || button, auto: false });
         return;
       }
+      if (!row || !attempt) { this.skipped.set(id, stamp); return; }
+      if (!step) { await record('operator-stopped', row.gaveUp(diagnosis, attempt.n, attempt.earlier!)); return; }
       const project = await this.store.getProject(task.project);
       const copy = await realpath(task.worktree!);
       const location = relative(await realpath(project.repo), copy);
@@ -108,12 +107,12 @@ export class StuckOperator {
         const current = await this.store.getTask(id);
         if (current.state !== 'stuck' || current.worktree !== task.worktree || current.landing || current.trying?.running || current.needs_you_reason !== diagnosis || transitionStamp(await this.store.readEvents(id)) !== stamp) throw new Error('The task changed before the repair.');
         if (!recorded) {
-          await record('operator-repair', `Foreman repaired this itself: ${repairNames[action] ?? action} because ${label}.`, { action, auto: true });
+          await record('operator-repair', step.text(repairNames[action] ?? action, label), { action, auto: true, hiccup: row.kind });
           recorded = true;
         }
       };
-      if (['dependencies', 'pods', 'leftover', 'accept-lock'].includes(action)) await repairBuild(this.store, this.trying, id, { action }, before);
-      if (check) await repairBuild(this.store, this.trying, id, { action: 'build' }, before);
+      if (row.remedy === 'repair' && step.wait === 'project idle' && ['dependencies', 'pods', 'leftover', 'accept-lock'].includes(action)) await repairBuild(this.store, this.trying, id, { action }, before);
+      if (row.recheck) await repairBuild(this.store, this.trying, id, { action: 'build' }, before);
       else {
         await before();
         const result = await this.store.transition(id, 'retry', undefined, { state: 'stuck', event: stamp }, { auto: true });
