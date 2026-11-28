@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Alerts } from '../src/server/alerts.ts';
 import { historySummary } from '../src/server/machine-page.ts';
 import { renderMachine } from '../src/ui/page-machine.js';
+import { recordLearnedRule, runAloneRule } from '../src/worker/learned-rules.ts';
 import { shadowJob, shadowReading } from '../src/worker/scheduler-shadow.ts';
 import { fixture } from './server-fixture.ts';
 
@@ -34,11 +35,13 @@ test('Machine renders Mac readings, jobs, history, and the shadow comparison', (
 test('Machine shows warning trials and offers silence only for the three cache thresholds', async t => {
   const { store, json } = await fixture(t);
   let now = Date.UTC(2026, 10, 27, 12);
+  t.mock.method(Date, 'now', () => now);
   const alerts = new Alerts(store, { async sendForemanNotice() { return false; } }, { now: () => now });
   await alerts.report('cache-indexing', { firing: true, value: 'Indexing allowed', text: 'Spotlight can index the cache.' });
   for (let i = 0; i < 3; i++, now += 86_400_000) {
     await alerts.report('cache-backup', { firing: true, value: 'Included', text: 'Time Machine is backing up the cache.' });
   }
+  await recordLearnedRule(store, runAloneRule, 'example.test.ts', 'Would run alone: example.test.ts.');
   const page = async () => {
     const response = await json('/api/machine/page');
     assert.equal(response.status, 200);
@@ -51,6 +54,9 @@ test('Machine shows warning trials and offers silence only for the three cache t
     'Looks right, allow messages', 'Last seen: Never']) assert.ok(html.includes(text), text);
   assert.deepEqual([...html.matchAll(/data-alert-id="([^"]+)" data-alert-action="silence" aria-pressed="false"/g)].map(match => match[1]),
     ['cache-backup', 'cache-indexing', 'cache-size']);
+  assert.match(html, /data-alert-id="learned-run-alone" data-alert-action="seen" aria-label="Looks right, use it for Learned rule: tests that run alone"/);
+  assert.equal((await act(runAloneRule, 'seen')).status, 200);
+  assert.match(await page(), /<strong>Learned rule: tests that run alone<\/strong>[\s\S]*?<p class="hint">In use\.<\/p>/);
   assert.deepEqual(await act('scheduler-idle', 'silence'), { status: 400, data: { error: 'Safety alarms cannot be silenced.' } });
   assert.equal((await act('cache-indexing', 'seen')).status, 200);
   assert.match(await page(), /Can send messages/);

@@ -17,6 +17,7 @@ import { undoPreview } from '../worker/undo.ts';
 import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
 import { checkProvider, providerLines, providerNotices, providerView } from './providers.ts';
 import { providerState } from '../worker/providers.ts';
+import { useLearnedRules } from '../worker/learned-rules.ts';
 import { mapReviewState } from '../core/map-usage.ts';
 import { waitingItems } from './waiting.ts';
 import { Alerts, schedulerAlerts } from './alerts.ts';
@@ -138,6 +139,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
   const uiVersions = new Map([[ui.version, ui.files]]);
   const stream = new LiveStream(store);
   const alerts = new Alerts(store, telegram, { changed: () => stream.refreshOverview() });
+  useLearnedRules(store, alerts);
   const onSchedulerNotice = (message?: string, kind?: string) => {
     stream.refreshOverview();
     const report = message ? alerts.report(kind, { firing: true, value: 'Firing', text: message })

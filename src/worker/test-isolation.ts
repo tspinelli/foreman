@@ -2,6 +2,7 @@ import type { IsolationEvidence } from '../core/test-isolation.ts';
 import type { Project } from '../core/types.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { cannotRun, problemLines } from './checks.ts';
+import { learnedRuleInEffect, recordLearnedRule, runAloneRule } from './learned-rules.ts';
 import { failedTestFiles, nodeFailures, nodeCommand, parallelFiles, testSlot, type TestRun } from './related-tests.ts';
 
 export interface Confirmation {
@@ -58,5 +59,9 @@ export async function confirmNodeFailures(
     }
   }
   const learned = evidence.length ? await store.recordTestIsolation(project, evidence) : [];
-  return { confirmed, flaky: passed, learned, busy };
+  for (const { file, test } of evidence) if (learned.includes(file)) {
+    await recordLearnedRule(store, runAloneRule, file, `Would run alone: ${file}. It failed beside other tests in ${task} (${test}) and passed alone.`);
+  }
+  const inEffect = learned.length > 0 && await learnedRuleInEffect(store, runAloneRule);
+  return { confirmed, flaky: passed, learned: inEffect ? learned : [], busy };
 }

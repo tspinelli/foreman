@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixture } from './context-fixture.ts';
 import { projectTestMinutes, testMinutes } from '../src/server/insights.ts';
-import { baselineCommand, failedTestFiles, nodeCommand, planTests, selectTests, testConcurrency, testDetails, testSlot } from '../src/worker/related-tests.ts';
+import { useLearnedRules } from '../src/worker/learned-rules.ts';
+import { baselineCommand, failedTestFiles, nodeCommand, parallelFiles, planTests, selectTests, testConcurrency, testDetails, testSlot } from '../src/worker/related-tests.ts';
 import { setMachineReader } from '../src/worker/machine.ts';
 import { NightlySuite } from '../src/worker/suite-check.ts';
 
@@ -299,6 +300,26 @@ test('automatic Node test concurrency leaves two cores free and falls under pres
   const run = { command, full: false, files, skipped: 1, node };
   assert.match(testDetails(run, '# duration_ms 4000\n# Foreman serial test group\n# duration_ms 2000\n').detail,
     /^Ran 2 of 3 test files\. Serial tests took 2\.0 s\./);
+});
+
+test('Node test plans keep learned files in parallel until the rule takes effect', async t => {
+  const { store, repo } = await fixture(t);
+  const files = ['configured.test.ts', 'learned.test.ts', 'regular.test.ts'];
+  for (const file of files) await writeFile(join(repo, file), '');
+  const project = await store.writeProject({ ...await store.getProject('trial'),
+    gates: { tests: 'node --test {files}', tests_full: 'node --test *.test.ts', tests_full_at_landing: true,
+      tests_alone: [files[0]], test_files_at_once: 4 },
+    test_isolation: [{ file: files[1], learned: true, at: Date.now(), task: 'trial-0001', test: 'example', failure: 'failed in parallel' }],
+  });
+  const plan = () => planTests(store, project, repo, files, t.signal, true);
+  assert.deepEqual((await plan())?.node?.alone, [files[0]]);
+  let inEffect = false;
+  useLearnedRules(store, { async inEffect() { return inEffect; }, async report() {} });
+  const trial = await plan();
+  assert.deepEqual(trial?.node?.alone, [files[0]]);
+  assert.deepEqual(parallelFiles(trial), files.slice(1));
+  inEffect = true;
+  assert.deepEqual((await trial?.refreshIsolation?.())?.node?.alone, files.slice(0, 2));
 });
 
 test('Node baseline and failed-file commands retain run-alone protection', async t => {

@@ -10,7 +10,7 @@ const day = 86_400_000;
 const reviewDays = 3;
 export const cacheByteLimit = 25_000_000_000;
 export const schedulerAlerts = ['scheduler-idle', 'scheduler-fallback', 'scheduler-error'] as const;
-type Definition = { title: string; measure: string; action: string; version: number; trial?: boolean; lastSeenOnly?: boolean };
+type Definition = { title: string; measure: string; action: string; version: number; trial?: boolean; rule?: boolean; lastSeenOnly?: boolean };
 type Sample = { firing: boolean; value?: string; text?: string };
 type Trial = { startedAt: number; endedAt?: number; reason?: 'seen' | 'quiet'; days: string[]; count: number; text?: string };
 type State = Sample & { version: number; trial?: Trial; firingSince?: number; lastFiredAt?: number; lastSentAt?: number; silenced?: boolean };
@@ -34,6 +34,7 @@ export class Alerts {
       ['cache-backup', { title: 'Time Machine backs up the cache', measure: 'Time Machine backup', action: timeMachineAdvice(store.cacheRoot), version: 1, trial: true }],
       ['cache-indexing', { title: 'Spotlight can index the cache', measure: 'Spotlight indexing', action: 'Restart Foreman to restore its .metadata_never_index file, or use FOREMAN_CACHE to select a writable cache folder.', version: 1, trial: true }],
       ['cache-size', { title: 'Cache size', measure: `Limit ${cacheByteLimit / 1e9} GB`, action: 'Open Machine to see what cleanup kept and use Clean up now in the project’s storage settings if needed.', version: 1, trial: true }],
+      ['learned-run-alone', { title: 'Learned rule: tests that run alone', measure: 'Last learned file', action: "Undo a file in the project's settings if it should not run alone.", version: 1, trial: true, rule: true }],
       ['cleanup-failed', { title: 'Cache cleanup failed', measure: 'Cleanup result', action: 'Open Settings, then Health check and Disk space, for the error and the project storage controls.', version: 1 }],
       ['scheduler-idle', { title: 'Jobs waiting while the scheduler is idle', measure: 'Limit 2 minutes with work waiting', action: 'Open Machine to see what the waiting jobs need.', version: 1 }],
       ['scheduler-fallback', { title: 'Scheduler switched back', measure: 'Limit 10 minutes without a job starting', action: 'Open Machine to see why jobs are waiting.', version: 1 }],
@@ -78,6 +79,28 @@ export class Alerts {
     return text + ' ' + (this.#definitions.get(id)?.action ?? 'Nothing to do.');
   }
 
+  #endQuietTrial(state: State, now: number) {
+    const trial = state.trial;
+    if (trial && trial.endedAt === undefined && trial.days.length < reviewDays &&
+      now - Math.max(trial.startedAt, state.lastFiredAt ?? trial.startedAt) >= 7 * day) {
+      trial.endedAt = now;
+      trial.reason = 'quiet';
+      return true;
+    }
+    return false;
+  }
+
+  async inEffect(id: string) {
+    await (this.#ready ??= this.#load());
+    const state = this.#states.get(id);
+    if (!state?.trial) return false;
+    if (this.#endQuietTrial(state, this.#now())) {
+      this.#deps.changed?.();
+      await this.#save();
+    }
+    return state.trial.endedAt !== undefined;
+  }
+
   async report(kind: string | undefined, { firing, value, text }: Sample) {
     await (this.#ready ??= this.#load());
     const id = kind && this.#definitions.has(kind) ? kind : 'other:' + (kind || text || 'unspecified');
@@ -86,17 +109,13 @@ export class Alerts {
     const onBoard = state.trial || id === 'cleanup-failed';
     const before = onBoard ? JSON.stringify(this.#boardLines()) : undefined;
     const now = this.#now(), trial = state.trial;
-    if (trial && trial.endedAt === undefined && trial.days.length < reviewDays &&
-      now - Math.max(trial.startedAt, state.lastFiredAt ?? trial.startedAt) >= 7 * day) {
-      trial.endedAt = now;
-      trial.reason = 'quiet';
-    }
+    this.#endQuietTrial(state, now);
     const trying = trial && trial.endedAt === undefined;
     // The worker emits one notice per incident. Cache health reports repeated samples.
     const workerNotice = id === 'provider-turns' || schedulerAlerts.some(scheduler => scheduler === id) || id.startsWith('other:');
     if (firing && !state.firing) state.firingSince = now;
     const lastSentAt = state.lastSentAt ?? -Infinity;
-    const send = firing && text && !trying && !state.silenced &&
+    const send = firing && text && !trying && !state.silenced && !this.#definitions.get(id)?.rule &&
       (workerNotice || !state.firing || !this.#sending.has(state) &&
         (now - lastSentAt >= day || lastSentAt < (state.firingSince ?? -Infinity)));
     // A missing measurement cannot tell us whether an incident cleared.
@@ -139,6 +158,7 @@ export class Alerts {
     const state = typeof id === 'string' ? this.#states.get(id) : undefined;
     if (!state) throw new ForemanError('Choose a warning listed on the Machine page.');
     if (action === 'silence' || action === 'unsilence') {
+      if (typeof id === 'string' && this.#definitions.get(id)?.rule) throw new ForemanError('Learned rules cannot be silenced.');
       if (!state.trial) throw new ForemanError('Safety alarms cannot be silenced.');
       state.silenced = action === 'silence';
     } else if (action === 'seen') {
@@ -151,17 +171,23 @@ export class Alerts {
     await this.#save();
   }
 
-  async view() {
+  async #refreshRules() {
     await (this.#ready ??= this.#load());
+    for (const [id, definition] of this.#definitions) if (definition.rule) await this.inEffect(id);
+  }
+
+  async view() {
+    await this.#refreshRules();
     return [...this.#states].map(([id, state]) => {
       const definition = this.#definitions.get(id);
+      const rule = definition?.rule ?? false;
       return { id, title: definition?.title ?? state.text ?? 'Other scheduler alarm', measure: definition?.measure,
-        lastSeenOnly: definition?.lastSeenOnly ?? !definition, canSilence: !!state.trial, ...structuredClone(state) };
+        lastSeenOnly: definition?.lastSeenOnly ?? !definition, rule, canSilence: !!state.trial && !rule, ...structuredClone(state) };
     });
   }
 
   async notices() {
-    await (this.#ready ??= this.#load());
+    await this.#refreshRules();
     return this.#boardLines();
   }
 
@@ -172,7 +198,7 @@ export class Alerts {
         const { title } = this.#definitions.get(id)!;
         if (trial.days.length >= reviewDays) lines.push(`${title} fired on 3 days while being tried out and needs your look`);
         else if (trial.count) trying.push(title);
-      } else if ((trial || id === 'cleanup-failed') && firing && text) lines.push(this.message(id, text));
+      } else if ((trial || id === 'cleanup-failed') && firing && text && !this.#definitions.get(id)?.rule) lines.push(this.message(id, text));
     }
     if (trying.length) lines.unshift(trying.length === 1 ? `1 warning being tried out has fired: ${trying[0]}`
       : `${trying.length} warnings being tried out have fired: ${trying.join(', ')}`);

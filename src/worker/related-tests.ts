@@ -14,6 +14,7 @@ import { git } from './git.ts';
 import { quoteCommand } from './build-errors.ts';
 import { fullSuite, gateScope } from './config.ts';
 import { overloaded, readMachine } from './machine.ts';
+import { learnedRuleInEffect, runAloneRule } from './learned-rules.ts';
 import { enterSerialTestPhase, type BuildOptions, type BuildRelease } from './build-queue.ts';
 
 const serialMarker = '# Foreman serial test group';
@@ -392,12 +393,12 @@ export function nodeCommand(node: NonNullable<TestRun['node']>, files: string[],
   if (!alone.length) return group(files, node.concurrency);
   return '(' + group(parallel, node.concurrency) + '); first=$?; ' + serialCommand(group(alone, 1)) + '; last=$?; test "$first" -eq 0 && test "$last" -eq 0';
 }
-async function testsThatRunAlone(project: Project, cwd: string, tests: string[], signal: AbortSignal) {
+async function testsThatRunAlone(project: Project, cwd: string, tests: string[], signal: AbortSignal, learned: boolean) {
   const list = 'test/fixtures/run-alone.json';
   const tracked = await git(cwd, ['ls-files', '-z', '--', list], signal);
   const defaults = tracked ? JSON.parse(await textFile(await safePath(cwd, list), '[]')) : [];
   if (!fileList(defaults)) throw new Error('The tracked run-alone list must contain project-relative test paths.');
-  return [...new Set([...defaults, ...isolationFiles(project)])].filter(file => tests.includes(file));
+  return [...new Set([...defaults, ...isolationFiles(project, learned)])].filter(file => tests.includes(file));
 }
 export async function planTests(store: ForemanStore, project: Project, cwd: string, changed: string[], signal: AbortSignal, landing = false, base = 'HEAD'): Promise<TestRun | undefined> {
   const full = fullSuite(project);
@@ -452,14 +453,15 @@ export async function planTests(store: ForemanStore, project: Project, cwd: stri
   }
   const nodeTemplate = template.replace(/\s+--test-concurrency(?:=|\s+)\d+\b/g, '');
   const policy = await store.getProject(project.id);
-  const isolation = isolationFiles(policy).join('\n');
+  const learned = await learnedRuleInEffect(store, runAloneRule);
+  const isolation = isolationFiles(policy, learned).join('\n');
   const refreshIsolation = async () => {
     const latest = await store.getProject(project.id);
-    if (isolationFiles(latest).join('\n') !== isolation)
+    if (isolationFiles(latest, await learnedRuleInEffect(store, runAloneRule)).join('\n') !== isolation)
       return planTests(store, project, cwd, changed, signal, landing, base);
   };
   const node = /^(?:[\w./-]*\/)?node\s+--test(?:\s+--[\w-]+(?:=[\w./@-]+)?)*\s+\{files\}$/.test(gateScope(nodeTemplate)?.tool ?? nodeTemplate) ? {
-    template: nodeTemplate, alone: await testsThatRunAlone(policy, cwd, tests, signal), concurrency,
+    template: nodeTemplate, alone: await testsThatRunAlone(policy, cwd, tests, signal, learned), concurrency,
   } : undefined;
   const selection = forceFull || native && inputs.length
     ? { full: true, files: tests, skipped: 0, reason: forceFull ? 'Full-suite checks are enabled at landing.' : 'Changed paths are outside the related-test command folder.' }

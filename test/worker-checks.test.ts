@@ -8,7 +8,8 @@ import type { Gate } from '../src/core/types.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { observeCheck, readMachine, setMachineReader } from '../src/worker/machine.ts';
-import { learnedIsolation } from '../src/core/test-isolation.ts';
+import { isolationFiles, learnedIsolation } from '../src/core/test-isolation.ts';
+import { useLearnedRules } from '../src/worker/learned-rules.ts';
 import { confirmNodeFailures } from '../src/worker/test-isolation.ts';
 import { recordTestUpdates } from '../src/worker/test-updates.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
@@ -239,9 +240,33 @@ test('an overloaded isolated confirmation keeps a failure even when its diagnost
   assert.deepEqual((await store.getProject('trial')).test_isolation ?? [], []);
 });
 
+test('two calm confirmations record a learned file without announcing isolation during the trial', async t => {
+  const { store, task } = await fixture(t);
+  const reports: unknown[] = [];
+  useLearnedRules(store, { async inEffect() { return false; }, async report(id, sample) { reports.push({ id, ...sample }); } });
+  const files = ['example.test.js', 'other.test.js'];
+  const tests = { command: 'node --test *.test.js', files, full: false, skipped: 0,
+    node: { template: 'node --test {files}', alone: [], concurrency: 2 } };
+  const output = "not ok 1 - example failure\n  ---\n  location: 'example.test.js:1:1'\n  ...\n";
+  const confirm = () => confirmNodeFailures(store, 'trial', task.id, tests, output, '.', [], [], [], false,
+    async () => ({ exit: 0, output: '', busy: false }));
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  await confirm();
+  assert.deepEqual(reports, []);
+  now++;
+  assert.deepEqual((await confirm()).learned, []);
+  const project = await store.getProject('trial');
+  assert.deepEqual(isolationFiles(project), [files[0]]);
+  assert.deepEqual(isolationFiles(project, false), []);
+  assert.deepEqual(reports, [{ id: 'learned-run-alone', firing: true, value: files[0],
+    text: `Would run alone: ${files[0]}. It failed beside other tests in ${task.id} (example failure) and passed alone.` }]);
+});
+
 for (const mode of ['calm', 'busy flaky', 'busy persistent']) test(
   'scenario: related gate learns a parallel failure, then landing runs the complete suite when opted in: ' + mode, async t => {
   const f = await fixture(t, 'Fix answer.js', true);
+  if (mode === 'calm') useLearnedRules(f.store, { async inEffect() { return true; }, async report() {} });
   const attempt = join(f.root, 'attempt');
   const marker = JSON.stringify(attempt);
   const idle = await readMachine();

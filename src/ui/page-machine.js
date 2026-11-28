@@ -94,21 +94,21 @@ function cachePanel(cache, pruning, topProcess) {
 
 function warningsPanel(alerts) {
   const stamp = value => value == null ? "Never" : esc(new Date(value).toLocaleString());
-  return `<p class="hint">Warnings in trial record what they would send. You can allow messages, or Foreman can do so after seven quiet days. A warning that fires on three days needs your review. Silence pauses messages for that warning. Safety alarms can send immediately and cannot be silenced. A continuing warning or alarm can send once a day. A new incident can send as soon as it fires.</p>
-    ${list(alerts, ({ id, title, measure, value, firing, lastSeenOnly, lastFiredAt, lastSentAt, trial, canSilence, silenced }) => {
+  return `<p class="hint">Warnings in trial record what they would send. You can allow messages, or Foreman can do so after seven quiet days. A warning that fires on three days needs your review. Silence pauses messages for that warning. Safety alarms can send immediately and cannot be silenced. A continuing warning or alarm can send once a day. A new incident can send as soon as it fires. Learned rules record what they would do and take effect when you approve them or after seven quiet days, with a review required if they fire on three days.</p>
+    ${list(alerts, ({ id, title, measure, value, firing, lastSeenOnly, lastFiredAt, lastSentAt, trial, rule, canSilence, silenced }) => {
       const trying = trial && trial.endedAt == null;
-      const status = !canSilence ? "Sends at once, cannot be silenced"
-        : trying ? (trial.days.length >= 3 ? "Needs your look: fired on 3 days" : "Being tried out since " + stamp(trial.startedAt))
-        : silenced ? "Silenced" : "Can send messages";
+      const status = trying ? (trial.days.length >= 3 ? "Needs your look: fired on 3 days" : "Being tried out since " + stamp(trial.startedAt))
+        : rule ? "In use" : !canSilence ? "Sends at once, cannot be silenced" : silenced ? "Silenced" : "Can send messages";
+      const approve = rule ? "Looks right, use it" : "Looks right, allow messages";
       return `<div class="prose">
         <strong>${esc(title)}</strong>
-        <p>${lastSeenOnly ? `Last seen: ${stamp(lastFiredAt)}` : [measure, value, canSilence && firing ? "Firing now" : ""].filter(Boolean).map(esc).join(". ")}</p>
+        ${rule && !firing ? "" : `<p>${lastSeenOnly ? `Last seen: ${stamp(lastFiredAt)}` : [measure, value, canSilence && firing ? "Firing now" : ""].filter(Boolean).map(esc).join(". ")}</p>`}
         <p class="hint">${status}.${trying && silenced ? " Silenced." : ""}</p>
-        <p class="hint">${lastSeenOnly ? "" : `Last fired: ${stamp(lastFiredAt)}. `}Last sent: ${stamp(lastSentAt)}.</p>
+        <p class="hint">${lastSeenOnly ? "" : `Last fired: ${stamp(lastFiredAt)}. `}${rule ? "" : `Last sent: ${stamp(lastSentAt)}.`}</p>
         ${trial?.text ? `<details class="adv"><summary>Trial message for ${esc(title)}</summary><p class="prose">${esc(trial.text)}</p><p class="hint">Recorded ${trial.count} ${trial.count === 1 ? "time" : "times"} during the trial.</p></details>` : ""}
-        ${canSilence ? `<div class="actions flush">
-          ${trying ? `<button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="seen" aria-label="Looks right, allow messages for ${esc(title)}">Looks right, allow messages</button>` : ""}
-          <button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="${silenced ? "unsilence" : "silence"}" aria-pressed="${Boolean(silenced)}" aria-label="${silenced ? "Turn back on" : "Silence"} messages for ${esc(title)}">${silenced ? "Turn back on" : "Silence"}</button>
+        ${trying || canSilence ? `<div class="actions flush">
+          ${trying ? `<button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="seen" aria-label="${approve} for ${esc(title)}">${approve}</button>` : ""}
+          ${canSilence ? `<button type="button" class="quiet" data-alert-id="${esc(id)}" data-alert-action="${silenced ? "unsilence" : "silence"}" aria-pressed="${Boolean(silenced)}" aria-label="${silenced ? "Turn back on" : "Silence"} messages for ${esc(title)}">${silenced ? "Turn back on" : "Silence"}</button>` : ""}
         </div>` : ""}
       </div>`;
     }, "No warnings are listed yet. Keep this page open for the next reading.")}`;

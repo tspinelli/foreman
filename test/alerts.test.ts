@@ -92,6 +92,32 @@ test('silencing a threshold prevents delivery and silencing a safety alarm is re
   assert.equal(sent.length, 1);
 });
 
+test('a learned rule records its trial and takes effect without sending messages', async t => {
+  const { alerts, sent } = await setup(t);
+  const id = 'learned-run-alone';
+  const learned = { firing: true, value: 'slow.test.ts', text: 'Would run alone: slow.test.ts.' };
+  await alerts.report(id, learned);
+  assert.equal(await alerts.inEffect(id), false);
+  const warning = await row(alerts, id);
+  assert.equal(warning.rule, true);
+  assert.equal(warning.canSilence, false);
+  assert.equal(warning.trial?.count, 1);
+  assert.match(warning.trial?.text ?? '', /Would run alone: slow\.test\.ts\./);
+  assert.equal((await alerts.notices())[0]?.text, '1 warning being tried out has fired: Learned rule: tests that run alone');
+  await assert.rejects(alerts.act(id, 'silence'), { status: 400, message: 'Learned rules cannot be silenced.' });
+  await alerts.act(id, 'seen');
+  assert.equal(await alerts.inEffect(id), true);
+  await alerts.report(id, learned);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await alerts.notices(), []);
+
+  const quiet = await setup(t);
+  assert.equal(await quiet.alerts.inEffect(id), false);
+  quiet.advance(7 * day);
+  assert.equal(await quiet.alerts.inEffect(id), true);
+  assert.equal((await row(quiet.create(), id)).trial?.reason, 'quiet');
+});
+
 test('a newer warning version starts a fresh trial', async t => {
   const { alerts, create, store, sent, advance } = await setup(t);
   await alerts.report('cache-size', firing);

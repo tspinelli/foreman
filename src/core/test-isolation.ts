@@ -20,6 +20,6 @@ export function learnedIsolation(project: Project, now = Date.now()) {
     .map(entry => ({ ...entry, expires: entry.at + lifetime }));
 }
 
-export function isolationFiles(project: Project) {
-  return [...new Set([...(project.gates?.tests_alone ?? []), ...learnedIsolation(project).map(entry => entry.file)])].sort();
+export function isolationFiles(project: Project, learned = true) {
+  return [...new Set([...(project.gates?.tests_alone ?? []), ...(learned ? learnedIsolation(project).map(entry => entry.file) : [])])].sort();
 }
