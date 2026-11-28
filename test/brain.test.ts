@@ -33,7 +33,8 @@ test('graph connects a note and a finished task to a changed file, without writi
   };
   for (const [state, needs_you] of [['running', false], ['running', true], ['stuck', true]] as const) {
     const extra = await store.createTask(project.id, { title: `${state}-${needs_you}`, request: 'State fixture.' });
-    await store.updateTask(extra.id, t => ({ ...t, state, needs_you }));
+    if (state === 'stuck') assert.ok((await store.transition(extra.id, 'stuck')).ok);
+    else await store.updateTask(extra.id, t => ({ ...t, state, needs_you }));
   }
   const before = await snapshot(dir);
   const response = await json(`/api/projects/${project.id}/graph`);

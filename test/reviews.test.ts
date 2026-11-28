@@ -92,10 +92,10 @@ test('marking one finding wrong after two fix attempts saves one lesson and retr
     findings: [{ id: 'one', text: 'First finding' }, { id: 'two', text: 'Second finding' }], notes: [] };
   await store.appendReview(task.id, original);
   const result = { summary: 'Earlier code', how_to_test: '', check_steps: ['Open the task.'], watch_for: [], learned: [] };
-  await store.updateTask(task.id, current => ({ ...current, state: 'stuck', needs_you: true,
-    needs_you_reason: 'Security still fails after two fix attempts: Two findings.',
+  await store.updateTask(task.id, current => ({ ...current,
     worker: { epoch: 'old', tokens: 0, spent_ms: 0, result },
     gates: [{ ...identity, key: 'security', name: 'Security', why: '', status: 'failed', detail: 'Two findings', rounds: 2 }] }));
+  assert.ok((await store.transition(task.id, 'stuck', 'Security still fails after two fix attempts: Two findings.')).ok);
   const path = `/api/tasks/${task.id}/reviews/original/findings/two/wrong`;
   const first = await json(path, 'POST', {});
   assert.equal(first.status, 200);

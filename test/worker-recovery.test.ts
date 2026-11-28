@@ -58,7 +58,8 @@ for (const scenario of ['preparation retry', 'requested changes retry', 'process
 
 test('stuck retry rechecks existing branch work with fresh gates when the coder makes no changes', async t => {
   const f = await fixture(t, 'Fix answer.js', true); await f.start(); await f.state('ready');
-  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'stuck', needs_you: true, needs_you_reason: 'Tests still fails after two fix attempts: x.', gates: task.gates!.map(gate => gate.key === 'tests' ? { ...gate, status: 'failed', rounds: 2 } : gate), worker: undefined }));
+  await f.store.updateTask(f.task.id, task => ({ ...task, gates: task.gates!.map(gate => gate.key === 'tests' ? { ...gate, status: 'failed', rounds: 2 } : gate), worker: undefined }));
+  assert.ok((await f.store.transition(f.task.id, 'stuck', 'Tests still fails after two fix attempts: x.')).ok);
   f.git('commit', '--allow-empty', '-qm', 'New main');
   const updatedBase = f.git('rev-parse', 'HEAD');
   await f.store.transition(f.task.id, 'retry'); const ready = await f.state('ready');

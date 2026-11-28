@@ -67,8 +67,8 @@ test('a busy morning digest puts waits, landings, builds, stages and yesterdayâ€
   const today = new Date(yesterday); today.setDate(today.getDate() + 1);
   const now = new Date(today); now.setHours(8);
   const at = (minutes: number) => new Date(+yesterday + minutes * 60000).toISOString();
-  const stuck = await store.createTask('ibird-react', { title: 'Broken <build> & co', request: '' });
-  await store.updateTask(stuck.id, task => ({ ...task, state: 'stuck', needs_you: true }));
+  const stuck = await store.createTask('ibird-react', { title: 'Broken <build> & co', request: '' }, task => ({ ...task, state: 'checking' }));
+  assert.ok((await store.transition(stuck.id, 'stuck', 'Checks failed.')).ok);
   await store.appendEvent(stuck.id, { t: at(10), type: 'stuck', text: 'Checks failed.', data: { from: 'checking', to: 'stuck' } });
   const task = await store.createTask('ibird-react', { title: 'Accepted change', request: '' });
   await store.updateTask(task.id, record => ({ ...record, state: 'done', landed_commit: 'abcdef1' }));

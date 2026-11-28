@@ -209,13 +209,14 @@ else {
     await atomicWrite(join(snapshots, '0.conflict'), conflict);
     await atomicWrite(join(snapshots, '0.proposed'), proposed);
     await atomicWrite(join(worktree, 'download.js'), conflict);
-    await store.updateTask(review.id, task => ({ ...task, state: 'stuck', needs_you: true,
-      needs_you_reason: 'Newer work on main changed the same lines. Open Merge review below to choose what happens next.',
+    await store.updateTask(review.id, task => ({ ...task, state: 'landing',
       worktree, landing: { checks_pending: true }, merge_review: {
         files: ['download.js'], with: newer.id, head: '0'.repeat(40), incoming: '1'.repeat(40), index: '2'.repeat(64),
         hashes: [createHash('sha256').update(proposed).digest('hex')],
       },
     }));
+    const stopped = await store.transition(review.id, 'stuck', 'Newer work on main changed the same lines. Open Merge review below to choose what happens next.');
+    if (!stopped.ok) throw new Error(stopped.error.message);
     for (const alternatives of [false, true]) {
       const title = alternatives ? 'Choose how to store downloaded guides' : 'Make field guides available offline';
       const task = await store.createTask('field-guide', { title, request: title, kind: 'research' });

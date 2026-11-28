@@ -22,7 +22,7 @@ test('knowledge ranks exact phrases, links finished tasks and refreshes edited n
 test('knowledge search can include stuck tasks with titles, states and matching snippet offsets', async t => {
   const { store } = await fixture(t);
   const task = await store.createTask('trial', { title: 'Fix the calendar', request: 'Handle repeated eclipses.' });
-  await store.updateTask(task.id, current => ({ ...current, state: 'stuck' }));
+  assert.ok((await store.transition(task.id, 'stuck')).ok);
   assert.deepEqual(await searchKnowledge(store, { q: 'eclipse', project: 'trial' }), []);
   const [match] = await searchKnowledge(store, { q: 'eclipse', project: 'trial', includeStuck: true });
   assert.equal(match.title, task.title);

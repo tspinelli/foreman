@@ -327,7 +327,8 @@ for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive'
   if (scenario === 'already stuck') {
     execFileSync('git', ['-C', ready.worktree, 'fetch', 'origin', 'main']);
     assert.throws(() => execFileSync('git', ['-C', ready.worktree, 'merge', 'FETCH_HEAD']));
-    await f.store.updateTask(f.task.id, task => ({ ...task, state: 'stuck', landing: { checks_pending: true }, needs_you_reason: "Couldn't merge: it conflicts with newer work in answer.js." }));
+    await f.store.updateTask(f.task.id, task => ({ ...task, landing: { checks_pending: true } }));
+    assert.ok((await f.store.transition(f.task.id, 'stuck', "Couldn't merge: it conflicts with newer work in answer.js.")).ok);
     await f.store.transition(f.task.id, 'retry');
   } else await f.store.transition(f.task.id, 'accept');
   if (scenario === 'sensitive') {

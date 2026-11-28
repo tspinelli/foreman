@@ -119,7 +119,8 @@ test('handoff creates a task in the target project and cancels the original', as
   const original = await store.createTask('ibird-react', { title: 'Implement elsewhere', request: 'Change the other app.', jira_key: 'HELP-32' });
   const handoff = () => json(`/api/tasks/${original.id}/handoff`, 'POST', {});
   assert.equal((await handoff()).status, 409);
-  await store.updateTask(original.id, task => ({ ...task, state: 'stuck', needs_you: true, needs_you_reason: 'Wrong project', mismatch: { project: 'other', reason: 'Implementation lives there.' } }));
+  await store.updateTask(original.id, task => ({ ...task, mismatch: { project: 'other', reason: 'Implementation lives there.' } }));
+  assert.ok((await store.transition(original.id, 'stuck', 'Wrong project')).ok);
   const created = await handoff();
   assert.equal(created.status, 201);
   const child = await store.getTask(created.data.task.id);

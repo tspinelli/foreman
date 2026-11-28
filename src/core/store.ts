@@ -793,6 +793,7 @@ export class ForemanStore {
     return withLock(join(this.root, id), async () => {
       const task = await this.getTask(id); const next = await update(structuredClone(task));
       if (next.id !== task.id || next.project !== task.project) throw new ForemanError('A task cannot change its id or project.');
+      if (task.state !== 'stuck' && next.state === 'stuck') throw new ForemanError('A task can only be stopped through the stop sorter.');
       next.updated = new Date().toISOString(); await this.#saveTask(await this.taskFile(id), next); return this.getTask(id);
     });
   }
