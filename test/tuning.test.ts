@@ -135,7 +135,7 @@ test('research produces owner-only sourced guidance with reported models and eff
   assert.deepEqual((await json(endpoint)).data.guidance.proposals, []);
 });
 
-test('evidence recommendations support scoped Apply, Undo, Dismiss and auto with five finished tasks per model', async t => {
+test('evidence recommendations wait for scoped Apply and support Undo and Dismiss', async t => {
   const { store, json } = await fixture(t);
   await reported(store);
   const id = 'ibird-react', project = '/api/projects/' + id + '/tuning', global = '/api/tuning';
@@ -155,8 +155,12 @@ test('evidence recommendations support scoped Apply, Undo, Dismiss and auto with
   assert.equal((await json(global + '/undo', 'POST', { id: (await tuningJournal(store)).history[0].id })).status, 200);
   assert.equal((await json(global + '/auto', 'POST', { auto: true })).status, 200);
   await json(project + '/auto', 'POST', { auto: true }); await new AutoTuning(store).tick();
-  const applied = (await tuningJournal(store, id)).history[0];
-  assert.equal(applied.by, 'auto'); assert.equal(applied.changes[0].before, 'inherited');
+  assert.deepEqual((await tuningJournal(store, id)).history, []);
+  assert.equal(row((await json(project)).data).key, local.key);
+  const approval = await json(project + '/apply', 'POST', { key: local.key });
+  assert.equal(approval.status, 200);
+  const applied = approval.data.applied;
+  assert.equal(applied.by, 'you'); assert.equal(applied.changes[0].before, 'inherited');
   assert.match((await summary(store)).tuning[0], /UI and styling/);
   assert.equal((await json(project + '/undo', 'POST', { id: applied.id })).status, 200);
   assert.equal((await json(project + '/dismiss', 'POST', { key: local.key })).status, 200);

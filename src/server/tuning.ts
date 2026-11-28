@@ -374,12 +374,6 @@ export class AutoTuning {
         });
         if (!shouldCheck) continue;
         if (p.id && p.effort_trial && !p.effort_trial.arms) await changeTrial(this.store, p.id, {}, true);
-        if (!p.auto_tune) continue;
-        for (const row of await modelChoices(this.store, p.id)) {
-          if (!row.key) continue;
-          try { await applyTuning(this.store, p.id, { key: row.key }, 'auto'); }
-          catch (error) { if (!(error instanceof ForemanError)) throw error; }
-        }
       }
     } finally { this.#busy = false; }
   }
