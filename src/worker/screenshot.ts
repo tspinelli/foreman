@@ -13,10 +13,11 @@ import { heldCommand, stopCommand } from './command.ts';
 import { testPath } from './config.ts';
 import { changedFilesFrom, git, workdir } from './git.ts';
 import { prepareCopy } from './preparation.ts';
-import { runProcess } from './runner.ts';
+import { openBrowser } from './devtools.ts';
 
 type PageCheck = NonNullable<Task['page_check']>;
 type Side = 'before' | 'after';
+const variants = [1280, 390].flatMap(width => (['light', 'dark'] as const).map(theme => ({ width, theme })));
 type RouteTable = { pageFiles: Record<string, string>; pagePaths: Record<string, string>; ownScreenFiles: Record<string, boolean> };
 const fallback: RouteTable = { pageFiles: {}, pagePaths: { home: '/', project: '/p/{project}', task: '/t/{task}' }, ownScreenFiles: {} };
 const ownScreen = 'This change affects drawing, animation or layout. A headless browser cannot show how it feels on your display. Open Try it (it uses the large demo) and check it on your screen.';
@@ -92,7 +93,7 @@ async function startServer(store: ForemanStore, project: Project, tree: string, 
   throw new Error('The demo did not start serving its home page.');
 }
 
-type Demo = { tree: string; tasks(): Promise<{ project: string; id: string }[]>; capture(path: string, name: string): Promise<Buffer> };
+type Demo = { tree: string; tasks(): Promise<{ project: string; id: string }[]>; capture: Awaited<ReturnType<typeof openBrowser>>['capture'] };
 export type WithDemo = (store: ForemanStore, project: Project, task: Task, command: string, side: Side, temp: string,
   signal: AbortSignal, visit: (demo: Demo) => Promise<void>) => Promise<void>;
 
@@ -110,24 +111,17 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
     const server = await startServer(store, project, tree, command, temp, signal);
     try {
       const profile = await mkdtemp(join(temp, 'browser-'));
-      await visit({ tree,
-        async tasks() {
-          const response = await fetch(server.origin + '/api/tasks', { signal, redirect: 'error' });
-          if (!response.ok) throw new Error('The demo could not list its open tasks.');
-          return (await response.json()).tasks;
-        },
-        async capture(path, name) {
-          const url = new URL(path, server.origin);
-          if (url.origin !== server.origin) throw new Error('Choose a page on the local demo site.');
-          const file = join(profile, name);
-          const result = await runProcess(browser, ['--headless', '--disable-gpu', '--no-first-run', '--disable-background-networking',
-            '--proxy-server=127.0.0.1:9', `--proxy-bypass-list=<-loopback>;127.0.0.1:${server.env.FOREMAN_PORT};localhost:${server.env.FOREMAN_PORT}`, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
-            '--user-data-dir=' + profile, '--window-size=1280,900', '--virtual-time-budget=5000', '--screenshot=' + file, url.href],
-            { cwd: temp, env: server.env, background: true, job: { store, project: project.id, kind: 'background' }, signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
-          if (result.exit) throw new Error('The browser could not capture ' + path + '.');
-          return readFile(file);
-        },
-      });
+      const session = await openBrowser(browser, server.origin, profile,
+        { cwd: temp, env: server.env, job: { store, project: project.id, kind: 'background' }, signal });
+      try {
+        await visit({ tree, capture: session.capture,
+          async tasks() {
+            const response = await fetch(server.origin + '/api/tasks', { signal, redirect: 'error' });
+            if (!response.ok) throw new Error('The demo could not list its open tasks.');
+            return (await response.json()).tasks;
+          },
+        });
+      } finally { await session.close(); }
     } finally { await server.stop(); }
   } finally {
     // Unregister the disposable checkout even when the check's deadline or task signal expired.
@@ -145,19 +139,23 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
   }
   const prior = side === 'before' && table ? await readRouteTable(demo.tree).catch(() => undefined) : undefined;
   for (const [index, page] of check.pages.entries()) {
-    signal.throwIfAborted();
     const path = pattern(page).replaceAll('{project}', encodeURIComponent(ids?.project ?? '')).replaceAll('{task}', encodeURIComponent(ids?.id ?? ''));
-    const stem = 'page-' + (localPath(page) ? 'path.' + index : page) + '-1280-' + side;
-    let name = stem + '.png';
-    // An owner attachment can happen to share the generated name.
-    for (let n = 2; task.attachments.some(a => a.name === name) && !task.page_check?.screenshots.some(s => s.name === name); n++) name = stem + '-' + n + '.png';
-    const image = await demo.capture(path, name);
-    if (!image.length) throw new Error('The browser returned an empty screenshot.');
-    signal.throwIfAborted();
-    await store.writeAttachment(task.id, { name, base64: image.toString('base64') });
-    // A retry can fail earlier than the first attempt. Keep any images it did not replace.
-    check.screenshots = check.screenshots.filter(s => s.page !== page || s.side !== side);
-    check.screenshots.push({ page, path, side, name });
+    for (const { width, theme } of variants) {
+      signal.throwIfAborted();
+      const stem = 'page-' + (localPath(page) ? 'path.' + index : page) + '-' + width + '-' + theme + '-' + side;
+      let name = stem + '.png';
+      // An owner attachment can happen to share the generated name.
+      for (let n = 2; task.attachments.some(a => a.name === name) && !task.page_check?.screenshots.some(s => s.name === name); n++) name = stem + '-' + n + '.png';
+      const image = await demo.capture(path, width, theme);
+      if (!image.length) throw new Error('The browser returned an empty screenshot.');
+      signal.throwIfAborted();
+      await store.writeAttachment(task.id, { name, base64: image.toString('base64') });
+      // A retry can fail earlier than the first attempt. Keep any images it did not replace.
+      const previous = check.screenshots.findIndex(s => s.page === page && s.side === side && s.width === width && s.theme === theme);
+      const screenshot = { page, path, side, name, width, theme };
+      if (previous < 0) check.screenshots.push(screenshot);
+      else check.screenshots[previous] = screenshot;
+    }
     if (side === 'before' && table && !localPath(page)) {
       const modules = Object.keys(table.pageFiles).filter(file => table.pageFiles[file] === page);
       const newPage = prior ? !Object.hasOwn(prior.pagePaths, page) : modules.length && !(await Promise.all(
@@ -213,7 +211,9 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
   } catch (error) {
     taskSignal.throwIfAborted();
     check.incomplete = true;
-    check.unchecked = check.pages.filter(page => !['before', 'after'].every(side => check.screenshots.some(s => s.page === page && s.side === side)));
+    const complete = (page: string, side: Side) => variants.every(({ width, theme }) =>
+      check.screenshots.some(s => s.page === page && s.side === side && s.width === width && s.theme === theme));
+    check.unchecked = check.pages.filter(page => !complete(page, 'before') || !complete(page, 'after'));
     check.notes.push('Page check could not run: ' + (deadline.aborted ? 'the one-minute deadline expired.' : error instanceof Error ? error.message.split('\n')[0].slice(0, 400) : 'capture failed.'));
   }
   taskSignal.throwIfAborted();

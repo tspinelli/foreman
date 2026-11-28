@@ -33,9 +33,9 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
     const opened: string[] = [];
     const worker = new Worker(store, { capturePage: async (_store, _project, _task, _command, side, _temp, _signal, visit) => {
       opened.push(side);
-      await visit({ tree: repo, tasks: async () => [], capture: async path => {
+      await visit({ tree: repo, tasks: async () => [], capture: async (path, width, theme) => {
         assert.equal(path, scenario === 'ui' ? '/' : '/example');
-        if (scenario === 'missing screenshots' && side === 'after') throw new Error('The browser stopped.');
+        if (scenario === 'missing screenshots' && side === 'after' && width === 390 && theme === 'dark') throw new Error('The browser stopped.');
         return Buffer.from(side + path);
       } });
     } });
@@ -55,12 +55,15 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
         assert.deepEqual(task.gates?.map(g => [g.key, g.status]), [['types', 'passed'], ['lint', 'passed'], ['tests', 'passed']]);
         assert.deepEqual(opened, scenario === 'ui' ? ['before', 'after'] : ['before', 'after', 'before', 'after']);
         if (scenario === 'ui') {
-          assert.deepEqual(task.attachments.map(a => a.name).sort(), ['page-path.0-1280-after.png', 'page-path.0-1280-before.png']);
+          const names = [1280, 390].flatMap(width => ['light', 'dark'].flatMap(theme =>
+            ['before', 'after'].map(side => `page-path.0-${width}-${theme}-${side}.png`)));
+          assert.deepEqual(task.attachments.map(a => a.name).sort(), names.sort());
           const ready = events.find(e => e.data.to === 'ready')!;
           t.diagnostic('Stub coding to Ready: ' + (Date.parse(ready.t) - Date.parse(task.started_at!)) + ' ms');
         } else {
           assert.match(events.find(e => e.type === 'page-check')!.text, /Page check could not run: The browser stopped/);
           assert.deepEqual(task.page_check?.unchecked, ['/example']);
+          assert.equal(task.page_check?.screenshots.length, 7);
           assert.ok(task.page_check?.own_screen && task.check_steps?.some(step => step.includes('your display')));
         }
       } else {
@@ -89,7 +92,7 @@ test('page checks read mapped routes from the task copy and use each demo’s ow
   const { repo, git, store, root } = await fixture(t);
   const task = await store.createTask('trial', { title: 'Add a page', request: 'Show birds.' });
   const base = git('rev-parse', 'HEAD');
-  await store.writeAttachment(task.id, { name: 'page-birds-1280-before.png', base64: Buffer.from('owner image').toString('base64') });
+  await store.writeAttachment(task.id, { name: 'page-birds-1280-light-before.png', base64: Buffer.from('owner image').toString('base64') });
   git('switch', '-qc', 'task');
   await mkdir(join(repo, 'src/ui'), { recursive: true });
   await writeFile(join(repo, 'src/ui/page-birds.js'), 'export const birds = true;');
@@ -107,8 +110,10 @@ test('page checks read mapped routes from the task copy and use each demo’s ow
     if (side === 'after') tasks.push({ project: 'atlas', id: 'atlas-1' });
     await visit({ tree: side === 'before' ? root : repo, tasks: async () => tasks, capture: async path => Buffer.from(path) });
   });
-  assert.deepEqual(check?.screenshots.map(s => s.path), ['/p/guide/birds?task=guide-1', '/p/atlas/birds?task=atlas-1']);
-  assert.equal((await store.readAttachment(task.id, 'page-birds-1280-before.png')).toString(), 'owner image');
+  assert.deepEqual(check?.screenshots.map(s => [s.path, s.width, s.theme]), ['/p/guide/birds?task=guide-1', '/p/atlas/birds?task=atlas-1']
+    .flatMap(path => [1280, 390].flatMap(width => ['light', 'dark'].map(theme => [path, width, theme]))));
+  assert.equal(check?.screenshots[0].name, 'page-birds-1280-light-before-2.png');
+  assert.equal((await store.readAttachment(task.id, 'page-birds-1280-light-before.png')).toString(), 'owner image');
   assert.ok(check?.own_screen && !check.incomplete && check.notes.some(note => note.startsWith('New page: no before')));
   assert.deepEqual(await readdir(await store.path('cache', 'page-check')), []);
 
