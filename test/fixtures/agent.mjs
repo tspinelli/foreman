@@ -60,6 +60,15 @@ if (step === 'code' && request.includes('sandbox-prose')) {
     { label: 'Import exported patches instead', effect: 'Use patches.' },
   ] } }); process.exit(0);
 }
+if (step === 'code' && request.includes('approved-finding-decision') && !request.includes('Use 42 and keep the test.')) {
+  const findings = ['Keep the existing test.', 'Use the existing answer screen.'];
+  if (request.includes('new-finding')) findings.push('The answer screen was removed after approval.');
+  done({ decision: { headline: 'Choose how to proceed', report: findings.join(' '), findings, choices: [
+    { label: 'Use 42', effect: 'Update the answer.', action: 'code' },
+    { label: 'Keep 0', effect: 'Leave the current answer.', action: 'none' },
+  ] } });
+  process.exit(0);
+}
 if (step === 'code' && request.includes('nearby-birds-decision')) {
   done({ decision: { report: 'If the user denies location permission, the app cannot show nearby birds. It displays “Access denied” and cannot sync when the network is unavailable.', choices: [
     { label: 'Choose a location', effect: 'Let the user pick a town.', action: 'code' },

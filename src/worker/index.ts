@@ -9,6 +9,7 @@ import { transition } from '../core/transitions.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { plannedCategory, taskCategory, isCategory } from '../core/task-kinds.ts';
 import { laterTasks, undoBase } from './undo.ts';
+import { answerApprovedDecision } from './approved-decision.ts';
 import { PLAN_VERSION, claimedWritePaths, isManaged } from './managed-paths.ts';
 import { canRetryChecks } from '../core/retry.ts';
 import { alreadyDoneDecision, isCodeTask, optionalDecisionTasks, processOnlyDecision, choicesFromNote, parseDecision, sandboxReport, usableChoices } from '../core/decision.ts';
@@ -1657,9 +1658,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     let activityWrites = Promise.resolve();
     let outcome: Awaited<ReturnType<typeof runAgent>> | undefined;
     const turnInterrupt = new AbortController(); ctx.turnInterrupt = turnInterrupt; ctx.chatId = continuation?.message.id;
-    let before = '';
-    let rerun = false;
-    let initialSnapshot = '';
+    let before = '', initialSnapshot = '';
+    let rerun: boolean | 'approved-decision' = false;
     let restrictedHistory = false, retryGitRead = false;
     let chatImages: string | undefined;
     try {
@@ -1730,9 +1730,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         const summaryLimit = sandboxReport(answer?.summary);
         const beforeEdits = step === 'fix' ? task.worker?.pending_fix?.before : initialSnapshot;
         if (summaryLimit && (!beforeEdits || beforeEdits === await snapshot(task, ctx.controller.signal))) throw new SandboxBlocked(summaryLimit);
-        if (!instructionsOnly && ['plan', 'research', 'code'].includes(step) && answer?.depends_on !== undefined) {
+        if (!instructionsOnly && ['plan', 'research', 'code'].includes(step) && answer?.depends_on !== undefined)
           rerun = await this.#dependsOn(ctx, project, task, answer.depends_on, !dependencyRetry);
-        }
+        if (!rerun && !instructionsOnly && step === 'code' && answer?.decision && !projectMismatch(answer) && await answerApprovedDecision(this.store, await this.#task(ctx), answer.decision)) rerun = 'approved-decision';
       }
       if (!rerun && !instructionsOnly && (step === 'code' || step === 'fix') && !outcome.exit && !outcome.parser.pause && !outcome.parser.error) {
         const value = agentResult(answer, outcome.parser.final);
@@ -1789,7 +1789,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       await this.#save(ctx, task => task).catch(() => {});
     }
     await this.#task(ctx);
-    if (retryGitRead || rerun) return this.#agentTurn(ctx, project, step, cwd, originalExtra, retryGitRead ? continuation : undefined, instructionsOnly, optional, retried, dependencyRetry || rerun, retryGitRead ? { snapshot: initialSnapshot } : gitRetry);
+    if (retryGitRead || rerun) return this.#agentTurn(ctx, project, step, cwd, originalExtra, retryGitRead ? continuation : undefined, instructionsOnly, optional, retried, dependencyRetry || rerun === true, retryGitRead ? { snapshot: initialSnapshot } : gitRetry);
     const failure = outcome?.parser.pause;
     if (failure) {
       const since = Date.now();

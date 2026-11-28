@@ -91,6 +91,35 @@ test('scenario: a product decision about location permission reaches Decide', as
   assert.deepEqual(task.decision.choices.map((choice: { label: string }) => choice.label), ['Choose a location', 'Show all birds']);
 });
 
+for (const newFinding of [false, true]) test(newFinding
+  ? 'scenario: a new blocker alongside approved findings reaches Decide'
+  : 'scenario: Foreman answers an approved decision once and the repeat reaches Decide', async t => {
+  const f = await fixture(t, 'approved-finding-decision' + (newFinding ? ' new-finding' : ''), true);
+  await f.store.updateTask(f.task.id, task => ({ ...task, state: 'plan-ready', outcome: 'code',
+    plan: '## Before you approve\n\n- Keep the existing test. — Suggested fix: Edit answer.js only.\n- Use the existing answer screen. — Suggested fix: Keep the route.\n\n## Done when\n- The answer screen was removed after approval.\n',
+  }));
+  assert.ok((await f.store.transition(f.task.id, 'approve')).ok);
+  await f.start();
+  const task = await f.state('decision');
+  assert.equal(task.decision.report.includes('The answer screen was removed after approval.'), newFinding);
+  const events = await f.store.readEvents(task.id);
+  assert.deepEqual(events.filter(event => event.type === 'approved-decision-answered').map(event => event.text),
+    newFinding ? [] : ['Build the plan as approved']);
+  assert.equal(events.filter(event => event.type === 'decision-needed').length, 1);
+  const codingRuns = (await f.store.readRuns(task.id)).filter(run => run.step === 'code');
+  assert.equal(codingRuns.length, newFinding ? 1 : 2);
+  for (const [index, run] of codingRuns.entries()) {
+    const { prompt } = await f.store.readRunFiles(task.id, run.run);
+    assert.match(prompt, /The approved plan settles every item under Before you approve and Needs approval/);
+    assert.equal(prompt.includes('Build the plan as approved'), index === 1);
+  }
+  if (!newFinding) {
+    assert.ok((await f.store.transition(task.id, 'choose', 'Use 42 and keep the test.')).ok);
+    const ready = await f.state('ready');
+    assert.match(ready.request, /Owner's decision: Use 42 and keep the test\./);
+  }
+});
+
 for (const request of ['unsupported-choice', 'one-usable-choice']) test('scenario: decision choices Foreman cannot carry out are dropped — ' + request, async t => {
   const f = await fixture(t, request, true);
   await f.start();
