@@ -64,7 +64,10 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (task.state === 'decision' && action === 'choose' && task.screenshots_missing && task.decision?.choices.some(c =>
     ['Use attached screenshots', 'Approve without screenshots'].includes(c.label) && (note === c.label || note === c.label + ' — ' + c.effect))) state = 'ready';
   if (action === 'choose' && !note?.trim() || action === 'decide' && !task.decision) state = undefined;
-  const checkBeforeStopping = action === 'stop-here' && state === 'done' && isCodeTask(task) && (task.branch || task.worktree);
+  const closeReport = action === 'choose' && state === 'queued' &&
+    task.decision?.choices.find(c => note?.trim() === c.label || note?.trim() === c.label + ' — ' + c.effect)?.action === 'none';
+  if (closeReport) state = 'done';
+  const checkBeforeStopping = (action === 'stop-here' || closeReport) && state === 'done' && isCodeTask(task) && (task.branch || task.worktree);
   if (checkBeforeStopping) state = 'queued';
   if (action === 'finish-unlanded' && !(isCodeTask(task) && task.branch) || action === 'land' && (!task.unlanded || task.reverts) || action === 'nothing-to-land' && !task.stopping) state = undefined;
   if (action === 'wait-for' && !task.after?.length) state = undefined;
@@ -124,9 +127,9 @@ export function transition(task: Task, action: Action, note?: string, input: { w
       } },
     } : {}),
     ...(action === 'choose' && state === 'ready' ? { decision: undefined, screenshots_missing: undefined, unlanded: undefined, stopping: undefined } : {}),
-    ...(choice && state !== 'ready' ? { screenshots_missing: undefined, unlanded: undefined, stopping: undefined, outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${choice}`, worker: resumeArbitration && task.worker?.result ? { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } : undefined, decision: undefined } : {}),
+    ...(choice && state !== 'ready' && !closeReport ? { screenshots_missing: undefined, unlanded: undefined, stopping: undefined, outcome: 'code' as const, stages: undefined, request: `${task.request}\n\nOwner's decision: ${choice}`, worker: resumeArbitration && task.worker?.result ? { epoch: randomUUID(), spent_ms: 0, tokens: 0, result: task.worker.result } : undefined, decision: undefined } : {}),
     ...(task.retry_choice && state !== 'stuck' ? { retry_choice: undefined } : {}),
-    ...(action === 'stop-here' ? { result: report } : {}),
+    ...(action === 'stop-here' || closeReport ? { result: report } : {}),
     ...(action === 'finish-unlanded' ? { result: report + `\n\nThe code was not landed: the changed files stay on branch \`${task.branch}\`.` } : {}),
     ...(action === 'nothing-to-land' ? { stopping: undefined, unlanded: undefined } : {}),
     ...(checkBeforeStopping || action === 'land' ? {
@@ -162,7 +165,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   };
   const eventType = checkBeforeStopping || action === 'plan-ready' && state === 'queued' ? 'queued' : eventTypes[action];
   const text = action === 'choose' && state === 'ready' ? 'Screenshots decision saved. The task is ready.' : checkBeforeStopping ? 'Stopping here. Foreman checks the branch and copy: anything not landed goes through the checks and comes back ready to accept; if nothing is left, the task finishes with the report.' : task.kind === 'batch' && action === 'research' ? 'Started planning the batch.' : task.kind === 'batch' && action === 'report-ready' ? 'The batch plan is ready to review.' : action === 'accept-anyway' ? `Accepted with ${task.gates!.filter(g => g.status === 'failed').map(g => g.name).join(', ')} failing.` : action === 'stuck' || action === 'resolve-myself' ? reason : action === 'plan-ready' && state === 'queued' ? (task.replan ? 'The new plan keeps the approved scope. Queued for work.' : task.auto_plan ? 'Planned and queued without waiting for your approval, as you asked.' : 'The small task is planned and queued for work.') : copy[action];
-  return { ok: true, task: updated, event: { t: now, type: eventType, text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith('The checks failed after merging newer work:') ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
+  return { ok: true, task: updated, event: { t: now, type: eventType, text: closeReport && !checkBeforeStopping ? copy['stop-here'] : text, data: { action, from: task.state, to: state, ...(action === 'stuck' && task.landing?.failed_check && reason.startsWith('The checks failed after merging newer work:') ? { gate: task.landing.failed_check.gate, failure: task.landing.failed_check.failure } : {}), ...(action === 'choose' && task.decision?.gate && note?.startsWith('Try again with a different approach') ? { review_approach: true } : {}), ...(note?.trim() ? { note: note.trim() } : {}) } } };
 }
 
 /** Identifies the last saved state change, independent of worker checkpoint/activity writes. */

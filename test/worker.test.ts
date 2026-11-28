@@ -311,6 +311,28 @@ test('a report-first pilot request saves its four choices without code gates', a
   assert.deepEqual((await f.store.readRuns(task.id)).map(run => run.step), ['plan', 'code', 'review']);
 });
 
+test('scenario: foreman-0311 closes a report decision after a written answer without another agent run', async t => {
+  const f = await fixture(t, 'foreman-0134 close-report');
+  await f.start();
+  const first = await f.state('decision');
+  assert.equal(first.outcome, 'decision');
+  const answered = await f.store.transition(first.id, 'choose', 'Keep the pilot report and review the handoff.');
+  assert.ok(answered.ok);
+  assert.equal(answered.task.state, 'queued');
+  const task = await f.state('decision');
+  assert.equal(task.outcome, 'code');
+  const runCount = (await f.store.readRuns(task.id)).length;
+  const choice = task.decision.choices.find(choice => choice.action === 'none')!;
+
+  const closed = await f.store.transition(task.id, 'choose', choice.label + ' — ' + choice.effect);
+  assert.ok(closed.ok);
+  assert.equal(closed.task.stopping, true);
+  const done = await f.state('done');
+  assert.equal(done.result, task.decision.headline + '\n\n' + task.decision.report);
+  assert.equal((await f.store.readRuns(task.id)).length, runCount);
+  assert.equal((await f.store.readEvents(task.id)).filter(event => event.type === 'decision-needed').length, 2);
+});
+
 test('an impossible plan replans once before returning to the owner', async t => {
   const f = await fixture(t, 'plan-wrong review-needed');
   await f.start();

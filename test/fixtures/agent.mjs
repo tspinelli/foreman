@@ -221,6 +221,7 @@ if (step === 'research') {
       { action: 'code', label: 'Start with db-manager', effect: 'Pilot Playwright first, review failures and keep approved flows in Foreman notes.' },
       { action: 'code', label: 'Pilot both with owner review', effect: 'Run web alongside iOS, review failures before rework and keep approved flows in notes.' },
       { action: 'code', label: 'Pilot both with automatic fixes', effect: 'Run web alongside iOS, send asserted failures to a fix round and save approved flows in each project.' },
+      ...(request.includes('close-report') ? [{ action: 'none', label: 'Close with the existing report', effect: 'Keep the report as the result.' }] : []),
     ] } });
   } else if (request.includes('process-decision')) {
     done({ decision: { report: 'The answer is already implemented.', choices: [{ label: 'Validate the existing branch in Foreman', effect: 'Run the configured checks against the terminal update already on the task branch.' }, { label: 'Close using existing terminal validation', effect: 'Accept the update already on the branch and close the task.' }] } });
