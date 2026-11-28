@@ -35,7 +35,7 @@ for (const scenario of ['ui', 'missing screenshots', 'manifest', 'large', 'untra
     const opened: string[] = [];
     const worker = new Worker(store, { capturePage: async (_store, _project, _task, _command, side, _temp, _signal, visit) => {
       opened.push(side);
-      await visit({ tree: repo, problems: () => [], tasks: async () => [], capture: async (path, width, theme) => {
+      await visit({ speed: async () => undefined, tree: repo, problems: () => [], tasks: async () => [], capture: async (path, width, theme) => {
         assert.equal(path, scenario === 'ui' ? '/' : '/example');
         if (scenario === 'missing screenshots' && side === 'after' && width === 390 && theme === 'dark') throw new Error('The browser stopped.');
         return Buffer.from(side + path);
@@ -110,7 +110,7 @@ test('page checks read mapped routes from the task copy and use each demo’s ow
   const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
     const tasks = [{ project: 'guide', id: 'guide-1' }];
     if (side === 'after') tasks.push({ project: 'atlas', id: 'atlas-1' });
-    await visit({ tree: side === 'before' ? root : repo, problems: () => [], tasks: async () => tasks, capture: async path => Buffer.from(path) });
+    await visit({ speed: async () => undefined, tree: side === 'before' ? root : repo, problems: () => [], tasks: async () => tasks, capture: async path => Buffer.from(path) });
   });
   assert.deepEqual(check?.screenshots.map(s => [s.path, s.width, s.theme]), ['/p/guide/birds?task=guide-1', '/p/atlas/birds?task=atlas-1']
     .flatMap(path => [1280, 390].flatMap(width => ['light', 'dark'].map(theme => [path, width, theme]))));
@@ -147,7 +147,7 @@ test('page check compares problems on both copies', async t => {
     const location = side === 'before' ? '4398/app.js:1:2' : '4399/app.js:3:4';
     const problems: PageProblem[] = [{ kind: 'exception', text: 'Error at http://127.0.0.1:' + location }];
     if (side === 'after') problems.push(...extra);
-    await visit({ tree: repo, tasks: async () => [], capture: async () => Buffer.from('image'), problems: () => problems });
+    await visit({ speed: async () => undefined, tree: repo, tasks: async () => [], capture: async () => Buffer.from('image'), problems: () => problems });
   });
   assert.ok(check && !check.incomplete);
   assert.equal(PAGE_CHECK_RULES.errors.blocks, false);
@@ -161,6 +161,41 @@ test('page check compares problems on both copies', async t => {
   await assert.rejects(savePageCheckVerdict(store, task.id, { item: 'unknown', verdict: 'false' }), /Choose a problem/);
   await assert.rejects(savePageCheckVerdict(store, task.id, { item, verdict: 'unknown' }), /Choose Real fault/);
   assert.deepEqual((await store.getTask(task.id)).page_check?.verdicts, { [item]: 'real' });
+});
+
+test('page speed compares only matching data on idle copies and never blocks', async t => {
+  const { store, git, repo } = await fixture(t);
+  const task = await store.createTask('trial', { title: 'Check speed', request: 'Time the page.' });
+  const input = { ...task, base: git('rev-parse', 'HEAD'), worktree: repo };
+  await writeFile(join(repo, 'usage.html'), '<h1>Usage</h1>');
+  git('add', 'usage.html');
+  const project = { ...await store.getProject('trial'), try: [{ name: 'Demo', full: 'demo {port}' }] };
+  async function measure(after: number, idle = 45, data = 'same') {
+    const check = await runPageCheck(store, project, input, new AbortController().signal, async (_s, _p, _t, _c, side, _dir, _signal, visit) => {
+      let captures = 0;
+      await visit({ tree: repo, problems: () => [], capture: async () => { captures++; return Buffer.from('image'); },
+        speed: async () => {
+          assert.ok(captures === 0 || captures === 1);
+          const frames = side === 'before' ? (captures ? 100 : 45) : (captures ? after : idle);
+          return { frames, longest_ms: 40, long_tasks: 1 };
+        },
+        tasks: async () => {
+          if (side === 'after' && data === 'unavailable') throw new Error('Unavailable');
+          return [{ project: 'trial', id: 'trial-1', state: side === 'before' ? 'same' : data, title: 'Demo' }];
+        },
+      });
+    });
+    assert.ok(check && !check.incomplete);
+    assert.deepEqual(check.speed?.map(s => [s.side, s.frames, s.longest_ms, s.long_tasks, s.idle_frames]),
+      [['before', 100, 40, 1, 45], ['after', after, 40, 1, idle]]);
+    return [check.would_block, check.notes];
+  }
+  assert.equal(PAGE_CHECK_RULES.speed.blocks, false);
+  assert.deepEqual(await measure(49), [['/: Speed at rest fell from 100 to 49 frames in 3 seconds'], []]);
+  assert.deepEqual(await measure(50), [[], []]);
+  assert.deepEqual(await measure(10, 44, 'different'), [[], ['Speed not measured: the Mac was too busy to time pages fairly (the blank page drew 44 frames in 3 seconds, fewer than 45).']]);
+  assert.deepEqual(await measure(10, 45, 'different'), [[], ['Speed not compared: the two copies hold different data.']]);
+  assert.deepEqual(await measure(10, 45, 'unavailable'), [[], ['Speed not compared: could not confirm the two copies hold the same data.']]);
 });
 
 test('either saved screenshot decision moves an older task to Ready', async t => {

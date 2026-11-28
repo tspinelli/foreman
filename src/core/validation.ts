@@ -144,6 +144,8 @@ export function taskFile(value: any): asserts value is Task {
   const check = value.page_check;
   validFile(check === undefined || object(check) && date(check.at) && [check.pages, check.notes, check.unchecked, check.would_block].every(strings) &&
     typeof check.incomplete === 'boolean' && typeof check.own_screen === 'boolean' && object(check.verdicts) && Object.values(check.verdicts).every(v => v === 'real' || v === 'false') &&
+    (check.speed === undefined || Array.isArray(check.speed) && check.speed.every((s: any) => object(s) && check.pages.includes(s.page) && ['before', 'after'].includes(s.side) &&
+      [s.frames, s.longest_ms, s.long_tasks, s.idle_frames].every(n => Number.isSafeInteger(n) && n >= 0) && (s.data === undefined || typeof s.data === 'string'))) &&
     (check.problems === undefined || Array.isArray(check.problems) && check.problems.every((p: any) => object(p) &&
       ['before', 'after'].includes(p.side) && PROBLEM_KINDS.includes(p.kind) && typeof p.page === 'string' && typeof p.text === 'string')) &&
     Array.isArray(check.screenshots) && check.screenshots.every((s: any) => object(s) && check.pages.includes(s.page) && typeof s.path === 'string' && ['before', 'after'].includes(s.side) && typeof s.name === 'string' &&

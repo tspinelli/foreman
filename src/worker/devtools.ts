@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { SPEED_SCRIPT, type Timing } from './page-speed.ts';
 import type { PageProblem } from './page-problems.ts';
 import { runProcess } from './runner.ts';
 
@@ -178,6 +179,14 @@ export async function openBrowser(browser: string, origin: string, profile: stri
       }
       const { data } = await page('Page.captureScreenshot', { format: 'png' });
       return Buffer.from(data, 'base64');
+    },
+    async speed(): Promise<Timing | undefined> {
+      try {
+        const reply = await page('Runtime.evaluate', { expression: SPEED_SCRIPT, awaitPromise: true, returnByValue: true });
+        const timing = reply.result?.value;
+        if (!reply.exceptionDetails && timing && [timing.frames, timing.longest_ms, timing.long_tasks].every(n => Number.isSafeInteger(n) && n >= 0))
+          return { frames: timing.frames, longest_ms: timing.longest_ms, long_tasks: timing.long_tasks };
+      } catch { controller.signal.throwIfAborted(); }
     },
     problems: () => problems.splice(0),
     async close() {

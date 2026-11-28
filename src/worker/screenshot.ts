@@ -13,10 +13,11 @@ import { heldCommand, stopCommand } from './command.ts';
 import { testPath } from './config.ts';
 import { changedFilesFrom, git, workdir } from './git.ts';
 import { prepareCopy } from './preparation.ts';
+import { compareSpeed, dataPrint, type Baseline } from './page-speed.ts';
 import { compareProblems } from './page-problems.ts';
 import { openBrowser } from './devtools.ts';
 
-export const PAGE_CHECK_RULES = { errors: { trial_since: '2026-11-28', blocks: false } };
+export const PAGE_CHECK_RULES = { errors: { trial_since: '2026-11-28', blocks: false }, speed: { trial_since: '2026-11-28', blocks: false } };
 
 type PageCheck = NonNullable<Task['page_check']>;
 type Side = 'before' | 'after';
@@ -96,7 +97,7 @@ async function startServer(store: ForemanStore, project: Project, tree: string, 
   throw new Error('The demo did not start serving its home page.');
 }
 
-type Demo = { tree: string; tasks(): Promise<{ project: string; id: string }[]> } & Pick<Awaited<ReturnType<typeof openBrowser>>, 'capture' | 'problems'>;
+type Demo = { tree: string; tasks(): Promise<Parameters<typeof dataPrint>[0]> } & Pick<Awaited<ReturnType<typeof openBrowser>>, 'capture' | 'problems' | 'speed'>;
 export type WithDemo = (store: ForemanStore, project: Project, task: Task, command: string, side: Side, temp: string,
   signal: AbortSignal, visit: (demo: Demo) => Promise<void>) => Promise<void>;
 
@@ -117,7 +118,7 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
       const session = await openBrowser(browser, server.origin, profile,
         { cwd: temp, env: server.env, job: { store, project: project.id, kind: 'background' }, signal });
       try {
-        await visit({ tree, capture: session.capture, problems: session.problems,
+        await visit({ tree, capture: session.capture, speed: session.speed, problems: session.problems,
           async tasks() {
             const response = await fetch(server.origin + '/api/tasks', { signal, redirect: 'error' });
             if (!response.ok) throw new Error('The demo could not list its open tasks.');
@@ -134,10 +135,12 @@ const withDemo: WithDemo = async (store, project, task, command, side, temp, sig
 
 async function capturePages(store: ForemanStore, task: Task, side: Side, demo: Demo, table: RouteTable | undefined, check: PageCheck, signal: AbortSignal) {
   const pattern = (page: string) => table && Object.hasOwn(table.pagePaths, page) ? table.pagePaths[page] : page;
+  const idle = await demo.speed();
+  const tasks = await demo.tasks().catch(() => undefined);
+  const baseline = { newPages: new Set<string>(), idle_frames: idle?.frames, data: Array.isArray(tasks) ? dataPrint(tasks) : undefined };
   let ids: { project: string; id: string } | undefined;
   if (check.pages.some(page => /\{(project|task)\}/.test(pattern(page)))) {
-    const tasks = await demo.tasks();
-    ids = tasks.find(t => t.project === 'atlas') ?? tasks[0];
+    ids = tasks?.find(t => t.project === 'atlas') ?? tasks?.[0];
     if (!ids?.project || !ids.id) throw new Error('The demo needs an open task to check these pages.');
   }
   const prior = side === 'before' && table ? await readRouteTable(demo.tree).catch(() => undefined) : undefined;
@@ -158,6 +161,10 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
       const screenshot = { page, path, side, name, width, theme };
       if (previous < 0) check.screenshots.push(screenshot);
       else check.screenshots[previous] = screenshot;
+      if (width === 1280 && theme === 'light' && idle) {
+        const timing = await demo.speed();
+        if (timing) check.speed!.push({ page, side, ...timing, idle_frames: idle.frames, data: baseline.data });
+      }
     }
     for (const problem of demo.problems()) check.problems!.push({ ...problem, side, page });
     if (side === 'before' && table && !localPath(page)) {
@@ -165,16 +172,21 @@ async function capturePages(store: ForemanStore, task: Task, side: Side, demo: D
       const newPage = prior ? !Object.hasOwn(prior.pagePaths, page) : modules.length && !(await Promise.all(
         modules.map(async file => access(await safePath(demo.tree, file)).then(() => true, () => false)))).some(Boolean);
       const note = 'New page: no before for ' + path + '. The base image shows its missing-page view.';
-      if (newPage && !check.notes.includes(note)) check.notes.push(note);
+      if (newPage) {
+        baseline.newPages.add(page);
+        check.speed = check.speed!.filter(s => s.page !== page || s.side !== side);
+        if (!check.notes.includes(note)) check.notes.push(note);
+      }
     }
   }
+  return baseline;
 }
 
 export async function runPageCheck(store: ForemanStore, project: Project, task: Task, taskSignal: AbortSignal, open: WithDemo = withDemo) {
   const end = Date.now() + 60000, deadline = AbortSignal.timeout(60000);
   const signal = AbortSignal.any([taskSignal, deadline]);
   const check: PageCheck = { at: new Date().toISOString(), pages: [], screenshots: [], notes: [], incomplete: false,
-    unchecked: [], problems: [], own_screen: false, would_block: [], verdicts: {} };
+    unchecked: [], problems: [], speed: [], own_screen: false, would_block: [], verdicts: {} };
   async function inspect() {
     signal.throwIfAborted();
     const files = await changedFilesFrom(task, task.base!, '', signal);
@@ -190,13 +202,17 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
     if (!command) throw new Error('This project needs a Try it command that serves pages on {port}.');
     const root = await store.path('cache', 'page-check', task.id);
     await mkdir(root, { recursive: true });
+    const baselines: Record<Side, Baseline> = { before: {}, after: {} };
     const attempt = async () => {
       signal.throwIfAborted();
       const temp = await mkdtemp(join(root, 'run-'));
       try {
         for (const side of ['before', 'after'] as const) {
           check.problems = check.problems!.filter(p => p.side !== side);
-          await open(store, project, task, command, side, temp, signal, demo => capturePages(store, task, side, demo, table, check, signal));
+          check.speed = check.speed!.filter(s => s.side !== side);
+          await open(store, project, task, command, side, temp, signal, async demo => {
+            baselines[side] = await capturePages(store, task, side, demo, table, check, signal);
+          });
         }
       } finally { await rm(temp, { recursive: true, force: true }); }
     };
@@ -208,6 +224,7 @@ export async function runPageCheck(store: ForemanStore, project: Project, task: 
       signal.throwIfAborted();
     } finally { await rmdir(root).catch(error => { if (!missing(error) && error.code !== 'ENOTEMPTY') throw error; }); }
     compareProblems(check);
+    compareSpeed(check, baselines.before, baselines.after);
     return check;
   }
   try {

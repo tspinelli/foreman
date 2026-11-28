@@ -1,4 +1,5 @@
 import { readChatStorage, bind, store, knownTasks, current, resetConsolePoll, view, chatFocused, markSeen, rememberDependencies, patch, remember, stateClass, stateWord, featuresModule, mergeReviewModule, researchModule, insightsModule, LIVE, fallbackText, trail, go, pdot, projectName, statusSentence, actionsHtml, backlogControls, agentNote, tnum, reviewFindings, buildErrors, tryHtml, showUndo, refreshAll, updatePinHeight, openChat, seenOpenChats, reportHtml, gateLogHtml, gateReviewHtml, loadingLine, mountDiff } from "./app.js";
+import { speedHtml } from "./page-check-speed.js";
 import { wouldBlockHtml, bindVerdicts } from "./page-check-verdicts.js";
 import { imagePreview } from "./ui-helpers.js";
 import { taskTop, stageRail, bindStageRail } from "./stage-rail.js";
@@ -36,6 +37,7 @@ function pageCheck(t) {
         return `<figure><figcaption>${esc(label)}</figcaption>${imagePreview(`/api/tasks/${encodeURIComponent(t.id)}/attachments/${encodeURIComponent(s.name)}`, label)}</figure>`;
       }).join("")}</div>`).join("");
     }).join("")}
+    ${speedHtml(t)}
     ${wouldBlockHtml(t)}
     ${check.notes.map(note => `<p class="hint">${esc(note)}</p>`).join("")}
     ${check.unchecked.length ? `<p class="hint">Pages still to check in Try it: ${esc(check.unchecked.join(", "))}.</p>` : ""}

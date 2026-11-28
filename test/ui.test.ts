@@ -562,7 +562,7 @@ test('page modules are imported by the shell and use exported helpers', async ()
         const source = await readFile(new URL(owner, ui), 'utf8');
         assert.match(source, /import\(["']\.\/page-models\.js["']\)/, `${owner} must import ${file} on demand`);
       }
-    } else if (file === 'page-task-stop.js' || file === 'page-check-verdicts.js') {
+    } else if (['page-task-stop.js', 'page-check-verdicts.js', 'page-check-speed.js'].includes(file)) {
       const taskPage = await readFile(new URL('page-task.js', ui), 'utf8');
       assert.ok(imports.includes('page-task.js'), 'app.js must import page-task.js on demand');
       assert.ok(taskPage.split('\n').some(line => line.startsWith('import ') && line.endsWith(` from "./${file}";`)), `page-task.js must import ${file}`);
