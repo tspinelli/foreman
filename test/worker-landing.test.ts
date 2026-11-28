@@ -12,6 +12,8 @@ import { mergeReviewDiff } from '../src/server/diff.ts';
 import { pushProblem } from '../src/worker/build-errors.ts';
 import { problemLines } from '../src/worker/index.ts';
 import { buildDetails } from '../src/server/builds.ts';
+import { reworkReport } from '../src/server/rework.ts';
+import { taskSummary } from '../src/server/task-summary.ts';
 import { fixture, until } from './worker-fixture.ts';
 
 import { frontMatter } from '../src/core/files.ts';
@@ -187,7 +189,8 @@ for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as
   const landed = mode === 'fails' || mode === 'conflicts' ? [tasks[0], tasks[2]] : tasks;
   const commits = execFileSync('git', ['--git-dir', remote, 'log', '--reverse', '--format=%B', `${base}..main`], { encoding: 'utf8' });
   assert.deepEqual([...commits.matchAll(/^Foreman task (.+)$/gm)].map(match => match[1]), landed.map(task => task.id));
-  assert.equal((await readFile(runs, 'utf8')).trim().split('\n').length, mode === 'fails' ? 8 : mode === 'known baseline failure' ? 2 : 1);
+  // The failed batch falls back to individual landing, including the check after the automatic fix.
+  assert.equal((await readFile(runs, 'utf8')).trim().split('\n').length, mode === 'fails' ? 12 : mode === 'known baseline failure' ? 2 : 1);
   for (const task of landed) {
     const current = finished.find((item: typeof f.task) => item.id === task.id);
     assert.equal(current.state, 'done');
@@ -259,7 +262,7 @@ test('scenario: retrying an unchanged merge stop warns once and then stays quiet
   assert.ok(stops.every(event => event.text === circle.needs_you_reason && stuckReason(event.text).key !== 'other:foreman is going in circles on this task'));
 });
 
-test('scenario: a confirmed landing regression gets a sorted fix on retry and waits for Accept before pushing', async t => {
+test('scenario: a confirmed landing regression gets one automatic fix and a failed fix waits for Try again', async t => {
   const f = await fixture(t, 'Fix answer.js merge-markers-left preserve-latest-export'); const remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
@@ -272,31 +275,78 @@ test('scenario: a confirmed landing regression gets a sorted fix on retry and wa
   await writeFile(join(ready.worktree, 'answer.js'), 'export const answer = 42;\n');
   execFileSync('git', ['-C', ready.worktree, 'add', 'answer.js']);
   const project = await f.store.getProject('trial');
-  await f.store.writeProject({ ...project, checks: ["grep -q 'export const latest = true' answer.js || { echo 'The merged check failed'; exit 1; }"] });
+  const allow = join(f.root, 'allow-repair');
+  const check = `echo 'An existing problem on main.'; grep -q 'answer = 7' answer.js || { grep -q 'export const latest = true' answer.js && test -f "${allow}"; } || echo 'src/ui/app.js has 1930 lines (limit 1926).'; exit 1`;
+  await f.store.writeProject({ ...project, checks: [check] });
   await f.store.transition(f.task.id, 'retry');
-  assert.equal((await f.state('stuck')).needs_you_reason, 'The checks failed after merging newer work: The merged check failed.');
-  const stop = (await f.store.readEvents(f.task.id)).findLast(e => e.type === 'stuck')!;
-  assert.equal(stop.data.gate, 'check-0');
-  assert.equal(stop.data.failure, 'The merged check failed');
+  const failedRepair = await f.state('stuck');
+  assert.match(failedRepair.needs_you_reason, /Project check 1 still fails after the landing fix.*src\/ui\/app\.js/);
+  const summary = taskSummary(failedRepair);
+  assert.deepEqual('worker' in summary && summary.worker, { landing_fix: { gate: 'check-0' } });
+  assert.equal(transition({ ...failedRepair, gates: failedRepair.gates?.map(gate => ({ ...gate, key: 'lint' })) }, 'accept-anyway').ok, false);
+  const override = transition(failedRepair, 'accept-anyway');
+  assert.ok(override.ok);
+  assert.equal(override.task.gates?.find(gate => gate.key === 'check-0')?.status, 'overridden');
+  const history = await f.store.readEvents(f.task.id);
+  const retries = history.filter(event => event.data.hiccup === 'landing-check-fix');
+  assert.equal(retries.length, 1);
+  const [retry] = retries;
+  assert.equal(retry.type, 'hiccup-retried');
+  assert.equal(retry.data.auto, true);
+  assert.equal(retry.data.gate, 'check-0');
+  assert.equal(retry.data.failure, 'src/ui/app.js has 1930 lines (limit 1926).');
+  const insights = reworkReport([{ task: failedRepair, events: history }], 0, Date.now(), 7, new Map());
+  const label = 'Checks failing after merging newer work';
+  assert.equal(insights.retries, 1);
+  assert.equal(insights.hiccup_weeks.reduce((total, week) => total + (week.handled[label] ?? 0), 0), 1);
+  assert.equal(insights.hiccup_weeks.reduce((total, week) => total + (week.handed[label] ?? 0), 0), 1);
+  const repairs = (await f.store.readRuns(f.task.id)).slice(runs);
+  assert.deepEqual(repairs.map(run => run.fix_gate), ['check-0']);
+  const prompt = (await f.store.readRunFiles(f.task.id, repairs[0].run)).prompt;
+  assert.match(prompt, /\(a\) Expected changes[\s\S]*\(b\) Possible bugs[\s\S]*src\/ui\/app\.js has 1930 lines[\s\S]*\(c\) Unrelated/);
+  assert.match(prompt, /src\/ui\/app\.js is 4 lines over its ceiling.*Move code into a smaller module\. Never raise the ceiling\.[\s\S]*\(c\) Unrelated/);
+  assert.equal(f.git('--git-dir', remote, 'rev-parse', 'main'), upstream);
+  await writeFile(allow, '');
   const hook = join(remote, 'hooks', 'pre-receive');
   await writeFile(hook, '#!/bin/sh\necho "Remote refused this push" >&2\nexit 1\n'); await chmod(hook, 0o755);
   assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
   const repaired = await f.state('ready');
-  assert.ok(repaired.gates.some((g: Gate) => g.key === 'check-0' && g.status === 'passed'));
-  const repairs = (await f.store.readRuns(f.task.id)).slice(runs);
-  assert.deepEqual(repairs.map(run => run.fix_gate), ['check-0']);
-  const prompt = (await f.store.readRunFiles(f.task.id, repairs[0].run)).prompt;
-  assert.match(prompt, /\(a\) Expected changes[\s\S]*\(b\) Possible bugs[\s\S]*The merged check failed[\s\S]*\(c\) Unrelated/);
+  assert.ok(repaired.gates.some((g: Gate) => g.key === 'check-0' && g.status === 'passed' && g.detail.includes('1 were already there')));
   assert.equal(f.git('--git-dir', remote, 'rev-parse', 'main'), upstream);
   assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   assert.match((await f.state('stuck')).needs_you_reason, /^The push was rejected: [^\n]*Remote refused this push[^\n]+\.$/);
+  const afterAccept = (await f.store.readEvents(f.task.id)).findLastIndex(event => event.data.action === 'accept');
+  assert.ok((await f.store.readEvents(f.task.id)).slice(afterAccept + 1).some(event => event.text === 'Running project check 1 at landing.'));
   assert.ok(!(await f.store.readEvents(f.task.id)).some(event => event.type === 'landing-retry'));
   assert.equal((await buildDetails(f.store, f.task.id)).source, 'none');
   assert.match(await readFile(join(dirname(await f.store.taskFile(f.task.id)), 'landing.log'), 'utf8'), /Remote refused this push/);
   await rm(hook);
   await f.store.transition(f.task.id, 'retry'); await f.state('done');
-  assert.equal((await f.store.readRuns(f.task.id)).length, runs + 1);
+  assert.equal((await f.store.readRuns(f.task.id)).length, runs + 2);
   assert.equal(f.git('--git-dir', remote, 'show', 'main:answer.js'), 'export const answer = 42;\nexport const latest = true;');
+});
+
+test('scenario: the landing fix reads Node ceiling assertions and skips a ceiling already failing on main', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
+  await f.start(); await f.state('ready');
+  await writeFile(join(f.repo, 'ceiling.test.js'), `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { answer } from './answer.js';
+test('src/ui/app.js stays within its line ceiling', () => assert.ok(answer === 0, 'src/ui/app.js has 1930 lines (limit 1926).'));
+test('src/worker/index.ts stays within its line ceiling', () => assert.fail('src/worker/index.ts has 2664 lines (limit 2658).'));
+`);
+  f.git('add', 'ceiling.test.js'); f.git('commit', '-qm', 'Add ceiling checks'); f.git('push', '-q');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [`${process.execPath} --test --test-reporter=tap ceiling.test.js`] });
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  const stuck = await f.state('stuck');
+  assert.equal(stuck.worker?.landing_fix?.failure, 'FAIL src/ui/app.js stays within its line ceiling');
+  const [repair] = (await f.store.readRuns(f.task.id)).filter(run => run.fix_gate === 'check-0');
+  const { prompt } = await f.store.readRunFiles(f.task.id, repair.run);
+  assert.match(prompt, /src\/ui\/app\.js is 4 lines over its ceiling \(1930 lines, limit 1926\)\. Move code into a smaller module\. Never raise the ceiling\.[\s\S]*\(c\) Unrelated[^\n]*\nFAIL src\/worker\/index\.ts stays within its line ceiling/);
+  assert.doesNotMatch(prompt, /src\/worker\/index\.ts is \d+ lines over/);
 });
 
 test('scenario: resolving a merge by hand keeps the names for staging and retry', async t => {

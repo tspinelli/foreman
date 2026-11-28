@@ -29,19 +29,30 @@ export function problemLines(output: string, roots: string[]): string[] {
 export function unknownBaseline(count: number, reason: string) {
   return `${count} problem${count === 1 ? '' : 's'}. Foreman could not tell which are new, because the check on the original code couldn't run: ${reason}`;
 }
-export function sortedFix(output: string, failure: string, known: string[]) {
+export function sortedFix(output: string, failure: string, known: string[], landing = false) {
   const snapshots = sortFailures(output).snapshots.filter(f => !known.some(line => line.includes(f.title)));
   const remaining = failure.split('\n').filter(line => !snapshots.some(f => line.includes(f.title)));
+  const clean = stripVTControlCharacters(output);
+  const ceilingFailures = new Set<string>();
+  if (landing) {
+    for (const [, file, actual, limit] of clean.matchAll(/([\w./-]+) has (\d+) lines \(limit (\d+)\)/g)) {
+      const namesFile = (line: string) => line.split(/[^\w./-]+/).includes(file);
+      if (remaining.some(namesFile) && !known.some(namesFile)) {
+        ceilingFailures.add(`${file} is ${Number(actual) - Number(limit)} lines over its ceiling (${actual} lines, limit ${limit}). Move code into a smaller module. Never raise the ceiling.`);
+      }
+    }
+  }
   return [
     'Sort each failing test using the approved plan, the actual diff and the failure output.',
     '(a) Expected changes. Update only tests that assert behaviour or a look the plan changed, such as old labels, layout, selectors, snapshots or a sandbox missing a newly used helper. Likely snapshot changes:',
     ...new Set(snapshots.length ? snapshots.map(f => [f.file, f.title].filter(Boolean).join(' › ')) : ['None identified.']),
     '(b) Possible bugs to sort. Fix production code for regressions. Never change the test to hide a bug. Classify the remaining failures:',
     ...(remaining.length ? remaining : ['None identified.']),
+    ...ceilingFailures,
     '(c) Unrelated or already failing. Leave these alone:',
     ...(known.length ? known : ['None identified.']),
     'Failure details from the check:',
-    ...stripVTControlCharacters(output).split(/\r?\n/).filter(line =>
+    ...clean.split(/\r?\n/).filter(line =>
       /^\s*(?:\d+\) .* › |● |not ok \d+|(?:[\w.]*Error|error|message|expected|actual):)/i.test(line)).slice(0, 400),
     'For each test you update, include test_updates in your result: [{"file":"repo-relative path","test":"test name","reason":"the plan changed X; the test expected the old X"}]. Keep every unaffected assertion.',
   ].join('\n');

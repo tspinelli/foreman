@@ -1,8 +1,8 @@
-import { movedLandingStop, networkErrorLine } from '../core/task-stop.ts';
+import { landingCheckStop, movedLandingStop, networkErrorLine } from '../core/task-stop.ts';
 import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { safePath, withLock } from '../core/files.ts';
-import type { ForemanStore, Project, Task } from '../core/index.ts';
+import type { ForemanStore, Gate, Project, Task } from '../core/index.ts';
 import { prunePrepared, removeCopy, temporaryCopy } from './cleanup.ts';
 import { changedFilesFrom, ensureWorktree, featureHead, git, resolveBase, workdir } from './git.ts';
 import type { Context } from './index.ts';
@@ -317,6 +317,17 @@ export async function resumeMerge(host: MergeHost, ctx: Context, task: Task, bas
   return task;
 }
 
+export function gatesForChecking(project: Project, task: Task, files: string[]): Gate[] {
+  const gates = requiredGates(project, task, files);
+  const landingFix = task.worker!.landing_fix;
+  if (landingFix && !gates.some(g => g.key === landingFix.gate)) {
+    const gate = task.gates?.find(g => g.key === landingFix.gate) ??
+      requiredGates(project, { ...task, lane: undefined }, files).find(g => g.key === landingFix.gate);
+    if (gate) gates.push({ ...gate, rounds: 0, status: 'pending' });
+  }
+  return gates;
+}
+
 export async function landTask(host: TaskLandingHost, ctx: Context, project: Project, task: Task): Promise<void> {
   const signal = ctx.controller.signal;
   const feature = task.feature_work;
@@ -326,11 +337,13 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
   const stop = async (reason: string) => { await host.move(ctx, 'stuck', reason); };
   const checkStopped = async (check: Check, baseCommit: string) => {
     if (!feature && !task.kind && !task.reverts && !task.proposal_id && check.sorted) {
-      const extra = `The check failed after merging newer work.\n${check.command}\n${check.sorted}`;
+      const extra = `The check failed after merging newer work.\n${check.command}\n${check.output}\n${check.sorted}`;
       await host.save(ctx, current => ({ ...current, landing: { checks_pending: true,
-        isolate, failed_check: { gate: check.gate, failure: check.output, extra, base: baseCommit } } }));
+        isolate, failed_check: { gate: check.gate, failure: check.output, extra, base: baseCommit, command: check.command } } }));
     }
-    await stop(`The checks failed after merging newer work: ${firstLine(check.output || check.command)}.`);
+    const name = task.gates?.find(gate => gate.key === check.gate)?.name ??
+      requiredGates(project, { ...task, lane: undefined }, []).find(gate => gate.key === check.gate)?.name ?? check.command;
+    await stop(`${landingCheckStop} ${name} failed. ${firstLine(check.output || check.command)}.`);
   };
   try {
     await ensureWorktree(project, task, signal, host.store);

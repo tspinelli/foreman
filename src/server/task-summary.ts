@@ -30,6 +30,7 @@ export function taskSummary(t: Readonly<Task>) {
     decision: decision && { gate: decision.gate, headline: decision.headline, report: decision.report, choices: decision.choices.map(({ label, effect }) => ({ label, effect })) },
     gates: gates?.map(({ key, name, status, rounds, detail }) => ({ key, name, status, rounds, detail: detail?.startsWith("The check itself couldn't run:") && detail === needs_you_reason ? detail : undefined })),
     outcome, landing: Boolean(landing), mismatch: mismatch && { project: mismatch.project, handoff: Boolean(mismatch.handoff) },
+    worker: worker?.landing_fix ? { ...active.worker, landing_fix: { gate: worker.landing_fix.gate } } : active.worker,
     merge_review, has_result: Boolean(t.result?.trim()),
   };
 }

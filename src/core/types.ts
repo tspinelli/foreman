@@ -112,6 +112,7 @@ export interface ChangeReport { plain_words: string; file_reasons: { file: strin
 export interface CodeResult { change_report?: ChangeReport; screenshot_path?: string; test_updates?: TestUpdate[]; summary: string; how_to_test: string; learned: string[]; check_steps: string[]; watch_for: string[] }
 export interface WorkerCheckpoint {
   epoch: string; spent_ms: number; tokens: number;
+  landing_fix?: NonNullable<NonNullable<Task['landing']>['failed_check']>;
   landing_network_retry?: { attempts: number; at: number };
   pause?: { agent: Agent; kind: 'auth' | 'limit' | 'upgrade'; until: number; since?: number; reason?: string };
   result?: CodeResult; check_fix?: boolean; review_fix?: boolean; reviewed?: boolean;
@@ -225,7 +226,7 @@ export interface Task {
   jira_pending?: { build: string; reason: string };
   check_merge?: boolean;
   base_check_priority?: string;
-  build?: string; landing_queued_at?: string; landing?: { review_head?: string; checks_pending: boolean; failed_check?: { gate: string; failure: string; extra: string; base: string } };
+  build?: string; landing_queued_at?: string; landing?: { review_head?: string; isolate?: boolean; checks_pending: boolean; failed_check?: { gate: string; failure: string; extra: string; base: string; command?: string } };
   tests_spent_ms?: number; tests_budget_minutes?: number;
   worker?: WorkerCheckpoint;
 }

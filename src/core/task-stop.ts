@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { Budget, Task, TaskEvent, TransitionResult } from './types.ts';
 
 export const restartStop = 'Foreman restarted during this task.';
 export const busyStop = 'The Mac stayed too busy to retry the check.';
+export const landingCheckStop = 'The checks failed after merging newer work:';
 export const movedLandingStop = 'The push was rejected: The base moved while Foreman was landing.';
 export const movedBaseStop = 'The base moved while Foreman was checking.';
 export const landingNetworkRecovered = 'The network was down; landed after it came back.';
@@ -34,7 +36,7 @@ type StopHiccup = Hiccup<StopStep> & {
   runs: 'stop';
   when?: (task: Task) => boolean;
   more?: Partial<Budget>;
-  reasonKey?: 'budget';
+  reasonKey?: 'budget' | 'after-merge';
   landingNetwork?: true;
   gaveUpData?: TaskEvent['data'];
 };
@@ -85,6 +87,10 @@ const rows = [
     ],
     gaveUp: (reason, n) => `${reason} Foreman refreshed ${n} times this attempt, including one final refresh after waiting for other landings. Choose Try again to renew the allowance, or cancel the task.`,
     gaveUpData: { base_check_exhausted: true } },
+  { kind: 'landing-check-fix', label: 'Checks failing after merging newer work', reasonKey: 'after-merge', line: reason => reason.startsWith(landingCheckStop), runs: 'stop',
+    when: task => task.state === 'landing' && Boolean(task.landing?.failed_check),
+    steps: [{ event: 'hiccup-retried', text: append('Queued one automatic fix using the merged check failure.') }],
+    gaveUp: reason => `${reason} The automatic fix already ran. Choose Try again to renew the allowance, or cancel the task.` },
   { kind: 'push-moved', label: 'The base moved while Foreman was landing', line: reason => reason.startsWith(movedLandingStop), runs: 'stop',
     steps: [{ event: 'landing-retry', data: { attempt: 1 }, text: append('Tried again on the latest work.') }] },
   { kind: 'network', label: networkLabel, line: networkStop, runs: 'stop', when: task => task.state === 'landing', landingNetwork: true,
@@ -117,8 +123,9 @@ function matches(row: StopHiccup | OperatorHiccup, reason: string) {
 }
 
 export function stopHiccup(reason: string, task?: Task) {
+  // History can classify the stop by its text. Retrying it also requires an eligible task.
   return hiccups.find((row): row is StopHiccup & { kind: StopKind } =>
-    row.runs === 'stop' && matches(row, reason) && (!row.when || !!task && row.when(task)));
+    row.runs === 'stop' && matches(row, reason) && (!task || !row.when || row.when(task)));
 }
 
 export function hiccup(reason: string) {
@@ -153,6 +160,11 @@ export function nextTry<Step>(row: Hiccup<Step> & { runs: 'stop' | 'operator'; l
   return { n, step: row.steps.at(n), earlier };
 }
 
+export function retryLandingCheck(fix: NonNullable<NonNullable<Task['landing']>['failed_check']>): Partial<Task> {
+  return { landing: undefined, base: fix.base, worker: { epoch: randomUUID(), spent_ms: 0, tokens: 0,
+    landing_fix: fix, pending_fix: { kind: 'check', gate: fix.gate, extra: fix.extra } } };
+}
+
 export function taskStop(task: Task, stop: Extract<TransitionResult, { ok: true }>, history?: TaskEvent[]): Extract<TransitionResult, { ok: true }> {
   if (!history || !task.worker || task.merge_review || task.landing?.review_head || task.resolve_files || (task.snapshot_update?.inspect || task.snapshot_update?.state === 'started')) return stop;
   const reason = stop.task.needs_you_reason, row = stopHiccup(reason, task);
@@ -165,6 +177,12 @@ export function taskStop(task: Task, stop: Extract<TransitionResult, { ok: true 
   }
 
   const { t } = stop.event;
+  if (row.kind === 'landing-check-fix') return {
+    ok: true,
+    task: { ...stop.task, ...retryLandingCheck(task.landing!.failed_check!), state: 'queued', needs_you: false, needs_you_reason: '' },
+    event: { ...stop.event, type: step.event ?? 'hiccup-retried', text: step.text(reason),
+      data: { ...stop.event.data, action: 'retry', to: 'queued', hiccup: row.kind, auto: true } },
+  };
   const budget = { minutes: task.budget.minutes + (row.more?.minutes ?? 0), tokens: task.budget.tokens + (row.more?.tokens ?? 0) };
   return {
     ok: true,

@@ -26,7 +26,7 @@ type VerifyHost = {
   shell(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, build?: boolean): Promise<{ exit: number; output: string; ms?: number; at?: string; commit?: string; releaseInterrupted: boolean }>;
   runCheck(ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject?: string, tests?: TestRun, confirmFiles?: boolean, onFailure?: () => Promise<void>, testsGate?: boolean): Promise<{ exit: number; output: string; busy: boolean; detail: string; load_related?: Gate['load_related'] }>;
   stopScreenshots(ctx: Context, gate: string, reason: string, log?: string): Promise<never>;
-  baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[]): Promise<{ problems: string[]; unusable?: string }>;
+  baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string }>;
   confirmProblems(ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy?: boolean, testsGate?: boolean): Promise<Confirmation>;
   buildCommand(command: string, project: Project): unknown;
   updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, matches: ReturnType<typeof sortFailures>, tests?: TestRun): Promise<{ detail: string; output: string }>;
@@ -36,10 +36,13 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
   prepare: (ctx: Context) => Promise<unknown>, fail: () => Promise<void> = async () => {}) {
   const model = gate.key === 'review' || gate.key === 'security';
   let { command, reason } = model ? {} : gateCommand(project, gate, files);
-  const tests = gate.key === 'tests' ? await planTests(host.store, project, cwd, files, ctx.controller.signal, Boolean(gate.landing_tests), task.base) : undefined;
+  const landingFix = !model && task.worker?.landing_fix?.gate === gate.key ? task.worker.landing_fix : undefined;
+  const landingCommand = landingFix?.command;
+  if (landingCommand) command = landingCommand;
+  const tests = gate.key === 'tests' && !landingCommand ? await planTests(host.store, project, cwd, files, ctx.controller.signal, Boolean(gate.landing_tests), task.base) : undefined;
   if (tests) command = tests.command || undefined;
   const event = { gate: gate.key, ...(tests ? { selected: true } : {}), ...(gate.key === 'tests' ? { test_speedup: true, narrow_tests: Boolean(tests), landing: Boolean(gate.landing_tests) } : {}) };
-  if (gate.key === 'build' && command) {
+  if (gate.key === 'build' && command && !landingCommand) {
     const signal = ctx.controller.signal;
     const fingerprint = await nativeFingerprint(project, { name: 'build gate', full: command, native: buildGatePatterns }, task.worktree!, signal);
     if (fingerprint.hash === (await nativeBuilds(host.store, project))['build gate']?.hash) {
@@ -124,7 +127,7 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
         failure = detail;
       } else {
         const problems = problemLines(output.output, roots);
-        const baseline = await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check', await taskForkPoint(project, task, ctx.controller.signal), tests, failedTestFiles(tests, output.output, cwd));
+        const baseline = await host.baselineProblems(ctx, project, task, gate, files, log, 'task-check', landingFix?.base ?? await taskForkPoint(project, task, ctx.controller.signal), tests, failedTestFiles(tests, output.output, cwd), gate.key === 'tests' ? landingCommand : undefined);
         const added = problems.filter(line => !baseline.problems.includes(line));
         unrelated ||= problems.length > added.length;
         if (baseline.unusable) {
@@ -171,5 +174,5 @@ export async function evaluateGate(host: VerifyHost, ctx: Context, project: Proj
       if (tree && fullSuitePassed(output) && tree === await cleanTree(cwd, ctx.controller.signal)) await passedTree(host.store, project, tree, true, task.id);
     }
   }
-  return { gate, model, command, event, testFields, detail, failure, sorted, log, projectProblem, unrelated, loadRelated, reviewed };
+  return { gate, model, landingFix, command, event, testFields, detail, failure, sorted, log, projectProblem, unrelated, loadRelated, reviewed };
 }

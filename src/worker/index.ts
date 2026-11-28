@@ -61,7 +61,7 @@ import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-cont
 import { reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
 import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
 import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
-import { baseCheckLandingQueue, firstLine, Interrupted, landBatch, landTask, landingCheckWait, landingKey, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
+import { baseCheckLandingQueue, firstLine, gatesForChecking, Interrupted, landBatch, landTask, landingCheckWait, landingKey, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
 import { expectedMinutes, overlapHold, overlapShared } from './overlap.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, changedFilesFrom, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
@@ -967,7 +967,7 @@ export class Worker {
     }
     if (task.state === 'inbox') task = await this.#move(ctx, task.lane === 'fast' ? 'quick' : 'start-planning');
     // A task that got stuck before it had a plan plans again when retried.
-    if (task.state === 'queued' && !task.worker?.result && (!task.plan.trim() || task.replan)) task = await this.#move(ctx, 'start-planning');
+    if (task.state === 'queued' && !task.worker?.result && !task.worker?.landing_fix && (!task.plan.trim() || task.replan)) task = await this.#move(ctx, 'start-planning');
     if (task.state === 'planning') {
       // Plan against the same clean worktree the coder will use, never the owner's own checkout
       // (which can hold uncommitted work the task branch won't have).
@@ -1152,7 +1152,7 @@ export class Worker {
       const files = await changedFiles(task, project, ctx.controller.signal);
       await this.#save(ctx, task => {
         if (rechecking && task.gates) return task;
-        const gates = requiredGates(project, task, files);
+        const gates = gatesForChecking(project, task, files);
         const fix = task.worker!.pending_fix;
         if (fix && !gates.some(g => g.key === fix.gate)) delete task.worker!.pending_fix;
         if (fix?.gate === 'tests') {
@@ -1920,7 +1920,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         known = problems.length - added.length;
         if (before.unusable) {
           output = unknownBaseline(problems.length, before.unusable) + '\n' + problems.join('\n');
-          sorted = sortedFix(result.output, output, []);
+          sorted = sortedFix(result.output, output, [], true);
         } else if (added.length || !problems.length || (tests?.node && result.busy) || parallelFiles(tests).length) {
           const rerun = await this.#confirmProblems(ctx, command, cwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log), output, [cwd, await realpath(cwd), task.worktree!, await realpath(task.worktree!)], added, before.problems, project, origin, result.load_related?.retried ? result : undefined, tests, result.busy);
           output = rerun.confirmed.join('\n'); flaky = rerun.flaky.length;
@@ -1928,7 +1928,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
           if (rerun.learned?.length) retryNote += ' Will run alone: ' + rerun.learned.join(', ') + '.';
           if (rerun.cannotRun) output = "The check itself couldn't run: " + output;
           if (!rerun.confirmed.length) exit = 0;
-          else if (!rerun.cannotRun) sorted = sortedFix(rerun.output ?? result.output, output, problems.filter(line => before.problems.includes(line)));
+          else if (!rerun.cannotRun) sorted = sortedFix(rerun.output ?? result.output, output, problems.filter(line => before.problems.includes(line)), true);
         }
         else if (problems.length) {
           exit = 0; known = problems.length;
@@ -2158,7 +2158,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         if ('error' in result) throw result.error;
         if (!('value' in result) || !result.value) continue;
 
-        const { gate, model, command, event, testFields, detail, failure, sorted, log, projectProblem, unrelated, loadRelated, reviewed } = result.value;
+        const { gate, model, landingFix, command, event, testFields, detail, failure, sorted, log, projectProblem, unrelated, loadRelated, reviewed } = result.value;
         if (screenshotCommit && screenshotCommit !== task.snapshot_update?.commit && !log?.endsWith('-full.log')) {
           await this.#gateSave(ctx, gate.key, { status: 'pending' }); continue;
         }
@@ -2224,11 +2224,11 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
             throw new Interrupted(headline);
           }
         }
-        if (projectProblem || gate.rounds >= 2) {
+        if (landingFix || projectProblem || gate.rounds >= 2) {
           const result = (await this.#task(ctx)).worker!.result!;
           const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
           await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
-          await this.#move(ctx, 'stuck', projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
+          await this.#move(ctx, 'stuck', landingFix ? `The checks failed after merging newer work: ${gate.name} still fails after the landing fix. ${firstLine(detail)}.` : projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
           throw new Interrupted('A required gate still fails.');
         }
         // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
@@ -2377,9 +2377,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       return this.#stopScreenshots(ctx, gate.key, reason, activeLog, inspect);
     }
   }
-  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[]): Promise<{ problems: string[]; unusable?: string }> {
+  async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string }> {
     if (tests && !failed?.length) return { problems: [] };
-    const configured = tests?.command ?? gateCommand(project, gate, files).command ?? '';
+    const configured = exactCommand ?? tests?.command ?? gateCommand(project, gate, files).command ?? '';
     if (!tests?.node && buildCommand(configured, project)) return { problems: [] };
     const path = await temporaryCopy(this.store, project, 'baseline');
     try {
@@ -2406,7 +2406,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
       const baseFiles: string[] = [];
       for (const file of tests ? failed! : files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
-      const command = tests ? baselineCommand(tests, baseFiles, project.gates!.tests!) : gateCommand(project, gate, baseFiles).command;
+      const command = exactCommand ?? (tests ? baselineCommand(tests, baseFiles, project.gates!.tests!) : gateCommand(project, gate, baseFiles).command);
       if (!command) return { problems: [] }; // Missing new files are not evidence of an existing failure.
       const result = await this.#runCheck(ctx, command, baseCwd, join(dirname(await this.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false, undefined, origin === 'task-check' && gate.key === 'tests');
       // An unusable baseline can never prove the task's problems predate the change.
