@@ -190,8 +190,8 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     idle: async () => !cliMaintenance && !cliReserved && !agentRunsActive() && !trying.alive && !releases.alive &&
       !(await store.listTaskSummaries(undefined, ({ state }) => state)).some(state => ['planning', 'running', 'checking', 'landing'].includes(state)),
   });
-  const morning = new MorningSummary(store, telegram, health.options.enabled ? () => health.check() : undefined, stages);
-  morning.board = { connected: () => stream.connected, update: lines => stream.providerNotices(providerNotices(lines)) };
+  const morning = new MorningSummary(store, telegram, health.options.enabled ? () => health.check() : undefined, stages, alerts);
+  morning.board = { update: lines => stream.providerNotices(providerNotices(lines)) };
   const admit = async (agent: 'claude' | 'codex') => {
     if (cliMaintenance) throw new ForemanError('Foreman is checking the CLIs. Try again shortly.', 409);
     const pause = (await store.chatPauses())[agent];

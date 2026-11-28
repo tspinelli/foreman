@@ -21,7 +21,9 @@ async function setup(t: test.TestContext) {
 test('a trial records what it would send, adds a board link, and removes the old cache history', async t => {
   const { store, alerts, sent } = await setup(t);
   const legacy = await store.path('cache-warnings.json');
+  const legacyProviders = await store.path('provider-notices.json');
   await writeFile(legacy, '{}');
+  await writeFile(legacyProviders, '{}');
   await alerts.report('cache-size', firing);
   assert.deepEqual(sent, []);
   const warning = await row(alerts, 'cache-size');
@@ -30,6 +32,7 @@ test('a trial records what it would send, adds a board link, and removes the old
   assert.match(warning.trial?.text ?? '', /26\.0 GB.*Open Machine/);
   assert.deepEqual(await alerts.notices(), [{ kind: 'machine', text: '1 warning being tried out has fired: Cache size', href: '/machine' }]);
   await assert.rejects(readFile(legacy), { code: 'ENOENT' });
+  await assert.rejects(readFile(legacyProviders), { code: 'ENOENT' });
 });
 
 test('marking a trial as seen allows one message during a continuing incident', async t => {
@@ -155,4 +158,27 @@ test('frequent cleanup samples send once a day and a new incident sends immediat
   await alerts.report('cleanup-failed', clear);
   await alerts.report('cleanup-failed', failure);
   assert.equal(sent.length, 3);
+});
+
+test('a new outage whose first message fails retries at the next check, even within a day of the last message', async t => {
+  const { store } = await fixture(t);
+  let now = 0, sent = 0, fail = false;
+  const alerts = new Alerts(store, { async sendForemanNotice() {
+    if (fail) { fail = false; return false; }
+    sent++;
+    return true;
+  } }, { now: () => now, destinations: async () => new Map([['chat', 'demo']]) });
+  const outage = { firing: true, value: 'Unavailable', text: 'Agent unavailable: Codex is turned off.' };
+  await alerts.report('provider-codex', outage);
+  assert.equal(sent, 1);
+  now += 60_000;
+  await alerts.report('provider-codex', clear);
+  fail = true;
+  await alerts.report('provider-codex', outage);
+  assert.equal(sent, 1);
+  now += 60_000;
+  await alerts.report('provider-codex', outage);
+  assert.equal(sent, 2);
+  await alerts.report('provider-codex', outage);
+  assert.equal(sent, 2);
 });

@@ -1,6 +1,6 @@
 import { agents, providerLines } from './providers.ts';
 import { providerState } from '../worker/providers.ts';
-import type { Agent } from '../core/index.ts';
+import { Alerts } from './alerts.ts';
 import { waitingItems, dueNotices, type SentNotices } from './waiting.ts';
 import { readHealth } from './health.ts';
 import { stuckReason } from '../core/stuck-reasons.ts';
@@ -9,7 +9,7 @@ import { tuningJournal, tuningLines } from './tuning.ts';
 import { readFile, stat } from 'node:fs/promises';
 import { atomicWrite, withLock, ForemanError } from '../core/index.ts';
 import { textFile } from '../core/files.ts';
-import { projectConnections, providerNoticeDestinations } from '../core/settings.ts';
+import { projectConnections } from '../core/settings.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { telegramBuild, telegramLine, telegramMinutes, telegramState, type Telegram } from '../integrations/telegram.ts';
 import type { ReleaseState } from '../worker/release.ts';
@@ -176,10 +176,11 @@ export class MorningSummary {
   store: ForemanStore; telegram: Telegram;
   #timer?: ReturnType<typeof setInterval>;
   beforeSend?: () => Promise<unknown>;
-  board?: { connected(): boolean; update(lines: ReturnType<typeof providerLines>): void };
+  board?: { update(lines: ReturnType<typeof providerLines>): void };
   #stages: TaskStages;
-  constructor(store: ForemanStore, telegram: Telegram, beforeSend?: () => Promise<unknown>, stages = new TaskStages(store, () => false)) {
-    this.beforeSend = beforeSend; this.store = store; this.telegram = telegram; this.#stages = stages;
+  #alerts: Alerts;
+  constructor(store: ForemanStore, telegram: Telegram, beforeSend?: () => Promise<unknown>, stages = new TaskStages(store, () => false), alerts = new Alerts(store, telegram)) {
+    this.beforeSend = beforeSend; this.store = store; this.telegram = telegram; this.#stages = stages; this.#alerts = alerts;
   }
   start() { if (this.#timer) return; this.#timer = setInterval(() => { void this.tick().catch(() => {}); }, 60000); this.#timer.unref(); void this.tick().catch(() => {}); }
   stop() { clearInterval(this.#timer); this.#timer = undefined; }
@@ -214,31 +215,14 @@ export class MorningSummary {
     });
   }
   async notifyProviders() {
-    const destinations = await providerNoticeDestinations(this.store);
-    if (!destinations.size && !this.board?.connected()) return;
-    const path = await this.store.path('provider-notices.json');
-    await withLock(path, async () => {
-      const state = await providerState(this.store, await this.store.readSettings());
-      const lines = providerLines(state);
-      this.board?.update(lines);
-      if (!destinations.size) return;
-      const sent: Record<string, Partial<Record<Agent, boolean>>> = JSON.parse(await textFile(path, '{}'));
-      for (const [destination, project] of destinations) {
-        for (const agent of agents) {
-          const outage = lines.find(row => row.agent === agent);
-          if (Boolean(sent[destination]?.[agent]) === Boolean(outage)) continue;
-          if (outage) {
-            const name = telegramLine((await this.store.getProject(project)).name, 80);
-            try {
-              if (!await this.telegram.sendProjectMessage(project, `${name}\nAgent unavailable\n${telegramLine(outage.text, 240)}`, { projectHeader: true })) continue;
-            } catch { continue; }
-          }
-          sent[destination] ??= {};
-          sent[destination][agent] = Boolean(outage);
-          await atomicWrite(path, JSON.stringify(sent));
-        }
-      }
-    });
+    const lines = providerLines(await providerState(this.store, await this.store.readSettings()));
+    this.board?.update(lines);
+    for (const agent of agents) {
+      const outage = lines.find(row => row.agent === agent);
+      await this.#alerts.report('provider-' + agent, outage
+        ? { firing: true, value: 'Unavailable', text: 'Agent unavailable: ' + outage.text }
+        : { firing: false, value: 'Available' });
+    }
   }
   async sendNow() { return this.#send(true, new Date()); }
   async #send(manual: boolean, now: Date) {

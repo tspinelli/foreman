@@ -13,7 +13,7 @@ export const schedulerAlerts = ['scheduler-idle', 'scheduler-fallback', 'schedul
 type Definition = { title: string; measure: string; action: string; version: number; trial?: boolean; lastSeenOnly?: boolean };
 type Sample = { firing: boolean; value?: string; text?: string };
 type Trial = { startedAt: number; endedAt?: number; reason?: 'seen' | 'quiet'; days: string[]; count: number; text?: string };
-type State = Sample & { version: number; trial?: Trial; lastFiredAt?: number; lastSentAt?: number; silenced?: boolean };
+type State = Sample & { version: number; trial?: Trial; firingSince?: number; lastFiredAt?: number; lastSentAt?: number; silenced?: boolean };
 type Dependencies = { now?: () => number; destinations?: () => Promise<Map<string, string>>; changed?: () => void };
 
 export class Alerts {
@@ -39,6 +39,8 @@ export class Alerts {
       ['scheduler-fallback', { title: 'Scheduler switched back', measure: 'Limit 10 minutes without a job starting', action: 'Open Machine to see why jobs are waiting.', version: 1 }],
       ['scheduler-error', { title: 'Scheduler error', measure: 'Scheduler operation', action: 'Open Machine to see the scheduler message and waiting jobs.', version: 1 }],
       ['provider-turns', { title: 'Provider agent turns', measure: 'Provider wait', action: 'Nothing to do.', version: 1, lastSeenOnly: true }],
+      ['provider-codex', { title: 'Codex unavailable', measure: 'Provider status', action: 'Open Settings, then Providers, to see what it needs.', version: 1 }],
+      ['provider-claude', { title: 'Claude unavailable', measure: 'Provider status', action: 'Open Settings, then Providers, to see what it needs.', version: 1 }],
     ]);
   }
 
@@ -49,7 +51,9 @@ export class Alerts {
     let saved: Record<string, State> = {};
     try { saved = JSON.parse(await textFile(await this.#store.path('alerts.json'), '{}')) ?? {}; }
     catch (error) { this.#warn(error); }
-    await this.#store.path('cache-warnings.json').then(path => rm(path, { force: true })).catch(this.#warn);
+    for (const file of ['cache-warnings.json', 'provider-notices.json']) {
+      await this.#store.path(file).then(path => rm(path, { force: true })).catch(this.#warn);
+    }
     this.#states = new Map(Object.entries(saved).filter(([id, state]) => state && (this.#definitions.has(id) || id.startsWith('other:'))));
     const now = this.#now();
     let changed = false;
@@ -90,8 +94,11 @@ export class Alerts {
     const trying = trial && trial.endedAt === undefined;
     // The worker emits one notice per incident. Cache health reports repeated samples.
     const workerNotice = id === 'provider-turns' || schedulerAlerts.some(scheduler => scheduler === id) || id.startsWith('other:');
+    if (firing && !state.firing) state.firingSince = now;
+    const lastSentAt = state.lastSentAt ?? -Infinity;
     const send = firing && text && !trying && !state.silenced &&
-      (workerNotice || !state.firing || !this.#sending.has(state) && now - (state.lastSentAt ?? -Infinity) >= day);
+      (workerNotice || !state.firing || !this.#sending.has(state) &&
+        (now - lastSentAt >= day || lastSentAt < (state.firingSince ?? -Infinity)));
     // A missing measurement cannot tell us whether an incident cleared.
     if (value !== undefined || firing) state.firing = firing;
     state.value = value ?? state.value;

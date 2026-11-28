@@ -6,6 +6,7 @@ import { fixture } from './server-fixture.ts';
 import { Telegram } from '../src/integrations/telegram.ts';
 import { Jira } from '../src/integrations/jira.ts';
 import { updateSecrets } from '../src/core/settings.ts';
+import { Alerts } from '../src/server/alerts.ts';
 
 test('summary derives recent completions, owner decisions, releases and new tokens from files', async t => {
   const { dir, store, json } = await fixture(t);
@@ -160,7 +161,8 @@ test('provider notices retry and deduplicate outages across shared chats, with s
   } });
   const settings = await store.readSettings();
   await store.writeSettings({ ...settings, morning_summary: '', providers: { codex: { off: true } } });
-  const tick = () => new MorningSummary(store, telegram).tick();
+  const alerts = new Alerts(store, telegram);
+  const tick = () => new MorningSummary(store, telegram, undefined, undefined, alerts).tick();
   await tick();
   reject = false;
   await Promise.all([tick(), tick()]);
@@ -172,5 +174,5 @@ test('provider notices retry and deduplicate outages across shared chats, with s
   await store.writeSettings({ ...settings, morning_summary: '', providers: { codex: { off: true } } });
   await tick(); await tick();
   assert.equal(messages.length, 2);
-  assert.match(messages[1], /Agent unavailable\nCodex is turned off/);
+  assert.match(messages[1], /Agent unavailable: Codex is turned off/);
 });
