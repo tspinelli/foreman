@@ -3,6 +3,7 @@ import { atomicWrite, withLock } from '../core/files.ts';
 import type { ForemanStore } from '../core/store.ts';
 import { ForemanError, type Project, type Task } from '../core/types.ts';
 import { featuresFor, featureFinish, type Feature } from '../core/features.ts';
+import { safeBranch } from '../core/validation.ts';
 import { featureHead, git, resolveBase, ensureWorktree } from '../worker/git.ts';
 import { worktreeRoot } from '../worker/cleanup.ts';
 
@@ -121,6 +122,70 @@ export async function featureAction(store: ForemanStore, project: Project, branc
       feature_work: { branch, action, tip },
       ...(action === 'finish' ? { landing: { checks_pending: true } } : {}) }));
     if (action === 'try') await ensureWorktree(project, task, signal, store);
+    return { task };
+  });
+}
+
+async function baseTryBranch(project: Project, signal: AbortSignal) {
+  const base = await resolveBase(project.repo, signal, project.base).catch(() => undefined);
+  if (!safeBranch(base?.name)) throw new ForemanError('Check the base branch in Project settings, then try again.', 409);
+  return base.name;
+}
+
+function baseTryCopies(tasks: Task[], branch: string) {
+  return tasks.filter(task => task.state === 'ready' && task.feature_work?.action === 'try' && task.feature_work.branch === branch);
+}
+
+function trackedTip(project: Project, branch: string, signal: AbortSignal) {
+  return git(project.repo, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`], signal);
+}
+
+export async function baseTryState(store: ForemanStore, project: Project) {
+  const targets = project.try?.map(target => target.name) ?? [];
+  if (!targets.length) return { targets };
+  const branch = await baseTryBranch(project, AbortSignal.timeout(5000));
+  const ref = 'refs/heads/' + branch;
+  const [refs, tasks] = await Promise.all([
+    git(project.repo, ['ls-remote', '--refs', 'origin', ref], AbortSignal.timeout(5000)).catch(() => ''),
+    store.listTasks(project.id),
+  ]);
+  const remoteTip = refs.split('\n').map(line => line.split('\t')).find(([, name]) => name === ref)?.[0];
+  const commit = remoteTip || await trackedTip(project, branch, AbortSignal.timeout(5000)).catch(() => undefined);
+  const copy = baseTryCopies(tasks, branch).sort((a, b) => b.created.localeCompare(a.created) || b.id.localeCompare(a.id))[0];
+  return { targets, branch, commit, short: commit?.slice(0, 8), remote: Boolean(remoteTip),
+    copy: copy && { id: copy.id, commit: copy.base, running: Boolean(copy.trying?.running && !copy.trying.queued),
+      moved: Boolean(remoteTip && copy.base !== remoteTip) } };
+}
+
+export async function baseTry(store: ForemanStore, project: Project, step: unknown, commit?: unknown) {
+  if (!project.try?.length) throw new ForemanError('No targets are set up. Add a Try it command in Project settings.', 409);
+  if (step !== 'fetch' && step !== 'prepare') throw new ForemanError('Refresh the page and try the branch again.');
+  return withLock(await featureFile(store, project), async () => {
+    const signal = AbortSignal.timeout(60_000);
+    const branch = await baseTryBranch(project, signal);
+    if (step === 'fetch') {
+      try { return { commit: await featureHead(project.repo, branch, signal) }; }
+      catch { throw new ForemanError(`Could not fetch ${branch} from the remote. Check the connection and branch, then try again.`, 409); }
+    }
+    if (typeof commit !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
+      throw new ForemanError('Fetch the branch before preparing a Try it copy.');
+    }
+    const tip = await trackedTip(project, branch, signal).catch(() => undefined);
+    if (!tip) throw new ForemanError('Fetch the branch again before preparing a Try it copy.', 409);
+    if (tip !== commit) return { commit: tip, moved: true };
+    const copies = baseTryCopies(await store.listTasks(project.id), branch);
+    const existing = copies.find(task => task.base === tip && task.worktree);
+    if (existing) {
+      await ensureWorktree(project, existing, signal, store);
+      return { task: existing };
+    }
+    for (const copy of copies) await store.transition(copy.id, 'cancel');
+    const root = worktreeRoot(await store.readSettings());
+    const task = await store.createTask(project.id, {
+      title: `Try ${branch} as it is now`, request: `Try ${branch} at ${tip}.`,
+    }, task => ({ ...task, state: 'ready', base: tip, branch: 'foreman/' + task.id,
+      worktree: join(root, project.id, task.id), feature_work: { branch, action: 'try', tip } }));
+    await ensureWorktree(project, task, signal, store);
     return { task };
   });
 }

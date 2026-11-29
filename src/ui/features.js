@@ -100,6 +100,54 @@ export function bindProjectFeatures(p, api, go, refresh) {
     });
 }
 
+export function baseTrySection(state, esc) {
+  if (!state.targets.length) return `<div class="project-summary"><p class="empty">No targets are set up. <a href="/p/${esc(state.project)}/settings">Add a Try it command in Project settings</a>.</p></div>`;
+  const { branch, short, remote, copy } = state;
+  const old = copy?.commit?.slice(0, 8);
+  return `<section class="card project-summary">
+    <button class="quiet" type="button" data-base-try>${copy?.moved ? `Refresh the copy to ${esc(short)}` :
+      `Try ${esc(branch)} as it is now${remote ? ` (${esc(short)})` : ""}`}</button>
+    <p class="hint">Fetch the branch and open Try it in a separate copy.</p>
+    ${copy ? `<p>${copy.running ? "Running" : "Try it copy at"} ${esc(old)}. <a href="/t/${esc(copy.id)}#try-it">Open the Try it copy</a></p>` : ""}
+    ${copy?.moved ? `<p class="hint">${esc(branch)} has moved from ${esc(old)} to ${esc(short)} since this copy was made.</p>` : ""}
+    ${remote ? "" : `<p class="hint">${short ? `Last fetched commit: ${esc(short)}. ` : ""}The remote branch could not be reached. Use the button to try fetching it again.</p>`}
+    <p class="hint" role="status"></p>
+  </section>`;
+}
+
+export async function bindBaseTry(host, p, api, go, esc) {
+  try {
+    const state = await api(`/api/projects/${encodeURIComponent(p)}/base-try`);
+    if (!host.isConnected) return;
+    host.innerHTML = baseTrySection({ ...state, project: p }, esc);
+    const button = host.querySelector("[data-base-try]"), status = host.querySelector('[role="status"]');
+    if (!button) return;
+    button.onclick = async () => {
+      button.disabled = true;
+      const prepare = commit => api(`/api/projects/${encodeURIComponent(p)}/base-try`, { method: "POST", body: { step: "prepare", commit } });
+      status.textContent = `Fetching ${state.branch} from the remote…`;
+      try {
+        const { commit } = await api(`/api/projects/${encodeURIComponent(p)}/base-try`, { method: "POST", body: { step: "fetch" } });
+        if (!host.isConnected) return;
+        status.textContent = `Preparing the copy at ${commit.slice(0, 8)}…`;
+        const { task } = await prepare(commit).catch(error => {
+          if (!host.isConnected || error.status !== 409 || !error.commit) throw error;
+          status.textContent = `${state.branch} moved to ${error.commit.slice(0, 8)} while fetching. Preparing that commit instead.`;
+          return prepare(error.commit);
+        });
+        if (host.isConnected) go(`/t/${encodeURIComponent(task.id)}#try-it`);
+      } catch (error) {
+        status.textContent = error.commit
+          ? `${state.branch} moved again to ${error.commit.slice(0, 8)}. Press the button to fetch it again.` : error.message;
+      } finally {
+        button.disabled = false;
+      }
+    };
+  } catch (error) {
+    host.innerHTML = `<p class="hint project-summary" role="status">${esc(error.message)} Reload the page to check the branch again.</p>`;
+  }
+}
+
 export function taskBranchFields(feature) {
   const from = document.getElementById("c-from");
   return { feature: feature.value || undefined, ...(from.value && !feature.value ? { from_branch: from.value } : {}) };

@@ -13,7 +13,8 @@ export const release = {
     this.selectedStage = null; this.releaseRun = null;
     this.storage = null; this.storageRequest = null; this.storageError = null;
     this.p = p; this.data = null; this.preflight = null; this.checks = null; this.checking = false; this.notes = null; this.batch = null; this.draft = null; this.draftError = null; this.drafting = null; this.error = null; document.title = "Release — " + projectName(p);
-    view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1></div><div id="rel" class="stack"><p class="empty">Loading…</p></div>`;
+    view.innerHTML = `<div class="page-head">${trail([`/p/${p}`, projectName(p)])}<h1>Release</h1></div><div class="stack"><div id="rel-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div><div id="rel" class="stack"><p class="empty">Loading…</p></div></div>`;
+    void featuresModule.bindBaseTry(document.getElementById("rel-base-try"), p, api, go, esc);
     await this.refresh();
     if (current !== this || this.p !== p || !this.data?.command) return;
     if (!this.data.state?.running && !this.data.feature_state?.running) this.checkRelease();

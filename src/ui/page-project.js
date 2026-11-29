@@ -76,13 +76,14 @@ export const project = {
       view.innerHTML = `
         <div class="page-head project-head"><h1 class="pc-title">${pdot(p)}<span id="p-name">${esc(projectName(p))}</span></h1><nav id="p-tools" class="actions project-tabs" aria-label="Project pages"></nav></div>
         ${projectComposer(featuresModule.taskBranchOptions())}
-        <div class="grid project-summaries"><div id="p-release" hidden></div><div id="feature-list"></div></div>
+        <div class="grid project-summaries"><div id="p-base-try"><p class="hint project-summary" role="status">Checking the base branch…</p></div><div id="p-release" hidden></div><div id="feature-list"></div></div>
         <div id="p-body" class="stack"><p class="empty">Loading…</p></div>
         ${featuresModule.featureSection()}`;
       this.finishedLimit = 5;
       this.finishedBusy = false;
       this.finishedError = null;
       featuresModule.bindProjectFeatures(p, api, go, () => this.p === p && current === this && this.refresh());
+      void featuresModule.bindBaseTry(document.getElementById("p-base-try"), p, api, go, esc);
       this.wireComposer();
       await this.refresh();
     },

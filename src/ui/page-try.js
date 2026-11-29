@@ -67,6 +67,7 @@ export function tryHtml(task, project, { esc, webLinks, folderPath, pending }) {
   const steps = task.check_steps || [];
   return `<section id="try-it" data-try-task="${id}" class="stack">
     <h2>Try it</h2>
+    ${task.feature_work?.action === "try" && task.base ? `<p class="hint">Branch commit <code>${esc(task.base.slice(0, 8))}</code></p>` : ""}
     ${targets.length ? `<div class="try-targets">${targets.map(({ name }) => {
       const target = statuses.get(name);
       const [label, tone] = active?.running && active.target === name

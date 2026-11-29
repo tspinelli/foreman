@@ -2,7 +2,7 @@ import { savePageCheckVerdict } from './page-check.ts';
 import { machinePage } from './machine-page.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
-import { createFeature, listFeatures, featureAction, featureReview } from './features.ts';
+import { baseTry, baseTryState, createFeature, listFeatures, featureAction, featureReview } from './features.ts';
 import { recentStopRecommendation } from './rework.ts';
 import { taskSummary } from './task-summary.ts';
 import { isStageTelemetry, TaskStages } from './task-stages.ts';
@@ -600,6 +600,14 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       const project = await store.getProject(match[1]);
       const { branch } = await body(req);
       return send(res, await featureAction(store, project, branch, match[2] as 'finish' | 'abandon' | 'try'));
+    }
+    if ((match = path.match(/^\/api\/projects\/([^/]+)\/base-try$/))) {
+      if (method === 'GET') return send(res, await baseTryState(store, await store.getProject(match[1])));
+      if (method === 'POST') {
+        const { step, commit } = await body(req);
+        const result = await baseTry(store, await store.getProject(match[1]), step, commit);
+        return 'moved' in result ? send(res, { ...result, error: 'The branch moved. Try again at the new commit.' }, 409) : send(res, result);
+      }
     }
     if ((match = path.match(/^\/api\/projects\/([^/]+)\/features$/)) && method === 'POST') {
       return send(res, { feature: await createFeature(store, await store.getProject(match[1]), (await body(req)).name) }, 201);

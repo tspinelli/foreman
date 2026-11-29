@@ -189,7 +189,8 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.feature === undefined || typeof value.feature === 'string' && /^feature\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.feature), 'feature branch');
   const featureWork = value.feature_work;
   validFile(featureWork === undefined || object(featureWork) && value.feature === undefined &&
-    typeof featureWork.branch === 'string' && /^feature\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(featureWork.branch) &&
+    safeBranch(featureWork.branch) &&
+    (featureWork.action === 'try' || /^feature\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(featureWork.branch)) &&
     ['sync', 'finish', 'try'].includes(featureWork.action) &&
     [featureWork.tip, featureWork.reviewed_base, featureWork.reviewed_tree].every(ref => ref === undefined || typeof ref === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(ref)), 'feature work');
   validFile(value.overlap_ran === undefined || strings(value.overlap_ran), 'parallel tasks');

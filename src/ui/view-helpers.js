@@ -14,7 +14,7 @@ async function api(path, options) {
   const res = await fetch(path, options && { method: options.method, headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) })
     .catch(() => { throw new Error("Foreman isn't answering. Check that it is running on this Mac."); });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || "That didn't work. Try again."), { status: res.status, checks: data.checks });
+  if (!res.ok) throw Object.assign(new Error(data.error || "That didn't work. Try again."), { status: res.status, checks: data.checks, commit: data.commit });
   if (settingsRequest) data.test_files_at_once ??= 0;
   return data;
 }

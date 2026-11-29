@@ -6,7 +6,57 @@ import { execFileSync } from 'node:child_process';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { createFeature, featureAction } from '../src/server/features.ts';
+import { createServer } from '../src/server/app.ts';
+import { httpFetch, memoryAgent } from './http-fixture.ts';
 import { fixture, until } from './worker-fixture.ts';
+
+test('base Try it prepares, reuses and refreshes a copy at the remote base tip', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'base-origin.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote);
+  const ownerHead = f.git('rev-parse', 'HEAD');
+  f.git('branch', 'Develop', ownerHead);
+  const push = (parent: string, message: string) => {
+    const tip = f.git('commit-tree', 'HEAD^{tree}', '-p', parent, '-m', message);
+    f.git('push', '-q', remote, tip + ':refs/heads/Develop');
+    return tip;
+  };
+  const first = push(ownerHead, 'First remote tip');
+  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'Develop', try: [{ name: 'iPhone', full: 'true' }] });
+  const server = createServer(f.store), agent = memoryAgent(server), fetch = httpFetch(agent);
+  t.after(() => { agent.destroy(); server.closeAllConnections(); server.close(); });
+  const request = (step?: string, commit?: string) => fetch('http://127.0.0.1:4319/api/projects/trial/base-try', step ? {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step, commit }),
+  } : undefined);
+  const read = async (step?: string, commit?: string) => {
+    const res = await request(step, commit);
+    assert.equal(res.status, 200);
+    return await res.json() as any;
+  };
+  const copyHead = (path: string) => execFileSync('git', ['-C', path, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  assert.equal((await read('fetch')).commit, first);
+  const { task: copy } = await read('prepare', first);
+  assert.equal(copy.base, first);
+  assert.equal(copyHead(copy.worktree), first);
+  assert.equal((await read('prepare', first)).task.id, copy.id);
+
+  const tip = push(first, 'New remote tip');
+  const state = await read();
+  assert.equal(state.commit, tip);
+  assert.deepEqual(state.copy, { id: copy.id, commit: first, running: false, moved: true });
+  assert.equal(f.git('rev-parse', 'refs/remotes/origin/Develop'), first);
+  assert.equal((await read('fetch')).commit, tip);
+  const conflict = await request('prepare', first);
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json() as { commit: string }).commit, tip);
+  const { task: refreshed } = await read('prepare', tip);
+  assert.notEqual(refreshed.id, copy.id);
+  assert.equal(copyHead(refreshed.worktree), tip);
+  assert.equal((await f.store.getTask(copy.id)).state, 'cancelled');
+  assert.equal(f.git('rev-parse', 'HEAD'), ownerHead);
+  assert.equal(f.git('branch', '--show-current'), 'main');
+});
 
 test('scenario: move a ready story to a feature and land both stories with the base untouched', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
