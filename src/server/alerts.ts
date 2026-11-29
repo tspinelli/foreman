@@ -38,6 +38,7 @@ export class Alerts {
       ['cleanup-failed', { title: 'Cache cleanup failed', measure: 'Cleanup result', action: 'Open Settings, then Health check and Disk space, for the error and the project storage controls.', version: 1 }],
       ['scheduler-idle', { title: 'Jobs waiting while the scheduler is idle', measure: 'Limit 2 minutes with work waiting', action: 'Open Machine to see what the waiting jobs need.', version: 1 }],
       ['machine-reading', { title: 'Machine readings unavailable', measure: 'Limit 2 minutes without readings', action: 'Open Machine to see the latest reading and waiting jobs.', version: 1 }],
+      ['machine-hold', { title: 'Memory pressure is holding all waiting work', measure: 'Limit 10 minutes with all work held', action: 'Close apps you are not using, such as simulators, or open Machine to see what is waiting.', version: 1 }],
       ['scheduler-error', { title: 'Scheduler error', measure: 'Scheduler operation', action: 'Open Machine to see the scheduler message and waiting jobs.', version: 1 }],
       ['provider-turns', { title: 'Provider agent turns', measure: 'Provider wait', action: 'Nothing to do.', version: 1, lastSeenOnly: true }],
       ['provider-codex', { title: 'Codex unavailable', measure: 'Provider status', action: 'Open Settings, then Providers, to see what it needs.', version: 1 }],
@@ -112,10 +113,11 @@ export class Alerts {
     this.#endQuietTrial(state, now);
     const trying = trial && trial.endedAt === undefined;
     // The worker emits one notice per incident. Cache health reports repeated samples.
-    const workerNotice = id === 'machine-reading' || id === 'provider-turns' || schedulerAlerts.some(scheduler => scheduler === id) || id.startsWith('other:');
+    const machineIncident = id === 'machine-reading' || id === 'machine-hold';
+    const workerNotice = machineIncident || id === 'provider-turns' || schedulerAlerts.some(scheduler => scheduler === id) || id.startsWith('other:');
     if (firing && !state.firing) state.firingSince = now;
     const lastSentAt = state.lastSentAt ?? -Infinity;
-    const sendRecovery = recovered && id === 'machine-reading' && state.firing;
+    const sendRecovery = recovered && machineIncident && state.firing;
     const send = (firing || sendRecovery) && text && !trying && !state.silenced && !this.#definitions.get(id)?.rule &&
       (workerNotice || !state.firing || !this.#sending.has(state) &&
         (now - lastSentAt >= day || lastSentAt < (state.firingSince ?? -Infinity)));

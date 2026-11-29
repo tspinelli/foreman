@@ -6,7 +6,7 @@ import { readMachineReading } from './machine-readings.ts';
 import { scheduleJobs, type SchedulerBudget, type SchedulerDecision, type SchedulerJob } from './scheduler.ts';
 import { schedulerWaitMessage, taskFromLabel } from './machine-jobs.ts';
 
-type Notice = 'scheduler-idle' | 'scheduler-error' | 'machine-reading';
+type Notice = 'scheduler-idle' | 'scheduler-error' | 'machine-reading' | 'machine-hold';
 type Entry = {
   label: string; task: string | null; running: boolean; children: number;
   needs: SchedulerJob; reason: string; blocked?: string;
@@ -24,6 +24,7 @@ export class SchedulerAdmission {
   #front?: string;
   #idleSince?: number;
   #warned = false;
+  #machineHold?: { since: number; noticed: boolean };
   #error?: string;
   #readingOutage?: { since: number; noticed: boolean; error: string };
   #reportedErrors = new Map<string, string>();
@@ -71,6 +72,7 @@ export class SchedulerAdmission {
       if (this.#front === (entry.task ?? id)) this.#front = undefined;
       this.#resetIdle();
       this.services.clearNotice?.();
+      this.#clearMachineHold();
     };
     return {
       start,
@@ -95,6 +97,9 @@ export class SchedulerAdmission {
         if (parent) parent.children--;
         if (this.#front === (entry.task ?? id) && ![...this.#jobs.values()].some(other => (other.task ?? other.needs.id) === (entry.task ?? id) && !other.running)) this.#front = undefined;
         if (!this.#jobs.size) this.#resetIdle();
+        if (this.#machineHold && (parent?.running && !parent.children || ![...this.#jobs.values()].some(job => !job.running))) {
+          this.#clearMachineHold();
+        }
       },
     };
   }
@@ -109,6 +114,12 @@ export class SchedulerAdmission {
   }
 
   #resetIdle() { this.#idleSince = undefined; this.#warned = false; }
+
+  #clearMachineHold() {
+    const hold = this.#machineHold;
+    this.#machineHold = undefined;
+    if (hold?.noticed) this.services.notice('Work can start again: the memory pressure eased or a job started.', 'machine-hold', true);
+  }
 
   #reportError(message: string, error: unknown) {
     const reason = message + '. ' + String(error).split('\n')[0];
@@ -156,7 +167,19 @@ export class SchedulerAdmission {
       }
     }
     const waiting = [...this.#jobs.values()].filter(job => !job.running);
-    if (!waiting.length || [...this.#jobs.values()].some(job => job.running && !job.children)) {
+    const running = [...this.#jobs.values()].some(job => job.running && !job.children);
+    const budget = this.#budget;
+    if (budget?.hold && waiting.length && !running && waiting.every(job => !job.blocked && (job.reason === budget.hold || job.reason === budget.criticalHold))) {
+      const now = this.services.now();
+      const incident = this.#machineHold ??= { since: now, noticed: false };
+      if (!incident.noticed && now - incident.since >= 600_000) {
+        incident.noticed = true;
+        const pressure = budget.criticalHold ? 'critical' : 'warn';
+        const jobs = [...new Set(waiting.map(job => job.label))].join(', ');
+        this.services.notice(`Foreman has held all waiting work for 10 minutes because the Mac is under ${pressure} memory pressure. Waiting: ${jobs}.`, 'machine-hold');
+      }
+    } else this.#clearMachineHold();
+    if (!waiting.length || running) {
       this.#resetIdle();
       return 'new';
     }
@@ -174,12 +197,17 @@ export class SchedulerAdmission {
 
 const schedulers = new WeakMap<ForemanStore, SchedulerAdmission>();
 const notices = new WeakMap<ForemanStore, string>();
+const machineHoldNotices = new WeakMap<ForemanStore, string>();
 export const schedulerReadingRecovered = (store: ForemanStore) => schedulers.get(store)?.readingRecovered();
-export const schedulerNotice = (store: ForemanStore) => notices.get(store);
+export const schedulerNotice = (store: ForemanStore) => machineHoldNotices.get(store) ?? notices.get(store);
 async function machineBudget(store: ForemanStore): Promise<SchedulerBudget> {
-  const reading = await readMachineReading(store, true, undefined, 2000);
+  return budgetFromReading(await readMachineReading(store, true, undefined, 2000));
+}
+
+export function budgetFromReading(reading: Pick<Awaited<ReturnType<typeof readMachineReading>>, 'pressure' | 'allowed'>): SchedulerBudget {
   return {
-    cores: reading.allowed.cores, memory: reading.allowed.memoryBytes / 1024 ** 3,
+    cores: reading.pressure === 'warn' ? 2 : reading.allowed.cores,
+    memory: reading.pressure === 'warn' ? 2 : reading.allowed.memoryBytes / 1024 ** 3,
     ...(reading.pressure !== 'normal' && { hold: 'The Mac is busy (' + reading.pressure + ' memory pressure).' }),
     ...(reading.pressure === 'critical' && { criticalHold: 'The Mac is busy (critical memory pressure).' }),
   };
@@ -201,7 +229,11 @@ export function liveScheduler(store: ForemanStore, budget = () => reader(store))
       budget,
       clearNotice,
       notice: (text, kind, recovered) => {
-        if (kind === 'machine-reading') {
+        if (kind === 'machine-hold') {
+          if (recovered) machineHoldNotices.delete(store);
+          else machineHoldNotices.set(store, text);
+        }
+        if (kind === 'machine-reading' || kind === 'machine-hold') {
           store.changes.emit('scheduler-notice', text, kind, recovered);
           return;
         }

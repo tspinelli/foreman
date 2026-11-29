@@ -10,7 +10,8 @@ export function taskShadow(store: ForemanStore, task: Task, action: 'wait' | 'st
   const jobs = tasks.get(store)!;
   let job = jobs.get(task.id);
   if (!job && (action === 'wait' || action === 'start')) {
-    job = shadowJobNeeds({ store, ...taskJob(task) }, 'Task ' + task.id, { front: task.rank === 0 });
+    const needs = taskJob(task);
+    job = shadowJobNeeds({ store, ...needs }, 'Task ' + task.id, { front: task.rank === 0, pressure: needs.kind === 'merge' ? undefined : 'critical-only' });
     jobs.set(task.id, job);
   }
   job?.(action, reason);

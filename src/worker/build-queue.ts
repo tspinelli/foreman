@@ -407,6 +407,7 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: numb
       ...observe.needs(), ...(job.tests?.isolated && !job.resource && { exclusive: 'tests:' + job.tests.scope }),
       ...(kind(job) === 'try-owner' || kind(job) === 'release' ? { rank: 0 } : {}),
       pressure: kind(job) === 'try-owner' ? 'critical-only' : undefined,
+      ownerTry: kind(job) === 'try-owner',
     });
   if (scheduled) observe?.('wait', 'Waiting for available resources.');
   const admission = machineSlot(base, job, signal, opts, scheduled || undefined, async (holder, reason, waitKind) => {

@@ -204,8 +204,11 @@ export async function admitLight(kind: LightKind, label: string, signal: AbortSi
     pressure: kind === 'chat' ? 'ignore' : criticalOnly ? 'critical-only' : undefined,
   });
   const entry = trackLight(kind, label, true);
+  const agentWork = job?.kind === 'plan' || job?.kind === 'code' || job?.kind === 'review';
   const admission = job && observe && 'readSettings' in job.store
-    ? registerJob(job.store as ForemanStore, observe.id, label, job, { ...observe.needs(), pressure: criticalOnly ? 'critical-only' : undefined }) : undefined;
+    ? registerJob(job.store as ForemanStore, observe.id, label, job, {
+      ...observe.needs(), pressure: criticalOnly || agentWork ? 'critical-only' : undefined, ownerTry: criticalOnly,
+    }) : undefined;
   const waiting = (reason: string) => { admission?.wait(reason); observe?.('wait', reason); return onWait?.(reason); };
   try {
     if (admission) observe?.('wait', 'Waiting for available resources.');

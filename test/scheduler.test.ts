@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { scheduleJobs, type SchedulerJob } from '../src/worker/scheduler.ts';
+import { budgetFromReading } from '../src/worker/scheduler-admission.ts';
 
 const budget = { cores: 8, memory: 16 };
 const job = (id: string, fields: Partial<SchedulerJob> = {}): SchedulerJob =>
@@ -19,7 +20,7 @@ test('scheduler orders by front, rank and queue time without mutating inputs', (
 
 test('scheduler applies machine pressure holds according to live job admission', () => {
   const waiting = [
-    job('owner Try it', { rank: 0, pressure: 'critical-only' }),
+    job('owner Try it', { rank: 0, pressure: 'critical-only', ownerTry: true }),
     job('release', { rank: 0 }),
     job('chat', { pressure: 'ignore' }),
     job('automatic Try it', { rank: 2 }),
@@ -39,6 +40,28 @@ test('scheduler applies machine pressure holds according to live job admission',
     { id: 'release', start: false, reason: criticalHold },
     { id: 'automatic Try it', start: false, reason: criticalHold },
     { id: 'chat', start: true },
+  ]);
+});
+
+test('warn allows light work only within the budget left by running jobs', () => {
+  const hold = 'The Mac is busy (warn memory pressure).';
+  const criticalHold = 'The Mac is busy (critical memory pressure).';
+  const warn = budgetFromReading({ pressure: 'warn', allowed: { cores: 0, memoryBytes: 0 } });
+  const allowed = { cores: 3, memoryBytes: 4 * 1024 ** 3 };
+  assert.deepEqual(warn, { cores: 2, memory: 2, hold });
+  assert.deepEqual(budgetFromReading({ pressure: 'normal', allowed }), { cores: 3, memory: 4 });
+  assert.deepEqual(budgetFromReading({ pressure: 'critical', allowed }), { cores: 3, memory: 4, hold: criticalHold, criticalHold });
+
+  const running = [job('running test', { rank: 2, memory: 1.5 })];
+  const waiting = [
+    job('plan', { rank: 4, front: true, cores: 0.3, memory: 0.3, pressure: 'critical-only' }),
+    job('code', { cores: 0.5, pressure: 'critical-only' }),
+    job('heavy test', { rank: 2 }),
+  ];
+  assert.deepEqual(scheduleJobs(warn, running, waiting, 0, undefined, true), [
+    { id: 'plan', start: true },
+    { id: 'heavy test', start: false, reason: hold },
+    { id: 'code', start: false, reason: 'needs 1 GB of memory, 0.2 GB free' },
   ]);
 });
 

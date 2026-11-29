@@ -4,6 +4,7 @@ import type { Change, Project, RunReceipt, Task, TaskEvent } from '../core/types
 import { queuedBuildsAhead } from '../worker/build-queue.ts';
 import { fullSuite, requiredGates } from '../worker/config.ts';
 import { baseCheckLandingQueue, landingKey, landingOrder } from '../worker/landing.ts';
+import { machineJobs } from '../worker/machine-jobs.ts';
 import type { ReleaseState } from '../worker/release.ts';
 
 const codeStages = ['Plan', 'Build', 'Verify', 'You', 'Ship'] as const;
@@ -316,7 +317,13 @@ function waitingReason(task: Readonly<Task>, state: StageState) {
   if (task.backlog && task.state === 'inbox') return 'In the backlog. Start it when you are ready.';
 }
 
-function queueReason(task: Readonly<Task>, ahead: number | undefined, live: boolean) {
+function pressureWait(jobs: ReturnType<typeof machineJobs>, id: string, now: number) {
+  const job = jobs.find(job => job.waiting && job.task === id && /^The Mac is busy \([^)]*\b(?:warn|critical) memory pressure\b/.test(job.reason));
+  if (job) return `${job.reason.replace(/\.$/, '')}. Waiting for ${minutes(now - job.at)} min.`;
+}
+
+function queueReason(task: Readonly<Task>, ahead: number | undefined, live: boolean, machineWait?: string) {
+  if (machineWait) return machineWait;
   if (task.state === 'checking' && ahead !== undefined) return ahead
     ? `Waiting its turn: ${ahead} ${ahead === 1 ? 'job' : 'jobs'} ahead` : 'Waiting its turn';
   if (ahead) return task.state === 'landing' && !live ? 'Waiting for other tasks to land first.' : `Waiting its turn: ${ahead} ${ahead === 1 ? 'job' : 'jobs'} ahead`;
@@ -331,7 +338,7 @@ function stageLabel(name: Stage, state: StageState, reason: string | undefined, 
 
 const unfinished = (state: StageState) => state !== 'done' && state !== 'skipped';
 
-export function stageSummary(task: Readonly<Task>, live = false, ahead?: number, expected?: Expectations) {
+export function stageSummary(task: Readonly<Task>, live = false, ahead?: number, expected?: Expectations, machineWait?: string) {
   const names: readonly Stage[] = task.kind === 'research' ? researchStages : codeStages;
   const quick = quickLane(task);
   const current = quick && task.kind !== 'research' && task.state === 'inbox' ? 'Build'
@@ -342,7 +349,7 @@ export function stageSummary(task: Readonly<Task>, live = false, ahead?: number,
   return { stages: names.map((name, index) => {
     const state = stageState(task, name, current, index < currentIndex, true, quick);
     const active = name === current;
-    const reason = active ? waitingReason(task, state) ?? queueReason(task, ahead, live) : undefined;
+    const reason = active ? waitingReason(task, state) ?? queueReason(task, ahead, live, state === 'in progress' ? machineWait : undefined) : undefined;
     const holder = state === 'waiting on you' || name === 'You' ? 'you'
       : active && state === 'in progress' && agentRunning && !reason ? { agent: task.agent, model: task.model } : 'foreman';
     const activity = name === 'Verify' ? check?.name : task.state === 'setup' && name === 'Build' ? 'Getting the project ready' : undefined;
@@ -352,8 +359,8 @@ export function stageSummary(task: Readonly<Task>, live = false, ahead?: number,
 }
 
 export function taskStages(task: Readonly<Task>, project: Project, history: History, {
-  now = Date.now(), live = false, expected = noExpectations(), queueAhead, release,
-}: { now?: number; live?: boolean; expected?: Expectations; queueAhead?: number; release?: ReleaseState } = {}) {
+  now = Date.now(), live = false, expected = noExpectations(), queueAhead, release, machineWait,
+}: { now?: number; live?: boolean; expected?: Expectations; queueAhead?: number; release?: ReleaseState; machineWait?: string } = {}) {
   const names = task.kind === 'research' ? researchStages : codeStages;
   const time = times(task, history, now, live, release);
   const ship = task.kind !== 'research' ? shipChecks(task, project, history, expected, release, now) : [];
@@ -376,7 +383,8 @@ export function taskStages(task: Readonly<Task>, project: Project, history: Hist
     const activityReason = state === 'in progress' && activity && (activity.data.wait_kind || /^(?:waiting|paused)\b/i.test(activity.text)) &&
       !history.runs.some(run => run.process_started && run.process_started >= activity.t) ? oneLine(activity.text) : undefined;
     const queued = queueReason(task, queueAhead, live);
-    const reason = name === current ? waitingReason(task, state) ?? (name === 'Verify' && !activity?.data.wait_kind ? queued ?? activityReason : activityReason ?? queued) ?? releaseReason : undefined;
+    const reason = name === current ? waitingReason(task, state) ?? (state === 'in progress' ? machineWait : undefined) ??
+      (name === 'Verify' && !activity?.data.wait_kind ? queued ?? activityReason : activityReason ?? queued) ?? releaseReason : undefined;
     const run = history.runs.findLast(run => {
       const at = timestamp(run.process_started ?? run.started);
       return (name === current && at >= history.current.from || history.slots.some(slot => slot.stage === name && at >= slot.from && at < slot.until))
@@ -534,10 +542,11 @@ export class TaskStages {
 
   rows<T>(tasks: Readonly<Task>[], base: (task: Readonly<Task>) => T, records: Readonly<Task>[]) {
     const queued = queuedBuildsAhead(new Set(tasks.filter(task => this.#live(task.id)).map(task => task.id)));
+    const jobs = machineJobs(this.#store), now = Date.now();
     return tasks.map(task => {
       const live = this.#live(task.id);
       return { ...base(task), ...stageSummary(task, live, this.#queueAhead(task, records, queued, live),
-        this.#expected.get(task.project)?.get(estimateKey(task))) };
+        this.#expected.get(task.project)?.get(estimateKey(task)), pressureWait(jobs, task.id, now)) };
     });
   }
 
@@ -546,20 +555,22 @@ export class TaskStages {
       (['planning', 'queued', 'setup', 'running', 'checking', 'landing'].includes(task.state) || task.kind === 'research' && task.state === 'ready'));
     const finished = records.filter(task => task.state === 'done' && !task.declined && !task.unlanded && timestamp(task.updated) >= today);
     const queued = queuedBuildsAhead(new Set(moving.filter(task => this.#live(task.id)).map(task => task.id)));
+    const jobs = machineJobs(this.#store);
     const projects = new Map<string, Promise<Project>>();
     const row = async (task: Readonly<Task>) => {
       const live = this.#live(task.id);
       const expected = this.#expected.get(task.project)?.get(estimateKey(task));
       const queueAhead = this.#queueAhead(task, records, queued, live);
+      const machineWait = pressureWait(jobs, task.id, now);
       if (task.state === 'queued' && !live) {
-        const { stages } = stageSummary(task, live, queueAhead, expected);
+        const { stages } = stageSummary(task, live, queueAhead, expected, machineWait);
         return { ...base(task), stages: stages.map(stage => ({ ...stage, current: stage.state === 'in progress', is_testing: false })),
           stage_since: task.updated, landed_at: undefined };
       }
       let project = projects.get(task.project);
       if (!project) projects.set(task.project, project = this.#store.getProject(task.project));
       const [{ history }, config] = await Promise.all([this.history(task), project]);
-      const result = taskStages(task, config, history, { live, expected, now, queueAhead });
+      const result = taskStages(task, config, history, { live, expected, now, queueAhead, machineWait });
       return {
         ...base(task), stage_time: result.stage_time,
         stages: result.stages.map(({ checks, ...stage }) => ({ ...stage,
@@ -600,6 +611,7 @@ export class TaskStages {
     const landing_position = index < 0 ? undefined : { place: index + 1, behind: line[index - 1]?.title };
     const queueAhead = landing_position ? index : this.#queueAhead(task, records, queuedBuildsAhead(new Set(live ? [task.id] : [])), live);
     const expected = this.#expected.get(task.project)?.get(estimateKey(task));
-    return { staged: taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease }), events, runs, landing_position };
+    const machineWait = pressureWait(machineJobs(this.#store), task.id, now);
+    return { staged: taskStages(task, project, history, { now, live, expected, queueAhead, release: currentRelease, machineWait }), events, runs, landing_position };
   }
 }

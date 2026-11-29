@@ -9,6 +9,7 @@ export type SchedulerJob = Resources & {
   front?: boolean;
   allowOversize?: boolean;
   pressure?: 'critical-only' | 'ignore';
+  ownerTry?: boolean;
 };
 
 export type SchedulerDecision =
@@ -43,7 +44,7 @@ export function scheduleJobs(
     const hold = job.pressure === 'ignore' ? undefined : job.pressure === 'critical-only' ? budget.criticalHold : budget.hold;
     if (hold) return { id: job.id, start: false, reason: hold };
     const holder = job.exclusive === undefined ? undefined : held.get(job.exclusive);
-    const ownerTry = live && job.pressure === 'critical-only';
+    const ownerTry = live && job.ownerTry === true;
     const oversized = job.allowOversize && budget.cores > 0 && budget.memory > 0
       && (job.cores > budget.cores || job.memory > budget.memory);
     const canExceedBudget = ownerTry || oversized && cores === budget.cores && memory === budget.memory;

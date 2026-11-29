@@ -10,9 +10,11 @@ import { SelfUpdate } from '../src/server/self-update.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { unlandedFiles } from '../src/worker/git.ts';
-import { liveScheduler, SchedulerAdmission, setSchedulerMachineReader } from '../src/worker/scheduler-admission.ts';
+import { budgetFromReading, liveScheduler, SchedulerAdmission, setSchedulerMachineReader } from '../src/worker/scheduler-admission.ts';
 import { acquireBuildSlot, checkAdmission, reserveTryStart } from '../src/worker/build-queue.ts';
 import { machineJobs } from '../src/worker/machine-jobs.ts';
+import { admitLight, setMachineReader } from '../src/worker/machine.ts';
+import { admitTaskStarts, finishTaskStart } from '../src/worker/task-shadow.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
 import { idleSchedulerReading } from './process-fixture.ts';
 
@@ -752,6 +754,38 @@ test('scenario: an idle Mac reading starts a new-scheduler check at once', async
   finally { await release(); }
 });
 
+test('scenario: warn admits a plan and a task start while a test check waits', async t => {
+  const { store, task } = await fixture(t);
+  const signal = AbortSignal.timeout(5000);
+  const warn = budgetFromReading({ pressure: 'warn', allowed: { cores: 0, memoryBytes: 0 } });
+  const idle = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
+  setSchedulerMachineReader(async () => warn);
+  setMachineReader(() => ({ ...idle, pressure: 'warn', freePercent: 20 }));
+  t.after(() => { setSchedulerMachineReader(idleSchedulerReading); setMachineReader(() => idle); });
+
+  const finish = await admitLight('plan', 'plan for ' + task.id, signal,
+    reason => assert.fail('The plan waited at warn with 20% free: ' + reason),
+    undefined, { store, project: task.project, kind: 'plan' });
+  try {
+    const started: string[] = [];
+    await admitTaskStarts(store, [{ ...task, state: 'planning' }], async task => { started.push(task.id); });
+    assert.deepEqual(started, [task.id]);
+    const waiting = Promise.withResolvers<string>();
+    const check = acquireBuildSlot(task.id, signal, undefined, {
+      kind: 'task-check', shadow: { store, project: task.project, kind: 'test' }, onWait: waiting.resolve,
+    });
+    assert.equal(await Promise.race([waiting.promise, check.then(async release => {
+      await release();
+      throw new Error('The test check started at warn.');
+    })]), warn.hold);
+    setSchedulerMachineReader(idleSchedulerReading);
+    await (await check)();
+  } finally {
+    finish();
+    finishTaskStart(store, task.id);
+  }
+});
+
 test('scenario: changing resource readings produce one plain wait message per reason', async t => {
   const { store } = await fixture(t);
   let readings = 0;
@@ -850,6 +884,40 @@ test('scenario: an idle scheduler warns once after a missed reading', async () =
   assert.equal(visible, notices[0]);
   job.start();
   assert.equal(visible, undefined);
+});
+
+test('scenario: ten minutes of all work held by memory pressure sends one notice and recovery', async () => {
+  let now = 0;
+  const warn = budgetFromReading({ pressure: 'warn', allowed: { cores: 0, memoryBytes: 0 } });
+  let budget = warn;
+  const notices: { text: string; recovered?: boolean }[] = [];
+  const scheduler = new SchedulerAdmission({
+    now: () => now,
+    budget: async () => budget,
+    notice: (text, kind, recovered) => { if (kind === 'machine-hold') notices.push({ text, recovered }); },
+  });
+  const needs = { cores: 1, memory: 1, rank: 2 } as const;
+  const running = scheduler.register('running', 'Running check', needs);
+  running.start();
+  const waiting = scheduler.register('waiting', 'Waiting check', needs);
+  await waiting.poll();
+  now += 600_000;
+  await waiting.poll();
+  assert.deepEqual(notices, []);
+  running.finish();
+  await waiting.poll();
+  now += 599_999;
+  await waiting.poll();
+  assert.deepEqual(notices, []);
+  now++;
+  await waiting.poll();
+  now += 600_000;
+  await waiting.poll();
+  assert.deepEqual(notices, [{ text: 'Foreman has held all waiting work for 10 minutes because the Mac is under warn memory pressure. Waiting: Waiting check.', recovered: undefined }]);
+  budget = { cores: 4, memory: 16 };
+  await waiting.poll();
+  await waiting.poll();
+  assert.deepEqual(notices.slice(1), [{ text: 'Work can start again: the memory pressure eased or a job started.', recovered: true }]);
 });
 
 test('scenario: a sensitive landing conflict directs the owner to Merge review', async t => {

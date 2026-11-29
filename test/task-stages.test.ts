@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { ForemanStore } from '../src/core/store.ts';
 import type { Project, RunReceipt, Task, TaskEvent, Usage } from '../src/core/types.ts';
-import { estimates, stageHistory, stageSummary, taskStages } from '../src/server/task-stages.ts';
+import { estimates, stageHistory, stageSummary, taskStages, TaskStages } from '../src/server/task-stages.ts';
 import { usageHeadlines } from '../src/server/usage-summary.ts';
+import { watchAdmission } from '../src/worker/machine-jobs.ts';
 
 const minute = 60_000;
 const at = (minutes: number) => new Date(minutes * minute).toISOString();
@@ -53,6 +55,23 @@ test('summary stages identify Foreman as the holder of checks and landing comman
   }
   assert.equal(stageSummary({ ...task, state: 'landing', worker }, true).stages[4].holder, 'foreman');
   assert.deepEqual(stageSummary({ ...task, state: 'running' }, true).stages[1].holder, { agent: task.agent, model: task.model });
+});
+
+test('a queued task shows its memory hold and elapsed wait in its stages and on the board', async t => {
+  const row = { ...task, state: 'queued' as const };
+  const store = { getProject: async () => project, readEvents: async () => [], readRuns: async () => [] } as unknown as ForemanStore;
+  const view = new TaskStages(store, () => false);
+  let now = 10 * minute;
+  t.mock.method(Date, 'now', () => now);
+  const observe = watchAdmission(store, 'Task ' + row.id, row.project, 'code', () => {});
+  observe('wait', 'The Mac is busy (warn memory pressure).');
+  now = 13 * minute;
+  const reason = 'The Mac is busy (warn memory pressure). Waiting for 3 min.';
+  assert.equal(view.rows([row], task => task, [row])[0].stages[1].label, reason);
+  assert.equal((await view.board({ needs_you: [], recent: [] }, task => task, [row], 0)).running[0].stages[1].waiting_reason, reason);
+  assert.equal((await view.detail(row)).staged.stages[1].waiting_reason, reason);
+  observe('finish', 'Done.');
+  assert.equal((await view.detail(row)).staged.stages[1].label, 'Waiting to start.');
 });
 
 test('working time counts the union of processes and leaves gaps as waiting', () => {
