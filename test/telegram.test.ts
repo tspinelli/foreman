@@ -633,6 +633,88 @@ test('Telegram moves tasks through cards, lists, commands and confirmed stop pro
   assert.deepEqual(await f.store.readEvents(task.id), events);
 });
 
+test('Telegram starts a fresh backlog task once from a receipt, card or chat answer', async t => {
+  const f = await telegramFixture(t);
+  const project = 'ibird-react';
+  const send = async (text: string, extra = {}) => {
+    const from = f.calls.length;
+    f.push(f.message(text, extra));
+    return (await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage'))).body;
+  };
+  const buttons = (body: any) => body.reply_markup.inline_keyboard.flat().map((button: any) => button.text);
+  const routeFor = async (body: any) => {
+    const id = body.reply_markup.inline_keyboard[0][0].callback_data.split(':')[1];
+    return until(async () => (await routing(f.store)).messages.find((ref: any) => ref.id === id));
+  };
+  const press = async (ref: { id: string; message: number }, action = 'start') => {
+    const from = f.calls.length;
+    f.callback(`f:${ref.id}:${action}`, ref.message);
+    const answer = await until(async () => f.calls.slice(from).find(c => c.method === 'answerCallbackQuery'));
+    return { text: answer.body.text, reply: f.calls.slice(from).find(c => c.method === 'sendMessage')?.body.text };
+  };
+  const unavailable = 'That action is no longer available.';
+  const approveReply = 'Started. It will plan and then ask you to approve.';
+
+  const receipt = await send('/new full: Add a footer note');
+  assert.deepEqual(buttons(receipt), ['Start now']);
+  const ref = await routeFor(receipt);
+  const id = ref.start;
+  const original = await f.store.readEvents(id);
+  assert.equal((await press(ref, 'accept')).text, 'This is done on the board now. Nothing was changed.');
+  const waiting = await f.store.getTask(id);
+  assert.equal(waiting.backlog, true);
+  assert.equal(waiting.state, 'inbox');
+  assert.equal(waiting.landing, undefined);
+  assert.deepEqual(await f.store.readEvents(id), original);
+  assert.deepEqual(await press(ref), { text: undefined, reply: approveReply });
+  assert.equal((await f.store.getTask(id)).backlog, false);
+  const released = await f.store.readEvents(id);
+  assert.deepEqual(released.slice(original.length).map(event => event.type), ['released']);
+  assert.equal((await press(ref)).text, unavailable);
+  assert.deepEqual(await f.store.readEvents(id), released);
+
+  await f.store.editTask(id, { backlog: true });
+  const returned = await send('/task ' + id);
+  assert.deepEqual(buttons(returned), ['Open']);
+  const backlogged = await f.store.readEvents(id);
+  assert.equal((await press(await routeFor(returned))).text, unavailable);
+  assert.deepEqual(await f.store.readEvents(id), backlogged);
+
+  const full = await f.store.createTask(project, { title: 'Check a card', request: '', backlog: true, lane: 'full' });
+  const card = await send('/task ' + full.id);
+  assert.deepEqual(buttons(card), ['Start now', 'Open']);
+  await f.store.appendEvent(full.id, { t: new Date().toISOString(), type: 'inbox', text: 'Updated the task state.', data: { from: 'inbox', to: 'inbox' } });
+  const stale = await f.store.readEvents(full.id);
+  assert.equal((await press(await routeFor(card))).text, unavailable);
+  assert.deepEqual(await f.store.readEvents(full.id), stale);
+  assert.equal((await f.store.getTask(full.id)).backlog, true);
+  const fresh = await routeFor(await send('/task ' + full.id));
+  assert.deepEqual(await press(fresh), { text: undefined, reply: approveReply });
+  assert.equal((await f.store.getTask(full.id)).backlog, false);
+  const refreshed = f.calls.find(c => c.method === 'editMessageText' && c.body.message_id === fresh.message)!.body;
+  assert.deepEqual(buttons(refreshed), ['To backlog', 'Open']);
+  assert.equal((await routeFor(refreshed)).active, true);
+
+  const quick = await f.store.createTask(project, { title: 'Quick footer edit', request: '', backlog: true, lane: 'fast' });
+  assert.match((await send('start ' + quick.id)).text, /^Received\./);
+  assert.equal((await f.store.getTask(quick.id)).backlog, true);
+  const [owner] = await f.store.readChat('project', project);
+  assert.equal(owner.text, 'start ' + quick.id);
+  await f.store.saveChat('project', project, { ...owner, id: 'start-answer', role: 'agent', state: 'answered', text: 'The task is in the backlog.', reply_to: owner.id });
+  await f.telegram.idle();
+  const reply = f.calls.find(c => c.method === 'sendMessage' && c.body.text.endsWith('The task is in the backlog.'))!.body;
+  assert.deepEqual(buttons(reply), ['Start now']);
+  assert.deepEqual(await press(await routeFor(reply)), { text: undefined, reply: 'Started. It will come back when it is ready to accept.' });
+  assert.equal((await f.store.getTask(quick.id)).backlog, false);
+
+  const research = await f.store.createTask(project, { title: 'Research footer options', request: '', kind: 'research', backlog: true });
+  const researchCard = await send('/task ' + research.id);
+  assert.deepEqual(buttons(researchCard), ['Open']);
+  const researchEvents = await f.store.readEvents(research.id);
+  assert.equal((await press(await routeFor(researchCard))).text, unavailable);
+  assert.deepEqual(await f.store.readEvents(research.id), researchEvents);
+});
+
 test('Telegram answers removed buttons with a board link and acts only on the kept actions', async t => {
   const f = await telegramFixture(t);
   const project = 'ibird-react';
@@ -774,9 +856,9 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
   assert.equal(created.state, 'inbox');
   assert.equal(created.backlog, true);
   assert.deepEqual(created.attachments, []);
-  assert.match(createdReply.text, /Saved .* to the backlog:.*\nNothing starts until you start it on the board\./);
+  assert.match(createdReply.text, /Saved .* to the backlog:.*\nNothing starts until you tap Start now or start it on the board\./);
   assert.match(createdReply.text, /The picture was not saved/);
-  assert.equal(createdReply.reply_markup, undefined);
+  assert.deepEqual(keyboard(createdReply), ['Start now']);
 
   const runningRoute = (await routing(f.store)).messages.find((r: any) => r.answer?.id === 'status-reply');
   await send('Add a board summary.', { reply_to_message: { message_id: runningRoute.message } });
@@ -800,6 +882,8 @@ test('Telegram answers removed buttons with a board link and acts only on the ke
   assert.equal(saved.state, 'inbox');
   assert.equal(saved.backlog, true);
   assert.equal(saved.project, project);
+  const savedReceipt = await until(async () => f.calls.find(c => c.method === 'sendMessage' && c.body.text.startsWith(`Saved ${saved.id} to the backlog:`)));
+  assert.deepEqual(keyboard(savedReceipt.body), ['Start now']);
   await until(async () => f.calls.some(c => c.method === 'editMessageReplyMarkup' && c.body.message_id === saveRoute.message));
   const beforeRepeat = f.calls.length;
   f.callback(saveButton.callback_data, saveRoute.message);
