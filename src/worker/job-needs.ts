@@ -4,7 +4,7 @@ import type { ChildProcess } from 'node:child_process';
 import { atomicWrite, textFile, withLock } from '../core/files.ts';
 import { taskFromLabel, watchAdmission } from './machine-jobs.ts';
 import { watchProcessTree } from './machine-readings.ts';
-import { shadowJob, type ShadowStore } from './scheduler-shadow.ts';
+import type { ForemanStore } from '../core/store.ts';
 import type { SchedulerJob } from './scheduler.ts';
 
 const gb = 1024 ** 3;
@@ -16,6 +16,7 @@ const defaults = {
   background: [0.5, 1, 5],
 } as const;
 
+type ShadowStore = Pick<ForemanStore, 'path' | 'root'>;
 type Kind = keyof typeof defaults;
 export type Job = {
   store: ShadowStore;
@@ -53,18 +54,12 @@ function measuredNeeds(samples: Sample[], mac = { cores: availableParallelism(),
 }
 
 const recentCosts = new WeakMap<Job['store'], Map<string, ReturnType<typeof measuredNeeds>>>();
-const key = (job: Job) => JSON.stringify([job.project, job.kind]);
 export function shadowJobNeeds(job: Job, label: string, options: Pick<SchedulerJob, 'exclusive' | 'front' | 'pressure'> = {}, parallelFiles = () => job.parallelFiles) {
   let front = false;
   const needs = () => ({ ...declaredNeeds({ ...job, parallelFiles: parallelFiles() }), ...options });
-  const shadow = shadowJob(job.store, label, () => ({
-    ...declaredNeeds({ ...job, parallelFiles: parallelFiles() }), ...recentCosts.get(job.store)?.get(key(job)), ...options,
-    front: front || options.front,
-  }));
   const observe = watchAdmission(job.store, label, job.project, job.kind, reason => report('wait', reason));
-  function report(action: Parameters<typeof shadow>[0], reason: string) {
+  function report(action: Parameters<typeof observe>[0], reason: string) {
     front = observe(action, reason);
-    shadow(action, reason);
   }
   return Object.assign(report, { id: observe.id, needs });
 }

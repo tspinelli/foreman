@@ -4,7 +4,6 @@ import { machineJobs } from '../worker/machine-jobs.ts';
 import { machineCosts, runningProcesses } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
 import { providerLevels } from '../worker/provider-levels.ts';
-import { shadowReport } from '../worker/scheduler-shadow.ts';
 
 function currentJobs(store: ForemanStore) {
   const jobs = machineJobs(store);
@@ -83,31 +82,18 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
   };
 }
 
-const shadowSummaries = new WeakMap<ForemanStore, { report: ReturnType<typeof shadowReport>; refreshAt: number }>();
-function machineShadow(store: ForemanStore, now: number) {
-  const cached = shadowSummaries.get(store);
-  if (cached && now < cached.refreshAt) return cached.report;
-
-  const report = shadowReport(store).then(result => ({ ...result, days: result.days.slice(-2) }));
-  const entry = { report, refreshAt: Infinity };
-  shadowSummaries.set(store, entry);
-  const setExpiry = () => { entry.refreshAt = Date.now() + minute; };
-  void report.then(setExpiry, setExpiry);
-  return report;
-}
-
 export async function machinePage(store: ForemanStore) {
   const now = Date.now();
-  // Read settings first so the current shadow toggle is reflected even with the worker off.
+  // Use the configured scheduler even when the worker is off.
   const { scheduler = 'old' } = await store.readSettings();
-  const [costs, shadow, projects, levels] = await Promise.all([
-    machineCosts(store), store.schedulerShadowEnabled ? machineShadow(store, now) : null, store.listProjects(),
+  const [costs, projects, levels] = await Promise.all([
+    machineCosts(store), store.listProjects(),
     scheduler === 'new' ? providerLevels(store) : undefined,
   ]);
   const jobs = currentJobs(store);
   if (scheduler === 'new') jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
   return { now, scheduler, scheduler_notice: schedulerNotice(store),
     reading_error: scheduler === 'new' ? liveScheduler(store).readingError() : undefined, reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
-    ...costs, shadow, provider_levels: levels && (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
+    ...costs, provider_levels: levels && (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
     projects: projects.map(({ id, name }) => ({ id, name })) };
 }

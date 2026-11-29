@@ -1,9 +1,8 @@
 import { execFile } from 'node:child_process';
 import { appendFile, statfs } from 'node:fs/promises';
 import { atomicWrite, jsonLines, textFile } from '../core/files.ts';
-import { busyReason, overloaded, readMachine } from './machine.ts';
+import { readMachine } from './machine.ts';
 import { machineJobs } from './machine-jobs.ts';
-import { shadowReading, type ShadowStore } from './scheduler-shadow.ts';
 import type { ForemanStore } from '../core/store.ts';
 
 type Usage = { jobs: number; server: number; other: number; total: number };
@@ -24,7 +23,7 @@ type Reading = {
 const day = 24 * 60 * 60 * 1000;
 const diskRetention = day + 60 * 60 * 1000;
 const historyFile = 'machine-readings.jsonl';
-type Store = ShadowStore & Pick<ForemanStore, 'root'> & Partial<Pick<ForemanStore, 'readSettings'>>;
+type Store = Pick<ForemanStore, 'path' | 'root'> & Partial<Pick<ForemanStore, 'readSettings'>>;
 type State = {
   at?: number;
   pending?: Promise<Reading>;
@@ -151,11 +150,6 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     if (expired) history.splice(0, expired);
     history.push(reading);
     state.latest = reading;
-    shadowReading(store, {
-      cores: reading.allowed.cores, memory: reading.allowed.memoryBytes / 1024 ** 3,
-      ...(overloaded(machine) && { hold: busyReason(machine) }),
-      ...(machine.pressure === 'critical' && { criticalHold: 'The Mac is busy (critical memory pressure)' }),
-    }, probes.now());
     return reading;
   })();
   try { return await state.pending; }

@@ -55,19 +55,6 @@ function chart({ points, from, now }, capacity) {
   </figure>`;
 }
 
-function compare(shadow, scheduler) {
-  const days = shadow.days.slice(-2).reverse();
-  const starts = days.flatMap(day => day.starts).sort((a, b) => b.old_at - a.old_at);
-  const timing = ms => ms == null ? "Shadow did not start this job" : ms === 0 ? "Same start time"
-    : duration(Math.abs(ms)) + (ms > 0 ? " sooner in shadow" : " later in shadow");
-  return `<p class="hint">${scheduler === "new" ? "The new scheduler runs your jobs." : "The old scheduler runs your jobs. Shadow mode compares decisions without starting jobs."}</p>
-    ${shadow.write_errors ? '<p class="hint">Some comparison records could not be saved. Recent activity may be missing.</p>' : ""}
-    ${list(days, day => `<strong>${esc(day.date)}</strong><span>Old scheduler waited ${duration(day.old.waiting_ms)}. Shadow scheduler waited ${duration(day.shadow.waiting_ms)}.</span>`, "No comparison yet. Keep shadow mode on while Foreman runs jobs.")}
-    <details class="adv"><summary>Job start times</summary>${list(starts, start => `<strong>${esc(start.job)}</strong><span>${timing(start.sooner_ms)}</span>`, "No job starts recorded for these days.")}</details>
-    <details class="adv"><summary>Unsafe decisions</summary>${list(days.flatMap(day => day.unsafe),
-      issue => `<strong class="machine-failed">Unsafe decision</strong><span>${esc(issue.reason)} ${time(issue.at)}</span>`, "No unsafe decisions recorded for these days.")}</details>`;
-}
-
 function cachePanel(cache, pruning, topProcess) {
   const size = bytes => bytes >= 1e9 ? number(bytes / 1e9) + " GB"
     : bytes >= 1e6 ? number(bytes / 1e6) + " MB" : number(bytes / 1e3) + " KB";
@@ -114,7 +101,7 @@ function warningsPanel(alerts) {
     }, "No warnings are listed yet. Keep this page open for the next reading.")}`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, scheduler = "old", scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [] }) {
+export function renderMachine({ now, reading, running = [], waiting = [], history, scheduler = "old", scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [] }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
@@ -133,9 +120,9 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
     ${scheduler === "new" ? card("Agent turns", list(provider_levels, ({ agent, level, running, until }) =>
       `<strong>${agent === "claude" ? "Claude" : "Codex"}</strong><span>${esc(running)} running. ${level === null ? "No learned limit for this hour." : `Current level is ${esc(level)} at once.`}${until > now ? " Waiting for the provider to accept new turns." : ""}</span>`,
       "Agent levels will appear when the scheduler loads them.")) : ""}
-    ${card("Waiting", `${waiting.length ? `<p class="hint">${scheduler === "new" ? "Move one waiting job to the front of the queue. It starts when its resources are free." : shadow ? "Move one waiting job to the front of the shadow comparison." : "Turn on shadow mode to move a waiting job to the front of the comparison."}</p>` : ""}
+    ${card("Waiting", `${waiting.length ? `<p class="hint">${scheduler === "new" ? "Move one waiting job to the front of the queue. It starts when its resources are free." : "Moving a job to the front requires the new scheduler. You can switch in Settings."}</p>` : ""}
       ${list(waiting, job => `<div>${jobLabel(job)}</div><span>${esc(job.reason)}</span>
-        ${job.front ? `<span class="hint">At the front${scheduler === "new" ? "" : " in shadow mode"}</span>` : `<button type="button" class="quiet" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}" ${shadow || scheduler === "new" ? "" : "disabled"}>Move to front</button>`}`,
+        ${scheduler === "new" && job.front ? `<span class="hint">At the front</span>` : `<button type="button" class="quiet" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}"${scheduler === "new" ? "" : " disabled"}>Move to front</button>`}`,
       "No jobs are waiting for the scheduler.")}`)}
     ${card("Last 24 hours", `${chart(history, reading?.logicalCores)}
       <p>Average utilisation while work was available: <strong>${percent(history.utilization)}</strong></p>
@@ -143,7 +130,6 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
         <p class="hint">Times are sampled. Several reasons can apply at once.</p>
         ${list(history.waiting, ([reason, ms]) => `<span>${esc(reason)}</span><strong>${duration(ms)}</strong>`, "No waiting time recorded in this window.")}
       </details>`)}
-    ${shadow ? card("Side by side", compare(shadow, scheduler)) : ""}
     ${card("What it has learned", `<details class="adv"><summary>Job costs by project</summary>
       ${list(measured, cost => `<strong>${esc(name(cost.project))} <span class="hint">${esc(kinds[cost.kind] ?? cost.kind)}</span></strong>
         <span>${cost.measured ? cores(cost.measured.cores) + ", " + memory(cost.measured.memory * 1024 ** 3) : "Still measuring"} (${cost.samples} measured)</span>`,
@@ -198,7 +184,7 @@ export const machine = {
           feedback.textContent = action === "silence" ? "Messages silenced." : action === "unsilence" ? "Messages turned back on." : "Trial marked as seen.";
         } else {
           const result = await api("/api/machine/front", { method: "POST", body: { id: button.dataset.machineFront } });
-          feedback.textContent = result.scheduler === "new" ? "Moved to the front of the queue." : "Moved to the front of the shadow comparison.";
+          feedback.textContent = result.scheduler === "new" ? "Moved to the front of the queue." : "The old scheduler is active. The queue order has not changed.";
         }
       } catch (error) {
         feedback.textContent = error.message;

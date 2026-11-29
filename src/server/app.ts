@@ -48,7 +48,6 @@ import { proposeReviewRule } from './review-suggestions.ts';
 import { machineCosts } from '../worker/job-needs.ts';
 import { liveScheduler, schedulerNotice } from '../worker/scheduler-admission.ts';
 import { providerQueueNotices } from '../worker/provider-levels.ts';
-import { shadowReport } from '../worker/scheduler-shadow.ts';
 import { machineReport, readMachine } from '../worker/machine.ts';
 import { releaseChecks, releasePreflight } from './preflight.ts';
 import { summary, latestRelease, MorningSummary } from './summary.ts';
@@ -337,11 +336,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         stream.refreshOverview();
         return send(res, { ok: true, scheduler: 'new' });
       }
-      if (!store.schedulerShadowEnabled) throw new ForemanError('Turn on scheduler shadow mode to move a job to the front of the comparison.', 409);
       if (typeof id !== 'string' || !moveMachineJob(store, id)) throw new ForemanError('This job is no longer waiting. Pick another waiting job.', 409);
       return send(res, { ok: true });
     }
-    if (path === '/api/machine/shadow' && method === 'GET') return send(res, await shadowReport(store));
     if (path === '/api/machine/costs' && method === 'GET') return send(res, await machineCosts(store));
     if (path === '/api/machine' && method === 'GET') return send(res, await machineReport(store));
     if (path === '/api/settings' && method === 'GET') {

@@ -275,10 +275,7 @@ export class ForemanStore {
   }
   close(): void { clearInterval(this.#rootStatTimer); this.#rootStatTimer = undefined; this.#watcher?.forEach(watcher => watcher.close()); this.#watcher = undefined; clearInterval(this.#pollTimer); this.#pollTimer = undefined; for (const timer of this.#watchTimers.values()) clearTimeout(timer); this.#watchTimers.clear(); this.#clearWatchedReads(); }
 
-  schedulerShadowEnabled = true;
-
   #workLimits(settings: Settings): Settings {
-    this.schedulerShadowEnabled = settings.scheduler_shadow !== false;
     const { limits, ...rest } = settings;
     return { ...rest, concurrency: settings.concurrency ?? limits?.max_parallel ?? 3, heavy_at_once: settings.heavy_at_once ?? 1 };
   }

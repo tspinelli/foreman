@@ -111,7 +111,7 @@ export async function publicSettings(store: ForemanStore) {
   const settings = await store.readSettings();
   const catalog = await modelCatalog(store, false, true);
   return { providers: settings.providers ?? {}, retry_models: { codex: retryModels(catalog, 'codex'), claude: retryModels(catalog, 'claude') }, escalation: settings.escalation ?? {}, default_escalation_ceiling: defaultCeiling(catalog),
-    scheduler: settings.scheduler ?? 'old', scheduler_shadow: settings.scheduler_shadow ?? true,
+    scheduler: settings.scheduler ?? 'old',
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
     terminal_app: settings.terminal_app ?? 'Terminal', terminal_apps: terminalApps,
     board_address: settings.board_address ?? '', other_address: settings.other_address ?? '', tailscale_login: settings.tailscale_login ?? '',
@@ -203,10 +203,6 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.scheduler !== undefined) {
       if (input.scheduler !== 'old' && input.scheduler !== 'new') throw new ForemanError('Choose the old or new scheduler.');
       settings.scheduler = input.scheduler;
-    }
-    if (input.scheduler_shadow !== undefined) {
-      if (typeof input.scheduler_shadow !== 'boolean') throw new ForemanError('Choose whether to record scheduler shadow decisions.');
-      settings.scheduler_shadow = input.scheduler_shadow;
     }
     if (input.heavy_at_once !== undefined) {
       if (!Number.isInteger(input.heavy_at_once) || input.heavy_at_once < 1 || input.heavy_at_once > 3) throw new ForemanError('Choose between 1 and 3 heavy jobs at once.');

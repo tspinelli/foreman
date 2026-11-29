@@ -11,7 +11,6 @@ import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { unlandedFiles } from '../src/worker/git.ts';
 import { liveScheduler, SchedulerAdmission, setSchedulerMachineReader } from '../src/worker/scheduler-admission.ts';
-import { flushShadow } from '../src/worker/scheduler-shadow.ts';
 import { acquireBuildSlot, checkAdmission, reserveTryStart } from '../src/worker/build-queue.ts';
 import { machineJobs } from '../src/worker/machine-jobs.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
@@ -531,7 +530,6 @@ test('scenario: eight preparations start during a test, including setup for anot
   } finally {
     await Promise.allSettled(preparations);
     await releaseTest();
-    await flushShadow(store);
   }
 });
 
