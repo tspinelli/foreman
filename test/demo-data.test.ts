@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -26,7 +26,9 @@ async function seed(t: TestContext, args: string[], size = '') {
 async function atlasSnapshot(store: ForemanStore) {
   const project = await store.getProject('atlas');
   assert.equal(project.name, 'Bird Atlas');
-  assert.equal(project.repo, '/private/tmp/foreman-demo-atlas');
+  assert.equal(dirname(project.repo), await store.path('cache'));
+  const { stdout } = await promisify(execFile)('git', ['rev-parse', '--verify', `refs/heads/${project.base}^{commit}`], { cwd: project.repo });
+  assert.match(stdout.trim(), /^[0-9a-f]{40,64}$/);
   const tasks = (await store.listTasks('atlas')).sort((a, b) => a.id.localeCompare(b.id));
   assert.equal(tasks.length, 300);
   assert.equal(tasks.filter(t => t.backlog).length, 2);
@@ -72,7 +74,7 @@ async function atlasSnapshot(store: ForemanStore) {
     assert.ok(linkedFiles.length && linkedFiles.every(path => paths.has(path)));
   }
   // Keep relative dates and durations so changes to the history distribution are detected too.
-  return JSON.stringify({ project, tasks, histories, notes, usage }, (_, value) =>
+  return JSON.stringify({ project: { ...project, repo: 'demo-atlas' }, tasks, histories, notes, usage }, (_, value) =>
     typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(value) ? Date.parse(value) - first : value);
 }
 

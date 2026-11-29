@@ -123,10 +123,11 @@ export const projectSettings = {
         void loadOverview().catch(() => {});
       };
       bindProjectForm(form, read, write, form.firstElementChild, project);
-      void workflow(project.jira);
-      void paintJiraPicker(p);
       wireRuleHelp(p);
       await paintProjectConnections(p, layoutSettingRows);
+      if (!root.isConnected) return;
+      void workflow(project.jira);
+      void paintJiraPicker(p);
     },
 };
 

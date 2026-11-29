@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, utimes, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { ForemanStore, atomicWrite, states as taskStates, transition } from '../src/core/index.ts';
@@ -299,7 +299,14 @@ async function seedAtlas(store: ForemanStore) {
     value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
     return Math.floor(((value ^ (value >>> 14)) >>> 0) / 2 ** 32 * limit);
   };
-  const project = await store.writeProject({ id: 'atlas', name: 'Bird Atlas', repo: '/private/tmp/foreman-demo-atlas',
+  const cache = await store.path('cache');
+  await mkdir(cache, { recursive: true });
+  const repo = await mkdtemp(join(cache, 'demo-atlas-'));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Foreman Demo',
+    '-c', 'user.email=demo@example.invalid', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('update-ref', 'refs/heads/main', git('commit-tree', git('write-tree'), '-m', 'Seed Bird Atlas'));
+  const project = await store.writeProject({ id: 'atlas', name: 'Bird Atlas', repo,
     subdir: '', base: 'main', setup: '', checks: [], agent: 'codex', rules: 'Label observations by species, season and region.' });
   const { budget } = await store.readSettings();
   const notes = new Map<string, string[]>();

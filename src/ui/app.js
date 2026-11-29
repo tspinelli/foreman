@@ -1441,7 +1441,7 @@ async function paintProjectConnections(p, layout) {
       <div class="actions flush"><button type="button" class="primary" id="j-save">Connect Jira</button></div>
       ${select("j-same", "Use the same Jira connection as", jiraPeers)}`}
     <p class="inline-error" id="j-err" role="alert" hidden></p></div>`, () => {
-    const after = async () => { document.getElementById("pf-jira-pick").innerHTML = ""; await paintJiraPicker(p); const pr = (await api(base)).project; await paintJiraOptions(p, pr.jira); layout?.(document.getElementById("pf-jira-opts")); };
+    const after = async () => { document.getElementById("pf-jira-pick").innerHTML = ""; await paintJiraPicker(p); const pr = (await api(base + "?view=settings")).project; await paintJiraOptions(p, pr.jira); layout?.(document.getElementById("pf-jira-opts")); };
     bind(document.getElementById("j-save"), "click", (e) => save(e.target, "/jira/connection", { site: "https://" + document.getElementById("j-site").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, ""), email: document.getElementById("j-email").value.trim(), token: document.getElementById("j-token").value }, "j-err", after));
     bind(document.getElementById("j-same-use"), "click", (e) => save(e.target, "/jira/connection", { same_as: document.getElementById("j-same").value }, "j-err", after));
     bind(document.getElementById("j-off"), "click", (e) => save(e.target, "/jira/connection", null, "j-err", after));
@@ -1471,10 +1471,9 @@ async function paintProjectConnections(p, layout) {
   });
 }
 
-// Jira workflow choices for a linked project: the only things Foreman ever writes to a ticket.
-// The Jira projects the connected account can see, as tick boxes that fill the keys box.
 async function paintJiraPicker(p) {
   const el = document.getElementById("pf-jira-pick"), box = document.getElementById("pf-jira"); if (!el || !box) return;
+  if (document.getElementById("pf-jira-tickets").hidden) { box.oninput = null; return; }
   let list; try { list = (await api(`/api/projects/${encodeURIComponent(p)}/jira/projects`)).projects; } catch { return; }
   if (!list.length) return;
   const chosen = () => box.value.toUpperCase().split(/[\s,]+/).filter(Boolean);
@@ -1489,6 +1488,7 @@ async function paintJiraOptions(p, jira) {
   const el = document.getElementById("pf-jira-opts"); if (!el) return;
   const all = jira?.project ? [jira, ...(jira.also || [])] : [];
   savedJiraFlows = Object.fromEntries(all.map((f) => [f.project.toUpperCase(), { start_status: f.start_status, done_status: f.done_status, done_assignee: f.done_assignee, done_assignee_name: f.done_assignee_name }]));
+  if (document.getElementById("pf-jira-tickets").hidden) { el.innerHTML = ""; return; }
   el.innerHTML = all.map((f) => `<section class="form workflow"><h3>${esc(f.project)} tickets</h3><div class="form" id="pf-jira-opts-${esc(f.project.toUpperCase())}"><p class="hint">Loading the choices for ${esc(f.project)}…</p></div></section>`).join("");
   await Promise.all(all.map((f) => paintJiraFlow(p, f)));
 }

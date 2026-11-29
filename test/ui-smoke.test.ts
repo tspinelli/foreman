@@ -298,6 +298,11 @@ test('every UI page opens with demo data', { timeout: 15_000 }, async t => {
       // The board opened once at start-up, and the router keeps the load function it imported then,
       // so a later mock on the module is not seen for it. Its heading is still checked by open().
       if (load && name !== 'home') assert.equal(load.mock.callCount(), 1, 'the discovered page module loaded through the router');
+      if (name === 'projectEdit') {
+        assert.ok(view.querySelector('#j-save'), 'Jira connection settings are available');
+        assert.ok(view.querySelector('#pf-jira-tickets')!.hidden);
+        assert.ok(!requests.some(path => /\/jira\/(projects|options)$/.test(path)), 'Jira choices require a connection');
+      }
       if (name === 'task') {
         const card = view.querySelector('#page-check')!;
         assert.match(card.textContent, /on trial and blocks nothing/);

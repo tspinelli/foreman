@@ -521,7 +521,7 @@ test('Context switches between four flat lists and updates the waiting count and
 test('project settings show Jira tickets only when Jira is connected', async () => {
   const source = await readFile(new URL('../src/ui/app.js', import.meta.url), 'utf8');
   const start = source.indexOf('async function paintProjectConnections(');
-  const end = source.indexOf('// Jira workflow choices', start);
+  const end = source.indexOf('\nasync function paintJiraPicker(', start);
   const elements = new Map<string, { dataset: Record<string, string>; hidden: boolean; innerHTML: string; addEventListener(): void }>();
   const getElementById = (id: string) => {
     if (!elements.has(id)) elements.set(id, { dataset: {}, hidden: false, innerHTML: '', addEventListener() {} });
