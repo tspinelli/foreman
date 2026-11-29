@@ -1,10 +1,7 @@
-import { movedBaseStop } from '../core/task-stop.ts';
 import type { Project, Task } from '../core/index.ts';
 import { git, resolveBase } from './git.ts';
 import type { Context } from './index.ts';
 import { firstLine, resumeMerge, type MergeHost } from './landing.ts';
-
-export class BaseMoved extends Error {}
 
 export async function latestTaskBase(project: Project, task: Task, signal: AbortSignal, cwd = project.repo) {
   const base = task.feature ? { name: task.feature, commit: '' } : await resolveBase(project.repo, signal, project.base);
@@ -79,17 +76,25 @@ export async function freshStart(host: MergeHost, ctx: Context, project: Project
 type CheckMergeHost = MergeHost & { saveRemainingChanges(ctx: Context, task: Task): Promise<void> };
 
 async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Project, task: Task): Promise<string | undefined> {
+  const resuming = task.check_merge;
+  if (!resuming) {
+    const events = await host.store.readEvents(ctx.id);
+    // An explicit Try again can refresh once, including when the task copy is already current.
+    const request = events.findLast(event => event.data.to === 'queued' || event.data.to === 'ready' ||
+      event.data.from === 'stuck' || event.type === 'check-merge' || event.type === 'check-base-current');
+    if (request?.type !== 'retried' || request.data.from !== 'stuck' || request.data.action !== 'retry' || request.data.auto) return task.base;
+  }
   const signal = ctx.controller.signal, cwd = task.worktree!;
   const latest = await latestTaskBase(project, task, signal, cwd);
-  if (task.base === latest.commit && !task.check_merge) return latest.commit;
-  const run = (args: string[]) => git(cwd, args, signal);
-  if (task.check_merge) {
-    const resumed = await resumeMerge(host, ctx, task, latest.name);
-    if (!resumed) return undefined;
-    task = resumed;
+  if (!resuming && latest.commit === task.base) {
+    await host.event(ctx.id, 'check-base-current', `The task copy is already based on the latest ${latest.name}.`);
+    return latest.commit;
   }
-  await host.saveRemainingChanges(ctx, task);
-  await host.save(ctx, current => ({ ...current, check_merge: true }));
+  const run = (args: string[]) => git(cwd, args, signal);
+  const resumed = resuming ? await resumeMerge(host, ctx, task, latest.name) : task;
+  if (!resumed) return undefined;
+  await host.saveRemainingChanges(ctx, resumed);
+  if (!resuming) await host.save(ctx, current => ({ ...current, check_merge: true }));
   await host.event(ctx.id, 'check-merge', `Bringing the task copy up to date with ${latest.name} before checking.`);
   try {
     await run(['merge', '--no-edit', latest.commit]);
@@ -100,7 +105,7 @@ async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Proj
       await host.move(ctx, 'stuck', `Couldn't merge: ${firstLine(error)}.`);
       return undefined;
     }
-    if (!await host.resolveConflict(ctx, project, task, latest.name, files)) return undefined;
+    if (!await host.resolveConflict(ctx, project, resumed, latest.name, files)) return undefined;
   }
   await host.save(ctx, current => ({ ...current, base: latest.commit, check_merge: undefined, landing: undefined,
     gates: current.gates?.map(gate => ({ key: gate.key, name: gate.name, why: gate.why, rounds: gate.rounds,
@@ -108,28 +113,10 @@ async function updateCheckBase(host: CheckMergeHost, ctx: Context, project: Proj
   return latest.commit;
 }
 
-export async function verifyCurrentBase(host: CheckMergeHost, ctx: Context, project: Project, task: Task, checkDir: string, verify: () => Promise<void>) {
+export async function verifyCurrentBase(host: CheckMergeHost, ctx: Context, project: Project, task: Task, verify: () => Promise<void>) {
   // These tasks already have their own base reconciliation at landing.
   if (task.reverts || task.proposal_id) { await verify(); return true; }
-  const signal = ctx.controller.signal, cwd = task.worktree!;
-  const base = await updateCheckBase(host, ctx, project, task);
-  if (!base) return false;
-  ctx.checkBase = async dir => {
-    if (dir !== checkDir) return;
-    const latest = await latestTaskBase(project, task, signal, cwd);
-    if (latest.commit === base) return;
-    if (!task.base_check_priority) throw new BaseMoved();
-    const subject = await git(cwd, ['show', '-s', '--format=%s', latest.commit], signal).catch(() => '');
-    signal.throwIfAborted();
-    throw new BaseMoved(`${latest.name} advanced from ${base.slice(0, 12)} to ${latest.commit.slice(0, 12)}${subject ? ` (${subject})` : ''}.`);
-  };
-  try {
-    await verify();
-    await ctx.checkBase(checkDir);
-    return true;
-  } catch (error) {
-    if (!(error instanceof BaseMoved)) throw error;
-    await host.move(ctx, 'stuck', error.message ? `${movedBaseStop} ${error.message}` : movedBaseStop);
-    return false;
-  } finally { delete ctx.checkBase; }
+  if (!await updateCheckBase(host, ctx, project, task)) return false;
+  await verify();
+  return true;
 }

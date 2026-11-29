@@ -58,7 +58,6 @@ const waits = {
     landing: task.landing ?? { checks_pending: false },
     worker: { ...task.worker!, landing_network_retry: { attempts: n + 1, at: Date.parse(t) + step.delay! } },
   }),
-  'earlier landings': (_task: Task, t: string): Partial<Task> => ({ base_check_priority: t }),
 };
 
 const append = (line: string) => (reason: string) => `${reason.replace(/\s+/g, ' ').replace(/(?<![.!?])$/, '.')} ${line}`;
@@ -81,12 +80,7 @@ const rows = [
   { kind: 'busy', label: 'The Mac was too busy to retry', line: reason => reason.startsWith(busyStop), runs: 'stop',
     steps: [{ text: append('Put the check back in line to try again.') }] },
   { kind: 'base-moved', label: 'The base moved during the task', line: reason => reason.startsWith(movedBaseStop), runs: 'stop',
-    steps: [
-      ...[1, 2].map(n => ({ text: (reason: string) => `${reason} Refreshing and checking again (automatic refresh ${n} of 2).` })),
-      { event: 'base-check-wait', wait: 'earlier landings', text: reason => `${reason} Waiting for earlier project landings before one final refresh and check.` },
-    ],
-    gaveUp: (reason, n) => `${reason} Foreman refreshed ${n} times this attempt, including one final refresh after waiting for other landings. Choose Try again to renew the allowance, or cancel the task.`,
-    gaveUpData: { base_check_exhausted: true } },
+    steps: [], gaveUp: append('Choose Try again to check the task again, or cancel the task.') },
   { kind: 'landing-check-fix', label: 'Checks failing after merging newer work', reasonKey: 'after-merge', line: reason => reason.startsWith(landingCheckStop), runs: 'stop',
     when: task => task.state === 'landing' && Boolean(task.landing?.failed_check),
     steps: [{ event: 'hiccup-retried', text: append('Queued one automatic fix using the merged check failure.') }],

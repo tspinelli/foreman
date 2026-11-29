@@ -938,6 +938,31 @@ test('scenario: a sensitive landing conflict directs the owner to Merge review',
   assert.match(stuck.needs_you_reason, /trial-0099.*marked sensitive.*Open Merge review below/);
 });
 
+test('scenario: a conflict resolved at landing comes back to Ready', async t => {
+  const f = await fixture(t);
+  const remote = join(f.root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  f.git('remote', 'add', 'origin', remote); f.git('push', '-qu', 'origin', 'main');
+  await f.start();
+  await f.state('ready');
+  await writeFile(join(f.repo, 'answer.js'), 'export const answer = 7;\n');
+  f.git('commit', '-qam', 'Conflicting newer work'); f.git('push', '-q');
+  const base = f.git('rev-parse', 'HEAD');
+  assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
+  const ready = await f.state('ready');
+  assert.equal(ready.base, base);
+  assert.match(ready.result, /An agent merged newer work into answer\.js\. Review the change in Changes, then Accept/);
+  assert.match(f.git('ls-remote', 'origin', 'refs/heads/main'), new RegExp('^' + base));
+  const events = await f.store.readEvents(ready.id);
+  const resolved = events.findIndex(event => event.type === 'landing-resolved');
+  assert.ok(resolved >= 0);
+  assert.ok(events.slice(resolved + 1).some(event => event.type === 'check-passed'));
+  assert.ok((await f.store.transition(ready.id, 'accept')).ok);
+  const done = await f.state('done');
+  assert.match(f.git('ls-remote', 'origin', 'refs/heads/main'), new RegExp('^' + done.landed_commit));
+  assert.equal(f.git('show', done.landed_commit + ':answer.js'), 'export const answer = 42;');
+});
+
 for (const mode of ['worktree only', 'cached packages', 'changed packages']) test(`scenario: setup with ${mode} takes the same-project test lane only for an install`, async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   let cores = 4;
@@ -978,143 +1003,42 @@ for (const mode of ['worktree only', 'cached packages', 'changed packages']) tes
   if (mode === 'changed packages') assert.equal(await readFile(installs, 'utf8'), 'install\ninstall\n');
 });
 
-test('scenario: the worker merges a base that moved while the final check was waiting', async t => {
+test('scenario: a base that moves during checks is not re-checked before accept; landing merges it', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   f.git('remote', 'add', 'origin', remote); f.git('push', '-qu', 'origin', 'main');
+  const base = f.git('rev-parse', 'HEAD');
   const check = join(f.root, 'checked');
   await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [
-    `echo checked >> '${check}'; test -f upstream.txt && ${process.execPath} --test answer.test.js`,
+    `if test -f upstream.txt; then echo merged; else echo original; fi >> '${check}'; ${process.execPath} --test answer.test.js`,
   ] });
   liveScheduler(f.store, async () => ({ cores: 1.5, memory: 16 }));
   const release = await acquireBuildSlot('trial-check', AbortSignal.timeout(10000), undefined, {
     kind: 'task-check', project: 'trial', label: 'a check for Trial', shadow: { store: f.store, project: 'trial', kind: 'test' },
   });
-  let advanced: string;
   try {
     await f.start();
     await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.text === 'Waiting for a free core (the Mac is busy)'));
     const checking = await f.store.getTask(f.task.id);
     assert.equal(checking.state, 'checking');
-    await writeFile(join(checking.worktree!, '.gitignore'), '.fake-*\nlocal.tmp\n');
-    await writeFile(join(f.repo, '.gitignore'), '.fake-*\nlocal.tmp\n');
     await writeFile(join(f.repo, 'upstream.txt'), 'already on main');
-    f.git('add', '.gitignore', 'upstream.txt'); f.git('commit', '-qm', 'Advance main'); f.git('push', '-q');
-    advanced = f.git('rev-parse', 'HEAD');
+    f.git('add', 'upstream.txt'); f.git('commit', '-qm', 'Advance main'); f.git('push', '-q');
   } finally { await release(); }
   const ready = await f.state('ready');
-  assert.equal(ready.base, advanced);
-  assert.equal(await readFile(join(ready.worktree, 'upstream.txt'), 'utf8'), 'already on main');
-  assert.equal(await readFile(check, 'utf8'), 'checked\n');
+  assert.equal(ready.base, base);
+  assert.equal(existsSync(join(ready.worktree, 'upstream.txt')), false);
+  assert.equal(await readFile(check, 'utf8'), 'original\n');
+  const waiting = await f.store.createTask('trial', { title: 'Previously first in line', request: 'Add a file' });
+  await f.store.updateTask(waiting.id, task => ({ ...task, state: 'ready', base_check_priority: task.created }));
   assert.ok((await f.store.transition(ready.id, 'accept')).ok);
-  await f.state('done');
+  const done = await f.state('done');
+  assert.equal((await f.store.getTask(waiting.id)).state, 'ready');
+  assert.equal(f.git('show', done.landed_commit + ':upstream.txt'), 'already on main');
+  assert.equal(f.git('show', done.landed_commit + ':answer.js'), 'export const answer = 42;');
+  assert.equal(await readFile(check, 'utf8'), 'original\nmerged\n');
   const events = await f.store.readEvents(ready.id);
-  const wait = events.findIndex(event => event.text === 'Waiting for a free core (the Mac is busy)');
-  const merge = events.findIndex(event => event.type === 'check-merge');
-  assert.equal(events.filter(event => event.type === 'hiccup-retried' && event.data.hiccup === 'base-moved').length, 1);
-  assert.ok(merge > wait && events.slice(wait + 1, merge).some(event => event.type === 'committed' && event.text === 'Saved the remaining changes in a local commit.'));
-  assert.equal(events.filter(event => event.type === 'check-passed').length, 1);
-  assert.ok(!events.some(event => event.type === 'check-failed' || event.type === 'stuck'));
-});
-
-for (const mode of ['stable', 'exhausted', 'queued landings'] as const) test('scenario: final checks on a moving base — ' + mode, async t => {
-  const f = await fixture(t, 'Fix answer.js', true);
-  const remote = join(f.root, 'remote.git');
-  execFileSync('git', ['init', '-q', '--bare', remote]);
-  f.git('remote', 'add', 'origin', remote);
-  f.git('push', '-qu', 'origin', 'main');
-  const checkpoint = join(f.root, 'check-count');
-  await writeFile(checkpoint, '0');
-  await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main', checks: [
-    `if ! test -f '${f.root}/finish' && grep -q 'answer = 42' answer.js; then n=$(cat '${checkpoint}'); n=$((n+1)); echo "$n" > '${checkpoint}'; while ! test -f '${f.root}/release-'"$n"; do sleep 0.05; done; fi`,
-  ] });
-  await f.store.writeSettings({ ...await f.store.readSettings(), landing_batch_size: 1 });
-  const events = () => f.store.readEvents(f.task.id);
-  const refreshes = async () => (await events()).filter(event => event.type === 'hiccup-retried' && event.data.hiccup === 'base-moved');
-  const advance = async (n: number) => {
-    await writeFile(join(f.repo, `upstream-${n}.txt`), 'New work');
-    f.git('add', `upstream-${n}.txt`);
-    f.git('commit', '-qm', `Advance main ${n}`);
-    f.git('push', '-q');
-    await writeFile(join(f.root, `release-${n}`), '');
-  };
-  const check = (n: number) => until(async () => Number(await readFile(checkpoint, 'utf8')) === n, 20_000);
-  const release = (n: number) => writeFile(join(f.root, `release-${n}`), '');
-  await f.start();
-  for (const n of [1, 2]) { await check(n); await advance(n); }
-  await check(3);
-  assert.equal((await refreshes()).length, 2);
-  assert.match((await refreshes())[1].text, /refresh 2 of 2/);
-  if (mode === 'stable') {
-    await release(3);
-  } else if (mode === 'exhausted') {
-    await advance(3);
-    await check(4);
-    await advance(4);
-    const stopped = await f.state('stuck');
-    assert.equal(stopped.needs_you, true);
-    assert.match(stopped.needs_you_reason, /main advanced from .*Advance main 4.*refreshed 3 times this attempt/);
-    assert.ok((await f.store.transition(f.task.id, 'retry')).ok);
-    await check(5);
-    await advance(5);
-    await check(6);
-    assert.match((await refreshes()).at(-1)!.text, /refresh 1 of 2/);
-    await advance(6);
-    await check(7);
-    assert.match((await refreshes()).at(-1)!.text, /refresh 2 of 2/);
-    await release(7);
-    assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 1);
-  } else {
-    const queueLanding = async (n: number, paused: boolean) => {
-      const task = await f.store.createTask('trial', { title: `Land change ${n}`, request: 'Add a file' });
-      const branch = 'foreman/' + task.id, worktree = join(f.root, `landing-${n}`);
-      const base = f.git('rev-parse', 'HEAD');
-      f.git('worktree', 'add', '-qb', branch, worktree, base);
-      await writeFile(join(worktree, `landing-${n}.txt`), 'Already approved');
-      f.git('-C', worktree, 'add', '.');
-      f.git('-C', worktree, 'commit', '-qm', `Land change ${n}`);
-      await f.store.updateTask(task.id, current => ({ ...current, state: 'landing', base, branch, worktree,
-        landing_queued_at: new Date().toISOString(), landing: { checks_pending: false },
-        worker: paused ? { epoch: task.id, spent_ms: 0, tokens: 0,
-          landing_network_retry: { at: Date.now() + 120_000, attempts: 1 } } : undefined,
-      }));
-      return task.id;
-    };
-    const earlier = [await queueLanding(1, true), await queueLanding(2, true)];
-    await advance(3);
-    const waiting = await until(async () => {
-      const task = await f.store.getTask(f.task.id);
-      const history = await events();
-      return history.some(e => e.type === 'base-check-wait') && task;
-    }, 20_000);
-    assert.equal(waiting.state, 'checking');
-    assert.equal(waiting.needs_you, false);
-    for (const id of earlier) {
-      assert.equal(Number(await readFile(checkpoint, 'utf8')), 3);
-      await f.store.updateTask(id, task => ({ ...task, worker: undefined }));
-      await until(async () => (await f.store.getTask(id)).state === 'done', 20_000);
-    }
-    await check(4);
-    const checking = await f.store.getTask(f.task.id);
-    const finalBase = f.git('ls-remote', 'origin', 'main').split(/\s/)[0];
-    assert.equal(checking.base, finalBase);
-    for (const n of [1, 2]) assert.equal(await readFile(join(checking.worktree!, `landing-${n}.txt`), 'utf8'), 'Already approved');
-    const later = await queueLanding(3, false);
-    await release(4);
-    const ready = await f.state('ready');
-    assert.equal(ready.base, finalBase);
-    assert.equal((await f.store.getTask(later)).state, 'landing');
-    await writeFile(join(f.root, 'finish'), '');
-    assert.ok((await f.store.transition(ready.id, 'accept')).ok);
-    const landed = await f.state('done');
-    await until(async () => (await f.store.getTask(later)).state === 'done', 20_000);
-    const newer = await f.store.getTask(later);
-    assert.equal(f.git('merge-base', landed.landed_commit!, newer.landed_commit!), landed.landed_commit);
-    return;
-  }
-  const ready = await f.state('ready');
-  assert.equal(ready.base, f.git('ls-remote', 'origin', 'main').split(/\s/)[0]);
+  assert.ok(!events.some(event => event.type === 'check-merge' || event.data.hiccup === 'base-moved'));
 });
 
 test('scenario: project chat reports the test queue while a read-only question skips preparation', async t => {

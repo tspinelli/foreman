@@ -45,7 +45,7 @@ import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { blockedGitRead, runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { pollProjectMaps, stopProjectMaps } from './map-refresh.ts';
-import { BaseMoved, freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
+import { freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
 import { busyStop, restartStop, waitingForLandingNetwork } from '../core/task-stop.ts';
 import { confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
 import { stageCommand, checkJob } from './stage-command.ts';
@@ -159,7 +159,7 @@ const mismatchReason = (mismatch: NonNullable<Task['mismatch']>) => `Wrong proje
 export interface Context {
   id: string; epoch: string; controller: AbortController; parallelParent?: Context; running?: { since: number; check: boolean; tests: boolean };
   spent: number; testsSpent: number; tokens: number; lastSave: number; building?: number; // Start of an admission wait for task capacity.
-  promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string; checkBase?: (cwd: string) => Promise<void>;
+  promise: Promise<void>; admitWaitMs?: number; turnInterrupt?: AbortController; chatId?: string;
 }
 export type CheckOrigin = 'landing-check' | 'landing-batch' | 'task-check';
 const buildCommand = (command: string, project?: Project) => (Boolean(command) && project?.build_gate?.command.trim() === command) || project?.try?.some(target => target.full === command) || /\b(?:xcodebuild|gradlew?|pod)\b|\b(?:expo|react-native)\s+(?:run:|run-)|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build[\w:-]*|ios|android|sim[-\w]*)\b|\bjust\s+(?:sim[-\w]*|ios|android|build[-\w]*)/.test(command);
@@ -1116,7 +1116,7 @@ export class Worker {
       const result = await this.#codingResult(ctx, project, 'code', cwd, '', task.worker!.result);
       task = await this.#save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; return task; });
     }
-    if (!await verifyCurrentBase(this.#landingHost(), ctx, project, task, cwd, () => this.#verify(ctx, project, cwd, changeSource))) return;
+    if (!await verifyCurrentBase(this.#landingHost(), ctx, project, task, () => this.#verify(ctx, project, cwd, changeSource))) return;
     task = await this.#task(ctx);
     if (!needsDeviceCheck(task.worker!.result) && !await taskHasChanges(task, project, ctx.controller.signal)) {
       throw new NoChanges(task.worker?.result);
@@ -1193,7 +1193,7 @@ export class Worker {
   #landingHost() {
     return { store: this.store, active: this.#active, chats: this.#chats, recovering: this.#recovering, task: this.#task.bind(this), event: this.#event.bind(this), checks: this.#checks.bind(this), save: this.#save.bind(this), move: this.#move.bind(this), resolveConflict: this.#resolveConflict.bind(this), reviewText, saveRemainingChanges: this.#saveRemainingChanges.bind(this) };
   }
-  async #resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[]): Promise<boolean> {
+  async #resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>): Promise<boolean> {
     const signal = ctx.controller.signal, cwd = task.worktree!;
     const run = (args: string[]) => git(cwd, args, signal);
     const unmerged = () => run(['diff', '--name-only', '--diff-filter=U']);
@@ -1222,7 +1222,7 @@ export class Worker {
     let blocked: SandboxBlocked | undefined;
     try {
       if (sensitive) {
-        await this.#save(ctx, current => ({ ...current, landing: { checks_pending: true, isolate: current.landing?.isolate, review_head: head } }));
+        await this.#save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true, review_head: head } }));
         await mkdir(reviewDir, { recursive: true });
         for (const [i, file] of files.entries()) {
           const conflict = await safePath(reviewDir, i + '.conflict');
@@ -1266,7 +1266,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         await chmod(proposal, mode ? 0o700 : 0o600);
         hashes.push(digest(bytes));
       }
-      await this.#save(ctx, current => ({ ...current, landing: { checks_pending: true, isolate: current.landing?.isolate }, merge_review: { head, incoming, index, files, hashes, with: collision } }));
+      await this.#save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true, review_head: undefined }, merge_review: { head, incoming, index, files, hashes, with: collision } }));
       return stop(`${sensitive} is marked sensitive. An agent prepared a resolution in the task's copy. Open Merge review below to choose what happens next`);
     } catch (error) { why = firstLine(error); }
     if (why) {
@@ -1277,6 +1277,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       if (blocked) throw blocked;
       return stop(`${sensitive ? sensitiveReason + "; " : ""}the agent could not resolve it: ${why}`);
     }
+    await beforeCommit?.();
     await run(['commit', '--no-edit']);
     return true;
   }
@@ -1307,16 +1308,14 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const output = (chunk: string) => { if (file) writes = writes.then(async () => { await file.write(chunk); }); };
     try {
       ctx.building ??= Date.now();
-      let waited = false;
       release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
         shadow: { store: this.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: this.store.root, recovery: ctx.epoch, preserveOnAbort: () => this.#closed, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
         project: native ? undefined : project.id,
         tests: testSlotInfo, refreshTests, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
-        onWait: (reason, _holder, kind) => { waited = true; return this.store.activity(ctx.id, (kind === 'queue' ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind); },
+        onWait: (reason, _holder, kind) => this.store.activity(ctx.id, (kind === 'queue' ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind),
       });
       if (refreshTests) command = tests!.command;
       releaseTaskSlotWait(ctx);
-      if (waited && origin === 'task-check') await ctx.checkBase?.(cwd);
       if (gateBuild) {
         signal.throwIfAborted();
         attemptStarted = Date.now();
@@ -1364,7 +1363,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     } catch (error) {
       if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
       if (releaseAbort.signal.aborted) return { exit: 1, output: '', busy: false, releaseInterrupted: true as const };
-      if (error instanceof MachineStillBusy || error instanceof BaseMoved) throw error;
+      if (error instanceof MachineStillBusy) throw error;
       const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
       result = { exit: 1, output: outputText, busy: false };
     } finally {
@@ -1389,7 +1388,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
     }
     await this.#task(ctx);
-    if (result!.exit && origin === 'task-check') await ctx.checkBase?.(cwd);
     const text = log ? await readFile(log, 'utf8') : result!.output;
     if (beforeSnapshots && result!.exit && text.includes("A snapshot doesn't exist at ")) {
       const missing = new Set([...stripVTControlCharacters(text).matchAll(/^[ \t]*Error: A snapshot doesn't exist at (.+?)(?:, writing actual\.|\.)[ \t]*\r?$/gm)].map(m => resolve(cwd, commandDir(command) ?? '.', m[1])));
@@ -1826,7 +1824,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         continue;
       }
       const scoped = origin === 'landing-check' && !strict && newFiles !== undefined && task.landing?.checks_pending;
-      const tests = full ? await planTests(this.store, project, cwd, scoped ? newFiles : [...new Set([...files, ...(newFiles ?? [])])], signal, true, testBase ?? task.base!) : undefined;
+      const tests = full ? await planTests(this.store, project, cwd, [...new Set([...files, ...(newFiles ?? [])])], signal, true, testBase ?? task.base!) : undefined;
       let command = tests?.command ?? gateCommand(project, gate, scoped ? newFiles : files).command;
       if (!command || strict && commands.has(command.trim())) { if (tests && recorded) await this.#gateSave(ctx, gate.key, { landing_tests: testDetails(tests, '').detail }); continue; }
       commands.add(command.trim());

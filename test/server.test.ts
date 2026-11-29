@@ -188,6 +188,33 @@ test('plan approval restores linked follow-ups and reuses them on repeated creat
   assert.equal((await store.listTasks(project)).length, 3);
 });
 
+test('Ready task detail counts landings between its checked base and Ready', async t => {
+  const { dir, store, json } = await fixture(t, () => ({ workerEnabled: false }));
+  const project = await store.getProject('ibird-react');
+  const at = '2026-01-02T12:00:00.000Z';
+  const git = (...args: string[]) => promisify(execFile)('git', args, {
+    cwd: dir, env: { ...process.env, GIT_COMMITTER_DATE: at, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' },
+  });
+  await git('init', '-q', '-b', 'main');
+  const commit = async (title: string) => {
+    await git('-c', 'user.name=Foreman Test', '-c', 'user.email=test@localhost', 'commit', '-q', '--allow-empty', '-m', title);
+    return (await git('rev-parse', 'HEAD')).stdout.trim();
+  };
+  const base = await commit('Checked base');
+  const ready = await store.createTask(project.id, { title: 'Review the change', request: '' });
+  await store.updateTask(ready.id, task => ({ ...task, state: 'ready', base }));
+  const included = await store.createTask(project.id, { title: 'Work already in the checked base', request: '' });
+  await store.updateTask(included.id, task => ({ ...task, state: 'done', landed_commit: base }));
+  const detail = async () => (await json(`/api/tasks/${ready.id}?view=overview`)).data;
+  assert.equal((await detail()).base_behind, undefined);
+  const newer = await commit('Newer work');
+  const landed = await store.createTask(project.id, { title: 'Earlier accepted work', request: '' });
+  const done = await store.updateTask(landed.id, task => ({ ...task, state: 'done', landed_commit: newer }));
+  const readyAt = new Date(Date.parse(done.updated) + 1000).toISOString();
+  await store.appendEvent(ready.id, { t: readyAt, type: 'ready', text: 'Ready for review.', data: { from: 'checking', to: 'ready' } });
+  assert.deepEqual((await detail()).base_behind, { name: project.base, at, landings: 1 });
+});
+
 test('HTTP lifecycle creates, plans, approves, checks, retries and accepts a task', async t => {
   const { store, dir, base, json, fetch } = await fixture(t);
   const created = await json('/api/projects/ibird-react/tasks', 'POST', {

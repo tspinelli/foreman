@@ -86,7 +86,11 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     if (!allowed.includes(action) || task.state === 'done' || action === 'accept' && task.state !== 'ready') state = undefined;
     if (task.feature_work.action === 'finish' && action === 'ready' && task.state === 'landing') state = 'ready';
   }
-  if (state === 'ready' && !task.kind && task.gates?.some(g => !['passed', 'skipped'].includes(g.status))) state = undefined;
+  const resolvedFiles = action === 'ready' && task.state === 'landing' && !task.kind && !task.feature_work &&
+    task.landing?.checks_pending === false ? task.landing.resolved_files : undefined;
+  const resolvedLanding = Boolean(resolvedFiles?.length);
+  if (resolvedLanding) state = 'ready';
+  if (state === 'ready' && !task.kind && task.gates?.some(g => !['passed', 'skipped'].includes(g.status) && !(resolvedLanding && g.status === 'overridden'))) state = undefined;
   if (['resolve-myself', 'use-resolution'].includes(action) && (!task.merge_review || action === 'use-resolution' && task.merge_review.approved)) state = undefined;
   if (!state) return { ok: false, error: { code: 'INVALID_ACTION', message: `That action is not available while the task is ${task.state}.` } };
   const landingFix = action === 'retry' && task.needs_you_reason.startsWith(landingCheckStop) ? task.landing?.failed_check ?? task.worker?.landing_fix : undefined;
@@ -115,6 +119,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const choice = action === 'choose' ? note!.trim() : action === 'retry' && !ownerNote ? task.retry_choice : undefined;
   const resumeArbitration = action === 'choose' && Object.values(task.arbitration ?? {}).some(entry => entry.phase === 'decision') && arbitrationChoice(choice) >= 0;
   const updated: Task = { ...task, state, needs_you, needs_you_reason: reason, updated: now,
+    ...(resolvedFiles?.length ? { landing: undefined, result: [`An agent merged newer work into ${resolvedFiles.join(', ')}. Review the change in Changes, then Accept.`, task.result].filter(Boolean).join('\n\n') } : {}),
     ...(action === 'start-planning' && task.lane === 'fast' ? { lane: 'full' as const, size: 'medium' as const, steps: ['plan', 'code', 'check'] as Task['steps'] } : {}),
     ...(action === 'wait-for' && task.state === 'planning' ? { plan: '' } : {}),
     ...(action === 'plan-ready' ? { replan: undefined } : {}),

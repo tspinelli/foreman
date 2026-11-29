@@ -56,12 +56,6 @@ export function baseCheckLandingQueue(tasks: readonly Readonly<Task>[], active: 
   const activeFirst = (a: Task, b: Task) => Number(active.has(b.id)) - Number(active.has(a.id));
   const landings = tasks.filter(task => task.state === 'landing').sort((a, b) => activeFirst(a, b) || landingOrder(a, b));
   const reservations = new Map<string, Task>();
-  for (const task of tasks) {
-    if (!task.base_check_priority || !['checking', 'ready', 'landing'].includes(task.state)) continue;
-    const prior = reservations.get(task.project);
-    if (!prior || task.base_check_priority < prior.base_check_priority!) reservations.set(task.project, task);
-  }
-  // Let the existing queue drain, then leave the next landing position with the task being checked.
   const ahead = (landing: Task, check: Task) =>
     active.has(landing.id) || landingQueuedAt(landing) <= check.base_check_priority!;
   const held = (landing: Task) => {
@@ -77,11 +71,6 @@ export function baseCheckLandingQueue(tasks: readonly Readonly<Task>[], active: 
     return landings.filter(other => landingKey(other) === landingKey(task)).sort((a, b) =>
       activeFirst(a, b) || Number(Boolean(held(a))) - Number(Boolean(held(b))));
   }, wait(task: Task) {
-    if (task.state === 'checking' && task.base_check_priority &&
-        (reservations.get(task.project)?.id !== task.id ||
-          landings.some(landing => landing.project === task.project && ahead(landing, task)))) {
-      return 'Waiting for earlier project landings before refreshing and checking again.';
-    }
     if (task.state === 'landing' && held(task)) return reservations.get(task.project)?.state === 'ready'
       ? 'Waiting for the task first in line to be accepted.' : 'Waiting for the task first in line to finish checking or land.';
   } };
@@ -96,7 +85,7 @@ export async function revertLandingProblem(store: ForemanStore, reverts: NonNull
 
 // A batch lands on the project base, so feature stories and feature work land one by one.
 const batchEligible = (task: Task) => !task.reverts && !task.feature && !task.feature_work && !task.proposal_id && !task.merge_review &&
-  !task.landing?.review_head && !task.landing?.isolate && !task.landing?.conflict && !task.landing?.batch &&
+  !task.landing?.review_head && !task.landing?.isolate && !task.landing?.conflict && !task.landing?.batch && !task.landing?.resolved_files &&
   !task.gates?.some(gate => gate.status === 'overridden') && !task.trying?.running &&
   Boolean(task.base && task.branch && task.worktree);
 
@@ -272,7 +261,7 @@ interface TaskLandingHost extends Pick<LandingHost, 'store' | 'task' | 'event'> 
   checks(ctx: Context, project: Project, cwd: string, base: string, origin: 'landing-check', newFiles?: string[], options?: { strict: boolean; testBase?: string }): Promise<Check[]>;
   save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
   move(ctx: Context, action: 'stuck' | 'ready' | 'landed', note?: string): Promise<Task>;
-  resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[]): Promise<boolean>;
+  resolveConflict(ctx: Context, project: Project, task: Task, base: string, files: string[], beforeCommit?: () => Promise<void>): Promise<boolean>;
   reviewText(root: string, file: string): Promise<Buffer>;
   featureUpdates: FeatureUpdates;
   isControlError(error: unknown): boolean;
@@ -314,7 +303,7 @@ export async function resumeMerge(host: MergeHost, ctx: Context, task: Task, bas
     const head = review?.head ?? task.landing!.review_head!;
     if (await run(['rev-parse', 'HEAD']) !== head) throw new Error('The task branch moved during review. Restore the reviewed task commit before retrying');
     if (await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).catch(() => '')) await run(['merge', '--abort']);
-    task = await host.save(ctx, current => ({ ...current, merge_review: undefined, landing: { checks_pending: true, isolate } }));
+    task = await host.save(ctx, current => ({ ...current, merge_review: undefined, landing: { checks_pending: true, isolate, resolved_files: current.landing?.resolved_files } }));
   }
   const conflicts = await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U'], signal);
   if (conflicts) {
@@ -416,13 +405,18 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
         let changes = false;
         try { await git(task.worktree!, ['merge-base', '--is-ancestor', fetched, 'HEAD'], signal); } catch { changes = true; }
         // Persist before merging: checks must still run after a conflict or a restart.
-        if (changes) task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: true, isolate } }));
+        if (changes) task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: true, isolate, resolved_files: task.landing?.resolved_files } }));
         try { await landingCommand(host.store, ctx.id, 'merge', () => git(task.worktree!, ['merge', '--no-edit', fetched], signal), { project: project.id, branch: project.repo + ':' + task.branch }); }
         catch (error) {
           const files = (await git(task.worktree!, ['diff', '--name-only', '--diff-filter=U', '-z'], signal)).split('\0').filter(Boolean);
           if (!files.length) throw error;
-          if (!await host.resolveConflict(ctx, project, task, base, files)) return;
-          await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). An agent merged both changes; checks are running again.`);
+          // Save the review requirement before committing so a restart preserves it.
+          const beforeCommit = feature ? undefined : async () => {
+            task = await host.save(ctx, current => ({ ...current, landing: { ...current.landing, checks_pending: true,
+              resolved_files: [...new Set([...(current.landing?.resolved_files ?? []), ...files])] } }));
+          };
+          if (!await host.resolveConflict(ctx, project, task, base, files, beforeCommit)) return;
+          await host.event(ctx.id, 'landing-resolved', `The latest ${base} changed the same file${files.length > 1 ? 's' : ''} (${files.join(', ')}). An agent merged both changes. ${feature ? 'Checks are running again.' : 'After checks pass, the task returns to Ready for you to review and accept.'}`);
         }
         let featureChecks: NonNullable<NonNullable<Task['feature_work']>['checks']> = [];
         if (feature || isolate || task.landing?.checks_pending || fullSuite(project)) {
@@ -445,9 +439,14 @@ export async function landTask(host: TaskLandingHost, ctx: Context, project: Pro
             }));
           }
           if (failed) { await checkStopped(failed, fetched); return; }
-          task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate } }));
+          task = await host.save(ctx, task => ({ ...task, landing: { checks_pending: false, isolate, resolved_files: task.landing?.resolved_files } }));
         }
         await host.task(ctx);
+        if (task.landing?.resolved_files?.length) {
+          await host.save(ctx, current => ({ ...current, base: fetched }));
+          await host.move(ctx, 'ready');
+          return;
+        }
         if (finishing) {
           const tree = await run(['rev-parse', 'HEAD^{tree}']);
           if (await run(['write-tree']) !== tree) throw new Error('The checks left staged changes in the feature copy');

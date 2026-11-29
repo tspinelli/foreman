@@ -227,7 +227,7 @@ export interface Task {
   jira_pending?: { build: string; reason: string };
   check_merge?: boolean;
   base_check_priority?: string;
-  build?: string; land_first?: boolean; landing_queued_at?: string; landing?: { review_head?: string; isolate?: boolean; checks_pending: boolean; failed_check?: { gate: string; failure: string; extra: string; base: string; command?: string } };
+  build?: string; land_first?: boolean; landing_queued_at?: string; landing?: { review_head?: string; resolved_files?: string[]; isolate?: boolean; checks_pending: boolean; failed_check?: { gate: string; failure: string; extra: string; base: string; command?: string } };
   tests_spent_ms?: number; tests_budget_minutes?: number;
   worker?: WorkerCheckpoint;
 }

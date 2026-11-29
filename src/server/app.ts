@@ -946,7 +946,21 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       } : undefined;
       const feature_review = task.feature_work?.action === 'finish'
         ? await featureReview(store, await store.getProject(task.project), task.feature_work.branch, task) : undefined;
-      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
+      let base_behind;
+      if (task.state === 'ready' && task.base && !task.kind && !task.feature && !task.feature_work) {
+        const project = await store.getProject(task.project);
+        const date = await git(project.repo, ['show', '-s', '--format=%cI', '--end-of-options', task.base, '--'], AbortSignal.timeout(5000)).catch(() => '');
+        if (Number.isFinite(Date.parse(date))) {
+          const at = new Date(date).toISOString();
+          const landings = (await store.listTaskSummaries(task.project, row => row.state === 'done' && Boolean(row.landed_commit) &&
+            row.landed_commit !== task.base && !row.feature && row.feature_work?.action !== 'sync' && row.updated > at)).filter(Boolean).length;
+          if (landings) {
+            const name = project.base || (await resolveBase(project.repo, AbortSignal.timeout(5000)).catch(() => undefined))?.name;
+            if (name) base_behind = { name, at, landings };
+          }
+        }
+      }
+      return send(res, { task: { ...task, ...staged }, landing_position, feature_review, base_behind, recommendation, plan_approval, can_move_to_feature, task_features, review_rounds, review_note, test_review_notes, category_info: taskCategory(task), categories: TASK_CATEGORIES, events: visibleEvents, latest_events: activity.slice(-4), runs: history ? runs : [], reviews: visibleReviews, ...(task.from_research ? { research_title: (await store.getTask(task.from_research)).title } : {}) });
     }
     if ((match = path.match(/^\/api\/tasks\/([^/]+)\/reviews\/([^/]+)\/findings\/([^/]+)\/wrong$/)) && method === 'POST') {
       const [, id, rid, fid] = match;

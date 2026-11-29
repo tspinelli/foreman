@@ -189,8 +189,8 @@ for (const mode of ['passes', 'fails', 'conflicts', 'known baseline failure'] as
   const landed = mode === 'fails' || mode === 'conflicts' ? [tasks[0], tasks[2]] : tasks;
   const commits = execFileSync('git', ['--git-dir', remote, 'log', '--reverse', '--format=%B', `${base}..main`], { encoding: 'utf8' });
   assert.deepEqual([...commits.matchAll(/^Foreman task (.+)$/gm)].map(match => match[1]), landed.map(task => task.id));
-  // The failed batch falls back to individual landing, including the check after the automatic fix.
-  assert.equal((await readFile(runs, 'utf8')).trim().split('\n').length, mode === 'fails' ? 12 : mode === 'known baseline failure' ? 2 : 1);
+  // A failed batch runs 3 checks for the batch, 5 for individual landing, and 3 for the automatic fix.
+  assert.equal((await readFile(runs, 'utf8')).trim().split('\n').length, mode === 'fails' ? 11 : mode === 'known baseline failure' ? 2 : 1);
   for (const task of landed) {
     const current = finished.find((item: typeof f.task) => item.id === task.id);
     assert.equal(current.state, 'done');
@@ -403,6 +403,11 @@ for (const scenario of ['resolved', 'markers left', 'already stuck', 'sensitive'
     assert.match((await f.state('stuck')).needs_you_reason, /conflict markers remain in answer.js/);
     assert.equal((await f.store.readRuns(f.task.id)).length, runs + 2);
     await f.store.transition(f.task.id, 'retry', 'resolve-now');
+  }
+  if (scenario !== 'sensitive') {
+    const resolved = await f.state('ready');
+    assert.equal(resolved.base, base);
+    assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   }
   await f.state('done');
   assert.equal((await f.store.readRuns(f.task.id)).length, runs + (scenario === 'markers left' ? 3 : scenario === 'sensitive' ? 2 : 1));

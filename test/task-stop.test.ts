@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { busyStop, movedBaseStop, movedLandingStop, nextTry, operatorHiccup, restartStop, taskStop } from '../src/core/task-stop.ts';
+import { busyStop, movedLandingStop, nextTry, operatorHiccup, restartStop, taskStop } from '../src/core/task-stop.ts';
 import { transition } from '../src/core/transitions.ts';
 import { ForemanError, ownerActions, type Task, type TaskEvent } from '../src/core/types.ts';
 import { fixture } from './context-fixture.ts';
@@ -77,7 +77,6 @@ test('each hiccup uses its declared retry steps and then gives up', () => {
     { reason: 'Ran out of its token budget.', kind: 'token-budget', tries: [/Gave the task two million more tokens and tried again\.$/], exhausted: single, budget: { minutes: 10, tokens: 2_000_100 } },
     { reason: restartStop, kind: 'restart', tries: [/Picked up the interrupted task again\.$/], exhausted: single },
     { reason: busyStop, kind: 'busy', tries: [/Put the check back in line to try again\.$/], exhausted: single },
-    { reason: movedBaseStop, kind: 'base-moved', tries: [/automatic refresh 1 of 2/, /automatic refresh 2 of 2/, /Waiting for earlier project landings/], exhausted: /Foreman refreshed 3 times this attempt/, data: { base_check_exhausted: true } },
     { reason: movedLandingStop, kind: 'push-moved', landing: true, tries: [/Tried again on the latest work\.$/], exhausted: single },
     { reason: network, kind: 'network', landing: true, tries: [/about 30 seconds\.$/, /about 3 minutes\.$/], exhausted: /The network still did not respond after two retries/, data: { landing_network: 'exhausted' } },
     { reason: network, kind: 'network', tries: [/Tried again after a temporary connection failure\.$/], exhausted: single },
@@ -91,21 +90,19 @@ test('each hiccup uses its declared retry steps and then gives up', () => {
       const stop = transition(current, 'stuck', row.reason);
       assert.ok(stop.ok);
       const result = taskStop(current, stop, history);
-      const finalWait = row.kind === 'base-moved' && i === 2;
-      assert.equal(result.event.type, finalWait ? 'base-check-wait' : row.kind === 'push-moved' ? 'landing-retry' : 'hiccup-retried');
+      assert.equal(result.event.type, row.kind === 'push-moved' ? 'landing-retry' : 'hiccup-retried');
       assert.equal(result.event.data.hiccup, row.kind);
       assert.match(result.event.text, line);
       assert.equal(result.task.state, current.state);
       assert.equal(result.task.needs_you, false);
-      assert.equal(result.task.base_check_priority, finalWait ? stop.event.t : undefined);
       assert.deepEqual(result.task.budget, 'budget' in row ? row.budget : task.budget);
       if (landing && row.kind === 'network') {
         assert.deepEqual(result.task.worker?.landing_network_retry, { attempts: i + 1, at: Date.parse(stop.event.t) + [30_000, 180_000][i] });
         assert.equal(result.event.data.landing_network, true);
       }
       history.push(result.event);
-      // Replacing the worker or clearing the landing reservation does not renew the allowance.
-      current = { ...result.task, base_check_priority: undefined, worker: { ...task.worker! } };
+      // Replacing the worker does not renew the allowance.
+      current = { ...result.task, worker: { ...task.worker! } };
     }
     const stop = transition(current, 'stuck', row.reason);
     assert.ok(stop.ok);
