@@ -48,7 +48,8 @@ test('steering during checking continues coding and restarts gates without fix r
   const messages = await f.store.readChat('task', ready.id);
   assert.equal(messages.find(m => m.reply_to === message.id)?.text, 'I will continue with 42.');
   const events = await f.store.readEvents(ready.id);
-  assert.deepEqual(events.filter(e => e.type === 'gate-started').map(e => e.data.gate), ['tests', 'check-0', 'review', 'tests', 'check-0', 'review', 'security']);
+  const started = events.filter(e => e.type === 'gate-started').map(e => e.data.gate);
+  assert.deepEqual([started.slice(0, 3).sort(), started.slice(3, 6).sort(), started.slice(6)], [['check-0', 'review', 'tests'], ['check-0', 'review', 'tests'], ['security']]);
   for (const expected of [`You: ${text}`, 'Passed your message to the agent.', 'Checking again after your message.']) assert.ok(events.some(e => e.text === expected));
   assert.equal(execFileSync('git', ['-C', ready.worktree!, 'status', '--porcelain'], { encoding: 'utf8' }).trim(), '');
 });

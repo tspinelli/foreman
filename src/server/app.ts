@@ -1,6 +1,5 @@
 import { savePageCheckVerdict } from './page-check.ts';
 import { machinePage } from './machine-page.ts';
-import { moveMachineJob } from '../worker/machine-jobs.ts';
 import { learnedIsolation } from '../core/test-isolation.ts';
 import { checkAdmission, runningChecks } from '../worker/build-queue.ts';
 import { createFeature, listFeatures, featureAction, featureReview } from './features.ts';
@@ -232,9 +231,8 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
         .then(([settings, tasks]) => providerState(store, settings, false, tasks)),
       records, alerts.notices(),
     ]);
-    const modern = (await store.readSettings()).scheduler === 'new';
-    const schedulerWarnings = [schedulerNotice(store), ...(modern ? providerQueueNotices(store) : [])].filter(Boolean).map(text => ({ kind: 'machine', text, href: '/machine' }));
-    const schedulerWaiting = modern ? liveScheduler(store).waitingTasks() : [];
+    const schedulerWarnings = [schedulerNotice(store), ...providerQueueNotices(store)].filter(Boolean).map(text => ({ kind: 'machine', text, href: '/machine' }));
+    const schedulerWaiting = liveScheduler(store).waitingTasks();
     const now = Date.now(), today = new Date(now).setHours(0, 0, 0, 0);
     const [healthView, staged, cuts] = await Promise.all([
       health.view(waiting), stages.board(overview, taskSummary, tasks, today, now),
@@ -330,14 +328,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
     }
     if (path === '/api/machine/front' && method === 'POST') {
       const { id } = await body(req);
-      const settings = await store.readSettings();
-      if (settings.scheduler === 'new') {
-        if (typeof id !== 'string' || !liveScheduler(store).moveToFront(id)) throw new ForemanError('This job is no longer waiting. Pick another waiting job.', 409);
-        stream.refreshOverview();
-        return send(res, { ok: true, scheduler: 'new' });
-      }
-      if (typeof id !== 'string' || !moveMachineJob(store, id)) throw new ForemanError('This job is no longer waiting. Pick another waiting job.', 409);
-      return send(res, { ok: true });
+      if (typeof id !== 'string' || !liveScheduler(store).moveToFront(id)) throw new ForemanError('This job is no longer waiting. Pick another waiting job.', 409);
+      stream.refreshOverview();
+      return send(res, { ok: true, scheduler: 'new' });
     }
     if (path === '/api/machine/costs' && method === 'GET') return send(res, await machineCosts(store));
     if (path === '/api/machine' && method === 'GET') return send(res, await machineReport(store));

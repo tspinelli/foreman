@@ -101,7 +101,7 @@ function warningsPanel(alerts) {
     }, "No warnings are listed yet. Keep this page open for the next reading.")}`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, scheduler = "old", scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [] }) {
+export function renderMachine({ now, reading, running = [], waiting = [], history, scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [] }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
@@ -117,12 +117,12 @@ export function renderMachine({ now, reading, running = [], waiting = [], histor
       return `<div>${jobLabel(job)}</div><span>${cores(job.cores)}, ${memory(job.bytes)}</span><span>${duration(now - job.at)} running. Usual time: ${duration(usual == null ? null : usual * 1000)}.</span>`;
     }, "Nothing is running. Jobs will appear here as they start."))}
     ${scheduler_notice ? `<p class="hint" role="status">${esc(scheduler_notice)}</p>` : ""}
-    ${scheduler === "new" ? card("Agent turns", list(provider_levels, ({ agent, level, running, until }) =>
+    ${card("Agent turns", list(provider_levels, ({ agent, level, running, until }) =>
       `<strong>${agent === "claude" ? "Claude" : "Codex"}</strong><span>${esc(running)} running. ${level === null ? "No learned limit for this hour." : `Current level is ${esc(level)} at once.`}${until > now ? " Waiting for the provider to accept new turns." : ""}</span>`,
-      "Agent levels will appear when the scheduler loads them.")) : ""}
-    ${card("Waiting", `${waiting.length ? `<p class="hint">${scheduler === "new" ? "Move one waiting job to the front of the queue. It starts when its resources are free." : "Moving a job to the front requires the new scheduler. You can switch in Settings."}</p>` : ""}
+      "Agent levels will appear when the scheduler loads them."))}
+    ${card("Waiting", `${waiting.length ? `<p class="hint">Move one waiting job to the front of the queue. It starts when its resources are free.</p>` : ""}
       ${list(waiting, job => `<div>${jobLabel(job)}</div><span>${esc(job.reason)}</span>
-        ${scheduler === "new" && job.front ? `<span class="hint">At the front</span>` : `<button type="button" class="quiet" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}"${scheduler === "new" ? "" : " disabled"}>Move to front</button>`}`,
+        ${job.front ? `<span class="hint">At the front</span>` : `<button type="button" class="quiet" data-machine-front="${esc(job.id)}" aria-label="Move to front: ${esc(job.label)}">Move to front</button>`}`,
       "No jobs are waiting for the scheduler.")}`)}
     ${card("Last 24 hours", `${chart(history, reading?.logicalCores)}
       <p>Average utilisation while work was available: <strong>${percent(history.utilization)}</strong></p>
@@ -183,8 +183,8 @@ export const machine = {
           await api("/api/alerts", { method: "POST", body: { id: button.dataset.alertId, action } });
           feedback.textContent = action === "silence" ? "Messages silenced." : action === "unsilence" ? "Messages turned back on." : "Trial marked as seen.";
         } else {
-          const result = await api("/api/machine/front", { method: "POST", body: { id: button.dataset.machineFront } });
-          feedback.textContent = result.scheduler === "new" ? "Moved to the front of the queue." : "The old scheduler is active. The queue order has not changed.";
+          await api("/api/machine/front", { method: "POST", body: { id: button.dataset.machineFront } });
+          feedback.textContent = "Moved to the front of the queue.";
         }
       } catch (error) {
         feedback.textContent = error.message;

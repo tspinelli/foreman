@@ -4,6 +4,7 @@ import { writeFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
+import { liveScheduler } from '../src/worker/scheduler-admission.ts';
 import { fixture, until } from './worker-fixture.ts';
 
 test('backlog tasks wait until released and attached links reach the prompt', async t => {
@@ -57,12 +58,13 @@ test('released backlog tasks take worker slots in priority order', async t => {
   const f = await fixture(t, 'hang');
   await f.store.editTask(f.task.id, { backlog: true });
   const second = await f.store.createTask('trial', { title: 'Priority task', request: 'hang', backlog: true });
-  await f.store.orderBacklog('trial', [second.id, f.task.id]);
-  await f.store.writeSettings({ ...await f.store.readSettings(), concurrency: 1 });
+  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
+  liveScheduler(f.store, async () => ({ cores: 0.5, memory: 16 }));
   await f.store.editTask(f.task.id, { backlog: false });
   await f.store.editTask(second.id, { backlog: false });
   await f.start();
-  await until(async () => (await f.store.readRuns(second.id)).length);
+  const [first] = await until(async () => (await f.store.readRuns(second.id)).length && await f.store.readRuns(second.id));
+  assert.equal(first.step, 'code');
   assert.equal((await f.store.readRuns(f.task.id)).length, 0);
 });
 

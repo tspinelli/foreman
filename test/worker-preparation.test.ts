@@ -8,6 +8,7 @@ import { StuckOperator } from '../src/server/operator.ts';
 import { TryManager } from '../src/worker/try.ts';
 import { transition } from '../src/core/transitions.ts';
 import { taskDiff } from '../src/server/diff.ts';
+import { liveScheduler } from '../src/worker/scheduler-admission.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
 
 test('scenario: ibird-0038 adopts the generated lock and checks the answered dependency decision', async t => {
@@ -238,16 +239,24 @@ test('Build gate skips JavaScript, fixes compiler errors, and stops on machine e
 `);
     f.git('add', '.'); f.git('commit', '-qm', 'Add the build stub');
     await f.store.writeProject({ ...await f.store.getProject('trial'), build_gate: { enabled: true, command: `"${process.execPath}" compile.cjs` } });
-    let releasing = false;
-    await f.start(false, { releasing: () => releasing });
-    if (mode === 'release') {
-      await until(async () => existsSync(started));
-      releasing = true;
-      await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.data.wait_kind === 'release' && event.text === 'Waiting for the release to finish'));
-      assert.equal((await f.store.getTask(f.task.id)).build_runs, undefined);
-      await writeFile(resume, '');
-      releasing = false;
-    }
+    const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
+    if (mode === 'release') liveScheduler(f.store, async () => ({ cores: 9, memory: 32 }));
+    const release = mode === 'release' ? await acquireBuildSlot('release', AbortSignal.timeout(10000), undefined, {
+      kind: 'release', shadow: { store: f.store, project: null, kind: 'release' },
+    }) : undefined;
+    try {
+      await f.start();
+      if (release) {
+        await until(async () => {
+          const events = await f.store.readEvents(f.task.id);
+          const build = events.findIndex(event => event.type === 'gate-started' && event.data.gate === 'build');
+          return build >= 0 && events.slice(build).some(event => event.data.wait_kind === 'machine' && event.text === 'Waiting for a free core (the Mac is busy)');
+        });
+        assert.equal((await f.store.getTask(f.task.id)).build_runs, undefined);
+        assert.equal(existsSync(started), false);
+        await writeFile(resume, '');
+      }
+    } finally { await release?.(); }
     const task = await f.state(mode === 'disk' ? 'stuck' : 'ready');
     const gate = task.gates!.find(gate => gate.key === 'build')!;
     if (mode === 'javascript') {

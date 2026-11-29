@@ -12,6 +12,7 @@ import { isolationFiles, learnedIsolation } from '../src/core/test-isolation.ts'
 import { useLearnedRules } from '../src/worker/learned-rules.ts';
 import { confirmNodeFailures } from '../src/worker/test-isolation.ts';
 import { recordTestUpdates } from '../src/worker/test-updates.ts';
+import { liveScheduler } from '../src/worker/scheduler-admission.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
 
 for (const scenario of ['add-skip justify-skip', 'add-skip unchanged-fix', 'manual justify-skip', 'manual uncommitted justify-skip', 'fix-round fix-skip justify-skip', 'fix-round fix-skip justify-skip omit-reason']) {
@@ -152,28 +153,41 @@ process.exit(1);
   const command = `${process.execPath} check.js`;
   await f.store.writeProject({ ...await f.store.getProject('trial'), share: ['.env'], checks: [command], gates: { types: command } });
   await f.start(); const task = await f.state(regression ? 'stuck' : 'ready');
-  const gate = task.gates!.find(g => g.key === 'types')!;
+  // Verify runs both gates (same command) side by side; whichever fails first stops the other, and each gate has its own two fix rounds.
+  const gate = task.gates!.find(g => regression ? g.status === 'failed' : g.key === 'types')!;
   assert.equal(gate.status, regression ? 'failed' : 'passed');
   assert.match(gate.detail, regression ? /^1 new problem: .*TS1003/ : /^No new problems \(2 were already there before this change\)\.$/);
-  assert.equal((await f.store.readRuns(f.task.id)).length, regression ? 3 : 1);
+  const runs = await f.store.readRuns(f.task.id);
+  const rounds = (list: typeof runs, key: string) => list.filter(run => run.fix_gate === key).map(run => run.fix_round);
+  const other = gate.key === 'types' ? 'check-0' : 'types', upToTwo = /^\[(1(,2)?)?\]$/;
+  // One coding run, then only fix rounds: exactly two for the failed gate, at most two for the other gate.
+  assert.equal(runs[0].fix_gate, undefined);
+  assert.equal(gate.rounds, regression ? 2 : 0);
+  assert.deepEqual(rounds(runs, gate.key), regression ? [1, 2] : []);
+  assert.match(JSON.stringify(rounds(runs, other)), regression ? upToTwo : /^\[\]$/);
+  assert.equal(runs.length, 1 + rounds(runs, gate.key).length + rounds(runs, other).length);
   if (!regression) assert.equal(task.gates!.find(g => g.key === 'check-0')!.detail, gate.detail);
-  const results = (await f.store.readEvents(task.id)).filter(e => e.data.gate === 'types' && ['check-passed', 'check-failed', 'gate-finished'].includes(e.type));
-  assert.equal(results.length, regression ? 3 : 1);
+  const results = (await f.store.readEvents(task.id)).filter(e => (regression ? ['types', 'check-0'] : ['types']).includes(e.data.gate) && ['check-passed', 'check-failed', 'gate-finished'].includes(e.type));
+  assert.equal(results.length, runs.length);
   assert.ok(results.every(e => e.text.includes(gate.detail) && !e.text.includes(f.root)));
   assert.equal(f.git('worktree', 'list', '--porcelain').match(/worktree /g)?.length, 2);
   if (regression) {
-    const fix = (await f.store.readRuns(task.id)).find(run => run.fix_gate === 'types');
-    assert.ok(fix, 'Expected a fix round for the types gate');
+    const fix = (await f.store.readRuns(task.id)).find(run => run.fix_gate);
+    assert.ok(fix, 'Expected a fix round for the failed gate');
     const prompt = (await f.store.readRunFiles(task.id, fix.run)).prompt;
     assert.match(prompt, /\(a\) Expected changes[\s\S]*\(b\) Possible bugs[\s\S]*TS1003[\s\S]*\(c\) Unrelated[\s\S]*TS1001[\s\S]*TS1002/);
     assert.match(task.needs_you_reason, /Some failures here also fail without this change or passed when re-run; Try again re-runs the checks\./);
     await f.store.transition(task.id, 'retry');
     await f.state('stuck');
-    assert.equal((await f.store.readRuns(task.id)).length, 3);
+    const retried = await f.store.readRuns(task.id);
+    // Try again gives the gate that used its two fix rounds no third one.
+    assert.deepEqual(rounds(retried, gate.key), [1, 2]);
+    assert.match(JSON.stringify(rounds(retried, other)), upToTwo);
+    assert.equal(retried.length, 3 + rounds(retried, other).length);
     await f.store.writeProject({ ...await f.store.getProject('trial'), checks: ['exit 0'], gates: { types: 'exit 0' } });
     await f.store.transition(task.id, 'retry');
     await f.state('ready');
-    assert.equal((await f.store.readRuns(task.id)).length, 3);
+    assert.equal((await f.store.readRuns(task.id)).length, retried.length);
   }
 });
 
@@ -391,7 +405,7 @@ for (const moved of [false, true]) test(`scenario: accepted work reaches landing
     }
     assert.ok((await f.store.transition(ready.id, 'accept')).ok);
     if (moved) {
-      await until(async () => (await f.store.readEvents(ready.id)).some(e => e.type === 'activity' && e.text === 'Waiting to run the tests after merging newer work.'), 10000);
+      await until(async () => (await f.store.readEvents(ready.id)).some(e => e.type === 'activity' && e.text === `Waiting for a check for ${blocker.id} to release its shared resources.`), 10000);
       assert.equal((await f.store.getTask(ready.id)).state, 'landing');
       assert.match(f.git('ls-remote', 'origin', 'refs/heads/main'), new RegExp('^' + f.git('rev-parse', 'HEAD')));
     } else {
@@ -498,14 +512,15 @@ exit 1`;
 
 test('scenario: setup can pass another project’s running check while checks still take turns', async t => {
   const f = await fixture(t, 'Fix answer.js', true, 'touch .fake-prepared');
+  liveScheduler(f.store, async () => ({ cores: 1.5, memory: 16 }));
   const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
   const release = await acquireBuildSlot('other-0001', AbortSignal.timeout(10000), undefined, {
-    kind: 'task-check', project: 'other', label: 'a check for other-0001',
+    kind: 'task-check', project: 'other', label: 'a check for other-0001', shadow: { store: f.store, project: 'other', kind: 'test' },
   });
   try {
     await f.start();
     await until(async () => (await f.store.readEvents(f.task.id)).some(event =>
-      event.text === 'Waiting its turn: a check for other-0001 is running, 0 ahead'), 15000);
+      event.text === 'Waiting for a free core (the Mac is busy)'), 15000);
     const task = await f.store.getTask(f.task.id);
     assert.equal(task.state, 'checking');
     assert.ok(existsSync(join(task.worktree!, '.fake-prepared')));
@@ -515,13 +530,13 @@ test('scenario: setup can pass another project’s running check while checks st
 
 test('scenario: checks waiting for the test lane leave task slots and time budgets free', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
-  await f.store.writeSettings({ ...await f.store.readSettings(), concurrency: 2, heavy_at_once: 1 });
+  liveScheduler(f.store, async () => ({ cores: 1.5, memory: 16 }));
   const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
   const release = await acquireBuildSlot('other-0001', AbortSignal.timeout(10000), undefined, {
-    kind: 'task-check', project: 'other', label: 'a check for other-0001',
+    kind: 'task-check', project: 'other', label: 'a check for other-0001', shadow: { store: f.store, project: 'other', kind: 'test' },
   });
   const waiting = async (id: string) => (await f.store.readEvents(id)).some(event =>
-    event.type === 'activity' && event.data.wait_kind === 'queue');
+    event.type === 'activity' && event.data.wait_kind === 'machine' && event.text === 'Waiting for a free core (the Mac is busy)');
   const queue = async (title: string) => {
     const task = await f.store.createTask('trial', { title, request: f.task.request, backlog: true });
     return f.store.updateTask(task.id, task => ({ ...task, backlog: false, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: f.task.plan }));
@@ -533,8 +548,8 @@ test('scenario: checks waiting for the test lane leave task slots and time budge
     ids.push((await queue('Second change')).id);
     await until(() => waiting(ids[1]));
     ids.push((await queue('Third change')).id);
-    await until(async () => (await f.store.readEvents(ids[2])).some(event =>
-      event.text === 'Waiting its turn: a check for other-0001 is running, 2 ahead'), 10000);
+    await until(() => waiting(ids[2]), 10000);
+    for (const id of ids) assert.equal((await f.store.getTask(id)).state, 'checking');
     assert.ok(!(await f.store.readEvents(ids[2])).some(event => event.text === 'Waiting for another task to finish before starting.'));
 
     const { worker, budget } = await f.store.getTask(f.task.id);
@@ -589,14 +604,14 @@ test('scenario: restarting discards a running check and charges the replay once'
   const worker = await f.start();
   const running = await until(async () => {
     const task = await f.store.getTask(f.task.id);
-    return existsSync(marker) && task.worker?.process && task.worker;
+    return existsSync(marker) && task.worker?.verify_processes?.length && task.worker;
   }, timeout);
   const before = running.spent_ms;
   const updateTask = f.store.updateTask.bind(f.store);
   let checkpointSpent: number | undefined;
   t.mock.method(f.store, 'updateTask', async (...args: Parameters<typeof updateTask>) => {
     const task = await updateTask(...args);
-    if (task.worker?.process?.pid === running.process.pid) checkpointSpent ??= task.worker.spent_ms;
+    if (task.worker?.verify_processes?.some(process => process.pid === running.verify_processes[0].pid)) checkpointSpent ??= task.worker.spent_ms;
     return task;
   });
   await new Promise(resolve => setTimeout(resolve, 1250));
@@ -618,6 +633,7 @@ test('scenario: restarting discards a running check and charges the replay once'
 test('project check suites wait for one another when enabled', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 2 });
+  liveScheduler(f.store, async () => ({ cores: 16, memory: 64 }));
   const marker = join(f.root, 'check-marker');
   const finish = join(f.root, 'finish-check');
   const project = await f.store.getProject('trial');
@@ -633,7 +649,7 @@ test('project check suites wait for one another when enabled', async t => {
     await until(async () => {
       if (!existsSync(marker)) return false;
       const events = [...await f.store.readEvents(f.task.id), ...await f.store.readEvents(second.id)];
-      return events.some(e => e.text.startsWith('Waiting its turn: a check for ') && e.text.endsWith('is running, 0 ahead'));
+      return events.some(e => e.text.startsWith('Waiting for a check for ') && e.text.endsWith('to release its shared resources.'));
     });
   } finally { await writeFile(finish, ''); }
   await f.state('ready');

@@ -260,7 +260,7 @@ export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
   const kind = options.lightKind ?? 'agent';
   const admissionSignal = options.interrupt ? AbortSignal.any([options.signal, options.interrupt]) : options.signal;
   const store = options.costStore && 'readSettings' in options.costStore ? options.costStore as ForemanStore : undefined;
-  const levels = store && (await store.readSettings()).scheduler === 'new' ? await providerLevels(store) : undefined;
+  const levels = store ? await providerLevels(store) : undefined;
   const hold = levels && (() => {
     const { blocked, until } = levels.view(options.agent);
     if (!blocked) return;

@@ -272,5 +272,6 @@ test('a small sensitive change runs ordered command gates, full logs and isolate
   assert.ok(runs.slice(1).every(r => r.agent !== ready.agent));
   const security = (await f.store.readRunFiles(ready.id, runs.at(-1)!.run)).prompt;
   assert.match(security, /security problems only/); assert.doesNotMatch(security, /Corrected the answer|ES modules/);
-  assert.deepEqual((await f.store.readEvents(ready.id)).filter(e => e.type === 'gate-started').map(e => e.data.gate), ['types', 'lint', 'tests', 'review', 'security']);
+  const started = (await f.store.readEvents(ready.id)).filter(e => e.type === 'gate-started').map(e => e.data.gate);
+  assert.deepEqual([started.slice(0, 4).sort(), started.slice(4)], [['lint', 'review', 'tests', 'types'], ['security']]);
 });

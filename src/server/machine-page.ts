@@ -84,16 +84,14 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
 
 export async function machinePage(store: ForemanStore) {
   const now = Date.now();
-  // Use the configured scheduler even when the worker is off.
-  const { scheduler = 'old' } = await store.readSettings();
   const [costs, projects, levels] = await Promise.all([
     machineCosts(store), store.listProjects(),
-    scheduler === 'new' ? providerLevels(store) : undefined,
+    providerLevels(store),
   ]);
   const jobs = currentJobs(store);
-  if (scheduler === 'new') jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
-  return { now, scheduler, scheduler_notice: schedulerNotice(store),
-    reading_error: scheduler === 'new' ? liveScheduler(store).readingError() : undefined, reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
-    ...costs, provider_levels: levels && (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
+  jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
+  return { now, scheduler_notice: schedulerNotice(store),
+    reading_error: liveScheduler(store).readingError(), reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
+    ...costs, provider_levels: (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
     projects: projects.map(({ id, name }) => ({ id, name })) };
 }

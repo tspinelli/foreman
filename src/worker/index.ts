@@ -30,8 +30,8 @@ import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
 import { podLine, podsToMove, readPodFacts } from './pods.ts';
 import { prepareCopy, buildDirectory, PreparationError, inspectPreparation, preparationErrorLine } from './preparation.ts';
-import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskStart, watchLegacyTaskWait, releaseBlocksNewWork } from './task-shadow.ts';
-import { MachineStillBusy, busyReason, maxMachineWait, observeCheck, overloaded, readMachine, retryBusyCheck, sample, trackLight } from './machine.ts';
+import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskStart, releaseBlocksNewWork } from './task-shadow.ts';
+import { MachineStillBusy, observeCheck, retryBusyCheck, sample } from './machine.ts';
 import { acquireBuildSlot, recoverCheckActivity, type BuildRelease } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
 import { randomUUID } from 'node:crypto';
@@ -214,10 +214,8 @@ export class Worker {
   #pass = new WorkerPass();
   #finishedProposals = new FinishedProposals();
   #paused = false;
-  #nextStart = 0;
   #nextProviderCheck = 0;
   #nextSample = 0;
-  #taskWaits = new Map<string, { since: number; reason?: string; untrack: () => void }>();
   #cleaned = new Set<string>();
   #unlandedChecked = new Map<string, Task['state']>();
   #cleanup?: Promise<unknown>;
@@ -266,8 +264,7 @@ export class Worker {
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
     await this.#improvements.stop(); while (this.#pumping) await new Promise(resolve => setTimeout(resolve, 5));
     for (const ctx of this.#active.values()) ctx.controller.abort(new Interrupted('Foreman stopped.'));
-    for (const waiting of this.#taskWaits.values()) waiting.untrack();
-    this.#taskWaits.clear(); pruneShadowTasks(this.store, new Set(), new Set(), this.#active);
+    pruneShadowTasks(this.store, new Set(), new Set(), this.#active);
     await this.#cleanup; await this.#nightly.stop();
     for (const chat of this.#chats.values()) chat.controller.abort();
     await Promise.allSettled([...this.#active.values()].map(ctx => ctx.promise).concat([...this.#chats.values()].map(chat => chat.promise))); await stopProjectMaps(this.store);
@@ -281,7 +278,7 @@ export class Worker {
   #featureUpdates = new FeatureUpdates();
   async #pump(): Promise<void> {
     if (this.#closed || this.#pumping) return;
-    if (!this.#pass.begin(Boolean(this.#active.size || this.#chats.size || this.#improvements.active.size || this.#taskWaits.size), this.#pollMs * 4)) return;
+    if (!this.#pass.begin(Boolean(this.#active.size || this.#chats.size || this.#improvements.active.size), this.#pollMs * 4)) return;
     this.#pumping = true;
     try {
       let [tasks, settings] = await Promise.all([this.store.listTasks(), this.store.readSettings()]);
@@ -406,12 +403,9 @@ export class Worker {
         availability = await providerState(this.store, settings, false, tasks);
         this.#nextProviderCheck = Date.now() + 15 * 60000;
       }
-      const modern = settings.scheduler === 'new', capacity = modern ? Infinity : settings.concurrency ?? 3;
-      const working = () => [...this.#active.values()].filter(ctx => ctx.building === undefined).length;
-      const scheduled = tasks.map(task => task.state === 'queued' && this.#active.has(task.id) ? { ...task, state: 'running' as const } : task);
       const eligible = new Set<string>(), shadowEligible = new Set<string>(), candidates: Task[] = [];
       const landingQueue = baseCheckLandingQueue(tasks, this.#active);
-      for (const task of taskStartOrder(settings, tasks)) {
+      for (const task of taskStartOrder(tasks)) {
         if (this.#closed || this.#paused) break;
         if (task.backlog && ['inbox', 'queued'].includes(task.state) || !activeStates.includes(task.state) || this.#active.has(task.id) || this.#chats.has(`task:${task.id}`) || waiting.has(task.id)) continue;
         if (waitingForFeatureUpdate(task, tasks)) continue;
@@ -446,7 +440,6 @@ export class Worker {
           await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
           await this.#event(task.id, 'overlap-clear', 'The shared files no longer require a wait.');
         }
-        if (!modern && task.state !== 'landing' && Date.now() < this.#nextStart) { this.#pass.keepPolling(); eligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the next task start interval.'); continue; }
         const pause = task.worker?.pause;
         if (pause && pause.until > Date.now()) {
           this.#pass.keepPolling();
@@ -459,38 +452,16 @@ export class Worker {
           if (availability.codex.problem === 'ceiling' && !availability.codex.until)
             availability = await routingState(this.store, settings, preferred, true, availability);
           const choice = usableRule(settings, project, step, task.size, preferred, availability, Date.now(), this.#authGraceMs);
-          if (!('use' in choice) || pause.reason?.includes('retry model limit') && availability[pause.agent].problem) { if (modern && availability[pause.agent].problem === 'limit') providerQueued(this.store, pause.agent, availability[pause.agent].until); shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the agent provider.'); continue; }
+          if (!('use' in choice) || pause.reason?.includes('retry model limit') && availability[pause.agent].problem) { if (availability[pause.agent].problem === 'limit') providerQueued(this.store, pause.agent, availability[pause.agent].until); shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the agent provider.'); continue; }
         }
         if (this.#closed || this.#paused) break;
-        if (modern) { this.#pass.keepPolling(); eligible.add(task.id); candidates.push(task); continue; }
-        if (task.state === 'landing') { if ((await this.store.readSettings()).scheduler !== 'new') await this.#launch(task); else this.#pass.request(); continue; }
+        this.#pass.keepPolling();
         eligible.add(task.id);
-        const held = this.#taskWaits.get(task.id);
-        const full = working() >= capacity;
-        const reading = full ? undefined : await readMachine();
-        const busy = reading && overloaded(reading);
-        const since = held?.since || Date.now();
-        if (full || busy && Date.now() - since < maxMachineWait) { await watchLegacyTaskWait(this.store, task, full ? 'Task slots are full.' : busyReason(reading!));
-          const reason = full ? 'capacity' : 'pressure';
-          if (held?.reason !== reason) {
-            const entry = held ?? { untrack: trackLight('agent', 'task ' + task.id, true).untrack, since: 0 };
-            this.#taskWaits.set(task.id, { ...entry, since: full ? 0 : since, reason });
-            await this.store.activity(task.id, full ? 'Waiting for another task to finish before starting.' : busyReason(reading!), true, full ? undefined : 'machine');
-          }
-          continue;
-        }
-        held?.untrack();
-        this.#taskWaits.delete(task.id);
-        if (held) await this.store.activity(task.id, 'Starting this task.', true);
-        if ((await this.store.readSettings()).scheduler === 'new') { this.#pass.request(); break; }
-        await this.#launch(task, busy ? 0 : undefined);
-        if (task.state === 'queued' && this.#active.has(task.id)) scheduled.unshift({ ...task, state: 'running' });
-        this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
+        candidates.push(task);
       }
-      for (const [id, held] of this.#taskWaits) if (!eligible.has(id)) { held.untrack(); this.#taskWaits.delete(id); }
       pruneShadowTasks(this.store, eligible, shadowEligible, this.#active);
       if (!this.#closed && !this.#paused) await admitTaskStarts(this.store, candidates, task => this.#launch(task));
-      if (!this.#closed && !this.#paused) await this.#improvements.pump(capacity - working());
+      if (!this.#closed && !this.#paused) await this.#improvements.pump(Infinity);
       this.#nightly.pump(this.store, tasks, () => !this.#closed && !this.#paused && !this.#active.size && !this.#chats.size && !this.#improvements.active.size && !this.releasing?.() && !tasks.some(task => task.trying?.running || task.state !== 'inbox' && activeStates.includes(task.state) && !task.backlog));
     } catch (error) {
       // Keep the scheduler alive if an owner is halfway through a hand edit.
@@ -538,9 +509,8 @@ export class Worker {
     if (!message.waiting_reason) await status(next());
     const availability = await routingState(this.store, settings, preferred);
     const choice = usableRule(settings, project, step, task?.size, preferred, availability, Date.now(), this.#authGraceMs);
-    const waiting = !('use' in choice) ? choice.why : settings.scheduler !== 'new' && this.#chats.size - 1 >= 3 ? 'Waiting for other chat replies to finish.' : undefined;
-    if (!('use' in choice) || waiting) {
-      if (waiting) await status(waiting);
+    if (!('use' in choice)) {
+      if (choice.why) await status(choice.why);
       return;
     }
     const rule = task && choice.why ? fallbackRule(settings, project, step, task.size, preferred, taskCategory(task).category) : choice.use;
@@ -636,7 +606,7 @@ export class Worker {
     if (outcome.parser.pause) {
       const pause = { agent: rule.agent, kind: outcome.parser.pause.kind, until: outcome.parser.pause.until ?? Date.now() + 15 * 60000 };
       if (pause.kind === 'auth') await recordProviderProbe(this.store, settings, rule.agent, { installed: true, version: availability[rule.agent].version, signed_in: false });
-      if (settings.scheduler !== 'new' || pause.kind === 'auth') await this.store.pauseChat(rule.agent, { ...pause, since: Date.now() });
+      if (pause.kind === 'auth') await this.store.pauseChat(rule.agent, { ...pause, since: Date.now() });
       if (session) { session.session_id = receipt.session_id || session.session_id; session.agent = rule.agent; session.model = rule.model; session.pause = pause; await this.store.writeChatSession(id, session); }
       // Decision discussion never changes task.md, even on a subscription pause.
       const current = await this.store.readSettings();
@@ -906,14 +876,6 @@ export class Worker {
         await this.#stopScreenshots(ctx, attempt.gate, 'the task copy has unsaved changes. Inspect and resolve them before trying again.', undefined, true);
       }
       task = await this.#save(ctx, current => { delete current.snapshot_update!.inspect; return current; });
-    }
-    // Keep the provider limit available after this task clears its checkpoint to retry.
-    const previousPause = task.worker?.pause;
-    if (previousPause?.kind === 'limit' && !previousPause.reason && previousPause.until > Date.now() && (await this.store.readSettings()).scheduler !== 'new') {
-      const shared = (await this.store.chatPauses())[previousPause.agent];
-      if (!shared || shared.until <= Date.now() || shared.kind === 'limit' && shared.until < previousPause.until) {
-        await this.store.pauseChat(previousPause.agent, previousPause);
-      }
     }
     if (task.kind) { await this.#research(ctx, project, task); return; }
     if (task.state === 'landing') {
@@ -1776,15 +1738,14 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (failure) {
       const since = Date.now();
       if (failure.kind === 'auth') await recordProviderProbe(this.store, settings, rule.agent, { installed: true, version: availability[rule.agent].version, signed_in: false });
-      if (settings.scheduler !== 'new' || failure.kind === 'auth') await this.store.pauseChat(rule.agent, { kind: failure.kind, until: failure.until ?? since + 15 * 60000, since });
+      if (failure.kind === 'auth') await this.store.pauseChat(rule.agent, { kind: failure.kind, until: failure.until ?? since + 15 * 60000, since });
     }
     if (!outcome || failure) {
       const current = await this.store.readSettings();
       const state = await routingState(this.store, current, rule, reviewing);
       const retry = usableRule(current, project, configuredStep, task.size, rule, state, Date.now(), optional ? 0 : this.#authGraceMs);
       if (!('use' in retry)) return this.#waitForProvider(ctx, rule.agent, state, retry, optional);
-      if (!optional && failure?.kind === 'limit' && settings.scheduler !== 'new') return this.#pause(ctx, rule.agent, failure);
-      if (failure?.kind === 'limit' && settings.scheduler === 'new' && !state[rule.agent].problem && !retry.why)
+      if (failure?.kind === 'limit' && !state[rule.agent].problem && !retry.why)
         return this.#pause(ctx, rule.agent, { kind: 'limit', until: Date.now() + 1000 }, 'Waiting for another provider turn.');
       if (!retried) return this.#agentTurn(ctx, project, step, cwd, originalExtra, continuation, instructionsOnly, optional, true, dependencyRetry, gitRetry);
       if (optional) throw new Error(state[rule.agent].why);
@@ -1798,7 +1759,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     return value;
   }
   async #waitForProvider(ctx: Context, agent: Agent, state: Awaited<ReturnType<typeof providerState>>, choice: { wait: number; why: string } | { none: true; why: string }, optional: boolean): Promise<never> {
-    if ((await this.store.readSettings()).scheduler === 'new' && state[agent].problem === 'limit') providerQueued(this.store, agent, state[agent].until);
+    if (state[agent].problem === 'limit') providerQueued(this.store, agent, state[agent].until);
     if (optional) throw new Error(choice.why);
     const resets = Object.values(state).flatMap(provider => provider.until ? [provider.until] : []);
     const until = 'wait' in choice ? choice.wait : resets.length ? Math.min(...resets) : Date.now() + 15 * 60000;
@@ -1821,7 +1782,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         if (output.exit && onFailure) { await onFailure(); ctx.controller.signal.throwIfAborted(); }
         return output;
       },
-        ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); }, output => !tests || Boolean(tests.node && (!confirmFiles || !failedTestFiles(tests, output, cwd).length)), async () => (await this.store.readSettings()).scheduler === 'new');
+        ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await this.store.activity(ctx.id, reason, true, 'machine'); }, output => !tests || Boolean(tests.node && (!confirmFiles || !failedTestFiles(tests, output, cwd).length)), async () => true);
       if (result.load_related) {
         const retry = result.load_related;
         if (!retry.retried && origin === 'task-check') throw new MachineStillBusy();
@@ -1996,7 +1957,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     const fork = await taskForkPoint(project, task, ctx.controller.signal);
     const updates = await recordTestUpdates(task, project, pending.before_commit!, fork, result, true, ctx.controller.signal);
     const phase = task.arbitration?.[pending.gate as ReviewGate]?.phase;
-    const parallel = (await this.store.readSettings()).scheduler === 'new';
+    const parallel = true;
     const unchangedReview = phase !== 'scoped' && phase !== 'final' && !changed && pending.kind === 'review' && !await corrected();
     await this.#save(ctx, task => {
       task.test_updates = updates.length ? updates : undefined;
@@ -2109,7 +2070,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         source = 'chat';
         task = await this.#refreshScreenshotEvidence(ctx, task);
         task = await this.#recordWeakening(ctx, project, task, source);
-        if ((await this.store.readSettings()).scheduler === 'new') await this.#saveRemainingChanges(ctx, task);
+        await this.#saveRemainingChanges(ctx, task);
         await this.#event(ctx.id, 'check-restarted', 'Checking again after your message.');
       }
       const files = await changedFiles(task, project, ctx.controller.signal);
@@ -2127,7 +2088,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const pending = task.gates!.filter(g => !['passed', 'skipped'].includes(g.status));
       if (!pending.length) return;
       const host = { store: this.store, releasing: this.releasing, gateSave: this.#gateSave.bind(this), event: this.#event.bind(this), runReview: this.#runReview.bind(this), shell: this.#shell.bind(this), runCheck: this.#runCheck.bind(this), stopScreenshots: this.#stopScreenshots.bind(this), baselineProblems: this.#baselineProblems.bind(this), confirmProblems: this.#confirmProblems.bind(this), updateScreenshots: this.#updateScreenshots.bind(this), buildCommand };
-      const parallel = (await this.store.readSettings()).scheduler === 'new';
+      const parallel = true;
       const firstReview = pending.find(g => g.key === 'review' || g.key === 'security');
       const gates = parallel ? pending.filter(g => !['review', 'security'].includes(g.key) || g === firstReview) : pending.slice(0, 1);
       let preparation: Promise<unknown> | undefined;

@@ -6,8 +6,7 @@ import { readMachineReading } from './machine-readings.ts';
 import { scheduleJobs, type SchedulerBudget, type SchedulerDecision, type SchedulerJob } from './scheduler.ts';
 import { schedulerWaitMessage, taskFromLabel } from './machine-jobs.ts';
 
-type Mode = 'old' | 'new';
-type Notice = 'scheduler-idle' | 'scheduler-fallback' | 'scheduler-error' | 'machine-reading';
+type Notice = 'scheduler-idle' | 'scheduler-error' | 'machine-reading';
 type Entry = {
   label: string; task: string | null; running: boolean; children: number;
   needs: SchedulerJob; reason: string; blocked?: string;
@@ -15,24 +14,20 @@ type Entry = {
 type Services = {
   now: () => number;
   budget: () => Promise<SchedulerBudget>;
-  mode: () => Promise<Mode>;
-  fallBack: () => Promise<boolean>;
   notice: (text: string, kind: Notice, recovered?: boolean) => void;
   clearNotice?: () => void;
 };
 
 export class SchedulerAdmission {
   #parent = new AsyncLocalStorage<Entry>();
-  #mode: Mode = 'old';
   #jobs = new Map<string, Entry>();
   #front?: string;
   #idleSince?: number;
   #warned = false;
-  #newIdleSince?: number;
   #error?: string;
   #readingOutage?: { since: number; noticed: boolean; error: string };
   #reportedErrors = new Map<string, string>();
-  #refresh?: Promise<Mode>;
+  #refresh?: Promise<'new'>;
   #budget?: SchedulerBudget;
 
   private readonly services: Services;
@@ -113,7 +108,7 @@ export class SchedulerAdmission {
       })), this.services.now(), undefined, true);
   }
 
-  #resetIdle() { this.#idleSince = this.#newIdleSince = undefined; this.#warned = false; }
+  #resetIdle() { this.#idleSince = undefined; this.#warned = false; }
 
   #reportError(message: string, error: unknown) {
     const reason = message + '. ' + String(error).split('\n')[0];
@@ -127,56 +122,43 @@ export class SchedulerAdmission {
     return this.#refresh;
   }
 
-  async #update(): Promise<Mode> {
-    let mode = this.#mode;
-    let readable = true;
+  async #update(): Promise<'new'> {
     try {
-      mode = this.#mode = await this.services.mode();
-      this.#reportedErrors.delete('The scheduler could not read its setting');
-    }
-    catch (error) {
-      this.#reportError('The scheduler could not read its setting', error);
+      this.#budget = await this.services.budget();
+    } catch (error) {
       this.#budget = undefined;
-      readable = false;
+      const now = this.services.now();
+      const detail = String(error).split('\n')[0];
+      const reason = 'Foreman could not measure the Mac. ' + detail;
+      const outage = this.#readingOutage ??= { since: now, noticed: false, error: reason };
+      outage.error = reason;
+      this.#error = 'The new scheduler could not measure available resources. ' + detail;
+      if (!outage.noticed && now - outage.since >= 120_000) {
+        outage.noticed = true;
+        const since = new Date(outage.since).toLocaleString();
+        const waiting = [...new Set([...this.#jobs.values()].filter(job => !job.running).map(job => job.label))];
+        const jobs = waiting.length ? `Waiting: ${waiting.join(', ')}.` : 'No jobs are waiting.';
+        this.services.notice(`Foreman has been unable to measure the Mac’s available resources since ${since}. ${jobs}`, 'machine-reading');
+      }
     }
-    if (mode === 'new' && readable) {
+    if (this.#budget) {
+      this.readingRecovered();
+      this.#error = undefined;
       try {
-        this.#budget = await this.services.budget();
+        for (const result of this.#decisions()) {
+          const job = this.#jobs.get(result.id);
+          if (job) job.reason = result.start ? 'The job fits the available resources and is waiting to start.' : result.reason;
+        }
+        this.#reportedErrors.delete('The new scheduler could not measure available resources');
       } catch (error) {
         this.#budget = undefined;
-        const now = this.services.now();
-        const detail = String(error).split('\n')[0];
-        const reason = 'Foreman could not measure the Mac. ' + detail;
-        const outage = this.#readingOutage ??= { since: now, noticed: false, error: reason };
-        outage.error = reason;
-        this.#error = 'The new scheduler could not measure available resources. ' + detail;
-        if (!outage.noticed && now - outage.since >= 120_000) {
-          outage.noticed = true;
-          const since = new Date(outage.since).toLocaleString();
-          const waiting = [...new Set([...this.#jobs.values()].filter(job => !job.running).map(job => job.label))];
-          const jobs = waiting.length ? `Waiting: ${waiting.join(', ')}.` : 'No jobs are waiting.';
-          this.services.notice(`Foreman has been unable to measure the Mac’s available resources since ${since}. ${jobs}`, 'machine-reading');
-        }
-      }
-      if (this.#budget) {
-        this.readingRecovered();
-        this.#error = undefined;
-        try {
-          for (const result of this.#decisions()) {
-            const job = this.#jobs.get(result.id);
-            if (job) job.reason = result.start ? 'The job fits the available resources and is waiting to start.' : result.reason;
-          }
-          this.#reportedErrors.delete('The new scheduler could not measure available resources');
-        } catch (error) {
-          this.#budget = undefined;
-          this.#reportError('The new scheduler could not measure available resources', error);
-        }
+        this.#reportError('The new scheduler could not measure available resources', error);
       }
     }
     const waiting = [...this.#jobs.values()].filter(job => !job.running);
     if (!waiting.length || [...this.#jobs.values()].some(job => job.running && !job.children)) {
       this.#resetIdle();
-      return mode;
+      return 'new';
     }
     const now = this.services.now();
     this.#idleSince ??= now;
@@ -186,19 +168,7 @@ export class SchedulerAdmission {
       this.services.notice(`Foreman has work waiting and no jobs running for two minutes. ${waiting[0].label}. ${reason}`, 'scheduler-idle');
       this.#warned = true;
     }
-    this.#newIdleSince = mode === 'new' ? this.#newIdleSince ?? now : undefined;
-    if (this.#newIdleSince !== undefined && now - this.#newIdleSince >= 600_000) {
-      try {
-        if (await this.services.fallBack()) {
-          this.services.notice(`Foreman switched back to the old scheduler after ten minutes without a job starting. ${reason}`, 'scheduler-fallback');
-          this.#resetIdle();
-          return this.#mode = 'old';
-        }
-      } catch (error) {
-        this.#reportError('Foreman could not switch back to the old scheduler', error);
-      }
-    }
-    return mode;
+    return 'new';
   }
 }
 
@@ -228,9 +198,7 @@ export function liveScheduler(store: ForemanStore, budget = () => reader(store))
     };
     scheduler = new SchedulerAdmission({
       now: Date.now,
-      mode: async () => (await store.readSettings()).scheduler ?? 'old',
       budget,
-      fallBack: () => store.restoreOldScheduler(),
       clearNotice,
       notice: (text, kind, recovered) => {
         if (kind === 'machine-reading') {

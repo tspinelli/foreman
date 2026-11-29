@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { fixture, until, retryModels } from './worker-fixture.ts';
+import { providerWaitReason } from '../src/worker/provider-levels.ts';
 
 test('stuck retry always executes in the same worktree with a fresh session', async t => {
   const f = await fixture(t, 'no-change', true); await f.start(); const stuck = await f.state('stuck');
@@ -169,8 +170,8 @@ test('two allowance ceilings park the task until the first reset', async t => {
 });
 
 test('subscription limit preserves state and resumes without owner action', async t => {
-  const f = await fixture(t, 'pause-once', true); await f.start(); await f.state('ready');
-  const events = await f.store.readEvents(f.task.id); assert.ok(events.some(e => e.type === 'limit-paused')); assert.ok(events.some(e => e.type === 'limit-resumed'));
+  const f = await fixture(t, 'pause-once', true); await f.start(); const ready = await f.state('ready');
+  const events = await f.store.readEvents(f.task.id); assert.ok(events.some(e => e.text.startsWith(providerWaitReason('codex')))); assert.equal(ready.state, 'ready');
 });
 
 test('cancel terminates a live process before cleaning its branch and worktree', async t => {
@@ -241,18 +242,6 @@ test('restart waits for an unverifiable surviving process group instead of launc
   assert.equal((await f.store.readRuns(f.task.id)).length, 1);
   process.kill(-old.pid!, 'SIGTERM');
   await f.state('ready'); assert.equal((await f.store.readRuns(f.task.id)).length, 2);
-});
-
-test('configured concurrency holds the second task until a running slot is released', async t => {
-  const f = await fixture(t, 'hang', true); const settings = await f.store.readSettings();
-  await f.store.writeSettings({ ...settings, concurrency: 1 });
-  const second = await f.store.createTask('trial', { title: 'Second answer', request: 'Fix answer.js' });
-  await f.store.updateTask(second.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
-  await f.start(); await until(async () => (await f.store.readRunFiles(f.task.id, 1)).transcript.includes('hanging-session'));
-  await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal((await f.store.readRuns(second.id)).length, 0);
-  await f.store.transition(f.task.id, 'cancel');
-  await until(async () => (await f.store.getTask(second.id)).state === 'ready');
 });
 
 test('a task uses an available reviewer when the configured provider fails an upgrade check', async t => {

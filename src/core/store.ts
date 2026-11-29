@@ -285,14 +285,6 @@ export class ForemanStore {
     settings = this.#workLimits(settings);
     return withLock(join(this.root, 'settings'), async () => { await this.#write(await this.path('foreman.json'), JSON.stringify(settings, null, 2) + '\n'); return settings; });
   }
-  async restoreOldScheduler() {
-    return withLock(join(this.root, 'public-settings'), () => withLock(join(this.root, 'settings'), async () => {
-      const latest = await this.readSettings();
-      if (latest.scheduler !== 'new') return false;
-      await this.#write(await this.path('foreman.json'), JSON.stringify({ ...latest, scheduler: 'old' }, null, 2) + '\n');
-      return true;
-    }));
-  }
   async writeTuningSettings(patch: Pick<Settings, 'model_rules_by_category' | 'auto_tune'>): Promise<void> {
     await withLock(join(this.root, 'settings'), async () => {
       const latest = { ...await this.readSettings(), ...patch };

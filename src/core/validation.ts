@@ -78,7 +78,6 @@ export function settingsFile(value: any, catalog?: ModelCatalog): asserts value 
   validFile(value?.tailscale_login === undefined || typeof value.tailscale_login === 'string', 'settings');
   validFile(value?.proxy_address === undefined || proxyAddress(value.proxy_address), 'settings');
   validFile(value?.allowed_sign_in === undefined || typeof value.allowed_sign_in === 'string', 'settings');
-  validFile(value?.scheduler === undefined || value.scheduler === 'old' || value.scheduler === 'new', 'settings');
   validFile(value?.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'settings');
   validFile(value?.folders === undefined || Array.isArray(value.folders) && value.folders.every((f: any) => object(f) && typeof f.name === 'string' && strings(f.projects)), 'settings');
   validFile(value?.project_order === undefined || strings(value.project_order), 'settings');

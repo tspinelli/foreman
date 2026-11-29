@@ -9,7 +9,7 @@ import { timeMachineAdvice } from './disk-health.ts';
 const day = 86_400_000;
 const reviewDays = 3;
 export const cacheByteLimit = 25_000_000_000;
-export const schedulerAlerts = ['scheduler-idle', 'scheduler-fallback', 'scheduler-error'] as const;
+export const schedulerAlerts = ['scheduler-idle', 'scheduler-error'] as const;
 type Definition = { title: string; measure: string; action: string; version: number; trial?: boolean; rule?: boolean; lastSeenOnly?: boolean };
 type Sample = { firing: boolean; value?: string; text?: string };
 type Trial = { startedAt: number; endedAt?: number; reason?: 'seen' | 'quiet'; days: string[]; count: number; text?: string };
@@ -37,7 +37,6 @@ export class Alerts {
       ['learned-run-alone', { title: 'Learned rule: tests that run alone', measure: 'Last learned file', action: "Undo a file in the project's settings if it should not run alone.", version: 1, trial: true, rule: true }],
       ['cleanup-failed', { title: 'Cache cleanup failed', measure: 'Cleanup result', action: 'Open Settings, then Health check and Disk space, for the error and the project storage controls.', version: 1 }],
       ['scheduler-idle', { title: 'Jobs waiting while the scheduler is idle', measure: 'Limit 2 minutes with work waiting', action: 'Open Machine to see what the waiting jobs need.', version: 1 }],
-      ['scheduler-fallback', { title: 'Scheduler switched back', measure: 'Limit 10 minutes without a job starting', action: 'Open Machine to see why jobs are waiting.', version: 1 }],
       ['machine-reading', { title: 'Machine readings unavailable', measure: 'Limit 2 minutes without readings', action: 'Open Machine to see the latest reading and waiting jobs.', version: 1 }],
       ['scheduler-error', { title: 'Scheduler error', measure: 'Scheduler operation', action: 'Open Machine to see the scheduler message and waiting jobs.', version: 1 }],
       ['provider-turns', { title: 'Provider agent turns', measure: 'Provider wait', action: 'Nothing to do.', version: 1, lastSeenOnly: true }],

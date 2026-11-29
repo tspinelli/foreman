@@ -1,4 +1,4 @@
-import type { ForemanStore, Settings, Task } from '../core/index.ts';
+import type { ForemanStore, Task } from '../core/index.ts';
 import { landingKey } from './landing.ts';
 import { declaredNeeds, shadowJobNeeds, type Job } from './job-needs.ts';
 
@@ -57,11 +57,9 @@ function taskJob(task: Task): Omit<Job, 'store'> {
   return { project: task.project, kind, resource: kind === 'merge' ? landingKey(task) : task.branch };
 }
 
-export function taskStartOrder(settings: Settings, tasks: Task[]) {
-  return [...tasks].reverse().sort(settings.scheduler !== 'new'
-    ? (a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity)
-    : (a, b) => declaredNeeds(taskJob(a)).rank - declaredNeeds(taskJob(b)).rank
-      || Date.parse(a.landing_queued_at ?? a.created) - Date.parse(b.landing_queued_at ?? b.created));
+export function taskStartOrder(tasks: Task[]) {
+  return [...tasks].reverse().sort((a, b) => declaredNeeds(taskJob(a)).rank - declaredNeeds(taskJob(b)).rank
+    || Date.parse(a.landing_queued_at ?? a.created) - Date.parse(b.landing_queued_at ?? b.created));
 }
 
 export async function admitTaskStarts(store: ForemanStore, candidates: Task[], launch: (task: Task) => Promise<void>) {
@@ -81,13 +79,6 @@ export function runTaskStart<T>(store: ForemanStore, task: Task, work: () => T) 
   return admission.run(work);
 }
 
-export function watchLegacyTaskWait(store: ForemanStore, task: Task, reason: string) {
-  taskShadow(store, task, 'wait', reason);
-  const admission = taskStart(store, task);
-  admission.wait(reason);
-  return admission.poll();
-}
-
 export function releaseBlocksNewWork(store: ForemanStore, releasing?: () => unknown) {
-  return async () => (await store.readSettings()).scheduler !== 'new' && Boolean(releasing?.());
+  return async () => false;
 }

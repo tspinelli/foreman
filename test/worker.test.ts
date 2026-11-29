@@ -471,10 +471,9 @@ for (const request of ['report-decision', 'report-options']) test(request + ' wa
   assert.ok((await f.state('done')).result.includes(waiting.decision.report));
   assert.ok((await f.store.readEvents(waiting.id)).some(e => e.data.action === 'nothing-to-land'));
 });
-for (const scheduler of ['old', 'new'] as const) test('scenario: a pending restart lets queued work start while a command runs (' + scheduler + ')', async t => {
+test('scenario: a pending restart lets queued work start while a command runs (new)', async t => {
   const f = await fixture(t, 'Fix answer.js', true, 'case "$PWD" in *-0001) touch .fake-setup-started; until test -f .fake-setup-continue; do sleep 0.05; done;; esac');
   liveScheduler(f.store, async () => ({ cores: 4, memory: 16 }));
-  await f.store.writeSettings({ ...await f.store.readSettings(), scheduler });
   const worker = await f.start();
   const updater = new SelfUpdate(f.store, { enabled: false });
   const server = createServer(f.store, { worker, workerEnabled: false, selfUpdate: updater });
@@ -483,29 +482,19 @@ for (const scheduler of ['old', 'new'] as const) test('scenario: a pending resta
     const { worktree } = await f.store.getTask(f.task.id);
     return worktree && existsSync(join(worktree, '.fake-setup-started'));
   });
-  if (scheduler === 'old') {
-    const job = machineJobs(f.store).find(job => job.label === 'Task ' + f.task.id);
-    assert.equal(job?.waiting, false);
-  }
+  const job = machineJobs(f.store).find(job => job.label === 'Task ' + f.task.id);
+  assert.equal(job?.waiting, false);
   assert.equal(await updater.options.idle!(false), false);
   assert.equal(worker.live().paused, false);
   const queued = await f.store.createTask('trial', { title: 'Waiting task', request: 'Fix answer.js' });
   await f.store.updateTask(queued.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.' }));
-  await until(async () => worker.live().active.includes(queued.id), scheduler === 'new' ? 5000 : undefined);
-  if (scheduler === 'new') {
-    await f.store.writeSettings({ ...await f.store.readSettings(), scheduler: 'old' });
-    const { worktree } = await f.store.getTask(f.task.id);
-    assert.ok(worktree);
-    assert.ok(worker.live().active.includes(f.task.id));
-    await writeFile(join(worktree, '.fake-setup-continue'), '');
-    await f.state('ready');
-    assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 1);
-    return;
-  }
+  await until(async () => worker.live().active.includes(queued.id), 5000);
   assert.equal(await updater.options.idle!(true), true);
-  await worker.stop();
-  await f.store.writeProject({ ...await f.store.getProject('trial'), setup: '' });
-  await f.start();
+  assert.equal(worker.live().paused, true);
+  const { worktree } = await f.store.getTask(f.task.id);
+  assert.equal(worktree, join(f.root, 'worktrees', 'trial', f.task.id));
+  assert.deepEqual([...worker.live().active].sort(), [f.task.id, queued.id].sort());
+  await writeFile(join(worktree, '.fake-setup-continue'), '');
   await f.state('ready');
   assert.equal((await f.store.readRuns(f.task.id)).filter(run => run.step === 'code').length, 1);
 });
@@ -513,7 +502,7 @@ for (const scheduler of ['old', 'new'] as const) test('scenario: a pending resta
 test('scenario: eight preparations start during a test, including setup for another project', async t => {
   const { store } = await fixture(t);
   liveScheduler(store, async () => ({ cores: 6, memory: 16 }));
-  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new', heavy_at_once: 1 });
+  await store.writeSettings({ ...await store.readSettings(), heavy_at_once: 1 });
   const signal = AbortSignal.timeout(5000);
   const releaseTest = await acquireBuildSlot('trial-check', signal, undefined, {
     shadow: { store, project: 'trial', kind: 'test' }, kind: 'task-check', project: 'trial',
@@ -536,7 +525,6 @@ test('scenario: eight preparations start during a test, including setup for anot
 test('scenario: a pending restart holds new-scheduler checks until the hold clears', async t => {
   const { store } = await fixture(t);
   liveScheduler(store, async () => ({ cores: 4, memory: 16 }));
-  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
   checkAdmission.set(store.root, () => true);
   try {
     const signal = AbortSignal.timeout(5000);
@@ -557,11 +545,11 @@ test('scenario: a pending restart holds new-scheduler checks until the hold clea
   } finally { checkAdmission.delete(store.root); }
 });
 
-test('scenario: an accepted task starts while queued checks spend no time budget, then switching back preserves work', async t => {
+test('scenario: an accepted task starts while queued checks spend no time budget', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   let cores = 4;
   const scheduler = liveScheduler(f.store, async () => ({ cores, memory: 16 }));
-  await f.store.writeSettings({ ...await f.store.readSettings(), scheduler: 'new', concurrency: 1, heavy_at_once: 1 });
+  await f.store.writeSettings({ ...await f.store.readSettings(), concurrency: 1, heavy_at_once: 1 });
   const worker = await f.start();
   await f.state('ready');
   cores = 1.5;
@@ -581,8 +569,6 @@ test('scenario: an accepted task starts while queued checks spend no time budget
     assert.equal(waiting.state, 'checking');
     assert.equal(waiting.worker?.spent_ms, before.worker?.spent_ms);
     await f.store.updateTask(queued.id, task => ({ ...task, budget: before.budget }));
-    await f.store.writeSettings({ ...await f.store.readSettings(), scheduler: 'old' });
-    assert.ok(worker.live().active.includes(queued.id));
   } finally { await hold(); }
   await f.state('done');
   await until(async () => (await f.store.getTask(queued.id)).state === 'ready');
@@ -598,7 +584,6 @@ test('scenario: a fix marked Land this first lands ahead of waiting quick and re
   await f.store.writeProject({ ...await f.store.getProject('trial'), base: 'main',
     gates: { tests: 'node --test {files}', tests_full_at_landing: true },
   });
-  await f.store.writeSettings({ ...await f.store.readSettings(), scheduler: 'new' });
   liveScheduler(f.store, async () => ({ cores: 4, memory: 16 }));
   const ids: string[] = [];
   for (const [index, title] of ['Regular change', 'Quick change', 'Fix the landing checks'].entries()) {
@@ -666,7 +651,7 @@ test('scenario: the Tests gate keeps its active time across retries and gets its
 test('scenario: a release leaves room for other work and the owner can move a waiter to the front', async t => {
   const { store } = await fixture(t);
   const scheduler = liveScheduler(store, async () => ({ cores: 9, memory: 16 }));
-  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new', heavy_at_once: 1 });
+  await store.writeSettings({ ...await store.readSettings(), heavy_at_once: 1 });
   const signal = AbortSignal.timeout(5000);
   const release = await acquireBuildSlot('release', signal, undefined, {
     shadow: { store, project: 'trial', kind: 'release' }, kind: 'release',
@@ -703,7 +688,6 @@ test('scenario: large release and Build gate jobs start on a smaller Mac, with o
     ...(pressure !== 'normal' && { hold: pressure }),
     ...(pressure === 'critical' && { criticalHold: pressure }),
   }));
-  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
   const release = await acquireBuildSlot('release', AbortSignal.timeout(5000), undefined, {
     kind: 'release', shadow: { store, project: null, kind: 'release' },
   });
@@ -742,7 +726,6 @@ test('scenario: a busy Mac reading holds a new-scheduler check and says why', as
   const controller = new AbortController();
   t.after(() => { controller.abort(); setSchedulerMachineReader(idleSchedulerReading); });
   setSchedulerMachineReader(async () => ({ cores: 0, memory: 16, hold: 'The Mac is busy (warn memory pressure).' }));
-  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
   const waiting = Promise.withResolvers<string>();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
   const check = acquireBuildSlot('check for trial-0001', signal, undefined, {
@@ -761,7 +744,6 @@ test('scenario: a busy Mac reading holds a new-scheduler check and says why', as
 test('scenario: an idle Mac reading starts a new-scheduler check at once', async t => {
   const { store } = await fixture(t);
   t.after(() => setSchedulerMachineReader(idleSchedulerReading));
-  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
   const release = await acquireBuildSlot('check for trial-0001', AbortSignal.timeout(5000), undefined, {
     kind: 'task-check', shadow: { store, project: 'trial', kind: 'test' },
     onWait: reason => assert.fail('The idle Mac reported a wait: ' + reason),
@@ -777,7 +759,6 @@ test('scenario: changing resource readings produce one plain wait message per re
     readings++;
     return { cores: readings <= 3 ? -readings / 10 : 16, memory: readings <= 6 ? -readings / 10 : 16 };
   });
-  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
   const messages: string[] = [];
   const release = await acquireBuildSlot('check for trial-0001', AbortSignal.timeout(5000), undefined, {
     kind: 'task-check', shadow: { store, project: 'trial', kind: 'test' },
@@ -796,12 +777,10 @@ test('scenario: consecutive failed machine readings send one outage notice and o
   const notices: { text: string; kind: string; recovered?: boolean }[] = [];
   const scheduler = new SchedulerAdmission({
     now: () => now,
-    mode: async () => 'new',
     budget: async () => {
       if (failure) throw new Error(failure);
       return { cores: 4, memory: 16 };
     },
-    fallBack: async () => false,
     notice: (text, kind, recovered) => { notices.push({ text, kind, recovered }); },
   });
   const needs = { cores: 1, memory: 1, rank: 2 };
@@ -846,20 +825,16 @@ test('scenario: consecutive failed machine readings send one outage notice and o
   assert.equal(job.claim(), true);
 });
 
-test('scenario: an idle scheduler warns once and restores the old setting at ten minutes after a missed reading', async t => {
-  const { store } = await fixture(t);
-  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new', concurrency: 2 });
+test('scenario: an idle scheduler warns once after a missed reading', async () => {
   let now = 0;
   const notices: string[] = [];
   let visible: string | undefined;
   const scheduler = new SchedulerAdmission({
     now: () => now,
-    mode: async () => (await store.readSettings()).scheduler ?? 'old',
     budget: async () => {
       if (now === 0) throw new Error('machine reading unavailable');
       return { cores: 0, memory: 16 };
     },
-    fallBack: () => store.restoreOldScheduler(),
     notice: text => { notices.push(text); visible = text; },
     clearNotice: () => { visible = undefined; },
   });
@@ -869,16 +844,10 @@ test('scenario: an idle scheduler warns once and restores the old setting at ten
   now = 120_000;
   assert.equal(await job.poll(), 'new');
   assert.match(notices[0], /two minutes.*Waiting check.*Waiting for a free core \(the Mac is busy\)/);
-  now = 599_999;
+  now = 600_000;
   assert.equal(await job.poll(), 'new');
   assert.equal(notices.length, 1);
-  now = 600_000;
-  assert.equal(await job.poll(), 'old');
-  assert.match(notices[1], /switched back to the old scheduler.*Waiting for a free core \(the Mac is busy\)/);
-  const settings = await store.readSettings();
-  assert.equal(settings.scheduler, 'old');
-  assert.equal(settings.concurrency, 2);
-  assert.equal(visible, notices[1]);
+  assert.equal(visible, notices[0]);
   job.start();
   assert.equal(visible, undefined);
 });
@@ -901,7 +870,8 @@ test('scenario: a sensitive landing conflict directs the owner to Merge review',
 
 for (const mode of ['worktree only', 'cached packages', 'changed packages']) test(`scenario: setup with ${mode} takes the same-project test lane only for an install`, async t => {
   const f = await fixture(t, 'Fix answer.js', true);
-  await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 1 });
+  let cores = 4;
+  liveScheduler(f.store, async () => ({ cores, memory: 16 }));
   const installs = join(f.root, 'installs');
   if (mode !== 'worktree only') {
     const project = { ...await f.store.getProject('trial'), prepare: { install_command: `mkdir -p node_modules; echo install >> '${installs}'` } };
@@ -919,17 +889,16 @@ for (const mode of ['worktree only', 'cached packages', 'changed packages']) tes
       f.git('commit', '-qam', 'Change package lock');
     }
   }
-  const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
+  cores = mode === 'changed packages' ? 2.5 : 1.5;
   const release = await acquireBuildSlot('trial-check', AbortSignal.timeout(10000), undefined, {
-    kind: 'task-check', project: 'trial', label: 'a check for Trial',
+    kind: 'task-check', project: 'trial', label: 'a check for Trial', shadow: { store: f.store, project: 'trial', kind: 'test' },
   });
   try {
     await f.start();
-    const installing = 'Waiting its turn: a check for Trial is running, 0 ahead (Installing packages after the test run)';
-    const checking = 'Waiting its turn: a check for Trial is running, 0 ahead';
+    const waiting = 'Waiting for a free core (the Mac is busy)';
     const events = await until(async () => {
       const events = await f.store.readEvents(f.task.id);
-      return events.some(event => event.text === (mode === 'changed packages' ? installing : checking)) && events;
+      return events.some(event => event.text === waiting) && events;
     }, 15000);
     assert.equal((await f.store.getTask(f.task.id)).state, mode === 'changed packages' ? 'running' : 'checking');
     if (mode !== 'worktree only') assert.equal(await readFile(installs, 'utf8'), 'install\n');
@@ -948,15 +917,14 @@ test('scenario: the worker merges a base that moved while the final check was wa
   await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [
     `echo checked >> '${check}'; test -f upstream.txt && ${process.execPath} --test answer.test.js`,
   ] });
-  await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 1 });
-  const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
+  liveScheduler(f.store, async () => ({ cores: 1.5, memory: 16 }));
   const release = await acquireBuildSlot('trial-check', AbortSignal.timeout(10000), undefined, {
-    kind: 'task-check', project: 'trial', label: 'a check for Trial',
+    kind: 'task-check', project: 'trial', label: 'a check for Trial', shadow: { store: f.store, project: 'trial', kind: 'test' },
   });
   let advanced: string;
   try {
     await f.start();
-    await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.text === 'Waiting its turn: a check for Trial is running, 0 ahead'));
+    await until(async () => (await f.store.readEvents(f.task.id)).some(event => event.text === 'Waiting for a free core (the Mac is busy)'));
     const checking = await f.store.getTask(f.task.id);
     assert.equal(checking.state, 'checking');
     await writeFile(join(checking.worktree!, '.gitignore'), '.fake-*\nlocal.tmp\n');
@@ -972,7 +940,7 @@ test('scenario: the worker merges a base that moved while the final check was wa
   assert.ok((await f.store.transition(ready.id, 'accept')).ok);
   await f.state('done');
   const events = await f.store.readEvents(ready.id);
-  const wait = events.findIndex(event => event.text === 'Waiting its turn: a check for Trial is running, 0 ahead');
+  const wait = events.findIndex(event => event.text === 'Waiting for a free core (the Mac is busy)');
   const merge = events.findIndex(event => event.type === 'check-merge');
   assert.equal(events.filter(event => event.type === 'hiccup-retried' && event.data.hiccup === 'base-moved').length, 1);
   assert.ok(merge > wait && events.slice(wait + 1, merge).some(event => event.type === 'committed' && event.text === 'Saved the remaining changes in a local commit.'));

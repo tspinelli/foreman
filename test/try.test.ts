@@ -1,4 +1,4 @@
-import './process-fixture.ts';
+import { idleSchedulerReading } from './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, symlink, realpath } from 'node:fs/promises';
@@ -117,7 +117,10 @@ test('Full builds wait their turn, retain all output and use one incremental fol
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   t.mock.method(AbortSignal, 'timeout', ms => timeout(ms >= 300000 ? 10 : ms));
   const { acquireBuildSlot, heavyLane } = await import('../src/worker/build-queue.ts');
-  const release = await acquireBuildSlot(tasks[0].id, new AbortController().signal);
+  const { setSchedulerMachineReader } = await import('../src/worker/scheduler-admission.ts');
+  const { buildDirectory } = await import('../src/worker/preparation.ts');
+  setSchedulerMachineReader(async () => ({ cores: 16, memory: 64 })); t.after(() => setSchedulerMachineReader(idleSchedulerReading));
+  const release = await acquireBuildSlot(tasks[0].id, new AbortController().signal, undefined, { resource: await buildDirectory(store, await store.getProject('trial')) });
   t.after(release);
   const first = await json(`/api/tasks/${tasks[0].id}/try`, 'POST', { target: 'phone' });
   assert.equal(first.data.task.trying.queued, true);
@@ -128,7 +131,7 @@ test('Full builds wait their turn, retain all output and use one incremental fol
   assert.equal(second.data.task.trying.queued, true);
   assert.match(second.data.task.trying.reason, new RegExp(tasks[0].id));
   assert.equal(third.data.task.trying.queued, true);
-  assert.equal(first.data.task.trying.waiting_for, tasks[0].id);
+  assert.equal(first.data.task.trying.reason, `Waiting for a build for ${tasks[0].id} to release its shared resources.`);
   assert.deepEqual(heavyLane().waiting, tasks.map(task => 'a build for ' + task.id));
   release();
   await json(`/api/tasks/${tasks[2].id}/try/stop`, 'POST', {});

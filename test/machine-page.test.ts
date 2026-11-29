@@ -87,7 +87,6 @@ test('Machine history keeps minute peaks and idle waits while using raw readings
 
 test('Machine page shows learned provider levels', async t => {
   const { store, json } = await fixture(t);
-  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
   const { status, data: modern } = await json('/api/machine/page');
   assert.equal(status, 200);
   assert.deepEqual(modern.provider_levels.map(({ agent, level }) => ({ agent, level })), [

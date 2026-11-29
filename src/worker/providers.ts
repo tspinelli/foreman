@@ -59,7 +59,7 @@ export async function providerState(store: ForemanStore, settings: Settings, ref
   const [saved, pauses, tasks, readings] = await Promise.all([
     readSaved(await store.path('providers-state.json')), store.chatPauses(), knownTasks ?? store.listTasks(), store.readAllowance(),
   ]);
-  const levels = settings.scheduler === 'new' ? await providerLevels(store) : undefined;
+  const levels = await providerLevels(store);
   const state = {} as ProviderState;
   await Promise.all(agents.map(async agent => {
     const on = !settings.providers?.[agent]?.off, key = keyFor(settings, agent);
