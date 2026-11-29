@@ -35,10 +35,10 @@ export function sortedFix(output: string, failure: string, known: string[], land
   const clean = stripVTControlCharacters(output);
   const ceilingFailures = new Set<string>();
   if (landing) {
-    for (const [, file, actual, limit] of clean.matchAll(/([\w./-]+) has (\d+) lines \(limit (\d+)\)/g)) {
+    for (const [, file, actual, unit, limit] of clean.matchAll(/([\w./-]+) has (\d+) (lines|bytes) \(limit (\d+)\)/g)) {
       const namesFile = (line: string) => line.split(/[^\w./-]+/).includes(file);
       if (remaining.some(namesFile) && !known.some(namesFile)) {
-        ceilingFailures.add(`${file} is ${Number(actual) - Number(limit)} lines over its ceiling (${actual} lines, limit ${limit}). Move code into a smaller module. Never raise the ceiling.`);
+        ceilingFailures.add(`${file} is ${Number(actual) - Number(limit)} ${unit} over its ceiling (${actual} ${unit}, limit ${limit}). Move code into a smaller module. Never raise the ceiling.`);
       }
     }
   }

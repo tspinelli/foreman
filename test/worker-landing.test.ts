@@ -335,17 +335,18 @@ test('scenario: the landing fix reads Node ceiling assertions and skips a ceilin
   await writeFile(join(f.repo, 'ceiling.test.js'), `import test from 'node:test';
 import assert from 'node:assert/strict';
 import { answer } from './answer.js';
-test('src/ui/app.js stays within its line ceiling', () => assert.ok(answer === 0, 'src/ui/app.js has 1930 lines (limit 1926).'));
+test('src/ui/app.js stays within its byte ceiling', () => assert.ok(answer === 0, 'src/ui/app.js has 60120 bytes (limit 60000).'));
 test('src/worker/index.ts stays within its line ceiling', () => assert.fail('src/worker/index.ts has 2664 lines (limit 2658).'));
 `);
   f.git('add', 'ceiling.test.js'); f.git('commit', '-qm', 'Add ceiling checks'); f.git('push', '-q');
   await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [`${process.execPath} --test --test-reporter=tap ceiling.test.js`] });
   assert.ok((await f.store.transition(f.task.id, 'accept')).ok);
   const stuck = await f.state('stuck');
-  assert.equal(stuck.worker?.landing_fix?.failure, 'FAIL src/ui/app.js stays within its line ceiling');
+  assert.equal(stuck.worker?.landing_fix?.failure, 'FAIL src/ui/app.js stays within its byte ceiling');
   const [repair] = (await f.store.readRuns(f.task.id)).filter(run => run.fix_gate === 'check-0');
   const { prompt } = await f.store.readRunFiles(f.task.id, repair.run);
-  assert.match(prompt, /src\/ui\/app\.js is 4 lines over its ceiling \(1930 lines, limit 1926\)\. Move code into a smaller module\. Never raise the ceiling\.[\s\S]*\(c\) Unrelated[^\n]*\nFAIL src\/worker\/index\.ts stays within its line ceiling/);
+  assert.match(prompt, /src\/ui\/app\.js is 120 bytes over its ceiling \(60120 bytes, limit 60000\)\. Move code into a smaller module\. Never raise the ceiling\./);
+  assert.match(prompt, /\(c\) Unrelated[^\n]*\nFAIL src\/worker\/index\.ts stays within its line ceiling/);
   assert.doesNotMatch(prompt, /src\/worker\/index\.ts is \d+ lines over/);
 });
 
