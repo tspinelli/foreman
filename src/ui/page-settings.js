@@ -7,6 +7,7 @@ const sections = {
   appearance: "Appearance and alerts",
   mac: "This Mac and limits",
   agents: "Agents and models",
+  remote: "Remote access",
   updates: "Updates",
   data: "Data and clean-up",
 };
@@ -14,6 +15,7 @@ const sections = {
 const checked = on => on ? "checked" : "";
 const toggle = (id, on) => `<input type="checkbox" id="${id}" aria-describedby="${id}-help" ${checked(on)}>`;
 const select = (id, options) => `<select id="${id}" aria-describedby="${id}-help">${options}</select>`;
+const remoteInput = (id, mode, value) => `<input id="${id}" aria-describedby="${id}-help" inputmode="${mode}" autocapitalize="none" spellcheck="false" value="${esc(value)}">`;
 const limit = (id, name, help, choices, value, suggested) => settingRow(id, name, help,
   select(id, numberOptions(choices, value, suggested)));
 
@@ -142,6 +144,19 @@ export const settings = {
               <div id="coding-ladder"></div>
             </div></details><div id="model-warnings"></div>
           </section><section id="kind-models" class="card form"></section>`)}
+        ${panel("remote", `<div class="card form">
+          <p class="hint">Anyone who can open the board at these addresses can start agents and land code.</p>
+          ${settingRow("board-address", "Board address for links", "Telegram links use this address. Enter an HTTPS address with just a host and optional port, or leave it blank.", remoteInput("board-address", "url", d.board_address))}
+          ${settingRow("other-address", "Other address the board is also reached at", "Enter a second HTTPS address with just a host and optional port, or leave it blank.", remoteInput("other-address", "url", d.other_address))}
+          <h3>Tailscale</h3>
+          ${settingRow("tailscale-login", "Allowed Tailscale login", "Enter your Tailscale login to allow only that login. Leave it blank to allow every login on your tailnet.", remoteInput("tailscale-login", "email", d.tailscale_login))}
+          <p class="hint">Never use Tailscale Funnel for this address. Funnel makes the board public.</p>
+          <details class="adv"><summary>Set up Tailscale on this Mac</summary>
+            <p class="hint">Run <code>tailscale serve --bg 4317</code> in Terminal on this Mac.</p>
+            <p class="hint">Run <code>tailscale serve status</code> to find the HTTPS address, then enter it in one of the address fields above.</p>
+            <p class="hint">Foreman never starts or changes Tailscale.</p>
+          </details>
+        </div>`)}
         ${panel("updates", `<div class="card form"><h3>Foreman updates</h3>
           ${settingRow("self-update-auto", "Update Foreman automatically", "Update after this project’s tasks land.", toggle("self-update-auto", d.self_update_auto !== false))}
           <button type="button" class="quiet" data-self-update="check">Check for Foreman updates now</button>
@@ -196,6 +211,9 @@ export const settings = {
     field("settings-theme", "appearance", setTheme);
     field("settings-replies", "appearance", setReplyAlerts);
     value("morning-time", "appearance", "morning_summary");
+    value("board-address", "remote", "board_address");
+    value("other-address", "remote", "other_address");
+    value("tailscale-login", "remote", "tailscale_login");
     action("morning-send", async () => {
       el("morning-status").textContent = "Sending…";
       const { sent, failed } = await api("/api/summary/send", { method: "POST" });

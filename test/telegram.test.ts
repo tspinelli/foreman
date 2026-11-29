@@ -81,6 +81,34 @@ async function pressOldButton(f: Awaited<ReturnType<typeof telegramFixture>>, ro
   return reply.body;
 }
 
+test('Telegram uses the board address for notice, chosen, card and proposal buttons', async t => {
+  const f = await telegramFixture(t);
+  const address = 'https://board.example.com';
+  assert.equal((await f.json('/api/settings', 'PUT', { board_address: address, other_address: 'https://mac.example.ts.net' })).status, 200);
+  const task = await f.store.createTask('ibird-react', { title: 'Check the board link', request: 'Check the link', lane: 'full' });
+  const url = `${address}/t/${task.id}`;
+  const open = (body: any) => body.reply_markup.inline_keyboard.flat().find((b: any) => b.text === 'Open the board');
+  await f.store.transition(task.id, 'start-planning');
+  await f.store.transition(task.id, 'plan-ready'); await f.telegram.idle();
+  const notice = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes(task.id))!.body;
+  assert.equal(notice.text.split('\n').at(-1), `Open the board: ${url}`);
+  assert.deepEqual(open(notice), { text: 'Open the board', url });
+
+  await f.store.transition(task.id, 'approve'); await f.telegram.idle();
+  const chosen = f.calls.find(c => c.method === 'editMessageText' && c.body.text.includes('Chosen: Approve plan'))!.body;
+  assert.deepEqual(open(chosen), { text: 'Open the board', url });
+  const from = f.calls.length;
+  f.push(f.message('/task ' + task.id));
+  const card = await until(async () => f.calls.slice(from).find(c => c.method === 'sendMessage' && c.body.text.includes(`Open the board: ${url}`)));
+  assert.deepEqual(open(card.body), { text: 'Open the board', url });
+
+  const { propose } = await import('../src/core/proposals.ts');
+  await propose(f.store, 'ibird-react', { kind: 'rule-add', title: 'Use project checks', why: 'Two corrections.', after: 'Use project checks.' });
+  await f.telegram.idle();
+  const proposal = f.calls.find(c => c.method === 'sendMessage' && c.body.text.includes('Use project checks'))!.body;
+  assert.deepEqual(open(proposal), { text: 'Open the board', url: `${address}/p/ibird-react/context` });
+});
+
 test('Telegram acknowledges a queued chat once in the same thread and sends the answer', async t => {
   const f = await telegramFixture(t, true);
   await f.telegram.sendProjectMessage('ibird-react', 'Project chat');

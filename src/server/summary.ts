@@ -9,7 +9,7 @@ import { tuningJournal, tuningLines } from './tuning.ts';
 import { readFile, stat } from 'node:fs/promises';
 import { atomicWrite, withLock, ForemanError } from '../core/index.ts';
 import { textFile } from '../core/files.ts';
-import { projectConnections } from '../core/settings.ts';
+import { boardOrigin, projectConnections } from '../core/settings.ts';
 import type { ForemanStore, Task } from '../core/index.ts';
 import { telegramBuild, telegramLine, telegramMinutes, telegramState, type Telegram } from '../integrations/telegram.ts';
 import type { ReleaseState } from '../worker/release.ts';
@@ -202,7 +202,7 @@ export class MorningSummary {
         for (const id of gone) delete sent[id];
         if (gone.length) await atomicWrite(path, JSON.stringify(sent));
       }
-      for (const { item, phase, text } of dueNotices(items, sent, now, 'http://127.0.0.1:' + (process.env.FOREMAN_PORT || '4317'))) {
+      for (const { item, phase, text } of dueNotices(items, sent, now, boardOrigin(await this.store.readSettings()))) {
         if (!(await projectConnections(this.store, item.project)).telegram.paired) continue;
         // Reserve before delivery, as for the daily digest.
         (sent[item.id] ??= {})[phase] = now.toISOString();

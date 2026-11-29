@@ -62,8 +62,16 @@ export function mergeCategoryRules(previous: any, input: any, catalog: ModelCata
   return result;
 }
 export const terminalApps = ['Terminal', 'iTerm', 'Ghostty', 'Warp', 'WezTerm'];
+export function httpsOrigin(value: unknown): string | undefined {
+  if (value === '') return value;
+  // Check the original spelling before URL parsing can strip or normalize extra parts.
+  if (typeof value !== 'string' || !/^https:\/\/[^/\\?#@\s\x00-\x1f\x7f]+$/i.test(value) || !URL.canParse(value)) return;
+  return new URL(value).origin;
+}
 export function settingsFile(value: any, catalog?: ModelCatalog): asserts value is Settings {
   validFile(value?.terminal_app === undefined || terminalApps.includes(value.terminal_app), 'settings');
+  validFile(['board_address', 'other_address'].every(key => value?.[key] === undefined || httpsOrigin(value[key]) !== undefined), 'settings');
+  validFile(value?.tailscale_login === undefined || typeof value.tailscale_login === 'string', 'settings');
   validFile(value?.scheduler === undefined || value.scheduler === 'old' || value.scheduler === 'new', 'settings');
   validFile(value?.scheduler_shadow === undefined || typeof value.scheduler_shadow === 'boolean', 'settings');
   validFile(value?.auto_tune === undefined || typeof value.auto_tune === 'boolean', 'settings');

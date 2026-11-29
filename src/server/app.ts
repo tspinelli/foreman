@@ -77,7 +77,8 @@ import type { ForemanStore, Action, Task, TaskEvent, RunReceipt, Change } from '
 import { approveTopicProposal, taskNote, topicProposal } from '../core/topic-notes.ts';
 import { changeRetiredNote, noteSettings, noteUsage, retirementDate, retiredNote } from '../core/note-usage.ts';
 import { searchKnowledge } from '../core/knowledge.ts';
-import { send, body, guardHost, staticFile, contentType } from './http.ts';
+import { send, body, staticFile, contentType } from './http.ts';
+import { remoteGuard } from './remote-access.ts';
 import { LiveStream } from './stream.ts';
 import { mergeReviewDiff, taskDiff } from './diff.ts';
 import { ceilings, currentReading } from '../worker/allowance.ts';
@@ -244,8 +245,9 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     return { ...overview, ...staged, scheduler_waiting: schedulerWaiting, landed_releases: landedReleases, recent_more: overview.recent.length > 5, waiting, health: { checked_at, failing: items.filter(i => i.status === 'fail').length }, ui_version: ui.version, worker_enabled: options.workerEnabled !== false, notices: [...notices, ...alertNotices, ...schedulerWarnings, ...providerNotices(providerLines(providers))], cli_updates: cliUpdates.view(), self_update: selfUpdate.view() };
   }
   let overviewRequest: ReturnType<typeof readOverview> | undefined;
+  const guard = remoteGuard(store);
   async function route(req: IncomingMessage, res: ServerResponse) {
-    guardHost(req);
+    await guard(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     let url: URL; let path: string;
     try { url = new URL(req.url || '/', 'http://127.0.0.1'); path = decodeURIComponent(url.pathname); }
@@ -850,7 +852,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       const task = await store.getTask(match[1]);
       if (!['planning', 'running', 'checking', 'landing'].includes(task.state)) throw new ForemanError('Open a running task to watch its commands.', 409);
       const script = fileURLToPath(new URL('../../scripts/watch-agent.ts', import.meta.url));
-      const command = [process.execPath, script, 'http://' + req.headers.host, task.id].map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
+      const command = [process.execPath, script, 'http://127.0.0.1:' + req.socket.localPort, task.id].map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
       if (method === 'POST') {
         const opener = spawn('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'tell application "Terminal" to do script (item 1 of argv)', '-e', 'tell application "Terminal" to activate', '-e', 'end run', command], { detached: true, stdio: 'ignore' });
         const [code] = await once(opener, 'exit').catch(() => [1]);

@@ -42,6 +42,9 @@ export interface Settings {
   budget: Budget;
   concurrency?: number;
   terminal_app?: string;
+  board_address?: string;
+  other_address?: string;
+  tailscale_login?: string;
   morning_summary?: string;
   self_update_auto?: boolean;
   project_order?: string[]; // the owner's order of projects on the board

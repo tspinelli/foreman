@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ForemanError, atomicWrite, withLock, transitionStamp, transition } from '../core/index.ts';
 import type { ForemanStore, Task, TaskEvent, Action, State, Change } from '../core/index.ts';
 import { textFile } from '../core/files.ts';
-import { readSecrets, updateSecrets, projectConnections } from '../core/settings.ts';
+import { boardOrigin, readSecrets, updateSecrets, projectConnections } from '../core/settings.ts';
 import type { Secrets, TelegramBot, TelegramConnection } from '../core/settings.ts';
 import type { Jira } from './jira.ts';
 import { limitedBytes } from './http.ts';
@@ -134,11 +134,15 @@ export function telegramState(task: Task, stage: string) {
 }
 
 const taskSubject = (id: string, project: string, limit = 80) => `${id} (${telegramLine(project, limit)})`;
+const boardLinkLabel = 'Open the board';
+const openLine = (url: string) => `${url.startsWith('https://') ? boardLinkLabel : 'Open on your Mac'}: ${url}`;
+const openButton = (id: string, url: string) => url.startsWith('https://')
+  ? { text: boardLinkLabel, url } : { text: 'Open', callback_data: `f:${id}:open` };
 
 function taskNotice(task: Task, project: string, staged: ReturnType<typeof taskStages>, url: string, recommended?: string) {
   const state = task.state === 'done' ? 'Landed' : telegramState(task, staged.current_stage);
   const header = `${taskSubject(task.id, project, Infinity)}\n${state}\n${telegramLine(task.title, Infinity)}`;
-  const open = `Open on your Mac: ${url}`;
+  const open = openLine(url);
   if (task.state === 'done') return fitNotice([header], [open]);
   if (task.state === 'ready') {
     const { working_ms, waiting_ms } = staged.stage_time;
@@ -407,7 +411,8 @@ export class Telegram {
     if ((await this.#routing()).notified['proposal:' + proposal.id]) return;
     const project = await this.store.getProject(proposal.project), thread = await this.#topic(connection, project.id), id = randomBytes(5).toString('hex');
     const text = `${telegramLine(project.name, 80)}\nNeeds your decision\n${telegramLine(proposal.title)}\n${telegramLine(proposal.why)}\n${telegramLine(proposal.path)}\nBefore: ${telegramLine(proposal.before ?? '(new file)', 250)}\nAfter: ${telegramLine(proposal.after ?? '(remove or promote)', 250)}`;
-    const result = await this.#send(connection, html(text), thread, { reply_markup: { inline_keyboard: [[{ text: 'Open', callback_data: `f:${id}:open` }]] } }, '');
+    const url = await this.#portalURL(`/p/${encodeURIComponent(project.id)}/context`);
+    const result = await this.#send(connection, html(text), thread, { reply_markup: { inline_keyboard: [[openButton(id, url)]] } }, '');
     await this.#updateRouting(state => { state.notified['proposal:' + proposal.id] = 'open'; state.messages.push({ id, bot: connection.bot, chat: connection.chat_id!, message: result.message_id, thread, project: proposal.project, proposal: proposal.id, active: true }); });
   }
   #chatChanged = (change: Change) => {
@@ -488,7 +493,8 @@ export class Telegram {
     const project = (await this.store.getProject(ref.target ?? ref.project)).name;
     const subject = ref.task ? taskSubject(ref.task, project) : telegramLine(project, 80);
     const body = html(`${subject}\nChosen: ${telegramLine(choice)}\n${telegramLine(title, 100)}`);
-    await this.#call(connection.token, 'editMessageText', { parse_mode: 'HTML', chat_id: ref.chat, message_id: ref.message, text: body, reply_markup: { inline_keyboard: [[{ text: 'Open', callback_data: `f:${ref.id}:open` }]] } });
+    const url = await this.#routeURL(ref);
+    await this.#call(connection.token, 'editMessageText', { parse_mode: 'HTML', chat_id: ref.chat, message_id: ref.message, text: body, reply_markup: { inline_keyboard: [[openButton(ref.id, url)]] } });
   }
   async #topic(connection: Connection, project: string): Promise<number | undefined> {
     if (!connection.is_forum) return undefined;
@@ -549,9 +555,10 @@ export class Telegram {
     const recommended = recommendation?.key;
     const keys = [...telegramActions(task), 'open'];
     const first = recommended ? keys.includes(recommended) ? recommended : 'open' : keys[0];
-    const recommendationText = recommended ? `${actionLabel(task, recommended)}${first === 'open' ? '. Tap Open to use this choice.' : ''}` : undefined;
-    const [notice, ...replies] = taskNotice(task, project.name, staged, this.#taskURL(task.id), recommendationText);
-    const keyboard = [first, ...keys.filter(key => key !== first)].map(key => [{ text: telegramLine(actionLabel(task, key), 64), callback_data: `f:${id}:${key}` }]);
+    const url = await this.#taskURL(task.id), open = openButton(id, url);
+    const recommendationText = recommended ? `${actionLabel(task, recommended)}${first === 'open' ? `. Tap ${open.text} to use this choice.` : ''}` : undefined;
+    const [notice, ...replies] = taskNotice(task, project.name, staged, url, recommendationText);
+    const keyboard = [first, ...keys.filter(key => key !== first)].map(key => [key === 'open' ? open : { text: telegramLine(actionLabel(task, key), 64), callback_data: `f:${id}:${key}` }]);
     const result = await this.#send(connection, html(notice), thread, { reply_markup: { inline_keyboard: keyboard } }, '');
     await this.#updateRouting(state => { state.notified[task.id] = version; state.messages.push({ id, bot: connection.bot, chat: connection.chat_id!, message: result.message_id, thread, project: task.project, task: task.id, state: task.state, version, active: keys.length > 0 }); });
     // The first message and its buttons already work; a failed follow-up must not resend the notice.
@@ -820,11 +827,12 @@ export class Telegram {
     const [projects, secrets] = await Promise.all([this.store.listProjects(), readSecrets(this.store)]);
     return visibleProjects(projects, secrets, connection.owner_id!);
   }
-  async #display(connection: Connection, thread: number | undefined, text: string, rows: string[][][], fields: Partial<MessageRoute>, old?: MessageRoute) {
+  async #display(connection: Connection, thread: number | undefined, text: string, rows: string[][][], fields: Partial<MessageRoute>, old?: MessageRoute, url?: string) {
     // Bind each keyboard to the task ids and versions it displayed, even after a page changes.
     const same = old && Object.entries(fields).every(([key, value]) => JSON.stringify(old[key as keyof MessageRoute]) === JSON.stringify(value));
     const id = same ? old.id : randomBytes(5).toString('hex');
-    const reply_markup = { inline_keyboard: rows.map(row => row.map(([label, action]) => ({ text: label, callback_data: 'f:' + id + ':' + action }))) };
+    const reply_markup = { inline_keyboard: rows.map(row => row.map(([label, action]) => action === 'open' && url
+      ? openButton(id, url) : { text: label, callback_data: 'f:' + id + ':' + action })) };
     const body = { chat_id: connection.chat_id, parse_mode: 'HTML', text, reply_markup };
     let message = old?.message;
     if (old) await this.#call(connection.token, 'editMessageText', { ...body, message_id: message });
@@ -860,11 +868,12 @@ export class Telegram {
     const project = await this.store.getProject(task.project);
     const detail = task.needs_you_reason || (working ? 'Working now' : board.reason(task));
     const stage = stageHistory(task, events, []).current.stage;
+    const url = await this.#taskURL(task.id);
     const text = [`${task.id} (${telegramLine(project.name, 80)})`, inBacklog(task) ? 'In the backlog' : telegramState(task, stage), telegramLine(task.title), telegramLine(detail),
       ...(task.questions ?? []).slice(0, 4).map(question => telegramLine(question)), activity && 'Last activity: ' + telegramLine(activity.text),
-      'Open on your Mac: ' + this.#taskURL(task.id)].filter(Boolean).map(html).join('\n');
+      openLine(url)].filter(Boolean).map(html).join('\n');
     const rows = this.#cardActions(task).map(action => [[actionLabel(task, action), action]]);
-    await this.#display(connection, thread, text, rows, { card: true, task: task.id, target: task.project, state: task.state, version: transitionStamp(events) }, old);
+    await this.#display(connection, thread, text, rows, { card: true, task: task.id, target: task.project, state: task.state, version: transitionStamp(events) }, old, url);
   }
   async #callback(connection: Connection, callback: any) {
     const match = callback.data?.match(/^f:([a-f0-9]+):([a-z0-9-]+)$/); if (!match) return;
@@ -875,8 +884,7 @@ export class Telegram {
     if (ref && !oldRoute && !ref.answer && (ref.task || ref.proposal) && action === 'open') {
       const name = (await this.store.getProject(ref.target ?? ref.project)).name;
       const subject = ref.task ? taskSubject(ref.task, name) : telegramLine(name, 80);
-      const path = ref.task ? `/t/${encodeURIComponent(ref.task)}` : `/p/${encodeURIComponent(ref.project)}/context`;
-      await this.#send(connection, html(`${subject}\nOpen on your Mac: ${this.#portalURL(path)}`), ref.thread, { reply_parameters: { message_id: ref.message } }, '');
+      await this.#send(connection, html(`${subject}\n${openLine(await this.#routeURL(ref))}`), ref.thread, { reply_parameters: { message_id: ref.message } }, '');
       await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callback.id });
       return;
     }
@@ -914,12 +922,13 @@ export class Telegram {
     if (callbackId) await this.#call(connection.token, 'answerCallbackQuery', { callback_query_id: callbackId, text });
     const project = await this.store.getProject(ref?.target ?? connection.project);
     const subject = ref?.task ? taskSubject(ref.task, project.name) : telegramLine(project.name, 80);
-    const url = ref?.task ? this.#taskURL(ref.task) : this.#portalURL('/p/' + encodeURIComponent(project.id));
-    await this.#send(connection, html(`${subject}\n${text}\nOpen on your Mac: ${url}`), ref?.thread ?? message.message_thread_id,
+    const url = await (ref?.task ? this.#taskURL(ref.task) : this.#portalURL('/p/' + encodeURIComponent(project.id)));
+    await this.#send(connection, html(`${subject}\n${text}\n${openLine(url)}`), ref?.thread ?? message.message_thread_id,
       { reply_parameters: { message_id: message.message_id } }, '');
   }
-  #portalURL(path: string) { return `http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}${path}`; }
+  async #portalURL(path: string) { return boardOrigin(await this.store.readSettings()) + path; }
   #taskURL(id: string) { return this.#portalURL(`/t/${encodeURIComponent(id)}`); }
+  #routeURL(ref: MessageRoute) { return ref.task ? this.#taskURL(ref.task) : this.#portalURL(`/p/${encodeURIComponent(ref.project)}/context`); }
   async #apply(connection: Connection, ref: MessageRoute, task: Task, button: string) {
     const action = button === 'retry' || button === 'more-budget' || isApproval(button) ? button : 'choose';
     const index = Number(button.slice(7));
@@ -978,7 +987,7 @@ export class Telegram {
     await this.#backlogReceipt(connection, message.message_thread_id, task, message.photo?.length || message.document);
   }
   async #backlogReceipt(connection: Connection, thread: number | undefined, task: Task, picture = false) {
-    const lines = [`Saved ${task.id} to the backlog: ${task.title}`, 'Nothing starts until you start it on the board.', 'Open on your Mac: ' + this.#taskURL(task.id)];
+    const lines = [`Saved ${task.id} to the backlog: ${task.title}`, 'Nothing starts until you start it on the board.', openLine(await this.#taskURL(task.id))];
     if (picture) lines.push('The picture was not saved. You can add it on the task page.');
     await this.#send(connection, html(lines.join('\n')), thread, {}, '');
   }

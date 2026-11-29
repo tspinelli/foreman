@@ -2,12 +2,13 @@ import { readFile, mkdir, writeFile, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHash, randomUUID, randomInt } from 'node:crypto';
 import type { ForemanStore } from './store.ts';
+import type { Settings } from './types.ts';
 import { withLock, missing, textFile, atomicWrite } from './files.ts';
 import { ForemanError, mapStaleDefaults } from './types.ts';
 import { ceilings } from '../worker/allowance.ts';
 import { defaultCeiling, escalationLadder, modelRule, retryModels } from '../worker/config.ts';
 import { modelCatalog } from './models.ts';
-import { object, terminalApps, testFileConcurrency, mergeCategoryRules, mergeModelRules } from './validation.ts';
+import { object, terminalApps, testFileConcurrency, mergeCategoryRules, mergeModelRules, httpsOrigin } from './validation.ts';
 export interface JiraConnection { site: string; email: string; token: string }
 export interface TelegramBot { token: string; bot_username?: string; offset?: number }
 export interface TelegramConnection {
@@ -93,6 +94,9 @@ export async function projectConnections(store: ForemanStore, projectId: string)
       ...(!paired && telegram?.pairing_code ? { pairing_code: telegram.pairing_code } : {}), ...(shared.length ? { shares_bot_with: shared } : {}) },
   };
 }
+export function boardOrigin(settings: Settings): string {
+  return httpsOrigin(settings.board_address) || `http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}`;
+}
 export async function publicSettings(store: ForemanStore) {
   const settings = await store.readSettings();
   const catalog = await modelCatalog(store, false, true);
@@ -100,6 +104,7 @@ export async function publicSettings(store: ForemanStore) {
     scheduler: settings.scheduler ?? 'old', scheduler_shadow: settings.scheduler_shadow ?? true,
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
     terminal_app: settings.terminal_app ?? 'Terminal', terminal_apps: terminalApps,
+    board_address: settings.board_address ?? '', other_address: settings.other_address ?? '', tailscale_login: settings.tailscale_login ?? '',
     map_stale_commits: settings.map_stale_commits ?? mapStaleDefaults.map_stale_commits, map_stale_days: settings.map_stale_days ?? mapStaleDefaults.map_stale_days,
     ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency, heavy_at_once: settings.heavy_at_once, landing_batch_size: settings.landing_batch_size ?? 5, test_files_at_once: settings.test_files_at_once, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_by_category: settings.model_rules_by_category ?? {},
@@ -117,6 +122,16 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.terminal_app !== undefined) {
       if (!terminalApps.includes(input.terminal_app)) throw new ForemanError('Choose a terminal app from the list.');
       settings.terminal_app = input.terminal_app;
+    }
+    for (const key of ['board_address', 'other_address'] as const) {
+      if (input[key] === undefined) continue;
+      const origin = httpsOrigin(typeof input[key] === 'string' ? input[key].trim() : input[key]);
+      if (origin === undefined) throw new ForemanError('Enter an HTTPS address with just a host and optional port, or leave it blank.');
+      settings[key] = origin;
+    }
+    if (input.tailscale_login !== undefined) {
+      if (typeof input.tailscale_login !== 'string') throw new ForemanError('Enter your Tailscale login as text, or leave it blank.');
+      settings.tailscale_login = input.tailscale_login.trim();
     }
     if (input.self_update_auto !== undefined) {
       if (typeof input.self_update_auto !== 'boolean') throw new ForemanError('Choose whether Foreman updates automatically.');
