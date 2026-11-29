@@ -1,5 +1,4 @@
 import type { Agent, ForemanStore, Project, Task } from '../core/index.ts';
-import type { Secrets } from '../core/settings.ts';
 import { overlapHold, type Worker } from '../worker/index.ts';
 import { modelRule } from '../worker/config.ts';
 
@@ -7,12 +6,6 @@ export type Live = ReturnType<Worker['live']>;
 export function parseRequest(input: string): { kind: 'status' | 'card'; arg: string } | undefined {
   const command = /^\/(status|task)(?:@\w+)?(?:\s+([\s\S]+))?$/.exec(input.trim());
   if (command) return { kind: command[1] === 'task' ? 'card' : 'status', arg: command[2]?.trim().toLowerCase() || '' };
-}
-export function visibleProjects(projects: Project[], secrets: Secrets, sender: number) {
-  return projects.filter(p => {
-    const owner = secrets.projects?.[p.id]?.telegram?.owner_id;
-    return owner === undefined || owner === sender;
-  });
 }
 export function scope(projects: Project[], filter: string, topic?: string) {
   if (!filter) return topic ? projects.filter(p => p.id === topic) : projects;
