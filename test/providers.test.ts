@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fixture } from './context-fixture.ts';
+import { allowanceLine } from '../src/worker/allowance-wait.ts';
+import { providerLevels } from '../src/worker/provider-levels.ts';
 import { providerState, recordProviderProbe, usableRule } from '../src/worker/providers.ts';
 import { Worker } from '../src/worker/index.ts';
 import type { Task } from '../src/core/types.ts';
 
-for (const scenario of ['only Claude', 'only Codex', 'Codex signed out', 'Claude above ceiling', 'Codex switched off while queued']) {
+for (const scenario of ['only Claude', 'only Codex', 'Codex signed out', 'Codex switched off while queued']) {
   test(scenario + ' takes the task from planning to Ready', async t => {
     const { store, root } = await fixture(t);
     const cli = join(import.meta.dirname, 'fixtures/agent.mjs'), signedOut = join(root, 'signed-out');
@@ -15,20 +17,19 @@ for (const scenario of ['only Claude', 'only Codex', 'Codex signed out', 'Claude
     const claude = { command: process.execPath, args: [cli] };
     await store.saveProject({ plan_critic: false }, 'trial');
     const queued = scenario.includes('queued'), auth = scenario.includes('signed out');
-    const available = scenario === 'only Codex' || scenario.includes('ceiling') ? 'codex' : 'claude';
+    const available = scenario === 'only Codex' ? 'codex' : 'claude';
     if (auth) await writeFile(signedOut, '');
     await writeFile(await store.path('models.json'), JSON.stringify({ agents: {
       claude: [{ id: 'opus' }, { id: 'sonnet' }], codex: [{ id: 'gpt-6.1-sol' }],
     } }));
     await store.writeSettings({ ...await store.readSettings(), providers: {
       codex: { off: scenario === 'only Claude' }, claude: { off: scenario === 'only Codex' },
-    }, ceilings: { claude: 80 }, model_rules: {
+    }, model_rules: {
       plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' },
       review: { agent: 'claude', model: 'opus' },
     }, worker: { worktree_root: join(root, 'trees'), poll_ms: 25, stagger_ms: 0, executables: { claude, codex } } });
     const checked = Date.now();
     await store.noteAllowance('codex', { percent: 0, checked, source: 'probe' });
-    if (scenario.includes('ceiling')) await store.noteAllowance('claude', { percent: 90, checked, source: 'run', resets_at: checked + 600000 });
     const worker = new Worker(store, { authGraceMs: 0 });
     let task = await store.createTask('trial', { title: 'Fix the answer', request: (queued ? 'approval-needed ' : '') + 'review-needed' });
     async function waitFor(state: Task['state']) {
@@ -83,6 +84,38 @@ test('saving settings keeps at least one provider on', async t => {
   await assert.rejects(store.writeSettings({ ...await store.readSettings(), providers: {
     claude: { off: true }, codex: { off: true },
   } }), /Keep at least one AI provider switched on/);
+});
+
+test('allowance waits keep the chosen model while subscription limits still route away', async t => {
+  const { store } = await fixture(t);
+  const settings = { ...await store.readSettings(), ceilings: { claude: 80 } }, project = await store.getProject('trial');
+  const checked = Date.now(), resets_at = checked + 600000;
+  const reading = { percent: 92, checked, source: 'probe' as const };
+  const why = `Codex has used 92% of its allowance (your limit is 90%). New Codex steps wait until it resets at ${new Date(resets_at).toLocaleString()}.`;
+  assert.deepEqual(allowanceLine(settings, { ...reading, resets_at }, 'codex', checked), { until: resets_at, why });
+  const recheck = checked + 3600000;
+  const wait = allowanceLine(settings, reading, 'codex', checked);
+  assert.equal(wait?.until, recheck);
+  assert.ok(wait?.why.endsWith(`Foreman checks again at ${new Date(recheck).toLocaleString()}.`));
+  assert.equal(allowanceLine(settings, reading, 'codex', recheck), undefined);
+  assert.equal(allowanceLine(settings, { ...reading, percent: 89 }, 'codex', checked), undefined);
+
+  for (const agent of ['codex', 'claude'] as const) await recordProviderProbe(store, settings, agent, { installed: true, signed_in: true });
+  await store.noteAllowance('codex', { ...reading, resets_at });
+  await store.noteAllowance('claude', { ...reading, source: 'run', resets_at });
+  const state = await providerState(store, settings);
+  assert.equal(state.codex.why, why);
+  for (const agent of ['codex', 'claude'] as const) {
+    const rule = { agent, model: '' };
+    assert.deepEqual(usableRule(settings, project, 'code', 'small', rule, state), { use: rule });
+  }
+  const turn = (await providerLevels(store)).start('codex');
+  assert.ok(turn);
+  await turn({ limit: { until: resets_at } });
+  const limited = await providerState(store, settings);
+  assert.equal(limited.codex.problem, 'limit');
+  const fallback = usableRule(settings, project, 'code', 'small', { agent: 'codex', model: '' }, limited);
+  assert.ok('use' in fallback && fallback.use.agent === 'claude');
 });
 
 test('repeated sign-in failures keep the original five-minute deadline', async t => {

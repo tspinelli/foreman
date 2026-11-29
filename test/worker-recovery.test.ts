@@ -134,39 +134,51 @@ test('medium plans await approval; requested review runs on the review model', a
   assert.deepEqual((await f.store.readRuns(f.task.id)).map(r => r.step), ['plan', 'plan', 'code', 'review']);
 });
 
-test('code at the Codex ceiling uses Claude and records the fallback', async t => {
+test('code at the Codex ceiling waits in the provider queue instead of using Claude', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   await retryModels(f.store);
   for (const type of ['stuck', 'retried', 'stuck', 'retried']) await f.store.appendEvent(f.task.id, {
     type, t: new Date().toISOString(), text: type === 'stuck' ? 'The agent finished without changing anything.' : 'Try again.',
     data: type === 'retried' ? { from: 'stuck', to: 'queued' } : {},
   });
-  await f.store.noteAllowance('codex', { percent: 90, checked: Date.now(), source: 'probe' });
-  await f.start();
+  const worker = await f.start(true);
+  const checked = Date.now(), reset = checked + 2000;
+  await f.store.noteAllowance('codex', { percent: 90, checked, resets_at: reset, source: 'probe' });
+  worker.resume();
+  await until(async () => (await f.store.readEvents(f.task.id)).some(e => e.type === 'activity'
+    && e.text.includes(`New Codex steps wait until it resets at ${new Date(reset).toLocaleString()}.`)), 10000);
+  const waiting = await f.store.getTask(f.task.id);
+  assert.equal(waiting.worker?.pause, undefined);
+  assert.equal(waiting.needs_you, false);
   await f.state('ready');
   const code = (await f.store.readRuns(f.task.id)).find(r => r.step === 'code');
-  assert.equal(code?.agent, 'claude');
-  assert.equal(code?.escalation?.rung, 1);
-  assert.equal(code?.effort_requested, 'medium');
-  assert.equal(code?.fallback?.reason, 'ceiling');
+  assert.ok(code);
+  assert.equal(code.agent, 'codex');
+  assert.ok(code.process_started && Date.parse(code.process_started) >= reset);
+  assert.equal(code.escalation?.rung, 1);
+  assert.equal(code.effort_requested, 'medium');
+  assert.equal(code.fallback, undefined);
 });
 
-test('two allowance ceilings park the task until the first reset', async t => {
+test('two allowance ceilings hold the step in the provider queue without a pause', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
-  const checked = Date.now(), firstReset = checked + 600000;
+  const checked = Date.now(), claudeReset = checked + 600000, codexReset = checked + 1200000;
   await f.store.writeSettings({ ...await f.store.readSettings(), ceilings: { claude: 50 } });
-  await f.store.noteAllowance('claude', { percent: 50, checked, resets_at: firstReset, source: 'run' });
-  await f.store.noteAllowance('codex', { percent: 95, checked, resets_at: firstReset + 600000, source: 'probe' });
+  await f.store.noteAllowance('claude', { percent: 50, checked, resets_at: claudeReset, source: 'run' });
+  await f.store.noteAllowance('codex', { percent: 95, checked, resets_at: codexReset, source: 'probe' });
   await f.start();
-  const pause = await until(async () => (await f.store.getTask(f.task.id)).worker?.pause);
-  const before = await f.store.getTask(f.task.id);
-  await new Promise(resolve => setTimeout(resolve, 1100));
-  const after = await f.store.getTask(f.task.id);
-  assert.equal(after.worker!.spent_ms, before.worker!.spent_ms);
-  assert.equal(after.worker!.spent_ms, 0);
-  assert.equal(pause.until, firstReset);
-  assert.match(pause.reason, /Both Codex and Claude/);
-  assert.equal((await f.store.readRuns(f.task.id)).length, 0);
+  await until(async () => (await f.store.readEvents(f.task.id)).some(e => e.type === 'activity'
+    && e.text.includes(`New Codex steps wait until it resets at ${new Date(codexReset).toLocaleString()}.`)), 10000);
+  const waiting = await f.store.getTask(f.task.id);
+  assert.equal(waiting.worker?.pause, undefined);
+  assert.equal(waiting.needs_you, false);
+  assert.equal(waiting.worker?.spent_ms, 0);
+  const runs = await f.store.readRuns(f.task.id);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].step, 'code');
+  assert.equal(runs[0].agent, 'codex');
+  assert.equal(runs[0].process_started, undefined);
+  assert.equal(runs[0].ended, null);
 });
 
 test('subscription limit preserves state and resumes without owner action', async t => {

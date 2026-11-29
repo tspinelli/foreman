@@ -1,5 +1,6 @@
 import type { ForemanStore } from '../core/index.ts';
 import { providerLevels, providerQueued, providerWaitReason } from './provider-levels.ts';
+import { allowanceHold } from './allowance-wait.ts';
 import { randomUUID } from 'node:crypto';
 import { markBuildPid, type BuildRelease } from './build-queue.ts';
 import { admitLight, trackLight, type LightKind } from './machine.ts';
@@ -261,9 +262,11 @@ export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
   const admissionSignal = options.interrupt ? AbortSignal.any([options.signal, options.interrupt]) : options.signal;
   const store = options.costStore && 'readSettings' in options.costStore ? options.costStore as ForemanStore : undefined;
   const levels = store ? await providerLevels(store) : undefined;
+  const allowance = store && options.onAdmitted && kind !== 'chat' ? await allowanceHold(store, options.agent) : undefined;
   const hold = levels && (() => {
     const { blocked, until } = levels.view(options.agent);
-    if (!blocked) return;
+    const allowanceReason = allowance?.();
+    if (!blocked) return allowanceReason;
     providerQueued(store!, options.agent, until);
     return providerWaitReason(options.agent);
   });

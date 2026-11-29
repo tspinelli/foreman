@@ -66,7 +66,7 @@ function providerRows(info, ceilings) {
       row.model_count + " listed models", row.allowance?.percent != null && row.allowance.percent + "% of allowance used"].filter(Boolean);
     const id = "provider-" + agent, ceiling = "ceiling-" + agent;
     return `${settingRow(id, "Use " + name, "Allow Foreman to use this provider for new steps. Keep at least one provider on.", toggle(id, row.on))}
-      ${settingRow(ceiling, name + " allowance limit (%)", "Switch providers for eligible steps at this limit. Leave blank to turn the limit off.",
+      ${settingRow(ceiling, name + " allowance limit (%)", "At this limit, new steps for this provider wait until its allowance resets. Leave blank to turn the limit off.",
         `<input id="${ceiling}" type="number" min="1" max="100" step="1" value="${esc(ceilings?.[agent] ?? "")}" aria-describedby="${ceiling}-help">`)}
       <details class="adv"><summary>${name} provider status</summary><p>${esc(row.why)} ${esc(details.join(", "))}</p>
       <button type="button" class="quiet" data-provider-test="${agent}">Test ${name} now</button>

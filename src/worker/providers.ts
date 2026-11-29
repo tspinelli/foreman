@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { atomicWrite, textFile, withLock } from '../core/files.ts';
 import { ForemanError, type Agent, type ForemanStore, type ModelRule, type Project, type Settings, type Step, type Task } from '../core/index.ts';
-import { ceilings, currentReading, probeCodex } from './allowance.ts';
+import { ceilings, probeCodex } from './allowance.ts';
+import { allowanceLine } from './allowance-wait.ts';
 import { fallbackRule, modelRule } from './config.ts';
 import { runProcess, subscriptionEnvironment } from './runner.ts';
 
@@ -75,19 +76,19 @@ export async function providerState(store: ForemanStore, settings: Settings, ref
     const active = [pauses[agent], ...tasks.map(t => t.worker?.pause)].filter(p => p && p.agent === agent && !('reason' in p && p.reason) && p.until > Date.now()
       && !(p.kind === 'auth' && probe?.signed_in && (p.since ?? p.until - 15 * 60000) <= probe.checked));
     const pause = active.find(p => p?.kind === 'upgrade') ?? active.find(p => p?.kind === 'auth') ?? active[0];
-    const ceiling = ceilings(settings)[agent], reading = currentReading(readings[agent]);
     if (!on) Object.assign(status, { problem: 'off', why: providerName(agent) + ' is turned off.' });
     else if (probe?.problem === 'missing') Object.assign(status, { problem: 'missing', since: probe.since, why: providerName(agent) + ' is not installed.' });
     else if (pause?.kind === 'upgrade') Object.assign(status, { problem: 'upgrade', until: pause.until, why: providerName(agent) + ' failed its upgrade check.' });
     else if (probe?.problem === 'auth' || pause?.kind === 'auth') Object.assign(status, { problem: 'auth', since: probe?.since ?? pause?.since ?? (pause ? pause.until - 15 * 60000 : Date.now()), why: providerName(agent) + ' needs subscription sign-in.' });
     else if (pause) Object.assign(status, { problem: 'limit', until: pause.until, why: providerName(agent) + ' reached its subscription limit.' });
-    else if (ceiling !== null && reading?.percent !== undefined && reading.percent >= ceiling) Object.assign(status, { problem: 'ceiling', percent: reading.percent, ceiling, until: reading.resets_at, why: providerName(agent) + ' has used ' + reading.percent + '% of its allowance (your limit is ' + ceiling + '%).' });
     else Object.assign(status, { usable: true, why: providerName(agent) + ' is available.' });
     const level = levels?.view(agent);
     if (!status.problem && level) {
       if (level.until > Date.now()) Object.assign(status, { problem: 'limit', usable: false, until: level.until, why: providerWaitReason(agent) });
       else status.atCapacity = level.blocked;
     }
+    const reading = readings[agent], wait = status.usable && allowanceLine(settings, reading, agent, Date.now());
+    if (wait) Object.assign(status, { percent: reading?.percent, ceiling: ceilings(settings)[agent], ...wait });
     state[agent] = status;
   }));
   return state;
@@ -96,9 +97,9 @@ export async function providerState(store: ForemanStore, settings: Settings, ref
 export async function routingState(store: ForemanStore, settings: Settings, preferred: ModelRule, reviewing = false, knownState?: ProviderState) {
   const state = knownState ?? await providerState(store, settings);
   const ceiling = ceilings(settings).codex;
-  if ((!state.codex.problem || state.codex.problem === 'ceiling') && ceiling !== null && (reviewing || preferred.agent === 'codex' || state[preferred.agent].problem)) {
+  if (!state.codex.problem && ceiling !== null && (reviewing || preferred.agent === 'codex' || state[preferred.agent].problem)) {
     const reading = await probeCodex(store, settings, preferred.agent === 'codex' ? preferred.model : '');
-    if (Boolean(state.codex.problem) !== (reading.percent !== undefined && reading.percent >= ceiling)) return providerState(store, settings);
+    if ((state.codex.ceiling !== undefined) !== Boolean(allowanceLine(settings, reading, 'codex', Date.now()))) return providerState(store, settings);
   }
   return state;
 }
