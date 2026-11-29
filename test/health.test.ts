@@ -174,7 +174,7 @@ test('saving one provider limit preserves the other and work settings preserve b
   assert.equal(saved.status, 200);
   const expected = { claude: 70, codex: null };
   assert.deepEqual(saved.data.ceilings, expected);
-  assert.equal((await json('/api/settings', 'PUT', { concurrency: saved.data.concurrency })).status, 200);
+  assert.equal((await json('/api/settings', 'PUT', { landing_batch_size: saved.data.landing_batch_size })).status, 200);
   assert.deepEqual((await json('/api/settings')).data.ceilings, expected);
 
   assert.equal((await json('/api/settings', 'PUT', { ceilings: { claude: 150 } })).status, 400);

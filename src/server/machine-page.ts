@@ -68,9 +68,8 @@ export function historySummary(readings: ReturnType<typeof cachedMachineHistory>
       for (const reason of sample.waiting) waiting.set(reason, (waiting.get(reason) ?? 0) + elapsed);
     }
     if (sample.limits && previous?.limits && new Date(sample.at).toDateString() === new Date(now).toDateString()) {
-      for (const limit of ['concurrency', 'heavy_at_once', 'test_files_at_once'] as const) {
-        if (sample.limits[limit] !== previous.limits[limit]) changes.push({ at: sample.at, limit, before: previous.limits[limit], after: sample.limits[limit] });
-      }
+      const before = previous.limits.test_files_at_once, after = sample.limits.test_files_at_once;
+      if (before !== after) changes.push({ at: sample.at, limit: 'test_files_at_once', before, after });
     }
   }
   return {

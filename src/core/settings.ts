@@ -117,7 +117,7 @@ export async function publicSettings(store: ForemanStore) {
     proxy_address: settings.proxy_address ?? '', allowed_sign_in: settings.allowed_sign_in ?? '',
     proxy_secret_set: Boolean(await readProxySecret(store).catch(() => undefined)),
     map_stale_commits: settings.map_stale_commits ?? mapStaleDefaults.map_stale_commits, map_stale_days: settings.map_stale_days ?? mapStaleDefaults.map_stale_days,
-    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency, heavy_at_once: settings.heavy_at_once, landing_batch_size: settings.landing_batch_size ?? 5, test_files_at_once: settings.test_files_at_once, morning_summary: settings.morning_summary ?? '08:00',
+    ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, landing_batch_size: settings.landing_batch_size ?? 5, test_files_at_once: settings.test_files_at_once, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_by_category: settings.model_rules_by_category ?? {},
     model_rules_small: settings.model_rules_small ?? {},
     model_rules: Object.fromEntries(['plan', 'execute', 'review'].map(step => [step, modelRule(settings, {} as any, step === 'execute' ? 'code' : step as any)])) };
@@ -191,17 +191,9 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
         settings.ceilings = { ...settings.ceilings, [agent]: value };
       }
     }
-    if (input.concurrency !== undefined) {
-      if (!Number.isInteger(input.concurrency) || input.concurrency < 1) throw new ForemanError('Concurrency must be a positive whole number.');
-      settings.concurrency = input.concurrency;
-    }
     if (input.landing_batch_size !== undefined) {
       if (!Number.isInteger(input.landing_batch_size) || input.landing_batch_size < 1 || input.landing_batch_size > 10) throw new ForemanError('Choose between 1 and 10 tasks per landing batch.');
       settings.landing_batch_size = input.landing_batch_size;
-    }
-    if (input.heavy_at_once !== undefined) {
-      if (!Number.isInteger(input.heavy_at_once) || input.heavy_at_once < 1 || input.heavy_at_once > 3) throw new ForemanError('Choose between 1 and 3 heavy jobs at once.');
-      settings.heavy_at_once = input.heavy_at_once;
     }
     if (input.test_files_at_once !== undefined) {
       if (input.test_files_at_once !== null && !testFileConcurrency(input.test_files_at_once)) throw new ForemanError('Choose Automatic or between 1 and 16 test files at once.');

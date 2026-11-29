@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ChatMessage, ForemanStore, Project, Settings, Task } from '../core/index.ts';
+import type { ChatMessage, ForemanStore, Project, Task } from '../core/index.ts';
 import { buildBlockerKind } from './build-queue.ts';
 import { firstLine } from './landing.ts';
 import { typicalCheckMinutes } from './overlap.ts';
@@ -12,9 +12,9 @@ export function readsCurrentCheckout(message: ChatMessage) {
   return /^(?:what|how|where|why|which|when|who)\b/i.test(message.text) || /\b(?:don['’]t\s+build|ideate|report\s+back)\b/i.test(message.text);
 }
 
-export function copyWait(project: Project, settings: Settings, reason?: string, holder?: string) {
+export function copyWait(project: Project, reason?: string, holder?: string) {
   if (reason && !holder) return reason;
-  const kind = buildBlockerKind({ kind: 'prepare', project: project.id, resource: 'prepare:' + project.id, capacity: settings.heavy_at_once }, holder);
+  const kind = buildBlockerKind({ kind: 'prepare', project: project.id }, holder);
   if (kind === 'task-check' || kind === 'landing-check' || kind === 'landing-batch') {
     return `Waiting for a test run to finish (usually about ${typicalCheckMinutes} minutes).`;
   }

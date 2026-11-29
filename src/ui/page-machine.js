@@ -20,7 +20,7 @@ const kinds = {
   install: "Install", test: "Tests", typecheck: "Type check", build: "Build", try: "Try it",
   release: "Release", merge: "Merge", push: "Push", background: "Background work",
 };
-const limits = { concurrency: "Tasks at once", heavy_at_once: "Heavy jobs at once", test_files_at_once: "Test files at once" };
+const limits = { test_files_at_once: "Test files at once" };
 
 function nowPanel(reading, cpuPercent, loadOne) {
   const current = `<div><dt>CPU in use</dt><dd>${cpuPercent == null ? "Measuring" : number(cpuPercent) + "%"}</dd></div>

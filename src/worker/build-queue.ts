@@ -10,31 +10,29 @@ import { ownsCommand, stopCommand } from './command.ts';
 import { registerJob } from './scheduler-admission.ts';
 import { schedulerWaitMessage } from './machine-jobs.ts';
 import { declaredNeeds, shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
-import { MachineStillBusy, maxMachineWait, waitForMachine, weight, type HeavyKind } from './machine.ts';
+import type { HeavyKind } from './machine.ts';
 
 type TestSlot = { cores: number; budget: number; scope: string; isolated: boolean };
 
 export interface BuildOptions {
-  shadow?: JobNeeds;
+  shadow: JobNeeds;
   tests?: TestSlot;
   refreshTests?: () => Promise<{ tests?: TestSlot } | undefined>;
-  kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
-  preparing?: string;
+  kind?: HeavyKind; label?: string; resource?: string; project?: string;
   checkScope?: string; checkProject?: string; recovery?: string; preserveOnAbort?: () => boolean; rejectOnRestart?: boolean;
   onWait?: (reason: string, holder?: string, waitKind?: WaitKind) => unknown;
-  maxWaitMs?: number; pollMs?: number; clearBy?: number;
 }
-export type BuildRelease = (() => Promise<void>) & { token: string; modern?: boolean };
+export type BuildRelease = (() => Promise<void>) & { token: string };
 interface Marker { token: string; owner: number; owner_identity?: string }
 interface Job extends Marker {
   tests?: TestSlot;
-  id: string; kind?: HeavyKind; label?: string; capacity?: number; resource?: string; project?: string;
+  id: string; kind?: HeavyKind; label?: string; resource?: string; project?: string;
   checkScope?: string; recovery?: string; parked?: boolean; recoverUntil?: number; interrupted?: boolean;
-  order?: number; build_pid?: number; build_identity?: string; started?: number; checkProject?: string;
+  order?: number; queued_at?: number; build_pid?: number; build_identity?: string; started?: number; checkProject?: string;
 }
 interface State { holders: Job[]; pending: Job[] }
 interface Admission {
-  granted?: Job; paused?: boolean; orphan?: Job; ahead?: { job: Job; queued: boolean; count: number; running?: Job };
+  granted?: Job; paused?: boolean; orphan?: Job;
 }
 const root = () => process.env.FOREMAN_BUILD_LOCK_DIR || join(tmpdir(), `foreman-native-build-${process.getuid?.() ?? 'user'}`);
 const file = (dir: string, token: string) => join(dir, `owner-${token}.json`);
@@ -47,8 +45,8 @@ export function reserveTryStart(id: string) {
 }
 const kind = (job: Job) => job.kind ?? 'task-check';
 const label = (job: Job) => job.label ?? `a build for ${job.id}`;
-const priority = (job: Job) => job.interrupted ? 0.75 : weight(kind(job)).priority;
-const byPriority = (a: Job, b: Job) => priority(a) - priority(b) || (a.order ?? 0) - (b.order ?? 0) || a.token.localeCompare(b.token);
+const byArrival = (a: Job, b: Job) => (a.order ?? 0) - (b.order ?? 0) || a.token.localeCompare(b.token);
+const restartOrder = (a: Job, b: Job) => Number(Boolean(b.interrupted)) - Number(Boolean(a.interrupted)) || (a.queued_at ?? 0) - (b.queued_at ?? 0) || byArrival(a, b);
 const live = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error: any) { return error.code === 'EPERM'; } };
 let identity: Promise<string | undefined> | undefined;
 const ownIdentity = () => identity ??= processIdentity(process.pid);
@@ -146,7 +144,7 @@ async function abandoned({ holders, pending }: State, recoveringPid?: number) {
   return { matches(job: Job) {
     const old = dead.get(job.token);
     return old && old.owner === job.owner && old.owner_identity === job.owner_identity && old.build_pid === job.build_pid && old.build_identity === job.build_identity;
-  }, any: dead.size > 0, stoppable };
+  }, stoppable };
 }
 const isCheck = (job: Job) => ['task-check', 'landing-check', 'landing-batch'].includes(kind(job));
 function independentSetupAndCheck(setup: Job, check: Job) {
@@ -156,16 +154,11 @@ function independentSetupAndCheck(setup: Job, check: Job) {
 function testIsolationConflict(a?: TestSlot, b?: TestSlot) {
   return a && b && a.scope === b.scope && (a.isolated || b.isolated);
 }
-function shareTestSlots(a?: TestSlot, b?: TestSlot) {
-  return a && b && (a.cores === 1 || b.cores === 1) && a.cores + b.cores <= Math.min(a.budget, b.budget)
-    && !testIsolationConflict(a, b);
-}
-
 export function queuedBuildsAhead(ids: Set<string>) {
   const counts = new Map<string, number>();
   if (!ids.size) return counts;
   try {
-    const pending = snapshot(root()).pending.sort(byPriority);
+    const pending = snapshot(root()).pending.sort(byArrival);
     for (const [index, job] of pending.entries()) {
       if (job.parked || job.owner !== process.pid || !ids.has(job.id) || counts.has(job.id)) continue;
       counts.set(job.id, pending.slice(0, index).filter(other =>
@@ -175,26 +168,7 @@ export function queuedBuildsAhead(ids: Set<string>) {
   return counts;
 }
 
-function blocker(entry: Job, running: Job[], waiting: Job[]) {
-  const competes = (job: Job) => !independentSetupAndCheck(entry, job) && !independentSetupAndCheck(job, entry);
-  // A waiter that is only held up by its own resource (another check of the same project is running)
-  // must not hold back later jobs that use something else, or setups starve behind alternating checks.
-  const held = (job: Job) => job.token !== entry.token && kind(job) !== 'release' && running.some(other =>
-    (job.resource && job.resource !== entry.resource && other.resource === job.resource)
-    || (job.tests?.scope !== entry.tests?.scope && testIsolationConflict(job.tests, other.tests)));
-  const queue = waiting.filter(job => competes(job) && canLead(job, entry) && !held(job)).sort(byPriority);
-  const first = queue[0];
-  running = running.filter(competes);
-  if (first && first.token !== entry.token) return { job: first, queued: true, count: Math.max(1, queue.findIndex(job => job.token === entry.token)), running: running[0] };
-  if (!running.length) return;
-  const limit = Math.min(entry.capacity!, ...running.map(job => job.capacity ?? 1));
-  const sharing = running.length === 1 && shareTestSlots(entry.tests, running[0].tests);
-  if ((!sharing && running.length >= limit) || kind(entry) === 'release' || weight(kind(entry)).background) return { job: running[0], queued: false, count: 0 };
-  const conflict = running.find(job => kind(job) === 'release' || (entry.resource && entry.resource === job.resource)
-    || testIsolationConflict(entry.tests, job.tests));
-  if (conflict) return { job: conflict, queued: false, count: 0 };
-}
-function releaseHandle(base: string, job: Job, preserve: () => boolean, modern: boolean): BuildRelease {
+function releaseHandle(base: string, job: Job, preserve: () => boolean): BuildRelease {
   const holder = { base, job, releasing: false };
   active.set(job.token, holder);
   async function release() {
@@ -214,9 +188,9 @@ function releaseHandle(base: string, job: Job, preserve: () => boolean, modern: 
     completion = release();
     completion.catch(() => { completion = undefined; holder.releasing = false; });
     return completion;
-  }, { token: job.token, modern });
+  }, { token: job.token });
 }
-async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: BuildOptions, scheduled: ReturnType<typeof registerJob> | undefined, notify: (id: string | undefined, reason: string, waitKind?: WaitKind) => Promise<void>): Promise<BuildRelease> {
+async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: BuildOptions, scheduled: ReturnType<typeof registerJob>, notify: (id: string | undefined, reason: string, waitKind?: WaitKind) => Promise<void>): Promise<BuildRelease> {
   job.owner_identity = await ownIdentity();
   const preserve = () => signal.aborted && Boolean(opts.preserveOnAbort?.());
   const recover = (state: State, dead: Awaited<ReturnType<typeof abandoned>>) => {
@@ -241,44 +215,39 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
     job.order = saved ? saved.order : state.pending.reduce((latest, other) => Math.max(latest, other.order ?? 0), 0) + 1;
     if (saved) {
       job.interrupted = saved.interrupted;
+      // Keep the saved place in the scheduler queue as well.
+      if (saved.queued_at !== undefined) { job.queued_at = saved.queued_at; scheduled.updateNeeds({ queuedAt: saved.queued_at }); }
       state.pending = state.pending.filter(other => other !== saved);
     }
     state.pending.push(job);
   }, signal);
-  let checked = false, wasModern = false, deadline: number | undefined;
   const ownerTry = kind(job) === 'try-owner';
   const ownerStarting = () => !job.build_pid && !ownerTry && kind(job) !== 'release' && ownerStarts.values().next().value;
   try {
     for (;;) {
-      const modern = await scheduled?.poll() === 'new';
-      if (modern !== wasModern) { checked = false; deadline = undefined; wasModern = modern; }
+      await scheduled.poll();
       if (checksHeld(job) && opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
       const request = ownerStarting();
       if (request) {
-        if (modern) scheduled?.block('Waiting for Try it to start for ' + request.id);
+        scheduled.block('Waiting for Try it to start for ' + request.id);
         await notify(request.id, 'Waiting for Try it to start for ' + request.id, 'queue');
-        checked = false;
         await sleep(100, undefined, { signal });
         continue;
       }
       const refreshed = await opts.refreshTests?.();
       if (refreshed) {
         job.tests = refreshed.tests;
-        if (modern && opts.shadow?.kind === 'test' && job.tests) {
+        if (opts.shadow.kind === 'test' && job.tests) {
           const { cores, memory } = declaredNeeds({ ...opts.shadow, parallelFiles: job.tests.cores });
-          scheduled?.updateNeeds({ cores, memory });
+          scheduled.updateNeeds({ cores, memory });
         }
         await update(base, state => {
           const pending = state.pending.find(other => other.token === job.token);
           if (pending) pending.tests = job.tests;
         }, signal);
       }
-      const observed = snapshot(base);
-      const dead = await abandoned(observed, job.build_pid);
-      // A blocked waiter can poll the atomic snapshot without contending for
-      // the mutex. Grant, adoption and orphan cleanup always recheck under it.
-      const blocked = !modern && !dead.any && blocker(job, observed.holders, observed.pending);
-      const step: Admission = blocked ? { ahead: blocked } : await update(base, state => {
+      const dead = await abandoned(snapshot(base), job.build_pid);
+      const step: Admission = await update(base, state => {
         recover(state, dead);
         state.holders = state.holders.filter(other => !dead.matches(other) || Boolean(other.build_pid && processGroupAlive(other.build_pid)));
         const adopted = job.build_pid && state.holders.find(other => other.build_pid === job.build_pid && dead.matches(other));
@@ -298,32 +267,24 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
           orphan.owner = job.owner; orphan.owner_identity = job.owner_identity;
           return { orphan: previous };
         }
-        if (modern && scheduled) {
-          if (checksHeld(job)) {
-            scheduled.block('Waiting for Foreman to restart before running this check.');
-            return { paused: true };
-          }
-          // Keep the shared folder and test-isolation protections across Foreman processes.
-          const holder = state.holders.find(other => (job.resource && job.resource === other.resource) || testIsolationConflict(job.tests, other.tests));
-          const request = ownerStarting();
-          scheduled.block(request ? 'Waiting for Try it to start for ' + request.id : holder ? 'Waiting for ' + label(holder) + ' to release its shared resources.' : undefined);
-          if (!job.build_pid && !scheduled.claim()) return {};
-          state.pending = state.pending.filter(other => other.token !== job.token);
-          job.started = Date.now();
-          state.holders.push(job);
-          return { granted: job };
+        if (checksHeld(job)) {
+          scheduled.block('Waiting for Foreman to restart before running this check.');
+          return { paused: true };
         }
-        const ahead = blocker(job, state.holders, state.pending);
-        if (ahead) return { ahead };
-        if (ownerStarting()) return {};
-        if (!checked && !job.build_pid) return {};
-        if (checksHeld(job)) return { paused: true };
-        job.started = Date.now();
+        // Keep the shared folder and test-isolation protections across Foreman processes.
+        const holder = state.holders.find(other => (job.resource && job.resource === other.resource) || testIsolationConflict(job.tests, other.tests));
+        const request = ownerStarting();
+        scheduled.block(request ? 'Waiting for Try it to start for ' + request.id : holder ? 'Waiting for ' + label(holder) + ' to release its shared resources.' : undefined);
+        // A check that was ahead before a restart keeps its turn until it returns or its recovery time ends.
+        const parked = !request && !holder && !job.build_pid && state.pending.find(other => other.parked && canLead(other, job) && restartOrder(other, job) < 0);
+        if (parked) { scheduled.wait('Waiting its turn: ' + label(parked) + ' was queued before Foreman restarted.'); return {}; }
+        if (!job.build_pid && !scheduled.claim()) return {};
         state.pending = state.pending.filter(other => other.token !== job.token);
+        job.started = Date.now();
         state.holders.push(job);
         return { granted: job };
       }, signal);
-      if (step.granted) { scheduled?.start(); return releaseHandle(base, step.granted, preserve, modern); }
+      if (step.granted) { scheduled.start(); return releaseHandle(base, step.granted, preserve); }
       if (step.paused) {
         if (opts.rejectOnRestart) throw new ForemanError('Foreman is waiting to restart. Try the check again after it restarts.', 409);
         await notify(undefined, 'Waiting for Foreman to restart before running this check.');
@@ -341,30 +302,8 @@ async function machineSlot(base: string, job: Job, signal: AbortSignal, opts: Bu
         }
         continue;
       }
-      if (step.ahead) {
-        const { job: other, queued, count, running } = step.ahead;
-        const holder = running ?? other;
-        const releasing = (!queued || running) && kind(holder) === 'release';
-        const detail = opts.preparing && isCheck(other) ? ` (${opts.preparing} after the test run)` : '';
-        const reason = releasing ? 'Waiting for the release to finish'
-          : ownerTry && (!queued || running) ? `Starting after ${isCheck(holder) ? 'the check for ' + holder.id : label(holder)} finishes`
-          : `Waiting its turn: ${label(holder)} ${!queued || running ? 'is running' : 'is queued'}, ${count} ahead${detail}`;
-        await notify(ownerTry ? holder.id : other.id, reason, releasing ? 'release' : 'queue');
-        checked = false;
-        await sleep(100, undefined, { signal });
-      } else {
-        if (modern && scheduled) {
-          await notify(undefined, scheduled.reason(), 'machine');
-          await sleep(250, undefined, { signal });
-          continue;
-        }
-        if (ownerStarting()) continue;
-        deadline ??= opts.clearBy ?? Date.now() + (opts.maxWaitMs ?? maxMachineWait);
-        const { cleared, changed } = await waitForMachine(signal, { changed: scheduled && (async () => await scheduled.poll() === 'new'), criticalOnly: ownerTry, maxWaitMs: ownerTry ? Infinity : Math.max(0, deadline - Date.now()), pollMs: opts.pollMs, onWait: reason => notify(undefined, reason, 'machine') });
-        if (changed) continue;
-        if (!cleared && opts.clearBy !== undefined) throw new MachineStillBusy();
-        checked = true;
-      }
+      await notify(undefined, scheduled.reason(), 'machine');
+      await sleep(250, undefined, { signal });
     }
   } catch (error) {
     await update(base, state => {
@@ -381,53 +320,49 @@ export async function recoverCheckActivity(store: ForemanStore, task: Task) {
 }
 
 /** A machine-wide slot shared by all Foreman instances for this user. */
-export function queueBuild(id: string, signal: AbortSignal, recoveringPid?: number, opts: BuildOptions = {}) {
+export function queueBuild(id: string, signal: AbortSignal, recoveringPid: number | undefined, opts: BuildOptions) {
+  if (!opts?.shadow) throw new Error('A build slot requires a job description.');
   const base = root();
   let resolveWaiting!: (id: string) => void;
   const waiting = new Promise<string>(resolve => { resolveWaiting = resolve; });
   // A second manager can attach to this exact existing group in this process.
   const existing = recoveringPid && [...active.values()].find(holder => holder.base === base && holder.job.build_pid === recoveringPid);
-  if (existing) return { waitingFor: undefined, waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
+  if (existing) return { waiting, ready: Promise.resolve(Object.assign(async () => {}, { token: existing.job.token })) };
   const job: Job = { token: randomUUID(), owner: process.pid, id, kind: opts.kind ?? 'task-check', label: opts.label, resource: opts.resource, project: opts.project, tests: opts.tests, checkScope: opts.checkScope, recovery: opts.recovery,
-    checkProject: opts.checkScope ? opts.checkProject ?? opts.shadow?.project ?? opts.project : undefined,
-    capacity: Number.isFinite(opts.capacity) ? Math.max(1, Math.floor(opts.capacity!)) : 1, order: Number.MAX_SAFE_INTEGER, build_pid: recoveringPid };
-  const { holders, pending } = snapshot(base);
-  const ahead = blocker(job, holders, [...pending, job]);
-  // The ready loop supplies the matching reason through onWait after rechecking.
-  const waitingFor = ahead?.job.id;
-  if (waitingFor) resolveWaiting(waitingFor);
+    checkProject: opts.checkScope ? opts.checkProject ?? opts.shadow.project ?? opts.project : undefined,
+    queued_at: Date.now(), build_pid: recoveringPid };
   let reported: { holder?: string; reason: string } | undefined;
-  const observe = opts.shadow && shadowJobNeeds(opts.shadow, label(job), {
+  const observe = shadowJobNeeds(opts.shadow, label(job), {
     ...(job.resource ? { exclusive: job.resource } : {}),
     pressure: kind(job) === 'try-owner' ? 'critical-only' : undefined,
   }, () => job.tests?.cores);
   const needs = opts.shadow;
-  const scheduled = needs && observe && 'readSettings' in needs.store && registerJob(needs.store as ForemanStore, observe.id, label(job),
+  const scheduled = registerJob(needs.store as ForemanStore, observe.id, label(job),
     { ...needs, parallelFiles: job.tests?.cores ?? needs.parallelFiles }, {
       ...observe.needs(), ...(job.tests?.isolated && !job.resource && { exclusive: 'tests:' + job.tests.scope }),
       ...(kind(job) === 'try-owner' || kind(job) === 'release' ? { rank: 0 } : {}),
       pressure: kind(job) === 'try-owner' ? 'critical-only' : undefined,
       ownerTry: kind(job) === 'try-owner',
     });
-  if (scheduled) observe?.('wait', 'Waiting for available resources.');
-  const admission = machineSlot(base, job, signal, opts, scheduled || undefined, async (holder, reason, waitKind) => {
-    if (scheduled) scheduled.wait(reason);
+  observe('wait', 'Waiting for available resources.');
+  const admission = machineSlot(base, job, signal, opts, scheduled, async (holder, reason, waitKind) => {
+    scheduled.wait(reason);
     resolveWaiting(holder ?? 'the Mac');
     const message = schedulerWaitMessage(reason);
     if (reported?.reason === message && reported.holder === holder) return;
     reported = { holder, reason: message };
-    observe?.('wait', reason);
+    observe('wait', reason);
     await opts.onWait?.(message, holder, waitKind);
   });
-  const ready = observe ? admission.then(release => {
-    observe('start', 'The heavy lane granted a slot.');
+  const ready = admission.then(release => {
+    observe('start', 'The scheduler started the job.');
     return Object.assign(async () => {
       await release();
-      if (scheduled) scheduled.finish();
-      observe('finish', 'The heavy lane released the slot.');
-    }, { token: release.token, modern: release.modern });
-  }, error => { if (scheduled) scheduled.finish(); observe('withdraw', 'The heavy lane wait ended.'); throw error; }) : admission;
-  return { waitingFor, waiting, ready };
+      scheduled.finish();
+      observe('finish', 'The job finished.');
+    }, { token: release.token });
+  }, error => { scheduled.finish(); observe('withdraw', 'The wait ended.'); throw error; });
+  return { waiting, ready };
 }
 
 /** Persist the held command's group before its start gate opens. */
@@ -451,18 +386,17 @@ export async function enterSerialTestPhase(release: BuildRelease) {
     holder.job = job;
   });
 }
-export async function acquireBuildSlot(id: string, signal: AbortSignal, onWait?: (id: string) => unknown, opts: BuildOptions = {}) {
+export async function acquireBuildSlot(id: string, signal: AbortSignal, onWait: ((id: string) => unknown) | undefined, opts: BuildOptions) {
   const slot = queueBuild(id, signal, undefined, opts);
   void slot.waiting.then(holder => onWait?.(holder)).catch(() => {});
   return slot.ready;
 }
-export function buildBlockerKind(opts: BuildOptions, holder?: string) {
+export function buildBlockerKind(opts: Pick<BuildOptions, 'kind' | 'project'>, holder?: string) {
   const { holders, pending } = snapshot(root());
   const running = holders.filter(job => live(job.owner) || (job.build_pid && processGroupAlive(job.build_pid)));
   const waiting = pending.filter(job => !job.parked && live(job.owner));
-  const entry: Job = { id: '', token: '', owner: process.pid, kind: opts.kind, resource: opts.resource,
-    project: opts.project, capacity: opts.capacity ?? 1, order: Number.MAX_SAFE_INTEGER };
-  const job = holder === undefined ? blocker(entry, running, [...waiting, entry])?.job
+  const entry: Job = { id: '', token: '', owner: process.pid, kind: opts.kind, project: opts.project };
+  const job = holder === undefined ? running.find(other => !independentSetupAndCheck(entry, other) && !independentSetupAndCheck(other, entry))
     : [...running, ...waiting].find(job => job.id === holder);
   return job && kind(job);
 }
@@ -470,6 +404,6 @@ export function buildBlockerKind(opts: BuildOptions, holder?: string) {
 export function heavyLane() {
   const { holders, pending } = snapshot(root());
   return { running: holders.filter(job => live(job.owner) || (job.build_pid && processGroupAlive(job.build_pid))).map(label),
-    waiting: pending.filter(job => !job.parked && live(job.owner)).sort(byPriority).map(label) };
+    waiting: pending.filter(job => !job.parked && live(job.owner)).sort(byArrival).map(label) };
 }
 export function buildSlotBusy() { const lane = heavyLane(); return Boolean(lane.running.length || lane.waiting.length); }

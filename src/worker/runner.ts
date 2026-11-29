@@ -269,7 +269,7 @@ export async function runAgent(options: Parameters<typeof executeAgent>[0]) {
   });
   let untrack, finish;
   do {
-    untrack = options.background && !levels ? undefined : await admitLight(kind, options.label ?? (options.agent + ' in ' + basename(options.cwd)), admissionSignal, options.onWait, options.admitWaitMs, options.slot || options.background ? undefined : agentJob(options), false, options.slot?.modern || options.background, hold);
+    untrack = options.background && !levels ? undefined : await admitLight(kind, options.label ?? (options.agent + ' in ' + basename(options.cwd)), admissionSignal, options.onWait, options.admitWaitMs, options.slot || options.background ? undefined : agentJob(options), false, Boolean(options.slot) || options.background, hold);
     finish = levels?.start(options.agent);
     if (levels && !finish) untrack?.();
   } while (levels && !finish);

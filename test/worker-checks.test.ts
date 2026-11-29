@@ -304,7 +304,7 @@ for (const mode of ['calm', 'busy flaky', 'busy persistent']) test(
   for (const file of ['other.test.js', 'extra.test.js']) await writeFile(join(f.repo, file), '');
   f.git('add', '.'); f.git('commit', '-qm', 'Related test cases');
   const project = await f.store.getProject('trial');
-  await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 1, test_files_at_once: 3 });
+  await f.store.writeSettings({ ...await f.store.readSettings(), test_files_at_once: 3 });
   await f.store.writeProject({ ...project, checks: [], gates: { tests: 'node --test {files}', tests_full: 'node --test *.test.js', tests_full_at_landing: true, test_files_at_once: 2 } });
   await f.start();
   if (mode === 'busy persistent') {
@@ -392,7 +392,6 @@ for (const moved of [false, true]) test(`scenario: accepted work reaches landing
   const remote = join(f.root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   f.git('remote', 'add', 'origin', remote); f.git('push', '-q', '-u', 'origin', 'main');
-  await f.store.writeSettings({ ...await f.store.readSettings(), concurrency: 1, heavy_at_once: 1 });
   await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [], checks_one_at_a_time: true, gates: { tests: 'node --test {files}', tests_full: 'npm test' } });
   await f.start();
   const ready = await f.state('ready');
@@ -632,7 +631,6 @@ test('scenario: restarting discards a running check and charges the replay once'
 
 test('project check suites wait for one another when enabled', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
-  await f.store.writeSettings({ ...await f.store.readSettings(), heavy_at_once: 2 });
   liveScheduler(f.store, async () => ({ cores: 16, memory: 64 }));
   const marker = join(f.root, 'check-marker');
   const finish = join(f.root, 'finish-check');

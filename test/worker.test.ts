@@ -53,7 +53,7 @@ test('scenario: an idle worker skips task scans and remembers settled proposals'
   assert.equal(scans.callCount(), initialScans);
   assert.equal(proposalReads(), 1);
 
-  await store.writeSettings({ ...await store.readSettings(), concurrency: 1 });
+  await store.writeSettings({ ...await store.readSettings(), landing_batch_size: 2 });
   assert.ok(scans.callCount() > initialScans, 'a settings change wakes the worker immediately');
   assert.equal(await worker.pauseWhenIdle(), true);
   assert.equal(proposalReads(), 1, 'a new pass skips already settled proposals');
@@ -504,7 +504,6 @@ test('scenario: a pending restart lets queued work start while a command runs (n
 test('scenario: eight preparations start during a test, including setup for another project', async t => {
   const { store } = await fixture(t);
   liveScheduler(store, async () => ({ cores: 6, memory: 16 }));
-  await store.writeSettings({ ...await store.readSettings(), heavy_at_once: 1 });
   const signal = AbortSignal.timeout(5000);
   const releaseTest = await acquireBuildSlot('trial-check', signal, undefined, {
     shadow: { store, project: 'trial', kind: 'test' }, kind: 'task-check', project: 'trial',
@@ -542,7 +541,7 @@ test('scenario: a pending restart holds new-scheduler checks until the hold clea
     await paused.promise;
     checkAdmission.delete(store.root);
     const release = await ready;
-    assert.equal(release.modern, true);
+    assert.deepEqual(machineJobs(store).map(job => [job.label, job.kind, job.waiting]), [['a build for trial-check', 'test', false]]);
     await release();
   } finally { checkAdmission.delete(store.root); }
 });
@@ -551,7 +550,6 @@ test('scenario: an accepted task starts while queued checks spend no time budget
   const f = await fixture(t, 'Fix answer.js', true);
   let cores = 4;
   const scheduler = liveScheduler(f.store, async () => ({ cores, memory: 16 }));
-  await f.store.writeSettings({ ...await f.store.readSettings(), concurrency: 1, heavy_at_once: 1 });
   const worker = await f.start();
   await f.state('ready');
   cores = 1.5;
@@ -653,7 +651,6 @@ test('scenario: the Tests gate keeps its active time across retries and gets its
 test('scenario: a release leaves room for other work and the owner can move a waiter to the front', async t => {
   const { store } = await fixture(t);
   const scheduler = liveScheduler(store, async () => ({ cores: 9, memory: 16 }));
-  await store.writeSettings({ ...await store.readSettings(), heavy_at_once: 1 });
   const signal = AbortSignal.timeout(5000);
   const release = await acquireBuildSlot('release', signal, undefined, {
     shadow: { store, project: 'trial', kind: 'release' }, kind: 'release',
@@ -716,7 +713,12 @@ test('scenario: large release and Build gate jobs start on a smaller Mac, with o
   })]), /critical/);
   pressure = 'warn';
   const finish = await trying;
-  try { assert.equal(finish.modern, true); }
+  try {
+    assert.deepEqual(machineJobs(store).map(job => [job.label, job.kind, job.waiting]), [
+      ['a build for gate', 'build', true],
+      ['a build for trial-0001', 'build', false],
+    ]);
+  }
   finally { await finish(); }
   pressure = 'normal';
   releaseStart();
@@ -739,7 +741,7 @@ test('scenario: a busy Mac reading holds a new-scheduler check and says why', as
   })]), /busy/);
   setSchedulerMachineReader(idleSchedulerReading);
   const release = await check;
-  try { assert.equal(release.modern, true); }
+  try { assert.deepEqual(machineJobs(store).map(job => [job.task, job.kind, job.waiting]), [['trial-0001', 'test', false]]); }
   finally { await release(); }
 });
 
@@ -750,7 +752,7 @@ test('scenario: an idle Mac reading starts a new-scheduler check at once', async
     kind: 'task-check', shadow: { store, project: 'trial', kind: 'test' },
     onWait: reason => assert.fail('The idle Mac reported a wait: ' + reason),
   });
-  try { assert.equal(release.modern, true); }
+  try { assert.deepEqual(machineJobs(store).map(job => [job.task, job.kind, job.waiting]), [['trial-0001', 'test', false]]); }
   finally { await release(); }
 });
 
@@ -1119,7 +1121,10 @@ test('scenario: project chat reports the test queue while a read-only question s
   const f = await fixture(t, 'unused', false, 'touch .fake-prepared');
   await f.store.transition(f.task.id, 'cancel');
   const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
+  let cores = 4;
+  liveScheduler(f.store, async () => ({ cores, memory: 16 }));
   const release = await acquireBuildSlot('trial-previous', new AbortController().signal, undefined, {
+    shadow: { store: f.store, project: 'trial', kind: 'test', parallelFiles: 2 },
     kind: 'task-check', project: 'trial', label: 'a check for trial-previous',
   });
   const replies = async (id: string) => (await f.store.readChat('project', 'trial')).find(m => m.role === 'agent' && m.reply_to === id);
@@ -1143,6 +1148,7 @@ test('scenario: project chat reports the test queue while a read-only question s
       const message = change.chat?.message;
       if (message?.waiting_reason?.startsWith('Waiting for a test run')) waiting.push(message.waiting_reason);
     });
+    cores = 1.5;
     const edit = await f.store.sendChat('project', 'trial', 'Fix answer.js to return 42.');
     editId = edit.message.id;
     await until(async () => (await f.store.readChat('project', 'trial')).some(m => m.id === editId && m.waiting_reason?.startsWith('Waiting for a test run')), 15000);

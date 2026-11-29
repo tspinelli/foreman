@@ -30,7 +30,7 @@ import { mentionedWaits, shareFiles } from '../core/shared.ts';
 import { fetchNpmMetadata } from './npm-metadata.ts';
 import { podLine, podsToMove, readPodFacts } from './pods.ts';
 import { prepareCopy, buildDirectory, PreparationError, inspectPreparation, preparationErrorLine } from './preparation.ts';
-import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskStart, releaseBlocksNewWork } from './task-shadow.ts';
+import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskStart } from './task-shadow.ts';
 import { MachineStillBusy, observeCheck, retryBusyCheck, sample } from './machine.ts';
 import { acquireBuildSlot, recoverCheckActivity, type BuildRelease } from './build-queue.ts';
 import { findBuilds, stopCommand } from './command.ts';
@@ -505,7 +505,7 @@ export class Worker {
     const readCurrent = !task && !session?.prepared && readsCurrentCheckout(message);
     if (readCurrent) session = undefined;
     const status = chatStatus(this.store, scope, id, message);
-    const next = () => !task && !readCurrent && !session?.prepared ? copyWait(project, settings) : 'Answering now.';
+    const next = () => !task && !readCurrent && !session?.prepared ? copyWait(project) : 'Answering now.';
     if (!message.waiting_reason) await status(next());
     const availability = await routingState(this.store, settings, preferred);
     const choice = usableRule(settings, project, step, task?.size, preferred, availability, Date.now(), this.#authGraceMs);
@@ -528,7 +528,7 @@ export class Worker {
       await ensureWorktree(project, session as Task, signal, this.store);
       await shareFiles(project, session.worktree);
       await prepareCopy(this.store, project, session.worktree, {
-        signal, onWait: (reason, holder) => status(copyWait(project, settings, reason, holder)),
+        signal, onWait: (reason, holder) => status(copyWait(project, reason, holder)),
         onSlotWait: waiting => { if (!waiting && !signal.aborted) return status('Getting the code ready.'); },
       });
       session.prepared = true; await this.store.writeChatSession(id, session);
@@ -1297,10 +1297,8 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     let release: BuildRelease | undefined;
     let clean = false, buildStarted = 0, attemptStarted = 0;
     let fingerprint: Awaited<ReturnType<typeof nativeFingerprint>> | undefined;
-    let releaseTimer: ReturnType<typeof setInterval> | undefined;
     const releaseAbort = new AbortController();
     const signal = gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : ctx.controller.signal;
-    const checkRelease = async () => { if (!release?.modern && await releaseBlocksNewWork(this.store, this.releasing)()) releaseAbort.abort(); };
     const buildDir = await buildDirectory(this.store, project);
     if (log) await mkdir(dirname(log), { recursive: true });
     const beforeSnapshots = watchMissing ? new Set(await untrackedSnapshots()) : undefined;
@@ -1311,18 +1309,16 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       ctx.building ??= Date.now();
       let waited = false;
       release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
-        shadow: { store: this.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, clearBy, checkScope: this.store.root, recovery: ctx.epoch, preserveOnAbort: () => this.#closed, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
+        shadow: { store: this.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: this.store.root, recovery: ctx.epoch, preserveOnAbort: () => this.#closed, label: (native ? 'a build for ' : 'a check for ') + ctx.id,
         project: native ? undefined : project.id,
-        tests: testSlotInfo, refreshTests, capacity: native || isolate ? 1 : (await this.store.readSettings()).heavy_at_once, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
+        tests: testSlotInfo, refreshTests, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
         onWait: (reason, _holder, kind) => { waited = true; return this.store.activity(ctx.id, (kind === 'queue' ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind); },
       });
       if (refreshTests) command = tests!.command;
       releaseTaskSlotWait(ctx);
       if (waited && origin === 'task-check') await ctx.checkBase?.(cwd);
       if (gateBuild) {
-        await checkRelease();
         signal.throwIfAborted();
-        if (!release.modern) releaseTimer = setInterval(() => { void checkRelease().catch(() => {}); }, 2000);
         attemptStarted = Date.now();
         if (!useBuildCopy) throw new Error("Foreman needs a task copy before it can run the Build gate.");
       }
@@ -1341,7 +1337,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
             const tree = await git(copy, ['rev-parse', 'HEAD^{tree}'], signal);
             commit = snapshot.commit + (tree === snapshot.tree ? '' : '-dirty');
             fingerprint = await nativeFingerprint(project, { name: 'build gate', full: command, native: buildGatePatterns }, copy, signal);
-            await checkRelease();
           }
           copyRoot = await realpath(copy);
           cwd = join(copyRoot, taskRelative!);
@@ -1363,7 +1358,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
           });
         },
       }, origin, tests?.command === command && !isolate ? tests : undefined), Boolean(node));
-      await testOutput.settled(); if (gateBuild) await checkRelease();
+      await testOutput.settled();
       signal.throwIfAborted();
       if (!gateBuild && buildStarted && result.exit === 0) await saveBuild(this.store, project, 'configured check', Date.now() - buildStarted, clean);
     } catch (error) {
@@ -1373,7 +1368,6 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
       result = { exit: 1, output: outputText, busy: false };
     } finally {
-      clearInterval(releaseTimer);
       try {
         if (gateBuild && attemptStarted && result && !signal.aborted) {
           const at = new Date().toISOString(), ms = Date.now() - (buildStarted || attemptStarted), ok = result.exit === 0;

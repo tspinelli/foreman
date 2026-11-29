@@ -120,7 +120,7 @@ test('Full builds wait their turn, retain all output and use one incremental fol
   const { setSchedulerMachineReader } = await import('../src/worker/scheduler-admission.ts');
   const { buildDirectory } = await import('../src/worker/preparation.ts');
   setSchedulerMachineReader(async () => ({ cores: 16, memory: 64 })); t.after(() => setSchedulerMachineReader(idleSchedulerReading));
-  const release = await acquireBuildSlot(tasks[0].id, new AbortController().signal, undefined, { resource: await buildDirectory(store, await store.getProject('trial')) });
+  const release = await acquireBuildSlot(tasks[0].id, new AbortController().signal, undefined, { shadow: { store, project: 'trial', kind: 'build' }, resource: await buildDirectory(store, await store.getProject('trial')) });
   t.after(release);
   const first = await json(`/api/tasks/${tasks[0].id}/try`, 'POST', { target: 'phone' });
   assert.equal(first.data.task.trying.queued, true);
@@ -198,14 +198,20 @@ test('The machine queue spans Foreman processes and retains an orphan build unti
   const script = join(f.root, 'machine-build.mjs');
   const queueURL = new URL('../src/worker/build-queue.ts', import.meta.url).href;
   const commandURL = new URL('../src/worker/command.ts', import.meta.url).href;
-  const machineURL = new URL('../src/worker/machine.ts', import.meta.url).href;
+  const storeURL = new URL('../src/core/store.ts', import.meta.url).href;
+  const schedulerURL = new URL('../src/worker/scheduler-admission.ts', import.meta.url).href;
   await writeFile(script, `
 import { acquireBuildSlot, markBuildPid } from ${JSON.stringify(queueURL)};
 import { heldCommand } from ${JSON.stringify(commandURL)};
-import { setMachineReader } from ${JSON.stringify(machineURL)};
-setMachineReader(() => ({ cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] }));
+import { ForemanStore } from ${JSON.stringify(storeURL)};
+import { liveScheduler } from ${JSON.stringify(schedulerURL)};
 const id = process.argv[2];
-const release = await acquireBuildSlot(id, new AbortController().signal, async holder => { console.log('waiting:' + holder); });
+const store = await ForemanStore.open('data-' + id, { watch: false, cache: 'cache-' + id });
+liveScheduler(store, async () => ({ cores: 16, memory: 64 }));
+const release = await acquireBuildSlot(id, new AbortController().signal, undefined, {
+  shadow: { store, project: 'trial', kind: 'build' }, resource: 'shared-build-folder',
+  onWait: reason => console.log('waiting:' + reason),
+});
 if (id === 'first') {
   const child = heldCommand('exec sleep 60', process.cwd(), process.env);
   // No verifiable identity: another Foreman must wait instead of guessing who owns this group.
@@ -215,7 +221,8 @@ if (id === 'first') {
 }
 console.log('acquired:' + id);
 await new Promise(resolve => process.stdin.once('data', resolve));
-release();
+await release();
+store.close();
 `);
   const children: ReturnType<typeof spawn>[] = [];
   let group: number | undefined;
@@ -235,7 +242,7 @@ release();
   assert.equal(holders[0].owner, first.child.pid); assert.equal(holders[0].build_pid, group);
   // A crash halfway through updating ownership must leave the last snapshot readable.
   await writeFile(join(f.root, 'machine-lock', 'state.tmp'), 'interrupted update');
-  const second = start('second'); await until(() => second.output().includes('waiting:first'));
+  const second = start('second'); await until(() => second.output().includes('waiting:Waiting for a build for first to release its shared resources.'));
   first.child.kill('SIGKILL');
   await until(() => first.child.exitCode !== null || first.child.signalCode !== null);
   await new Promise(r => setTimeout(r, 200));

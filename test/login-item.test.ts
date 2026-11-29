@@ -19,7 +19,7 @@ test('login item uses this checkout, explicit Node, logs and a temporary home on
   assert.match(plist, /\/owner\/node\/bin/);
   const store = await ForemanStore.open(join(home, 'Example & Project', 'data'), { watch: false });
   t.after(() => store.close());
-  assert.equal((await store.readSettings()).concurrency, 3);
+  assert.equal((await store.readSettings()).budget.minutes, 45);
   assert.equal((await store.listProjects()).length, 1);
   await uninstallLoginItem(home);
   await assert.rejects(readFile(path), { code: 'ENOENT' });

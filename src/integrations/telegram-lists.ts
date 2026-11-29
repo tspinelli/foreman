@@ -22,8 +22,6 @@ export async function collect(store: ForemanStore, projects: Project[], live?: L
   const tasks = all.filter(t => projects.some(p => p.id === t.project));
   const active = new Set(live?.active);
   const scheduled = all.map(t => active.has(t.id) && t.state === 'queued' ? { ...t, state: 'running' as const } : t);
-  const capacity = settings.concurrency ?? 3;
-  const free = Math.max(0, capacity - active.size - (live?.improvements ?? 0));
   const blocked = new Map<Agent, 'limit' | 'auth' | 'upgrade'>();
   function dependencyFor(t: Task) {
     const id = t.after?.find(id => all.find(other => other.id === id)?.state !== 'done');
@@ -41,7 +39,6 @@ export async function collect(store: ForemanStore, projects: Project[], live?: L
     if (dependency && (backlog || t.state === 'queued' && (t.plan.trim() || t.kind === 'research'))) return 'waits for ' + dependency;
     if (backlog && tasks.some(b => b.kind === 'batch' && !['done', 'cancelled'].includes(b.state) && b.batch?.items.includes(t.id))) return 'in an open batch';
     if (!live || live.closed) return 'worker is off on the Mac';
-    if (!free) return 'all ' + capacity + ' task slots busy';
     const pause = t.worker?.pause;
     if (pause?.reason && pause.until > Date.now()) return pause.reason;
     const project = projects.find(p => p.id === t.project)!;

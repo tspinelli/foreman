@@ -17,7 +17,7 @@ type Reading = {
   ownerActive: boolean;
   allowed: { cores: number; memoryBytes: number };
   waiting?: string[];
-  limits?: { concurrency: number; heavy_at_once: number; test_files_at_once: number | null };
+  limits?: { test_files_at_once: number | null };
 };
 
 const day = 24 * 60 * 60 * 1000;
@@ -129,7 +129,7 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     const reading: Reading = {
       at, logicalCores, cores, memory, pressure, freeDiskBytes, ownerActive,
       waiting: [...new Set(machineJobs(store).filter(job => job.waiting).map(job => job.reason))],
-      ...(settings && { limits: { concurrency: settings.concurrency ?? 3, heavy_at_once: settings.heavy_at_once ?? 1, test_files_at_once: settings.test_files_at_once ?? null } }),
+      ...(settings && { limits: { test_files_at_once: settings.test_files_at_once ?? null } }),
       allowed: { cores: memoryHeadroom > 0 ? coresForJobs : 0, memoryBytes: memory.jobs + memoryHeadroom },
     };
 

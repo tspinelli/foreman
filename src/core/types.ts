@@ -33,12 +33,10 @@ export interface Settings {
   model_rules_small?: ModelRules;
   model_rules_by_category?: Partial<Record<Category, ModelRules>>;
   limits?: { max_parallel: number }; // Older settings files.
-  heavy_at_once?: number;
   test_files_at_once?: number;
   related_tests_migrated?: boolean;
   landing_batch_size?: number;
   budget: Budget;
-  concurrency?: number;
   terminal_app?: string;
   board_address?: string;
   other_address?: string;

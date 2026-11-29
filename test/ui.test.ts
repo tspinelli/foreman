@@ -15,7 +15,7 @@ import { bindStageRail, compactStageRail, duration, releaseRail, stageRail, stag
 import { releaseProgress } from '../src/worker/release-stages.ts';
 import { taskStop } from '../src/ui/page-task-stop.js';
 import { insightsHtml, stepName, suggestionsHtml } from '../src/ui/insights.js';
-import { mountSettingsSections, panelSaves, settingSaves, settingsNav } from '../src/ui/settings-controls.js';
+import { mountSettingsSections, panelSaves, settingsNav } from '../src/ui/settings-controls.js';
 import { contextNotes } from '../src/ui/context-notes.js';
 import { cacheUsage } from '../src/ui/view-helpers.js';
 
@@ -276,38 +276,6 @@ test('image previews retain the original source and are labeled buttons', () => 
   assert.match(html, /title="View at original size"/);
   assert.match(html, /aria-label="View Before &quot;home&quot;\.png at original size"/);
   assert.match(html, /src="\/api\/image\?file=a&amp;version=2"/);
-});
-
-test('Tasks at once saves immediately and Undo saves the previous limit', async () => {
-  const source = await readFile(new URL('../src/ui/page-settings.js', import.meta.url), 'utf8');
-  const mount = runInNewContext(source.slice(source.indexOf('function bindMachineLimits('), source.indexOf('function providerRows(')) + '\nbindMachineLimits');
-  const status = { textContent: '' };
-  const undo = { hidden: true, disabled: false, onclick: async () => {} };
-  const tasks = { value: '3', focus() {}, onchange: async () => {} };
-  const heavy = { value: '1', focus() {}, onchange: async () => {} };
-  const writes: Record<string, number>[] = [];
-  let saved = { concurrency: 3, heavy_at_once: 1 };
-  const save = settingSaves(status, undo);
-  mount((id: string) => id === 'conc' ? tasks : heavy, () => save, async (body: Record<string, number>) => {
-    writes.push(JSON.parse(JSON.stringify(body)));
-    saved = { ...saved, ...body };
-    return saved;
-  });
-
-  tasks.value = '4';
-  const saving = tasks.onchange();
-  assert.equal(status.textContent, 'Saving…');
-  await saving;
-  assert.equal(saved.concurrency, 4);
-  assert.equal(status.textContent, 'Saved');
-  assert.equal(undo.hidden, false);
-  await undo.onclick();
-  assert.deepEqual(writes, [{ concurrency: 4 }, { concurrency: 3 }]);
-  assert.equal(saved.concurrency, 3);
-  assert.equal(Number(tasks.value), 3);
-  assert.equal(Number(heavy.value), 1);
-  assert.equal(status.textContent, 'Restored');
-  assert.equal(undo.hidden, true);
 });
 
 test('Settings opens the section in the address and writes the section when selected', async () => {

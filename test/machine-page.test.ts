@@ -17,14 +17,14 @@ test('Machine renders Mac readings, jobs and history', () => {
     prepared_pruning: [{ project: 'Field Guide', before: 4 * 1024 ** 3, after: 1024 ** 3, at: now }],
     running: [job], waiting: [{ ...job, reason: 'Waiting for another job.' }],
     history: { from: now - 86400000, now, utilization: 0.4, waiting: [['Task slots are full.', 30000]],
-      points: [point, { ...point, at: now, used: 0, idle: true }], changes: [{ at: now, limit: 'concurrency', before: 2, after: 3 }] },
+      points: [point, { ...point, at: now, used: 0, idle: true }], changes: [{ at: now, limit: 'test_files_at_once', before: 2, after: 3 }] },
     costs: [{ project: 'guide', kind: 'code', samples: 5, usualSeconds: 120, measured: { cores: 2, memory: 1 } }],
     projects: [{ id: 'guide', name: 'Field Guide' }],
   });
 
   for (const text of ['role="status">Foreman could not measure the Mac. Process list timed out.', '<dt>CPU in use</dt><dd>10%</dd>', '<dt>One-minute load average</dt><dd>60</dd>', 'Foreman itself', 'href="/t/guide-0001"', 'Usual time: 2 min', 'Move to front',
     'class="machine-allowed"', 'class="machine-server"', '<circle', '40%', 'Task slots are full.',
-    'Field Guide', 'Tasks at once', 'The cache needs attention.', (600000).toLocaleString(),
+    'Field Guide', 'Test files at once', 'The cache needs attention.', (600000).toLocaleString(),
     'fseventsd', '95% of one CPU core', `${(4.3).toLocaleString()} GB before and ${(1.1).toLocaleString()} GB after`, '<details class="adv"><summary>System process readings']) assert.ok(html.includes(text), text);
 });
 

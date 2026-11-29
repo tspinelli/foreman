@@ -212,7 +212,11 @@ test('an unstructured agent result saying it could not build finishes with a dev
 test('configured full-build checks share the build slot and receive the stable folder', async t => {
   const f = await fixture(t, 'Fix answer.js', true);
   const { acquireBuildSlot } = await import('../src/worker/build-queue.ts');
-  const release = await acquireBuildSlot('earlier-task', new AbortController().signal); t.after(release);
+  const { buildDirectory } = await import('../src/worker/preparation.ts');
+  liveScheduler(f.store, async () => ({ cores: 16, memory: 64 }));
+  const release = await acquireBuildSlot('earlier-task', new AbortController().signal, undefined, {
+    shadow: { store: f.store, project: 'trial', kind: 'build' }, resource: await buildDirectory(f.store, await f.store.getProject('trial')),
+  }); t.after(release);
   const command = `'${process.execPath.replaceAll("'", "'\\''")}' -e 'console.log(process.env.FOREMAN_BUILD_DIR)'`;
   await f.store.writeProject({ ...await f.store.getProject('trial'), checks: [command], try: [{ name: 'stub', full: command }] });
   await f.start(); await f.state('checking');

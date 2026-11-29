@@ -11,14 +11,12 @@ import { acquireBuildSlot, heavyLane, type BuildRelease } from './build-queue.ts
 
 export type HeavyKind = 'try-owner' | 'release' | 'landing-check' | 'landing-batch' | 'task-check' | 'prepare' | 'map' | 'improvement' | 'health' | 'maintenance';
 export type LightKind = 'agent' | 'review' | 'plan' | 'chat' | 'git' | 'try';
-// Getting a copy ready is short and frees an agent to start, so it goes before test runs; otherwise setups starve behind alternating checks.
-const priorities: Record<HeavyKind, number> = { 'try-owner': 0, release: 0, 'landing-check': 1, 'landing-batch': 1.5, 'task-check': 2, prepare: 0.5, map: 4, improvement: 4, health: 4, maintenance: 4 };
+const backgroundJobs = new Set<HeavyKind | LightKind>(['map', 'improvement', 'health', 'maintenance']);
 export function weight(kind: HeavyKind | LightKind) {
-  const priority = priorities[kind as HeavyKind];
-  return { lane: priority === undefined ? 'light' : 'heavy', priority: priority ?? 0, background: priority === 4 };
+  return { background: backgroundJobs.has(kind) };
 }
 export async function withHeavy<T>(store: ForemanStore, kind: HeavyKind, label: string, signal: AbortSignal, work: (slot: BuildRelease) => Promise<T>, onWait?: (reason: string) => Promise<void>, check?: 'wait' | 'reject', checkProject?: string) {
-  const release = await acquireBuildSlot(label, signal, undefined, { shadow: { store, project: null, kind: kind === 'release' ? 'release' : kind === 'task-check' ? 'test' : 'background', ...(kind === 'release' ? { resource: 'machine' } : {}) }, kind, label, capacity: (await store.readSettings()).heavy_at_once, onWait, checkScope: check ? store.root : undefined, checkProject, rejectOnRestart: check === 'reject' });
+  const release = await acquireBuildSlot(label, signal, undefined, { shadow: { store, project: null, kind: kind === 'release' ? 'release' : kind === 'task-check' ? 'test' : 'background', ...(kind === 'release' ? { resource: 'machine' } : {}) }, kind, label, onWait, checkScope: check ? store.root : undefined, checkProject, rejectOnRestart: check === 'reject' });
   try {
     signal.throwIfAborted();
     return await (kind === 'health' || kind === 'maintenance'
@@ -275,9 +273,5 @@ export async function pressureWarning(store: ForemanStore) {
 export async function machineReport(store: ForemanStore) {
   const [reading, heavy, { rows }] = await Promise.all([readMachine(), heavyLane(), history(store)]);
   const recent = rows.filter(s => s.at >= Date.now() - week);
-  const occupied = recent.filter(s => s.heavy > 0);
-  return { reading, heavy, light: lightLane(), samples: recent.length, suggestion: {
-    heavy_at_once: occupied.length && occupied.filter(s => s.busy).length / occupied.length < 0.02 ? 2 : 1,
-    concurrency: sustained(recent, s => s.busy && !s.heavy && s.running.length > 0) ? 2 : 3,
-  } };
+  return { reading, heavy, light: lightLane(), samples: recent.length };
 }

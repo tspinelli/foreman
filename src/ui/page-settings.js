@@ -16,8 +16,8 @@ const checked = on => on ? "checked" : "";
 const toggle = (id, on) => `<input type="checkbox" id="${id}" aria-describedby="${id}-help" ${checked(on)}>`;
 const select = (id, options) => `<select id="${id}" aria-describedby="${id}-help">${options}</select>`;
 const remoteInput = (id, mode, value) => `<input id="${id}" aria-describedby="${id}-help" inputmode="${mode}" autocapitalize="none" spellcheck="false" value="${esc(value)}">`;
-const limit = (id, name, help, choices, value, suggested) => settingRow(id, name, help,
-  select(id, numberOptions(choices, value, suggested)));
+const limit = (id, name, help, choices, value) => settingRow(id, name, help,
+  select(id, numberOptions(choices, value)));
 
 const proxyStatus = status => status?.listening ? `Listening for ${status.proxy_address}` : `Off. ${status?.reason || "Enter the proxy’s LAN address."}`;
 const proxySecretLabel = settings => settings.proxy_secret_set ? "Regenerate secret" : "Create secret";
@@ -54,34 +54,7 @@ function machineReading(report) {
     <details class="adv"><summary>Memory and work details</summary>
       <p>Swap ${r.swapUsed != null && r.swapTotal != null ? gib(r.swapUsed) + " of " + gib(r.swapTotal) + " used" : "unavailable"}. Memory pressure ${esc(r.pressure ?? "unavailable")}.</p>
       ${["heavy", "light"].map(key => `<h3>${key === "heavy" ? "Heavy" : "Light"} work</h3><p>Running</p>${list(report[key].running, "running")}<p>Waiting</p>${list(report[key].waiting, "waiting")}`).join("")}
-      <p class="hint">${report.samples ? "Suggestions use this week’s measurements." : "Starting suggestions apply until Foreman records measurements."}</p>
     </details>`;
-}
-
-function bindMachineLimits(el, saveAt, put) {
-  const number = input => Number(input.value);
-  let concurrency = number(el("conc")), heavy = number(el("heavy-jobs"));
-  const changeLimits = changes => saveAt(el(Object.hasOwn(changes, "concurrency") ? "conc" : "heavy-jobs"))(async () => {
-    const before = { concurrency, heavy_at_once: heavy };
-    const apply = async body => {
-      const saved = await put(body);
-      concurrency = saved.concurrency ?? 3;
-      heavy = saved.heavy_at_once ?? 1;
-    };
-    await apply(changes);
-    return async () => {
-      await apply(Object.fromEntries(Object.keys(changes).map(key => [key, before[key]])));
-      if (number(el("conc")) === changes.concurrency) el("conc").value = concurrency;
-      if (number(el("heavy-jobs")) === changes.heavy_at_once) el("heavy-jobs").value = heavy;
-      el(Object.hasOwn(changes, "concurrency") ? "conc" : "heavy-jobs").focus();
-    };
-  }, () => {
-    if (number(el("conc")) === changes.concurrency) el("conc").value = concurrency;
-    if (number(el("heavy-jobs")) === changes.heavy_at_once) el("heavy-jobs").value = heavy;
-  });
-  el("conc").onchange = () => changeLimits({ concurrency: number(el("conc")) });
-  el("heavy-jobs").onchange = () => changeLimits({ heavy_at_once: number(el("heavy-jobs")) });
-  return changeLimits;
 }
 
 function providerRows(info, ceilings) {
@@ -135,7 +108,6 @@ export const settings = {
 
   async mount() {
     const d = this.data, notification = notificationStatus();
-    const suggestion = this.machine?.suggestion;
     view.innerHTML = `<div class="page-head"><h1>Settings</h1></div><div class="settings-layout" id="settings-layout">
       ${settingsNav(sections, "Settings sections")}
       <div class="stack">
@@ -149,11 +121,7 @@ export const settings = {
           <div class="actions"><button type="button" class="quiet" id="morning-send">Send summary now</button><span role="status" class="hint" id="morning-status"></span></div>
         </div>`)}
         ${panel("mac", `<div class="card form"><div id="machine-reading">${machineReading(this.machine)}</div>
-          <div class="actions"><button type="button" class="quiet" id="machine-refresh">Refresh readings</button><button type="button" class="quiet" id="machine-apply" ${suggestion ? "" : "hidden"}>Apply both suggested limits</button></div>
-          <div id="machine-limits" class="form">
-            ${limit("conc", "Tasks at once", "Choose how many tasks run together. Chat can still reply while tasks wait.", [1, 2, 3, 4, 5, 6], d.concurrency ?? 3, suggestion?.concurrency)}
-            ${limit("heavy-jobs", "Heavy jobs at once", "Builds, installs and checks share these slots. A release uses them exclusively.", [1, 2, 3], d.heavy_at_once ?? 1, suggestion?.heavy_at_once)}
-          </div>
+          <div class="actions"><button type="button" class="quiet" id="machine-refresh">Refresh readings</button></div>
           ${limit("landing-batch-size", "Tasks per landing batch", "Waiting tasks from one project can share checks. Choose 1 to check each task separately.", Array.from({ length: 10 }, (_, i) => i + 1), d.landing_batch_size ?? 5)}
           ${limit("test-files-at-once", "Test files at once", "Limit parallel test files in supported runners. Projects can override it.", testFileLimits, d.test_files_at_once ?? 4)}
           ${settingRow("terminal-app", "Terminal app", "Open in Terminal uses this app in the task’s folder.", select("terminal-app", (d.terminal_apps ?? ["Terminal"]).map(app => `<option ${app === d.terminal_app ? "selected" : ""}>${esc(app)}</option>`).join("")))}
@@ -287,7 +255,6 @@ export const settings = {
       const { sent, failed } = await api("/api/summary/send", { method: "POST" });
       el("morning-status").textContent = failed ? `${sent} sent. ${failed} could not be sent.` : sent ? `${sent} sent.` : "Nothing new to send to paired projects.";
     }, el("morning-status"));
-    const changeLimits = bindMachineLimits(el, input => atRow("mac", input), put);
     let reading = false;
     const refreshMachine = async () => {
       if (reading) return;
@@ -298,28 +265,12 @@ export const settings = {
       const open = el("machine-reading").querySelector("details")?.open;
       el("machine-reading").innerHTML = machineReading(this.machine);
       if (open && this.machine?.reading) el("machine-reading").querySelector("details").open = true;
-      const { suggestion } = this.machine || {};
-      el("machine-apply").hidden = !suggestion;
-      for (const [id, key] of [["conc", "concurrency"], ["heavy-jobs", "heavy_at_once"]]) {
-        const input = el(id), currentValue = number(input);
-        const options = numberOptions([...input.options].map(option => Number(option.value)), currentValue, suggestion?.[key]);
-        if (input.dataset.options !== options && document.activeElement !== input) {
-          input.dataset.options = options;
-          input.innerHTML = options;
-        }
-      }
     };
     action("machine-refresh", refreshMachine);
     const timer = setInterval(() => {
       if (root.isConnected && !document.hidden && !el("settings-mac").hidden && !el("machine-reading").contains(document.activeElement)) void refreshMachine();
     }, 15_000);
     this.unmount = () => clearInterval(timer);
-    action("machine-apply", () => {
-      const { concurrency, heavy_at_once } = this.machine.suggestion;
-      el("conc").value = concurrency;
-      el("heavy-jobs").value = heavy_at_once;
-      return changeLimits({ concurrency, heavy_at_once });
-    });
     value("landing-batch-size", "mac", "landing_batch_size", number);
     value("test-files-at-once", "mac", "test_files_at_once", number);
     value("terminal-app", "mac", "terminal_app");
