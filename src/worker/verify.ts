@@ -1,0 +1,269 @@
+import { dirname, join } from 'node:path';
+import { arbitrationChoices, arbitrationReport } from '../core/arbitration.ts';
+import { choicesFromNote, sandboxReport } from '../core/decision.ts';
+import type { Action, CodeResult, Gate, Project, ReviewGate, Task } from '../core/index.ts';
+import { ownerChecks } from '../core/owner-checks.ts';
+import { reviewRounds, stalled, repeatedThrice, suggestSplit, reviewDecisionChoices, formatFindings } from '../core/review-rounds.ts';
+import { buildCommand } from './check-runner.ts';
+import { sortedFix } from './checks.ts';
+import { fastLaneExit, requiredGates } from './config.ts';
+import { taskForkPoint } from './feature-updates.ts';
+import { git, snapshot, changedFiles, diffBetween, reviewFingerprint, diffStats } from './git.ts';
+import type { Context, CheckOrigin } from './index.ts';
+import { firstLine, Interrupted } from './landing.ts';
+import { acceptRuling, applyRulings, arbitrate, taskPodReport } from './reviews.ts';
+import { testRisks } from './test-risk.ts';
+import { recordTestUpdates } from './test-updates.ts';
+import { evaluateGate } from './verify-gate.ts';
+import { verifyJobs } from './verify-jobs.ts';
+
+interface VerifyHost extends Omit<Parameters<typeof evaluateGate>[0], 'buildCommand'> {
+  SandboxBlocked: new (message: string) => Error;
+  gateOutcomes(task: Task): string;
+  task(ctx: Context): Promise<Task>;
+  save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
+  move(ctx: Context, action: Action, note?: string): Promise<Task>;
+  prepareTaskCopy(ctx: Context, project: Project, task: Task, origin?: CheckOrigin): Promise<void>;
+  saveRemainingChanges(ctx: Context, task: Task): Promise<void>;
+  codingResult(ctx: Context, project: Project, step: 'code' | 'fix', cwd: string, extra?: string): Promise<CodeResult>;
+  refreshScreenshotEvidence(ctx: Context, task: Task): Promise<Task>;
+  reviewHost(): Parameters<typeof applyRulings>[0];
+  reviewMaterial(ctx: Context, project: Project, task: Task, step: ReviewGate, files: string[], fork: string): Promise<{ hash: string }>;
+}
+
+export async function fixGate(host: VerifyHost, ctx: Context, project: Project, cwd: string): Promise<void> {
+    const task = await host.task(ctx);
+    let pending = task.worker!.pending_fix!;
+    if (!pending.before_commit) {
+      await host.saveRemainingChanges(ctx, task);
+      const before_commit = await git(task.worktree!, ['rev-parse', 'HEAD'], ctx.controller.signal);
+      const before = pending.before ?? await snapshot(task, ctx.controller.signal);
+      pending = { ...pending, before_commit, before };
+      await host.save(ctx, current => { current.worker!.pending_fix = pending; return current; });
+    }
+    const corrected = async () => {
+      if (pending.kind !== 'review') return false;
+      const records = await host.store.readReviews(task.id);
+      const latest = records.findLast(record => record.gate === pending.gate);
+      const original = latest?.reused_from ? records.find(record => record.id === latest.reused_from) : latest;
+      return original?.findings.some(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner');
+    };
+    if (await corrected()) {
+      await host.save(ctx, current => {
+        delete current.worker!.pending_fix;
+        current.gates!.find(g => g.key === pending.gate)!.status = 'pending';
+        return current;
+      });
+      return;
+    }
+    const extra = pending.kind === 'review'
+      ? pending.extra + '\nDiff against the base commit:\n' + await diffBetween(task, project, await taskForkPoint(project, task, ctx.controller.signal), ctx.controller.signal)
+      : pending.extra;
+    const result = await host.codingResult(ctx, project, 'fix', cwd, extra);
+    await host.prepareTaskCopy(ctx, project, task);
+    const changed = pending.before !== await snapshot(task, ctx.controller.signal);
+    await recordWeakening(host, ctx, project, task, 'fix', pending);
+    const files = await changedFiles(task, project, ctx.controller.signal);
+    const fork = await taskForkPoint(project, task, ctx.controller.signal);
+    const updates = await recordTestUpdates(task, project, pending.before_commit!, fork, result, true, ctx.controller.signal);
+    const phase = task.arbitration?.[pending.gate as ReviewGate]?.phase;
+    const parallel = true;
+    const unchangedReview = phase !== 'scoped' && phase !== 'final' && !changed && pending.kind === 'review' && !await corrected();
+    await host.save(ctx, task => {
+      task.test_updates = updates.length ? updates : undefined;
+      const gate = task.gates!.find(g => g.key === pending.gate)!;
+      gate.rounds++; gate.status = unchangedReview ? 'failed' : 'pending';
+      if (changed) {
+        for (const earlier of task.gates!.slice(0, parallel ? undefined : task.gates!.indexOf(gate))) earlier.status = 'pending';
+        // A fix may introduce sensitive files; additions to policy must also be enforced.
+        const required = requiredGates(project, task, files);
+        for (const previous of task.gates!) if (!required.some(g => g.key === previous.key)) required.push(previous);
+        task.gates = required.map(next => task.gates!.find(g => g.key === next.key) ?? next);
+      }
+      task.worker!.result = result;
+      task.change_report = result.change_report ?? task.change_report;
+      task.check_steps = result.check_steps; task.watch_for = result.watch_for;
+      task.worker![pending.kind === 'check' ? 'check_fix' : 'review_fix'] = true;
+      delete task.worker!.pending_fix;
+      return task;
+    });
+    if (unchangedReview) {
+      const gate = task.gates!.find(g => g.key === pending.gate)!;
+      const limit = sandboxReport(result.summary);
+      if (limit) throw new host.SandboxBlocked(limit);
+      const decision = choicesFromNote(result.summary);
+      if (decision) {
+        await host.save(ctx, task => ({ ...task, decision, agent_note: decision.report }));
+        await host.move(ctx, 'decide');
+      } else {
+        const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
+        await host.save(ctx, task => ({ ...task, agent_note: result.summary.trim(), result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${host.gateOutcomes(task)}` }));
+        await host.move(ctx, 'stuck', `${gate.name} still fails, and the fix attempt changed nothing, so Foreman stopped instead of reviewing the same work again: ${gate.detail.match(/^\d+ blocking findings?/)?.[0] ?? firstLine(gate.detail)}. The agent's explanation is shown below; reply with what it needs, then Try again.`);
+      }
+      throw new Interrupted('The review fix changed nothing.');
+    }
+}
+export async function checkLane(host: VerifyHost, ctx: Context, project: Project, task: Task) {
+    if (task.lane !== 'fast') return task;
+    const fork = await taskForkPoint(project, task, ctx.controller.signal);
+    const reason = fastLaneExit(project, task, await diffStats(task, project.subdir, ctx.controller.signal, fork));
+    if (!reason) return task;
+    const updated = await host.save(ctx, t => ({ ...t, lane: 'full', lane_exit: reason }));
+    await host.event(ctx.id, 'lane-changed', 'Left the quick lane: ' + reason + '. It gets the full checks from here.');
+    return updated;
+}
+export async function recordWeakening(host: VerifyHost, ctx: Context, project: Project, task: Task, source: string, pending = task.worker?.pending_fix) {
+    const findings = await testRisks(task, project, ctx.controller.signal);
+    if (findings.some(f => f.blocking)) {
+      const events = await host.store.readEvents(ctx.id);
+      const seen = new Set(events.filter(e => e.type === 'test-weakening').flatMap(e => Array.isArray(e.data.keys) ? e.data.keys : []));
+      const keys = findings.filter(f => f.blocking).map(f => f.key).filter(key => !seen.has(key) && !pending?.weak_before?.includes(key));
+      if (keys.length) await host.event(ctx.id, 'test-weakening', 'Flagged changes that weaken tests or checks.', {
+        keys, source, round: pending ? { kind: pending.kind, gate: pending.gate } : null,
+      });
+    }
+    if (JSON.stringify(findings) === JSON.stringify(task.test_weakening ?? [])) return task;
+    return host.save(ctx, current => ({ ...current, test_weakening: findings }));
+}
+export async function verify(host: VerifyHost, ctx: Context, project: Project, cwd: string, source: string): Promise<void> {
+    let task = await host.task(ctx);
+    if (!task.gates) {
+      const files = await changedFiles(task, project, ctx.controller.signal);
+      task = await host.save(ctx, task => ({ ...task, gates: requiredGates(project, task, files) }));
+    }
+    for (const key of ['review', 'security'] as const) {
+      const entry = task.arbitration?.[key];
+      if (entry?.phase === 'ruled') await applyRulings(host.reviewHost(), ctx, project, task, key);
+      if (entry?.phase === 'decision' && task.decision) {
+        await host.move(ctx, 'decide');
+        throw new Interrupted();
+      }
+    }
+    task = await host.task(ctx);
+    if (task.worker!.pending_fix) await fixGate(host, ctx, project, cwd);
+    for (;;) {
+      task = await host.task(ctx);
+      task = await host.refreshScreenshotEvidence(ctx, task);
+      task = await recordWeakening(host, ctx, project, task, source);
+      const pendingChat = (await host.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
+      if (pendingChat) {
+        const result = await host.codingResult(ctx, project, 'code', cwd);
+        await host.prepareTaskCopy(ctx, project, task);
+        const files = await changedFiles(task, project, ctx.controller.signal);
+        task = await host.save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
+        source = 'chat';
+        task = await host.refreshScreenshotEvidence(ctx, task);
+        task = await recordWeakening(host, ctx, project, task, source);
+        await host.saveRemainingChanges(ctx, task);
+        await host.event(ctx.id, 'check-restarted', 'Checking again after your message.');
+      }
+      const files = await changedFiles(task, project, ctx.controller.signal);
+      task = await checkLane(host, ctx, project, task);
+      const additional = requiredGates(project, task, files).filter(required => !task.gates!.some(g => g.key === required.key));
+      if (additional.length) task = await host.save(ctx, current => ({ ...current, gates: [...current.gates!, ...additional] }));
+      for (const passed of task.gates!.filter(g => g.status === 'passed')) {
+        if (passed.key !== 'review' && passed.key !== 'security') continue;
+        const stamp = await reviewFingerprint(task, project.base, ctx.controller.signal);
+        const material = await host.reviewMaterial(ctx, project, task, passed.key, files, stamp.fork);
+        if (!stamp.clean || stamp.commit !== passed.commit || stamp.hash !== passed.content_hash || material.hash !== passed.context_hash) {
+          task = await host.gateSave(ctx, passed.key, { status: 'pending' });
+        }
+      }
+      const pending = task.gates!.filter(g => !['passed', 'skipped'].includes(g.status));
+      if (!pending.length) return;
+      const gateHost = { store: host.store, releasing: host.releasing, gateSave: host.gateSave, event: host.event, runReview: host.runReview, shell: host.shell, runCheck: host.runCheck, stopScreenshots: host.stopScreenshots, baselineProblems: host.baselineProblems, confirmProblems: host.confirmProblems, updateScreenshots: host.updateScreenshots, buildCommand };
+      const parallel = true;
+      const firstReview = pending.find(g => g.key === 'review' || g.key === 'security');
+      const gates = parallel ? pending.filter(g => !['review', 'security'].includes(g.key) || g === firstReview) : pending.slice(0, 1);
+      let preparation: Promise<unknown> | undefined;
+      const prepare = (check: Context) => preparation ??= host.prepareTaskCopy(check.parallelParent ?? check, project, task, 'task-check');
+      const run = (gate: Gate, check: Context, fail?: () => Promise<void>) => evaluateGate(gateHost, check, project, task, cwd, files, gate, prepare, fail);
+      const results = parallel ? await verifyJobs(ctx, gates.map(gate => (check, fail) => run(gate, check, fail)), result => Boolean(result?.failure)) : [{ index: 0, value: await run(gates[0], ctx) }];
+      for (const result of results) if ('cancelled' in result) await host.gateSave(ctx, gates[result.index].key, { status: 'pending' });
+      const screenshotCommit = parallel && (await host.task(ctx)).snapshot_update?.commit;
+      for (const result of results) {
+        if ('error' in result) throw result.error;
+        if (!('value' in result) || !result.value) continue;
+
+        const { gate, model, landingFix, command, event, testFields, detail, failure, sorted, log, projectProblem, unrelated, loadRelated, reviewed } = result.value;
+        if (screenshotCommit && screenshotCommit !== task.snapshot_update?.commit && !log?.endsWith('-full.log')) {
+          await host.gateSave(ctx, gate.key, { status: 'pending' }); continue;
+        }
+        // Command gates finish before steering; discard their stale outcome, including failures.
+        if ((await host.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) continue;
+        if (reviewed?.result === 'plan-problem') {
+          const problem = { reason: reviewed.findings[0].text, corrected_plan: reviewed.notes[0] };
+          const repeated = Boolean(task.plan_problem);
+          await host.save(ctx, t => ({ ...t, plan_problem: problem, plan: repeated ? problem.corrected_plan : t.plan }));
+          await host.event(ctx.id, 'plan-problem', problem.reason);
+          await host.move(ctx, repeated ? 'plan-wrong' : 'replan');
+          throw new Interrupted();
+        }
+        const status = failure ? 'failed' : !model && !command ? 'skipped' : 'passed';
+        const phase = task.arbitration?.[gate.key as ReviewGate]?.phase;
+        if (reviewed && !failure && (phase === 'scoped' || phase === 'final'))
+          await acceptRuling(host.reviewHost(), ctx, project, task, gate.key as ReviewGate, reviewed, detail);
+        else await host.gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
+        await host.event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
+          ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
+        const rounds = failure && reviewed && !reviewed.reused_from ? reviewRounds(await host.store.readEvents(ctx.id), gate.key) : undefined;
+        if (reviewed && (gate.key === 'review' || gate.key === 'security')) {
+          const key = gate.key;
+          const entry = task.arbitration?.[key];
+          if (entry?.phase === 'scoped' || entry?.phase === 'final') {
+            if (!failure) continue;
+            const report = arbitrationReport(entry, reviewed);
+            if (entry.phase === 'final') {
+              await host.save(ctx, t => ({ ...t, result: report }));
+              await host.move(ctx, 'stuck', gate.name + " still fails after the arbiter's scoped round and your extra round: " + reviewed.findings[0].text + ". The arbiter's sorting is in the report.");
+            } else {
+              const decision = { headline: "The review still fails after the arbiter's scoped round", report, choices: arbitrationChoices };
+              await host.save(ctx, t => {
+                Object.assign(t.arbitration![key]!, { phase: 'decision', scoped_review_id: reviewed!.id });
+                return { ...t, decision, result: report };
+              });
+              await host.move(ctx, 'decide');
+            }
+            throw new Interrupted();
+          }
+          if (failure && !projectProblem && gate.rounds >= 2 && !entry && !reviewed.findings.some(f => /^W-[0-9a-f]{6} /.test(f.text)) && !(rounds && repeatedThrice(rounds))) {
+            await arbitrate(host.reviewHost(), ctx, project, task, key, cwd, reviewed);
+            if ((await host.task(ctx)).worker!.pending_fix) await fixGate(host, ctx, project, cwd);
+            continue;
+          }
+        }
+        if (!failure) continue;
+        if (rounds) {
+          const latest = rounds.at(-1)!;
+          if (stalled(rounds) || repeatedThrice(rounds)) {
+            const headline = gate.name + ' is not converging: ' + latest.findings.length + ' blocking findings after ' + rounds.length + ' rounds';
+            const groups = ['P1', 'P2', 'P3'].map(priority => {
+              const findings = latest.findings.filter(f => f.priority === priority);
+              return findings.length ? '### ' + priority + '\n' + formatFindings(findings) : '';
+            });
+            const report = [...groups,
+              latest.notes.length ? 'Notes\n' + formatFindings(latest.notes) : '',
+              ['| Round | Model | Blocking | Fixed | Repeated | New |', '|---|---|---|---|---|---|',
+                ...rounds.map(r => '| ' + [r.round, r.model, r.findings.length, r.fixed, r.repeated, r.new].join(' | ') + ' |')].join('\n'),
+              suggestSplit(rounds[0]) ? 'Consider splitting this work across files.' : '', 'What Try it would show\n' + ownerChecks(task.worker!.result!)].filter(Boolean).join('\n\n');
+            await host.save(ctx, t => ({ ...t, decision: { gate: gate.key, headline, report, choices: reviewDecisionChoices(latest) }, result: task.worker!.result!.summary }));
+            await host.move(ctx, 'decide');
+            throw new Interrupted(headline);
+          }
+        }
+        if (landingFix || projectProblem || gate.rounds >= 2) {
+          const result = (await host.task(ctx)).worker!.result!;
+          const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
+          await host.save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${host.gateOutcomes(task)}` }));
+          await host.move(ctx, 'stuck', landingFix ? `The checks failed after merging newer work: ${gate.name} still fails after the landing fix. ${firstLine(detail)}.` : projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
+          throw new Interrupted('A required gate still fails.');
+        }
+        // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
+        let extra = model ? `Blocking ${gate.name.toLowerCase()} findings:\n${failure}` : `Failing checks (worker verified):\n${command}\n${failure}\nFull output: ${join(dirname(await host.store.taskFile(ctx.id)), 'runs', log!)}`;
+        extra += '\n' + (model ? 'Resolve only these findings. If you changed a test, include its file, name and reason in test_updates.' : sorted || sortedFix('', failure, []));
+        if (gate.key === 'lint') extra += '\nFix only the reported problems on lines this task changed. You may use auto-fix on those files only. Preserve unrelated lines and never run auto-fix on the whole project.';
+        await host.save(ctx, task => { task.worker!.pending_fix = { kind: model ? 'review' : 'check', gate: gate.key, extra, weak_before: task.test_weakening?.map(f => f.key) ?? [] }; return task; });
+        await fixGate(host, ctx, project, cwd);
+      }
+    }
+}

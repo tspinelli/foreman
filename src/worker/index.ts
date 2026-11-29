@@ -1,12 +1,12 @@
 import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-checks.ts';
-import { Paused, verifyJobs } from './verify-jobs.ts';
-import { buildCommand, shell, runCheck, confirmProblems, baselineProblems } from './check-runner.ts';
+import { fixGate, checkLane, recordWeakening, verify } from './verify.ts';
+import { Paused } from './verify-jobs.ts';
+import { shell, runCheck, confirmProblems, baselineProblems } from './check-runner.ts';
 import { landingChecks } from './landing-checks.ts';
 import { refreshScreenshotEvidence, stopScreenshots, updateScreenshots } from './screenshot-update.ts';
-import { evaluateGate } from './verify-gate.ts';
 import { providerQueued } from './provider-levels.ts';
 import { saveTopicLearnings } from '../core/topic-notes.ts';
-import { arbitrationChoice, arbitrationChoices, arbitrationReport } from '../core/arbitration.ts';
+import { arbitrationChoice } from '../core/arbitration.ts';
 import { askActions, circlingText, guard, makeAsk, type AskKind } from '../core/owner-asks.ts';
 import { transition } from '../core/transitions.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -42,7 +42,7 @@ import { aborted } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
-import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
+import type { Action, Agent, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
 import { blockedGitRead, runAgent, runProcess, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { pollProjectMaps, stopProjectMaps } from './map-refresh.ts';
 import { freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
@@ -51,20 +51,17 @@ import { type Confirmation } from './test-isolation.ts';
 import { providerState, usableRule, recordProviderProbe, providerName, routingState } from './providers.ts';
 import { modelCatalog } from '../core/models.ts';
 import { type TestRun } from './related-tests.ts';
-import { cannotRun, problemLines, sortedFix } from './checks.ts';
+import { cannotRun, problemLines } from './checks.ts';
 export { cannotRun, problemLines };
 import { sortFailures } from './snapshots.ts';
-import { recordTestUpdates } from './test-updates.ts';
-import { testRisks } from './test-risk.ts';
-import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, sensitivePath } from './config.ts';
+import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, sensitivePath } from './config.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
-import { reviewRounds, stalled, repeatedThrice, suggestSplit, reviewDecisionChoices, formatFindings } from '../core/review-rounds.ts';
-import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
+import { arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
 import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, firstLine, gatesForChecking, Interrupted, landBatch, landTask, landingCheckWait, landingKey, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
-import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
+import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, workdir, snapshot, changedFiles } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
 import { frontMatter, safePath, withLock } from '../core/files.ts';
@@ -1686,78 +1683,33 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
     if (step === 'fix' && /^The requested work is already in the task copy\./i.test(result.summary)) result.summary = task.worker?.result?.summary ?? result.summary;
     return { ...result, check_steps: ownerCheckSteps([...(task.check_steps?.filter(text => /^(?:On your screen|Needs a device check):/.test(text)) ?? []), ...result.check_steps]), watch_for: ownerWatchFor(result.watch_for) };
   }
-  async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> {
-    const task = await this.#task(ctx);
-    let pending = task.worker!.pending_fix!;
-    if (!pending.before_commit) {
-      await this.#saveRemainingChanges(ctx, task);
-      const before_commit = await git(task.worktree!, ['rev-parse', 'HEAD'], ctx.controller.signal);
-      const before = pending.before ?? await snapshot(task, ctx.controller.signal);
-      pending = { ...pending, before_commit, before };
-      await this.#save(ctx, current => { current.worker!.pending_fix = pending; return current; });
-    }
-    const corrected = async () => {
-      if (pending.kind !== 'review') return false;
-      const records = await this.store.readReviews(task.id);
-      const latest = records.findLast(record => record.gate === pending.gate);
-      const original = latest?.reused_from ? records.find(record => record.id === latest.reused_from) : latest;
-      return original?.findings.some(f => f.correction?.kind === 'wrong' && f.correction.by === 'owner');
+  #verifyHost() {
+    const worker = this;
+    return {
+      get store() { return worker.store; },
+      get releasing() { return worker.releasing; },
+      SandboxBlocked, gateOutcomes,
+      task: this.#task.bind(this),
+      save: this.#save.bind(this),
+      move: this.#move.bind(this),
+      event: this.#event.bind(this),
+      gateSave: this.#gateSave.bind(this),
+      prepareTaskCopy: this.#prepareTaskCopy.bind(this),
+      saveRemainingChanges: this.#saveRemainingChanges.bind(this),
+      codingResult: this.#codingResult.bind(this),
+      refreshScreenshotEvidence: this.#refreshScreenshotEvidence.bind(this),
+      reviewMaterial: this.#reviewMaterial.bind(this),
+      runReview: this.#runReview.bind(this),
+      shell: this.#shell.bind(this),
+      runCheck: this.#runCheck.bind(this),
+      stopScreenshots: this.#stopScreenshots.bind(this),
+      baselineProblems: this.#baselineProblems.bind(this),
+      confirmProblems: this.#confirmProblems.bind(this),
+      updateScreenshots: this.#updateScreenshots.bind(this),
+      reviewHost: () => this.#reviewHost(),
     };
-    if (await corrected()) {
-      await this.#save(ctx, current => {
-        delete current.worker!.pending_fix;
-        current.gates!.find(g => g.key === pending.gate)!.status = 'pending';
-        return current;
-      });
-      return;
-    }
-    const extra = pending.kind === 'review'
-      ? pending.extra + '\nDiff against the base commit:\n' + await diffBetween(task, project, await taskForkPoint(project, task, ctx.controller.signal), ctx.controller.signal)
-      : pending.extra;
-    const result = await this.#codingResult(ctx, project, 'fix', cwd, extra);
-    await this.#prepareTaskCopy(ctx, project, task);
-    const changed = pending.before !== await snapshot(task, ctx.controller.signal);
-    await this.#recordWeakening(ctx, project, task, 'fix', pending);
-    const files = await changedFiles(task, project, ctx.controller.signal);
-    const fork = await taskForkPoint(project, task, ctx.controller.signal);
-    const updates = await recordTestUpdates(task, project, pending.before_commit!, fork, result, true, ctx.controller.signal);
-    const phase = task.arbitration?.[pending.gate as ReviewGate]?.phase;
-    const parallel = true;
-    const unchangedReview = phase !== 'scoped' && phase !== 'final' && !changed && pending.kind === 'review' && !await corrected();
-    await this.#save(ctx, task => {
-      task.test_updates = updates.length ? updates : undefined;
-      const gate = task.gates!.find(g => g.key === pending.gate)!;
-      gate.rounds++; gate.status = unchangedReview ? 'failed' : 'pending';
-      if (changed) {
-        for (const earlier of task.gates!.slice(0, parallel ? undefined : task.gates!.indexOf(gate))) earlier.status = 'pending';
-        // A fix may introduce sensitive files; additions to policy must also be enforced.
-        const required = requiredGates(project, task, files);
-        for (const previous of task.gates!) if (!required.some(g => g.key === previous.key)) required.push(previous);
-        task.gates = required.map(next => task.gates!.find(g => g.key === next.key) ?? next);
-      }
-      task.worker!.result = result;
-      task.change_report = result.change_report ?? task.change_report;
-      task.check_steps = result.check_steps; task.watch_for = result.watch_for;
-      task.worker![pending.kind === 'check' ? 'check_fix' : 'review_fix'] = true;
-      delete task.worker!.pending_fix;
-      return task;
-    });
-    if (unchangedReview) {
-      const gate = task.gates!.find(g => g.key === pending.gate)!;
-      const limit = sandboxReport(result.summary);
-      if (limit) throw new SandboxBlocked(limit);
-      const decision = choicesFromNote(result.summary);
-      if (decision) {
-        await this.#save(ctx, task => ({ ...task, decision, agent_note: decision.report }));
-        await this.#move(ctx, 'decide');
-      } else {
-        const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
-        await this.#save(ctx, task => ({ ...task, agent_note: result.summary.trim(), result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
-        await this.#move(ctx, 'stuck', `${gate.name} still fails, and the fix attempt changed nothing, so Foreman stopped instead of reviewing the same work again: ${gate.detail.match(/^\d+ blocking findings?/)?.[0] ?? firstLine(gate.detail)}. The agent's explanation is shown below; reply with what it needs, then Try again.`);
-      }
-      throw new Interrupted('The review fix changed nothing.');
-    }
   }
+  async #fixGate(ctx: Context, project: Project, cwd: string): Promise<void> { return fixGate(this.#verifyHost(), ctx, project, cwd); }
   async #saveRemainingChanges(ctx: Context, task: Task) {
     let merging = false;
     try { await git(task.worktree!, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], ctx.controller.signal); merging = true; } catch {}
@@ -1784,170 +1736,9 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
   async #runReview(ctx: Context, project: Project, task: Task, cwd: string, gate: 'report' | 'review' | 'security', round: number): Promise<ReviewRecord | undefined> {
     return runReview(this.#reviewHost(), ctx, project, task, cwd, gate, round);
   }
-  async #checkLane(ctx: Context, project: Project, task: Task) {
-    if (task.lane !== 'fast') return task;
-    const fork = await taskForkPoint(project, task, ctx.controller.signal);
-    const reason = fastLaneExit(project, task, await diffStats(task, project.subdir, ctx.controller.signal, fork));
-    if (!reason) return task;
-    const updated = await this.#save(ctx, t => ({ ...t, lane: 'full', lane_exit: reason }));
-    await this.#event(ctx.id, 'lane-changed', 'Left the quick lane: ' + reason + '. It gets the full checks from here.');
-    return updated;
-  }
-  async #recordWeakening(ctx: Context, project: Project, task: Task, source: string, pending = task.worker?.pending_fix) {
-    const findings = await testRisks(task, project, ctx.controller.signal);
-    if (findings.some(f => f.blocking)) {
-      const events = await this.store.readEvents(ctx.id);
-      const seen = new Set(events.filter(e => e.type === 'test-weakening').flatMap(e => Array.isArray(e.data.keys) ? e.data.keys : []));
-      const keys = findings.filter(f => f.blocking).map(f => f.key).filter(key => !seen.has(key) && !pending?.weak_before?.includes(key));
-      if (keys.length) await this.#event(ctx.id, 'test-weakening', 'Flagged changes that weaken tests or checks.', {
-        keys, source, round: pending ? { kind: pending.kind, gate: pending.gate } : null,
-      });
-    }
-    if (JSON.stringify(findings) === JSON.stringify(task.test_weakening ?? [])) return task;
-    return this.#save(ctx, current => ({ ...current, test_weakening: findings }));
-  }
-  async #verify(ctx: Context, project: Project, cwd: string, source: string): Promise<void> {
-    let task = await this.#task(ctx);
-    if (!task.gates) {
-      const files = await changedFiles(task, project, ctx.controller.signal);
-      task = await this.#save(ctx, task => ({ ...task, gates: requiredGates(project, task, files) }));
-    }
-    for (const key of ['review', 'security'] as const) {
-      const entry = task.arbitration?.[key];
-      if (entry?.phase === 'ruled') await applyRulings(this.#reviewHost(), ctx, project, task, key);
-      if (entry?.phase === 'decision' && task.decision) {
-        await this.#move(ctx, 'decide');
-        throw new Interrupted();
-      }
-    }
-    task = await this.#task(ctx);
-    if (task.worker!.pending_fix) await this.#fixGate(ctx, project, cwd);
-    for (;;) {
-      task = await this.#task(ctx);
-      task = await this.#refreshScreenshotEvidence(ctx, task);
-      task = await this.#recordWeakening(ctx, project, task, source);
-      const pendingChat = (await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state));
-      if (pendingChat) {
-        const result = await this.#codingResult(ctx, project, 'code', cwd);
-        await this.#prepareTaskCopy(ctx, project, task);
-        const files = await changedFiles(task, project, ctx.controller.signal);
-        task = await this.#save(ctx, task => { task.worker!.result = result; task.change_report = result.change_report ?? task.change_report; task.check_steps = result.check_steps; task.watch_for = result.watch_for; task.gates = requiredGates(project, task, files).map(gate => ({ ...gate, rounds: task.gates?.find(g => g.key === gate.key)?.rounds ?? 0 })); return task; });
-        source = 'chat';
-        task = await this.#refreshScreenshotEvidence(ctx, task);
-        task = await this.#recordWeakening(ctx, project, task, source);
-        await this.#saveRemainingChanges(ctx, task);
-        await this.#event(ctx.id, 'check-restarted', 'Checking again after your message.');
-      }
-      const files = await changedFiles(task, project, ctx.controller.signal);
-      task = await this.#checkLane(ctx, project, task);
-      const additional = requiredGates(project, task, files).filter(required => !task.gates!.some(g => g.key === required.key));
-      if (additional.length) task = await this.#save(ctx, current => ({ ...current, gates: [...current.gates!, ...additional] }));
-      for (const passed of task.gates!.filter(g => g.status === 'passed')) {
-        if (passed.key !== 'review' && passed.key !== 'security') continue;
-        const stamp = await reviewFingerprint(task, project.base, ctx.controller.signal);
-        const material = await this.#reviewMaterial(ctx, project, task, passed.key, files, stamp.fork);
-        if (!stamp.clean || stamp.commit !== passed.commit || stamp.hash !== passed.content_hash || material.hash !== passed.context_hash) {
-          task = await this.#gateSave(ctx, passed.key, { status: 'pending' });
-        }
-      }
-      const pending = task.gates!.filter(g => !['passed', 'skipped'].includes(g.status));
-      if (!pending.length) return;
-      const host = { store: this.store, releasing: this.releasing, gateSave: this.#gateSave.bind(this), event: this.#event.bind(this), runReview: this.#runReview.bind(this), shell: this.#shell.bind(this), runCheck: this.#runCheck.bind(this), stopScreenshots: this.#stopScreenshots.bind(this), baselineProblems: this.#baselineProblems.bind(this), confirmProblems: this.#confirmProblems.bind(this), updateScreenshots: this.#updateScreenshots.bind(this), buildCommand };
-      const parallel = true;
-      const firstReview = pending.find(g => g.key === 'review' || g.key === 'security');
-      const gates = parallel ? pending.filter(g => !['review', 'security'].includes(g.key) || g === firstReview) : pending.slice(0, 1);
-      let preparation: Promise<unknown> | undefined;
-      const prepare = (check: Context) => preparation ??= this.#prepareTaskCopy(check.parallelParent ?? check, project, task, 'task-check');
-      const run = (gate: Gate, check: Context, fail?: () => Promise<void>) => evaluateGate(host, check, project, task, cwd, files, gate, prepare, fail);
-      const results = parallel ? await verifyJobs(ctx, gates.map(gate => (check, fail) => run(gate, check, fail)), result => Boolean(result?.failure)) : [{ index: 0, value: await run(gates[0], ctx) }];
-      for (const result of results) if ('cancelled' in result) await this.#gateSave(ctx, gates[result.index].key, { status: 'pending' });
-      const screenshotCommit = parallel && (await this.#task(ctx)).snapshot_update?.commit;
-      for (const result of results) {
-        if ('error' in result) throw result.error;
-        if (!('value' in result) || !result.value) continue;
-
-        const { gate, model, landingFix, command, event, testFields, detail, failure, sorted, log, projectProblem, unrelated, loadRelated, reviewed } = result.value;
-        if (screenshotCommit && screenshotCommit !== task.snapshot_update?.commit && !log?.endsWith('-full.log')) {
-          await this.#gateSave(ctx, gate.key, { status: 'pending' }); continue;
-        }
-        // Command gates finish before steering; discard their stale outcome, including failures.
-        if ((await this.store.readChat('task', ctx.id)).some(m => m.role === 'you' && ['sent', 'waiting'].includes(m.state))) continue;
-        if (reviewed?.result === 'plan-problem') {
-          const problem = { reason: reviewed.findings[0].text, corrected_plan: reviewed.notes[0] };
-          const repeated = Boolean(task.plan_problem);
-          await this.#save(ctx, t => ({ ...t, plan_problem: problem, plan: repeated ? problem.corrected_plan : t.plan }));
-          await this.#event(ctx.id, 'plan-problem', problem.reason);
-          await this.#move(ctx, repeated ? 'plan-wrong' : 'replan');
-          throw new Interrupted();
-        }
-        const status = failure ? 'failed' : !model && !command ? 'skipped' : 'passed';
-        const phase = task.arbitration?.[gate.key as ReviewGate]?.phase;
-        if (reviewed && !failure && (phase === 'scoped' || phase === 'final'))
-          await acceptRuling(this.#reviewHost(), ctx, project, task, gate.key as ReviewGate, reviewed, detail);
-        else await this.#gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
-        await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
-          ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
-        const rounds = failure && reviewed && !reviewed.reused_from ? reviewRounds(await this.store.readEvents(ctx.id), gate.key) : undefined;
-        if (reviewed && (gate.key === 'review' || gate.key === 'security')) {
-          const key = gate.key;
-          const entry = task.arbitration?.[key];
-          if (entry?.phase === 'scoped' || entry?.phase === 'final') {
-            if (!failure) continue;
-            const report = arbitrationReport(entry, reviewed);
-            if (entry.phase === 'final') {
-              await this.#save(ctx, t => ({ ...t, result: report }));
-              await this.#move(ctx, 'stuck', gate.name + " still fails after the arbiter's scoped round and your extra round: " + reviewed.findings[0].text + ". The arbiter's sorting is in the report.");
-            } else {
-              const decision = { headline: "The review still fails after the arbiter's scoped round", report, choices: arbitrationChoices };
-              await this.#save(ctx, t => {
-                Object.assign(t.arbitration![key]!, { phase: 'decision', scoped_review_id: reviewed!.id });
-                return { ...t, decision, result: report };
-              });
-              await this.#move(ctx, 'decide');
-            }
-            throw new Interrupted();
-          }
-          if (failure && !projectProblem && gate.rounds >= 2 && !entry && !reviewed.findings.some(f => /^W-[0-9a-f]{6} /.test(f.text)) && !(rounds && repeatedThrice(rounds))) {
-            await arbitrate(this.#reviewHost(), ctx, project, task, key, cwd, reviewed);
-            if ((await this.#task(ctx)).worker!.pending_fix) await this.#fixGate(ctx, project, cwd);
-            continue;
-          }
-        }
-        if (!failure) continue;
-        if (rounds) {
-          const latest = rounds.at(-1)!;
-          if (stalled(rounds) || repeatedThrice(rounds)) {
-            const headline = gate.name + ' is not converging: ' + latest.findings.length + ' blocking findings after ' + rounds.length + ' rounds';
-            const groups = ['P1', 'P2', 'P3'].map(priority => {
-              const findings = latest.findings.filter(f => f.priority === priority);
-              return findings.length ? '### ' + priority + '\n' + formatFindings(findings) : '';
-            });
-            const report = [...groups,
-              latest.notes.length ? 'Notes\n' + formatFindings(latest.notes) : '',
-              ['| Round | Model | Blocking | Fixed | Repeated | New |', '|---|---|---|---|---|---|',
-                ...rounds.map(r => '| ' + [r.round, r.model, r.findings.length, r.fixed, r.repeated, r.new].join(' | ') + ' |')].join('\n'),
-              suggestSplit(rounds[0]) ? 'Consider splitting this work across files.' : '', 'What Try it would show\n' + ownerChecks(task.worker!.result!)].filter(Boolean).join('\n\n');
-            await this.#save(ctx, t => ({ ...t, decision: { gate: gate.key, headline, report, choices: reviewDecisionChoices(latest) }, result: task.worker!.result!.summary }));
-            await this.#move(ctx, 'decide');
-            throw new Interrupted(headline);
-          }
-        }
-        if (landingFix || projectProblem || gate.rounds >= 2) {
-          const result = (await this.#task(ctx)).worker!.result!;
-          const pods = await taskPodReport(task, project, ctx.controller.signal).catch(() => '');
-          await this.#save(ctx, task => ({ ...task, result: `${result.summary}${pods}\n\n${ownerChecks(result)}\n\nBranch: \`${task.branch}\`\nWorktree: \`${task.worktree}\`\n\nGates:\n${gateOutcomes(task)}` }));
-          await this.#move(ctx, 'stuck', landingFix ? `The checks failed after merging newer work: ${gate.name} still fails after the landing fix. ${firstLine(detail)}.` : projectProblem ? detail : `${gate.name} still fails after two fix attempts: ${reviewed ? reviewed.findings.length + ' blocking findings' : firstLine(detail)}.${unrelated ? ' Some failures here also fail without this change or passed when re-run; Try again re-runs the checks.' : ''}`);
-          throw new Interrupted('A required gate still fails.');
-        }
-        // Save before launching the fixer, so subscription pauses and restarts resume the same attempt.
-        let extra = model ? `Blocking ${gate.name.toLowerCase()} findings:\n${failure}` : `Failing checks (worker verified):\n${command}\n${failure}\nFull output: ${join(dirname(await this.store.taskFile(ctx.id)), 'runs', log!)}`;
-        extra += '\n' + (model ? 'Resolve only these findings. If you changed a test, include its file, name and reason in test_updates.' : sorted || sortedFix('', failure, []));
-        if (gate.key === 'lint') extra += '\nFix only the reported problems on lines this task changed. You may use auto-fix on those files only. Preserve unrelated lines and never run auto-fix on the whole project.';
-        await this.#save(ctx, task => { task.worker!.pending_fix = { kind: model ? 'review' : 'check', gate: gate.key, extra, weak_before: task.test_weakening?.map(f => f.key) ?? [] }; return task; });
-        await this.#fixGate(ctx, project, cwd);
-      }
-    }
-  }
+  async #checkLane(ctx: Context, project: Project, task: Task) { return checkLane(this.#verifyHost(), ctx, project, task); }
+  async #recordWeakening(ctx: Context, project: Project, task: Task, source: string, pending = task.worker?.pending_fix) { return recordWeakening(this.#verifyHost(), ctx, project, task, source, pending); }
+  async #verify(ctx: Context, project: Project, cwd: string, source: string): Promise<void> { return verify(this.#verifyHost(), ctx, project, cwd, source); }
   #screenshotHost() { return { store: this.store, save: this.#save.bind(this), move: this.#move.bind(this), event: this.#event.bind(this), shell: this.#shell.bind(this) }; }
   async #refreshScreenshotEvidence(ctx: Context, task: Task): Promise<Task> { return refreshScreenshotEvidence(this.#screenshotHost(), ctx, task); }
   async #stopScreenshots(ctx: Context, gate: string, reason: string, log?: string, inspect = false): Promise<never> { return stopScreenshots(this.#screenshotHost(), ctx, gate, reason, log, inspect); }

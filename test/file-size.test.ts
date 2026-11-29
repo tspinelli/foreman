@@ -9,7 +9,7 @@ const byteLimits: Record<string, number> = {
   'src/ui/app.js': 141291, // 139791 bytes plus 1500 for the layout-only reformat.
   'src/ui/graph.js': 62535,
   'src/ui/styles.css': 85298,
-  'src/worker/index.ts': 167722, // 165311 bytes plus 2411 for the layout-only reformat.
+  'src/worker/index.ts': 150879, // 148468 bytes plus 2411 for the layout-only reformat.
 };
 
 // Ratchet these ceilings down as files shrink. Remove an exception once its lines fit.
@@ -69,7 +69,7 @@ const lineLimits: Record<string, [count: number, longest: number, limit?: number
   'src/worker/config.ts': [2, 493],
   'src/worker/git.ts': [1, 406],
   'src/worker/improvement.ts': [4, 1040],
-  'src/worker/index.ts': [13, 1098],
+  'src/worker/index.ts': [11, 1098],
   'src/worker/preparation.ts': [2, 468],
   'src/worker/project-map.ts': [2, 742],
   'src/worker/prompts.ts': [20, 4191],
@@ -77,6 +77,7 @@ const lineLimits: Record<string, [count: number, longest: number, limit?: number
   'src/worker/research-files.ts': [2, 654],
   'src/worker/reviews.ts': [1, 419],
   'src/worker/runner.ts': [2, 952],
+  'src/worker/verify.ts': [1, 456],
 };
 
 const project = join(import.meta.dirname, '..');
