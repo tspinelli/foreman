@@ -171,6 +171,20 @@ test('a second worker notice of the same kind sends immediately without a clear'
     incidents.flatMap(([kind, first, second]) => [alerts.message(kind, first), alerts.message(kind, second)]));
 });
 
+test('a machine reading recovery sends one line and clears the warning', async t => {
+  const { alerts, sent } = await setup(t);
+  const text = 'Foreman cannot measure the Mac. Waiting: release check.';
+  await alerts.report('machine-reading', { firing: true, value: 'Firing', text });
+  const recovery = { ...clear, text: 'Machine readings are back.', recovered: true };
+  await alerts.report('machine-reading', recovery);
+  await alerts.report('machine-reading', recovery);
+  assert.deepEqual(sent.map(({ text }) => text), [
+    alerts.message('machine-reading', text),
+    'Machine readings are back.',
+  ]);
+  assert.equal((await row(alerts, 'machine-reading')).firing, false);
+});
+
 test('frequent cleanup samples send once a day and a new incident sends immediately', async t => {
   const { alerts, sent, advance } = await setup(t);
   const failure = { firing: true, value: 'Write failed', text: 'Foreman could not finish cleaning up.' };

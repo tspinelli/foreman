@@ -143,9 +143,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
   const stream = new LiveStream(store);
   const alerts = new Alerts(store, telegram, { changed: () => stream.refreshOverview() });
   useLearnedRules(store, alerts);
-  const onSchedulerNotice = (message?: string, kind?: string) => {
+  const onSchedulerNotice = (message?: string, kind?: string, recovered = false) => {
     stream.refreshOverview();
-    const report = message ? alerts.report(kind, { firing: true, value: 'Firing', text: message })
+    const report = message ? alerts.report(kind, { firing: !recovered, value: recovered ? 'Clear' : 'Firing', text: message, recovered })
       : Promise.all(schedulerAlerts.map(id => alerts.report(id, { firing: false, value: 'Clear' })));
     void report.catch(error => store.changes.emit('warning', String(error)));
   };

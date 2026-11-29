@@ -792,7 +792,63 @@ test('scenario: changing resource readings produce one plain wait message per re
   ]);
 });
 
-test('scenario: an idle scheduler reports an error, warns once, and restores the old setting at ten minutes', async t => {
+test('scenario: consecutive failed machine readings send one outage notice and one recovery', async () => {
+  let now = 0;
+  let failure: string | undefined = 'Process list unavailable';
+  const notices: { text: string; kind: string; recovered?: boolean }[] = [];
+  const scheduler = new SchedulerAdmission({
+    now: () => now,
+    mode: async () => 'new',
+    budget: async () => {
+      if (failure) throw new Error(failure);
+      return { cores: 4, memory: 16 };
+    },
+    fallBack: async () => false,
+    notice: (text, kind, recovered) => { notices.push({ text, kind, recovered }); },
+  });
+  const needs = { cores: 1, memory: 1, rank: 2 };
+  scheduler.register('build', 'Release build', needs).start();
+  const job = scheduler.register('job', 'Waiting check', needs);
+
+  await job.poll();
+  assert.match(scheduler.readingError() ?? '', /Process list unavailable/);
+  assert.equal(job.claim(), false);
+  failure = undefined;
+  await job.poll();
+  assert.equal(scheduler.readingError(), undefined);
+  assert.deepEqual(notices, []);
+
+  now = 5_000;
+  failure = 'Process list unavailable';
+  await job.poll();
+  now += 119_999;
+  failure = 'Process list timed out';
+  await job.poll();
+  assert.match(scheduler.readingError() ?? '', /Process list timed out/);
+  assert.equal(job.claim(), false);
+  assert.deepEqual(notices, []);
+
+  now++;
+  await Promise.all([job.poll(), job.poll()]);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].kind, 'machine-reading');
+  assert.ok(notices[0].text.includes(new Date(5_000).toLocaleString()));
+  assert.match(notices[0].text, /Waiting check/);
+  assert.doesNotMatch(notices[0].text, /Release build/);
+
+  now += 120_000;
+  failure = 'Memory reading unavailable';
+  await job.poll();
+  assert.equal(notices.length, 1);
+  failure = undefined;
+  await job.poll();
+  await job.poll();
+  assert.equal(scheduler.readingError(), undefined);
+  assert.deepEqual(notices.slice(1), [{ text: 'Machine readings are back.', kind: 'machine-reading', recovered: true }]);
+  assert.equal(job.claim(), true);
+});
+
+test('scenario: an idle scheduler warns once and restores the old setting at ten minutes after a missed reading', async t => {
   const { store } = await fixture(t);
   await store.writeSettings({ ...await store.readSettings(), scheduler: 'new', concurrency: 2 });
   let now = 0;
@@ -811,20 +867,20 @@ test('scenario: an idle scheduler reports an error, warns once, and restores the
   });
   const job = scheduler.register('job', 'Waiting check', { cores: 1, memory: 1, rank: 2 });
   assert.equal(await job.poll(), 'new');
-  assert.match(notices[0], /machine reading unavailable/);
+  assert.deepEqual(notices, []);
   now = 120_000;
   assert.equal(await job.poll(), 'new');
-  assert.match(notices[1], /two minutes.*Waiting check.*Waiting for a free core \(the Mac is busy\)/);
+  assert.match(notices[0], /two minutes.*Waiting check.*Waiting for a free core \(the Mac is busy\)/);
   now = 599_999;
   assert.equal(await job.poll(), 'new');
-  assert.equal(notices.length, 2);
+  assert.equal(notices.length, 1);
   now = 600_000;
   assert.equal(await job.poll(), 'old');
-  assert.match(notices[2], /switched back to the old scheduler.*Waiting for a free core \(the Mac is busy\)/);
+  assert.match(notices[1], /switched back to the old scheduler.*Waiting for a free core \(the Mac is busy\)/);
   const settings = await store.readSettings();
   assert.equal(settings.scheduler, 'old');
   assert.equal(settings.concurrency, 2);
-  assert.equal(visible, notices[2]);
+  assert.equal(visible, notices[1]);
   job.start();
   assert.equal(visible, undefined);
 });

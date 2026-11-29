@@ -38,6 +38,7 @@ export class Alerts {
       ['cleanup-failed', { title: 'Cache cleanup failed', measure: 'Cleanup result', action: 'Open Settings, then Health check and Disk space, for the error and the project storage controls.', version: 1 }],
       ['scheduler-idle', { title: 'Jobs waiting while the scheduler is idle', measure: 'Limit 2 minutes with work waiting', action: 'Open Machine to see what the waiting jobs need.', version: 1 }],
       ['scheduler-fallback', { title: 'Scheduler switched back', measure: 'Limit 10 minutes without a job starting', action: 'Open Machine to see why jobs are waiting.', version: 1 }],
+      ['machine-reading', { title: 'Machine readings unavailable', measure: 'Limit 2 minutes without readings', action: 'Open Machine to see the latest reading and waiting jobs.', version: 1 }],
       ['scheduler-error', { title: 'Scheduler error', measure: 'Scheduler operation', action: 'Open Machine to see the scheduler message and waiting jobs.', version: 1 }],
       ['provider-turns', { title: 'Provider agent turns', measure: 'Provider wait', action: 'Nothing to do.', version: 1, lastSeenOnly: true }],
       ['provider-codex', { title: 'Codex unavailable', measure: 'Provider status', action: 'Open Settings, then Providers, to see what it needs.', version: 1 }],
@@ -101,7 +102,7 @@ export class Alerts {
     return state.trial.endedAt !== undefined;
   }
 
-  async report(kind: string | undefined, { firing, value, text }: Sample) {
+  async report(kind: string | undefined, { firing, value, text, recovered }: Sample & { recovered?: boolean }) {
     await (this.#ready ??= this.#load());
     const id = kind && this.#definitions.has(kind) ? kind : 'other:' + (kind || text || 'unspecified');
     const state: State = this.#states.get(id) ?? { version: 1, firing: false, value };
@@ -112,10 +113,11 @@ export class Alerts {
     this.#endQuietTrial(state, now);
     const trying = trial && trial.endedAt === undefined;
     // The worker emits one notice per incident. Cache health reports repeated samples.
-    const workerNotice = id === 'provider-turns' || schedulerAlerts.some(scheduler => scheduler === id) || id.startsWith('other:');
+    const workerNotice = id === 'machine-reading' || id === 'provider-turns' || schedulerAlerts.some(scheduler => scheduler === id) || id.startsWith('other:');
     if (firing && !state.firing) state.firingSince = now;
     const lastSentAt = state.lastSentAt ?? -Infinity;
-    const send = firing && text && !trying && !state.silenced && !this.#definitions.get(id)?.rule &&
+    const sendRecovery = recovered && id === 'machine-reading' && state.firing;
+    const send = (firing || sendRecovery) && text && !trying && !state.silenced && !this.#definitions.get(id)?.rule &&
       (workerNotice || !state.firing || !this.#sending.has(state) &&
         (now - lastSentAt >= day || lastSentAt < (state.firingSince ?? -Infinity)));
     // A missing measurement cannot tell us whether an incident cleared.
@@ -133,17 +135,16 @@ export class Alerts {
     }
     if (onBoard && before !== JSON.stringify(this.#boardLines())) this.#deps.changed?.();
     const saved = this.#save();
-    if (send && text) await this.#send(id, state, text);
+    if (send && text) await this.#send(state, sendRecovery ? text : this.message(id, text));
     await saved;
   }
 
-  async #send(id: string, state: State, text: string) {
+  async #send(state: State, message: string) {
     const attempt = Symbol();
     this.#sending.set(state, attempt);
     try {
       const destinations = await (this.#deps.destinations?.() ?? providerNoticeDestinations(this.#store));
       if (state.silenced) return;
-      const message = this.message(id, text);
       const results = await Promise.allSettled([...destinations.values()].map(project => this.#telegram.sendForemanNotice(project, message)));
       if (results.some(result => result.status === 'fulfilled' && result.value)) {
         state.lastSentAt = this.#now();

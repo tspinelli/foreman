@@ -106,7 +106,8 @@ export async function machinePage(store: ForemanStore) {
   ]);
   const jobs = currentJobs(store);
   if (scheduler === 'new') jobs.waiting = jobs.waiting.map(job => ({ ...job, front: liveScheduler(store).isFront(job.id, job.task) }));
-  return { now, scheduler, scheduler_notice: schedulerNotice(store), reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
+  return { now, scheduler, scheduler_notice: schedulerNotice(store),
+    reading_error: scheduler === 'new' ? liveScheduler(store).readingError() : undefined, reading: cachedMachineReading(store), ...jobs, history: historySummary(cachedMachineHistory(store), now),
     ...costs, shadow, provider_levels: levels && (['claude', 'codex'] as const).map(agent => ({ agent, ...levels.view(agent) })),
     projects: projects.map(({ id, name }) => ({ id, name })) };
 }

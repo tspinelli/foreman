@@ -28,6 +28,7 @@ type Store = ShadowStore & Pick<ForemanStore, 'root'> & Partial<Pick<ForemanStor
 type State = {
   at?: number;
   pending?: Promise<Reading>;
+  failure?: { error: unknown };
   latest?: Reading;
   history?: Reading[];
   oldestOnDisk?: number;
@@ -94,9 +95,11 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
   if (state.pending) return state.pending;
   if (state.at !== undefined && at - state.at < interval) {
     if (state.latest?.at === state.at) return state.latest;
+    if (state.failure) throw state.failure.error;
     throw new Error('Machine readings are temporarily unavailable.');
   }
   state.at = at;
+  state.failure = undefined;
   state.pending = (async () => {
     const probePids = new Set<number>();
     const [ps, vm, machine, hid, freeDiskBytes] = await Promise.all([
@@ -156,6 +159,7 @@ export async function readMachineReading(store: Store, jobsRunning: boolean, pro
     return reading;
   })();
   try { return await state.pending; }
+  catch (error) { state.failure = { error }; throw error; }
   finally { state.pending = undefined; }
 }
 

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { macCacheRoot } from '../core/cache-storage.ts';
 import { createServer } from './app.ts';
 import { readMachineReading } from '../worker/machine-readings.ts';
+import { schedulerReadingRecovered } from '../worker/scheduler-admission.ts';
 import { flushShadow } from '../worker/scheduler-shadow.ts';
 import { TryManager } from '../worker/try.ts';
 import { Worker } from '../worker/index.ts';
@@ -58,7 +59,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
       const sample = () => {
         const live = worker!.live();
         const running = Boolean(live.active.length || live.chats.length || live.improvements || trying?.alive || worker!.releasing?.());
-        void readMachineReading(store!, running).catch(() => {});
+        void readMachineReading(store!, running).then(() => schedulerReadingRecovered(store!)).catch(() => {});
       };
       readingsTimer = setInterval(sample, 1000).unref();
       sample();

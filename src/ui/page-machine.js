@@ -114,14 +114,15 @@ function warningsPanel(alerts) {
     }, "No warnings are listed yet. Keep this page open for the next reading.")}`;
 }
 
-export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, scheduler = "old", scheduler_notice, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [] }) {
+export function renderMachine({ now, reading, running = [], waiting = [], history, shadow, scheduler = "old", scheduler_notice, reading_error, provider_levels = [], costs = [], projects = [], cache, prepared_pruning = [], top_process, cpu_percent, load_one, alerts = [] }) {
   const name = id => projects.find(project => project.id === id)?.name ?? id ?? "Shared jobs";
   const measured = costs.filter(cost => cost.samples);
   const jobLabel = job => job.task
     ? `<a href="/t/${encodeURIComponent(job.task)}">${esc(job.task)}</a> <span>${esc(kinds[job.kind] ?? job.kind)}</span>`
     : `<strong>${esc(job.label)}</strong>`;
   const card = (title, content) => `<section class="card stack"><h2>${title}</h2>${content}</section>`;
-  return `${card("Now", nowPanel(reading, cpu_percent, load_one))}
+  return `${card("Now", nowPanel(reading, cpu_percent, load_one) +
+    (reading_error ? `<p class="hint" role="status">${esc(reading_error)} Keep this page open for the next reading.</p>` : ""))}
     ${card("System processes and cache", cachePanel(cache, prepared_pruning, top_process))}
     ${card("Warnings and limits", warningsPanel(alerts))}
     ${card("Running", list(running, job => {

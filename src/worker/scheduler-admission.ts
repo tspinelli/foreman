@@ -7,6 +7,7 @@ import { scheduleJobs, type SchedulerBudget, type SchedulerDecision, type Schedu
 import { schedulerWaitMessage, taskFromLabel } from './machine-jobs.ts';
 
 type Mode = 'old' | 'new';
+type Notice = 'scheduler-idle' | 'scheduler-fallback' | 'scheduler-error' | 'machine-reading';
 type Entry = {
   label: string; task: string | null; running: boolean; children: number;
   needs: SchedulerJob; reason: string; blocked?: string;
@@ -16,7 +17,7 @@ type Services = {
   budget: () => Promise<SchedulerBudget>;
   mode: () => Promise<Mode>;
   fallBack: () => Promise<boolean>;
-  notice: (text: string, kind: 'scheduler-idle' | 'scheduler-fallback' | 'scheduler-error') => void;
+  notice: (text: string, kind: Notice, recovered?: boolean) => void;
   clearNotice?: () => void;
 };
 
@@ -29,6 +30,7 @@ export class SchedulerAdmission {
   #warned = false;
   #newIdleSince?: number;
   #error?: string;
+  #readingOutage?: { since: number; noticed: boolean; error: string };
   #reportedErrors = new Map<string, string>();
   #refresh?: Promise<Mode>;
   #budget?: SchedulerBudget;
@@ -47,6 +49,14 @@ export class SchedulerAdmission {
   }
 
   isFront(id: string, task: string | null) { return this.#front === (task ?? id); }
+
+  readingError() { return this.#readingOutage?.error; }
+
+  readingRecovered() {
+    const outage = this.#readingOutage;
+    this.#readingOutage = undefined;
+    if (outage?.noticed) this.services.notice('Machine readings are back.', 'machine-reading', true);
+  }
 
   waitingTasks() {
     return [...new Set([...this.#jobs.values()].flatMap(job => !job.running && job.task ? [job.task] : []))];
@@ -132,15 +142,35 @@ export class SchedulerAdmission {
     if (mode === 'new' && readable) {
       try {
         this.#budget = await this.services.budget();
-        this.#error = undefined;
-        for (const result of this.#decisions()) {
-          const job = this.#jobs.get(result.id);
-          if (job) job.reason = result.start ? 'The job fits the available resources and is waiting to start.' : result.reason;
-        }
-        this.#reportedErrors.delete('The new scheduler could not measure available resources');
       } catch (error) {
         this.#budget = undefined;
-        this.#reportError('The new scheduler could not measure available resources', error);
+        const now = this.services.now();
+        const detail = String(error).split('\n')[0];
+        const reason = 'Foreman could not measure the Mac. ' + detail;
+        const outage = this.#readingOutage ??= { since: now, noticed: false, error: reason };
+        outage.error = reason;
+        this.#error = 'The new scheduler could not measure available resources. ' + detail;
+        if (!outage.noticed && now - outage.since >= 120_000) {
+          outage.noticed = true;
+          const since = new Date(outage.since).toLocaleString();
+          const waiting = [...new Set([...this.#jobs.values()].filter(job => !job.running).map(job => job.label))];
+          const jobs = waiting.length ? `Waiting: ${waiting.join(', ')}.` : 'No jobs are waiting.';
+          this.services.notice(`Foreman has been unable to measure the Mac’s available resources since ${since}. ${jobs}`, 'machine-reading');
+        }
+      }
+      if (this.#budget) {
+        this.readingRecovered();
+        this.#error = undefined;
+        try {
+          for (const result of this.#decisions()) {
+            const job = this.#jobs.get(result.id);
+            if (job) job.reason = result.start ? 'The job fits the available resources and is waiting to start.' : result.reason;
+          }
+          this.#reportedErrors.delete('The new scheduler could not measure available resources');
+        } catch (error) {
+          this.#budget = undefined;
+          this.#reportError('The new scheduler could not measure available resources', error);
+        }
       }
     }
     const waiting = [...this.#jobs.values()].filter(job => !job.running);
@@ -174,6 +204,7 @@ export class SchedulerAdmission {
 
 const schedulers = new WeakMap<ForemanStore, SchedulerAdmission>();
 const notices = new WeakMap<ForemanStore, string>();
+export const schedulerReadingRecovered = (store: ForemanStore) => schedulers.get(store)?.readingRecovered();
 export const schedulerNotice = (store: ForemanStore) => notices.get(store);
 async function machineBudget(store: ForemanStore): Promise<SchedulerBudget> {
   const reading = await readMachineReading(store, true, undefined, 2000);
@@ -201,7 +232,11 @@ export function liveScheduler(store: ForemanStore, budget = () => reader(store))
       budget,
       fallBack: () => store.restoreOldScheduler(),
       clearNotice,
-      notice: (text, kind) => {
+      notice: (text, kind, recovered) => {
+        if (kind === 'machine-reading') {
+          store.changes.emit('scheduler-notice', text, kind, recovered);
+          return;
+        }
         clearTimeout(expiry);
         notices.set(store, text);
         store.changes.emit('scheduler-notice', text, kind);
