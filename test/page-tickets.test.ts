@@ -2,6 +2,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { orderedBacklog, queueTabs, selectionBar } from '../src/ui/page-tickets.js';
 import { backlogHtml } from '../src/ui/backlog-rows.js';
+import { jiraDoneHint } from '../src/ui/view-helpers.js';
+
+test('jiraDoneHint words waiting, failed, reopened and unconfirmed tickets', () => {
+  const ticket = { key: 'HELP-52', status: 'Open', done_status: 'Pending on reporter' };
+  assert.deepEqual(jiraDoneHint({ ...ticket, waiting: true }), {
+    text: 'HELP-52 shows Open in Jira. Foreman moves it to Pending on reporter when the next release build is cut, so it is waiting for the next release build.', update: false,
+  });
+  assert.deepEqual(jiraDoneHint({ ...ticket, pending: 'Jira offers no move', waiting: true }), {
+    text: 'Jira update failed: Jira offers no move', update: true,
+  });
+  assert.deepEqual(jiraDoneHint({ ...ticket, moved: 'Pending on reporter', build: '9' }), {
+    text: 'HELP-52 was moved to Pending on reporter for build 9 and has been reopened in Jira since (now Open). Foreman will not move it again by itself.', update: true,
+  });
+  assert.deepEqual(jiraDoneHint(ticket), {
+    text: 'HELP-52 shows Open in Jira, not Pending on reporter. Foreman has no confirmed move for this ticket.', update: true,
+  });
+  assert.equal(jiraDoneHint({ ...ticket, status: 'Pending on reporter' }), null);
+});
 
 test('the work tabs and shared selection bar show counts, modes and destinations', () => {
   assert.match(queueTabs('backlog', 3, 2), /aria-pressed="true">Backlog \(3\)/);

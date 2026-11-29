@@ -1,7 +1,7 @@
 import { backlogHtml, bindBacklog } from "./backlog-rows.js";
 import { compactStageRail } from "./stage-rail.js";
 import { imagePreview } from "./ui-helpers.js";
-import { api, esc, md, when } from "./view-helpers.js";
+import { api, esc, jiraDoneHint, md, when } from "./view-helpers.js";
 
 const sizeRank = { small: 0, medium: 1, large: 2 };
 
@@ -103,7 +103,7 @@ export const tickets = {
       finally { this.loadingTickets = false; }
       this.paint();
     },
-    paintTickets() {
+    paintTickets(immediate = false) {
       const el = this.ui.view.querySelector("#queue-rows"); if (!el || !this.data?.project?.jira?.project) return;
       const jira = this.data.project.jira, key = this.ui.jiraKeys(jira).join(", ");
       const doneStatuses = new Set([jira, ...(jira.also || [])].map((flow) => flow.done_status?.toLowerCase()).filter(Boolean));
@@ -125,6 +125,10 @@ export const tickets = {
           const backlogItem = k.task_id && this.backlog.some(task => task.id === k.task_id) && !this.reserved.has(k.task_id);
           const pick = backlogItem ? k.task_id : k.task_id ? "" : k.key;
           const picks = backlogItem ? this.batchPicks : this.picked;
+          const hint = k.task_state === "done" && k.task_waiting !== undefined && jiraDoneHint({
+            key: k.key, status: k.status, done_status: k.done_status,
+            build: k.task_build, moved: k.task_moved, pending: k.task_pending, waiting: k.task_waiting,
+          });
           return `<li data-key="${esc(k.key)}">
         <div class="queue-item">
           ${pick ? `<input type="checkbox" data-pick="${esc(pick)}" ${backlogItem ? "data-backlog-jira" : ""} aria-label="Pick ${esc(k.key + " " + k.title)}" ${picks.has(pick) ? "checked" : ""} ${this.busy ? "disabled" : ""}>` : ""}
@@ -134,10 +138,12 @@ export const tickets = {
           </details>
         </div>
         <div class="actions queue-row-actions">${k.task_id ? `<a href="/t/${esc(k.task_id)}">Open task</a>` : `<button class="quiet" data-import="${esc(k.key)}" ${this.importing === k.key || this.busy ? "disabled" : ""}>${this.importing === k.key ? "Starting…" : "Work on this"}</button>`}
-        <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a></div>
+        <a href="${esc(k.url)}" target="_blank" rel="noopener">Open in Jira</a>
+        ${hint?.update ? `<button type="button" class="quiet" data-jira-update="${esc(k.task_id)}" aria-label="Update Jira for ${esc(k.key)}" ${this.updatingJira ? "disabled" : ""}>${this.updatingJira === k.task_id ? "Updating Jira…" : "Update Jira"}</button>` : ""}</div>
         <div class="sub queue-meta hint"><span class="jira-key">${esc(k.key)}</span><span>${esc(k.reporter || "Reporter unknown")}</span><span>${esc(jiraAge(k))}</span>
           <span>${esc(k.priority || "No priority")}</span><span>Size not estimated</span>
           <span>${esc(k.task_state === "done" ? "Finished in Foreman" : k.status)}</span></div>
+        ${hint ? `<p class="sub hint">${esc(hint.text)}</p>` : ""}
         </li>`;
         };
         body = (waiting.length ? `<ul class="rows jira-rows">${waiting.map(row).join("")}</ul>` : `<p class="empty">${this.query ? "No Jira tickets match. Try another search." : "Nothing waiting for development."}</p>`) +
@@ -145,7 +151,7 @@ export const tickets = {
       }
       const { bind, patch } = this.ui;
       patch(el, `<section class="stack"><div class="sec-head"><span class="hint">${esc(key)}</span><button type="button" class="quiet push-end" id="jira-refresh" ${this.loadingTickets ? "disabled" : ""}>Refresh Jira</button></div>
-        <p class="hint">When work starts, Foreman moves the ticket to the start status set in Project settings. Further automatic updates happen when the build goes out.</p>${body}</section>`);
+        <p class="hint">When work starts, Foreman moves the ticket to the start status set in Project settings. Further automatic updates happen when the build goes out.</p>${body}</section>`, undefined, immediate);
       el.querySelectorAll("[data-tgroup]").forEach((group) => bind(group, "toggle", () => {
         if (!group.isConnected) return;
         if (group.open) this.openGroups.add(group.dataset.tgroup);
@@ -175,11 +181,27 @@ export const tickets = {
       }));
       const refresh = el.querySelector("#jira-refresh");
       if (refresh) refresh.onclick = () => this.loadTickets(true);
+      el.querySelectorAll("[data-jira-update]").forEach(b => bind(b, "click", async () => {
+        const row = b.closest("[data-key]");
+        const id = b.dataset.jiraUpdate, jiraKey = row.dataset.key;
+        this.updatingJira = id; this.actionError = this.notice = ""; this.paint();
+        try { await api(`/api/tasks/${encodeURIComponent(id)}/jira/sync`, { method: "POST" }); }
+        catch (error) { this.actionError = error.message + " Open the task to retry."; }
+        finally { this.updatingJira = null; }
+        delete this.ticketData[jiraKey];
+        if (this.openTicket === jiraKey) {
+          this.openTicket = null;
+          row.querySelector("[data-ticket]").open = false;
+        }
+        if (this.ui.current !== this) return;
+        await this.loadTickets(true);
+        if (this.ui.current === this && this.tab === "jira") this.paintTickets(true);
+      }));
       el.querySelectorAll("[data-mark-next]").forEach((b) => bind(b, "click", () => { document.getElementById("mk-" + b.dataset.markNext).value = b.dataset.build; }));
       el.querySelectorAll("[data-mark]").forEach((b) => bind(b, "click", async () => {
-        const key = b.dataset.mark; this.markBuild = document.getElementById("mk-" + key).value.trim();
-        this.marking = key; this.markError = null; if (this.ui.current === this && this.tab === "jira") this.paintTickets();
-        try { await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets/${encodeURIComponent(key)}/done`, { method: "POST", body: { build: this.markBuild } }); this.marking = null; this.markBuild = ""; this.openTicket = null; b.closest("details").open = false; await this.loadTickets(true); }
+        const key = b.dataset.mark, details = b.closest("details"); this.markBuild = document.getElementById("mk-" + key).value.trim();
+        this.marking = key; this.markError = null; this.actionError = this.notice = ""; if (this.ui.current === this && this.tab === "jira") this.paint();
+        try { const { text } = await api(`/api/projects/${encodeURIComponent(this.p)}/jira/tickets/${encodeURIComponent(key)}/done`, { method: "POST", body: { build: this.markBuild } }); this.notice = text; this.marking = null; this.markBuild = ""; this.openTicket = null; details.open = false; await this.loadTickets(true); }
         catch (e) { this.marking = null; this.markError = e.message; if (this.ui.current === this && this.tab === "jira") this.paintTickets(); }
       }));
       el.querySelectorAll("[data-import]").forEach((b) => bind(b, "click", async () => {
@@ -199,7 +221,7 @@ export const tickets = {
       this.taskLookup = new Map();
       this.data = this.tickets = this.error = this.ticketError = this.actionError = null;
       this.loadingTickets = this.busy = this.queueAuto = false;
-      this.openTicket = this.markError = this.marking = this.importing = null;
+      this.openTicket = this.markError = this.marking = this.importing = this.updatingJira = null;
       this.ticketData = Object.create(null);
       this.openGroups = new Set();
       this.picked = new Set();

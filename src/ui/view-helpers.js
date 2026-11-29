@@ -129,4 +129,13 @@ const numberOptions = (values, selected, suggested) => [...new Set([...(values =
 const testFileLimits = Array.from({ length: 16 }, (_, i) => i + 1);
 const section = (title, n, body, cls = "sheet", key = title) => `<section class="${cls}" data-key="${esc(key)}"><div class="sec-head"><h2>${esc(title)}</h2>${n != null ? `<span class="n">${n}</span>` : ""}</div>${body}</section>`;
 
-export { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, cacheUsage, webLinks, md, numberOptions, testFileLimits, section };
+function jiraDoneHint({ key, status, done_status, build, moved, pending, waiting }) {
+  if (done_status && status === done_status) return null;
+  if (pending) return { text: `Jira update failed: ${pending}`, update: true };
+  if (!done_status || !status) return null;
+  if (waiting) return { text: `${key} shows ${status} in Jira. Foreman moves it to ${done_status} when the next release build is cut, so it is waiting for the next release build.`, update: false };
+  if (moved && status !== moved) return { text: `${key} was moved to ${moved}${build ? ` for build ${build}` : ""} and has been reopened in Jira since (now ${status}). Foreman will not move it again by itself.`, update: true };
+  return { text: `${key} shows ${status} in Jira, not ${done_status}. Foreman has no confirmed move for this ticket.`, update: true };
+}
+
+export { esc, folderPath, api, when, timeOptions, dayLabel, clock, tokens, cacheUsage, webLinks, md, numberOptions, testFileLimits, section, jiraDoneHint };

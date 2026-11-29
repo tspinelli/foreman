@@ -7,7 +7,7 @@ import { changeActionLabel, changeActionsBelowDiff, landingPriorityControl } fro
 import { featureFinishHtml, bindFeatureFinish } from "./page-feature-finish.js";
 import { taskStop } from "./page-task-stop.js";
 import { suggestionList } from "./suggested-tasks.js";
-import { esc, api, clock, cacheUsage, section, tokens, md, folderPath } from "./view-helpers.js";
+import { esc, api, clock, cacheUsage, section, tokens, md, folderPath, jiraDoneHint } from "./view-helpers.js";
 
 function landingPosition({ place, behind }) {
   const suffix = { one: "st", two: "nd", few: "rd", other: "th" }[new Intl.PluralRules("en", { type: "ordinal" }).select(place)];
@@ -205,9 +205,11 @@ export const task = {
       const historyStart = Math.max(0, events.length - 60);
       const log = events.slice(historyStart).map((e, i) => {
         const steps = ["jira-updated", "jira-error"].includes(e.type) ? Object.entries(e.data?.steps || {}) : [];
-        const details = steps.length ? `<details class="adv"><summary>What Foreman changed in Jira</summary>
-          <p class="hint">Foreman lists the changes that apply to this finished ticket. Already done means Jira already matched or Foreman recorded success for this build earlier.</p>
-          ${steps.map(([name, step]) => `<p><strong>${esc(stepLabels[name] || name)}</strong>, ${step.result === "failed" ? "Failed: " + esc(step.reason) : step.result === "already" ? "Already done, nothing changed" : "Done"}</p>`).join("")}</details>` : "";
+        const details = steps.length ? `<details class="adv"><summary>Jira update details</summary>
+          ${steps.map(([name, step]) => {
+            const result = { failed: "Failed", already: "Already done", left: "Left alone", done: "Done" }[step.result];
+            return `<p><strong>${esc(stepLabels[name] || name)}</strong> ${esc(result)}${step.status ? ` (${esc(step.status)})` : ""}${step.reason ? `. ${esc(step.reason)}` : ""}</p>`;
+          }).join("")}</details>` : "";
         return `<li data-key="${historyStart + i}"><time datetime="${esc(e.t)}">${esc(clock(e.t))}</time>${details ? `<div><span>${esc(e.text)}</span>${details}</div>` : `<span>${esc(e.text)}</span>`}</li>`;
       }).join("") +
         (live ? `<li class="now"><time>now</time><span data-activity="${esc(t.id)}">${esc(live)}</span></li>` : "");
@@ -312,6 +314,9 @@ export const task = {
       const tabBar = `<nav class="tabs" aria-label="Task sections">${tabList.map(([k, name]) => `<button type="button" data-tab="${k}" aria-pressed="${k === tab}">${name}${k === "checks" && failing ? ` <span class="count bad">${failing}</span>` : ""}</button>`).join("")}</nav>`;
       const mergeActions = (task, options) => actionsHtml(task, { ...options,
         stop: this.data.recommendation?.key === "use-resolution" ? taskStop(task, this.data.recommendation, statusSentence(task)) : {} });
+      const jiraHint = this.jira && jiraDoneHint({ ...this.jira, build: t.build, pending: t.jira_pending?.reason });
+      const jiraHintHtml = jiraHint ? `<p class="hint" role="status">${esc(jiraHint.text)}</p>` : "";
+      const waitingRelease = !t.build && !t.jira_pending && (this.jira?.waiting || this.project?.release);
       patch(root, `
         ${finish}
         ${finishOverview ? '<details class="adv card" id="feature-task-details"><summary>Task activity and controls</summary>' : ""}
@@ -322,8 +327,8 @@ export const task = {
         ${finishOverview ? "</details>" : ""}
         ${this.data.landing_position ? landingPosition(this.data.landing_position) : ""}
         ${LIVE.has(t.state) ? `<details class="adv" id="console-detail"${this.console ? "" : " data-loading"}><summary data-keep="console-summary">Agent commands</summary><p class="hint">Shows commands and file actions from the latest run. While this section is open on screen it stays still so you can read it; close and reopen it to see newer commands.</p><div class="actions"><button class="quiet" data-watch="${esc(t.id)}">Watch in Terminal</button><button class="quiet" data-copy="${esc(this.watchCommand || "")}" ${this.watchCommand ? "" : "disabled"}>Copy the command</button></div><p class="hint">Open a read-only Terminal window to watch live, or paste the copied command into Terminal. Close the window or press Ctrl-C to stop watching.</p>${this.watchError ? `<p class="inline-error" role="alert">${esc(this.watchError)}</p>` : ""}${this.console?.lines.length === 0 ? `<p class="empty">No commands yet. They will appear here once the agent starts working.</p>` : `<div class="prose"><pre class="log" data-log="console"><code>${esc(this.console?.lines.join("\n") ?? "Loading commands…")}</code></pre></div>`}</details>` : ""}
-        ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && this.project?.release && !t.build && !t.jira_pending ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p></div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : ""}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
-          <p class="hint">Applies this project's Jira choices: the done status, the assignee, and one internal note with the build number.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
+        ${t.feature ? "" : t.state === "done" && !t.undone && !t.reverts && waitingRelease ? `<div class="card"><p>Goes out in ${this.nextBuild ? "build " + esc(this.nextBuild) : "the next build"}.${t.jira_key && !this.jira ? ` ${esc(t.jira_key)} is updated in Jira when that release is cut.` : ""} <a href="/p/${esc(t.project)}/release">Open Release</a></p>${jiraHintHtml}</div>` : t.state === "done" && !t.undone && !t.reverts && t.jira_key ? `<div class="card form">${jiraHintHtml || (t.jira_pending ? `<p><strong>Jira update pending.</strong> ${esc(t.jira_pending.reason)}</p>` : "")}<div><label for="jira-build">Build number where ${esc(t.jira_key)} is resolved</label><div class="field-row"><input id="jira-build" class="path" type="text" data-keep="jira-build" value="${esc(t.build || "")}"><button id="jira-sync" data-sync="${esc(t.id)}">${t.jira_pending ? "Try the Jira update again" : "Update the Jira ticket"}</button></div>${this.nextBuild ? `<p><button class="quiet" data-next-build="${esc(this.nextBuild)}">Use the next build, ${esc(this.nextBuild)}</button></p>` : ""}
+          <p class="hint">Foreman checks Jira first, then applies only the changes needed for this project's finished status, assignee and internal build note.</p><p class="inline-error" id="jira-sync-err" role="alert" hidden></p></div></div>` : ""}
         ${buildErrors.buildErrorHtml(t, this.buildDetails, this.buildBusy, md)}
         ${finishOverview && trySection ? `<details class="adv card" id="feature-try-panel"><summary>Try it</summary>${trySection}</details>` : trySection}
         ${pageCheck(t)}

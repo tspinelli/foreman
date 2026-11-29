@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { stat, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fixture } from './server-fixture.ts';
@@ -226,13 +227,17 @@ test('failed done-sync stays pending with its build and retry reports the real r
 
 test('done-sync serializes by ticket and persists each build step across calls and instances', async t => {
   let rejectAssignee = true, loseResponse = false, visible = true;
+  let status = 'Open', assignee: string | null = null;
   const writes: string[] = [], notes: any[] = [];
   const transport = async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST' || init?.method === 'PUT') {
       writes.push(url.split('/').at(-1)!);
       if (url.endsWith('/assignee') && rejectAssignee) return Response.json({}, { status: 401 });
+      if (url.endsWith('/transitions')) status = 'Done';
+      if (url.endsWith('/assignee')) assignee = 'owner';
       if (url.endsWith('/comment')) { notes.push(JSON.parse(String(init.body))); if (loseResponse) throw new Error('Response lost'); }
     }
+    if (url.includes('?fields=')) return Response.json({ fields: { status: { name: status }, assignee: assignee && { accountId: assignee } } });
     if (url.includes('/comment?')) return Response.json({ comments: visible ? notes : [], total: visible ? notes.length : 0 });
     return Response.json(url.endsWith('/transitions') ? { transitions: [{ id: '1', to: { name: 'Done' } }] } : {});
   };
@@ -245,14 +250,15 @@ test('done-sync serializes by ticket and persists each build step across calls a
   const lastEvent = async (type: string) => (await store.readEvents(tasks[0].id)).findLast(e => e.type === type)?.data;
   await assert.rejects(jira.syncDone(tasks[0].id, '7'));
   assert.deepEqual(await lastEvent('jira-error'), { build: '7', steps: {
-    transition: { result: 'done' }, assignee: { result: 'failed', reason: 'check the site, email and API token.' }, note: { result: 'done' },
+    transition: { result: 'done', status: 'Done', confirmed: true },
+    assignee: { result: 'failed', status: 'the configured assignee', reason: 'check the site, email and API token.' }, note: { result: 'done' },
   } });
   rejectAssignee = false;
   const restarted = new Jira(store, { fetch: transport });
   await Promise.all([jira.syncDone(tasks[0].id, '7'), restarted.syncDone(tasks[1].id, '7'), restarted.markDone('ibird-react', 'HELP-2', '7')]);
   await restarted.syncDone(tasks[0].id, '7');
   assert.deepEqual(await lastEvent('jira-updated'), { build: '7', steps: {
-    transition: { result: 'already' }, assignee: { result: 'already' }, note: { result: 'already' },
+    transition: { result: 'already', status: 'Done', confirmed: true }, assignee: { result: 'already', status: 'the configured assignee' }, note: { result: 'already' },
   } });
   assert.equal(writes.filter(step => step === 'transitions').length, 1);
   assert.equal(writes.filter(step => step === 'assignee').length, 2);
@@ -268,8 +274,85 @@ test('done-sync serializes by ticket and persists each build step across calls a
   loseResponse = false;
   await jira.syncDone(tasks[0].id, '9');
   assert.deepEqual(await lastEvent('jira-updated'), { build: '9', steps: {
-    transition: { result: 'done' }, assignee: { result: 'done' }, note: { result: 'done' },
+    transition: { result: 'done', status: 'Done', confirmed: true }, assignee: { result: 'done', status: 'the configured assignee' }, note: { result: 'done' },
   } });
+});
+
+test('owner Jira update re-checks the live ticket; automatic update leaves a reopened ticket alone', async t => {
+  const project = 'ibird-react', key = 'HELP-52', build = '9', site = 'https://fixture.invalid';
+  const writes: string[] = [];
+  let status = 'Open', assignee = 'reporter', liveReads = 0, canMove = true;
+  const fields = () => ({ summary: 'Reopened ticket', status: { name: status }, assignee: { accountId: assignee } });
+  let jira!: Jira;
+  const { store, json } = await fixture(t, store => ({ jira: jira = new Jira(store, { fetch: async (url, init) => {
+    const { pathname, search } = new URL(url);
+    const endpoint = pathname.split('/').at(-1)!;
+    if (init?.method === 'POST' || init?.method === 'PUT') {
+      writes.push(endpoint);
+      if (endpoint === 'transitions') {
+        status = 'Pending on reporter';
+        assignee = 'reporter';
+      }
+      if (endpoint === 'assignee') assignee = JSON.parse(String(init.body)).accountId;
+      return new Response(null, { status: 204 });
+    }
+    if (search === '?fields=status,assignee') liveReads++;
+    if (endpoint === key) return Response.json({ fields: fields() });
+    if (endpoint === 'jql') return Response.json({ issues: [{ key, fields: fields() }] });
+    if (endpoint === 'comment') return Response.json({ comments: [{ body: doc('Resolved in build 9.'), jsdPublic: false }], total: 1 });
+    if (endpoint === 'transitions') return Response.json({ transitions: canMove ? [{ id: '1', to: { name: 'Pending on reporter' } }] : [] });
+    return Response.json({});
+  } }) }));
+  await store.writeProject({ ...await store.getProject(project), release: 'false', jira: { project: 'HELP', done_status: 'Pending on reporter', done_assignee: 'owner' } });
+  await jira.connect(project, { site, email: 'test@example.invalid', token: 'fake-only' });
+  const task = await store.createTask(project, { title: 'Reopened ticket', request: '', jira_key: key }, task => ({ ...task, state: 'done' }));
+  const lastEvent = async (type = 'jira-updated') => (await store.readEvents(task.id)).findLast(e => e.type === type)!;
+  const sync = () => json(`/api/tasks/${task.id}/jira/sync`, 'POST', {});
+  assert.equal((await jira.tickets(project))[0].task_waiting, true);
+  await jira.syncDone(task.id, build);
+  assert.match((await lastEvent()).text, /^Updated HELP-52 in Jira: moved to Pending on reporter/);
+  assert.deepEqual(writes, ['transitions', 'assignee']);
+  assert.equal(liveReads, 0);
+  assert.equal((await jira.status(task.id)).moved, 'Pending on reporter');
+
+  status = 'Open'; assignee = 'reporter';
+  await jira.syncDone(task.id);
+  const left = await lastEvent();
+  assert.match(left.text, /^Nothing changed in HELP-52 in Jira:.*reopened in Jira after Foreman moved it/);
+  assert.deepEqual(left.data.steps, {
+    transition: { result: 'left', status: 'Open', confirmed: true, reason: 'reopened in Jira after Foreman moved it' },
+    assignee: { result: 'left', reason: 'Jira now shows a different assignee. Automatic updates leave it alone.' },
+    note: { result: 'already' },
+  });
+  assert.equal((await store.getTask(task.id)).jira_pending, undefined);
+  assert.deepEqual(writes, ['transitions', 'assignee']);
+  assert.equal(liveReads, 1);
+  const [ticket] = await jira.tickets(project);
+  assert.deepEqual([ticket.status, ticket.task_build, ticket.task_moved, ticket.task_waiting], ['Open', build, 'Pending on reporter', false]);
+
+  assert.equal((await sync()).status, 200);
+  assert.match((await lastEvent()).text, /^Updated HELP-52 in Jira: moved to Pending on reporter/);
+  assert.deepEqual(writes, ['transitions', 'assignee', 'transitions', 'assignee']);
+  assert.equal((await sync()).status, 200);
+  assert.match((await lastEvent()).text, /^Nothing changed in HELP-52 in Jira: already Pending on reporter in Jira/);
+  assert.equal(liveReads, 4);
+
+  const hash = createHash('sha256').update(site + '/' + key).digest('hex');
+  await writeFile(await store.path('jira-done', hash + '.json'), JSON.stringify({ [build]: { transition: true, assignee: true, note: true } }));
+  status = 'Open';
+  await jira.syncDone(task.id);
+  assert.match((await lastEvent()).text, /Jira shows Open, not Pending on reporter.*was not confirmed, so it was left alone/);
+  assert.equal((await jira.status(task.id)).moved, undefined);
+  canMove = false;
+  assert.equal((await sync()).status, 502);
+  assert.match((await lastEvent('jira-error')).text, /^Nothing changed.*could not move to Pending on reporter: Jira offers no move from Open to Pending on reporter/);
+  assert.deepEqual(writes, ['transitions', 'assignee', 'transitions', 'assignee']);
+
+  canMove = true;
+  const marked = await json(`/api/projects/${project}/jira/tickets/${key}/done`, 'POST', { build });
+  assert.equal(marked.status, 200);
+  assert.match(marked.data.text, /^Updated HELP-52 in Jira: moved to Pending on reporter\. Assigned to the configured assignee/);
+  assert.deepEqual(writes, ['transitions', 'assignee', 'transitions', 'assignee', 'transitions', 'assignee']);
 });
 
 test('task status returns the configured destination and caches the live Jira status', async t => {
@@ -288,7 +371,7 @@ test('task status returns the configured destination and caches the live Jira st
   for (let i = 0; i < 2; i++) {
     const response = await json(`/api/tasks/${task.id}/jira/status`);
     assert.equal(response.status, 200);
-    assert.deepEqual(response.data, { key: 'HELP-32', status: 'Open', done_status: 'Ready for test', url: 'https://jira.example/browse/HELP-32' });
+    assert.deepEqual(response.data, { key: 'HELP-32', status: 'Open', done_status: 'Ready for test', url: 'https://jira.example/browse/HELP-32', waiting: false });
   }
   assert.equal(reads, 1);
 });

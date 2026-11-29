@@ -221,7 +221,7 @@ export function taskTop(page, {
   taskLinks, taskEditor, imagePreview, tnum, mergeReview = "",
 }) {
   const { data, buildDetails, jira, jiraError } = page;
-  const { task: t, events } = data;
+  const { task: t } = data;
   if (page.railTaskId === t.id && page.railState !== t.state && ["stuck", "decision"].includes(t.state)) page.selectedStage = null;
   page.railTaskId = t.id;
   page.railState = t.state;
@@ -247,7 +247,6 @@ export function taskTop(page, {
       ${categoryControls}${trialBadge}
       ${latestRetry ? `<p class="hint">${esc(latestRetry.text)}</p>` : ""}
       ${t.jira_key ? jiraError ? `<p class="inline-error" role="alert">Couldn't read the ticket's status from Jira: ${esc(jiraError)} Check the Jira connection in Project settings, then reload this page.</p>` : `<p class="hint">This is the ticket's current status in Jira. Foreman reuses it for up to 30 seconds.</p>` : ""}
-      ${t.jira_key && t.state === "done" && !t.undone && !t.reverts && !t.jira_pending && jira?.done_status && jira.status !== jira.done_status && events.some(e => e.type === "jira-updated") ? `<p class="hint" role="status">Foreman's configured done status is “${esc(jira.done_status)}”, but Jira now shows “${esc(jira.status)}”. Open the ticket in Jira to check what changed.</p>` : ""}
     ${taskLinks(t)}${taskEditor(t)}
     ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank">${esc(a.name)}</a>`).join("")}</div>` : ""}
     </details>`;
