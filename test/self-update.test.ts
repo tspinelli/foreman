@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ForemanStore } from '../src/core/index.ts';
@@ -447,4 +447,35 @@ test('smoke gives the candidate a fresh startup window and reports a startup cra
   await mkdir(join(f.source, 'src/server'), { recursive: true });
   await writeFile(join(f.source, 'src/server/index.ts'), 'throw new Error("candidate crashed")');
   await assert.rejects(smokeTest({ ...options, code: f.source }), /candidate crashed/);
+});
+
+test('smoke leaves bulky run and attachment files out of the candidate data', async t => {
+  const f = await fixture(t);
+  const task = await f.store.createTask('ibird-react', { title: 'Sample', request: 'Smoke check' });
+  const data = f.store.root;
+  const taskDir = relative(data, dirname(await f.store.taskFile(task.id)));
+  const projectDir = join('projects', task.project);
+  const transcript = join(taskDir, 'runs/1/transcript.jsonl');
+  const skipped = [transcript, join(taskDir, 'runs/1/prompt.md'), join(taskDir, 'attachments/shot.png'),
+    join(taskDir, 'chat-attachments/shot.png'), join(projectDir, 'chat-runs/1/prompt.md'), join(projectDir, 'chat-attachments/shot.png')];
+  const receipt = join(taskDir, 'runs/1/receipt.json');
+  const notesPrompt = join(projectDir, 'notes/prompt.md');
+  for (const file of [...skipped, receipt, notesPrompt]) {
+    await mkdir(dirname(join(data, file)), { recursive: true });
+    await writeFile(join(data, file), file === transcript ? Buffer.alloc(1024 * 1024) : '{}');
+  }
+  const server = join(f.source, 'src/server');
+  await mkdir(server, { recursive: true });
+  await mkdir(join(f.source, 'src/ui'), { recursive: true });
+  await writeFile(join(server, 'index.ts'), `
+import { readdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+writeFileSync(new URL('copied-paths.json', import.meta.url), JSON.stringify(readdirSync(process.env.FOREMAN_DATA!, { recursive: true })));
+createServer((_req, res) => res.end('{}')).listen(Number(process.env.FOREMAN_PORT), '127.0.0.1');
+`);
+  await writeFile(join(f.source, 'src/ui/app.js'), 'export {}');
+  await smokeTest({ code: f.source, data, project: task.project, task: task.id });
+  const copied = new Set(JSON.parse(await readFile(join(server, 'copied-paths.json'), 'utf8')));
+  for (const path of skipped) assert.ok(!copied.has(path), `Copied ${path}`);
+  for (const path of [join(taskDir, 'task.md'), join(taskDir, 'events.jsonl'), receipt, notesPrompt]) assert.ok(copied.has(path), `Missing ${path}`);
 });

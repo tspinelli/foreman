@@ -1,7 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
+import { constants } from 'node:fs';
 import { cp, lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -31,10 +32,20 @@ async function smokeAttempt({ code, data, project, task, signal }: Options) {
   let child: ReturnType<typeof spawn> | undefined, closed: Promise<void> | undefined;
   let stderr = '';
   try {
-    await cp(data, copy, { recursive: true, filter: async path => {
+    await cp(data, copy, { recursive: true, mode: constants.COPYFILE_FICLONE, filter: async path => {
       preparing.throwIfAborted();
       const name = basename(path);
-      return !excluded.has(name) && !/\.(log|tmp|lock)$/.test(name) && !(await lstat(path)).isSymbolicLink();
+      if (excluded.has(name) || /\.(log|tmp|lock)$/.test(name)) return false;
+      const stat = await lstat(path);
+      if (stat.isSymbolicLink()) return false;
+      const parts = relative(data, path).split(sep);
+      const runFolder = parts.at(-3);
+      if (name === 'prompt.md' && (runFolder === 'runs' || runFolder === 'chat-runs')) return false;
+      const taskFolder = parts.length === 5 && parts[2] === 'tasks';
+      if (stat.isDirectory() && parts[0] === 'projects' &&
+          ((taskFolder && (name === 'attachments' || name === 'chat-attachments')) ||
+           (parts.length === 3 && name === 'chat-attachments'))) return false;
+      return true;
     } });
     const store = await ForemanStore.open(copy, { watch: false });
     try {
