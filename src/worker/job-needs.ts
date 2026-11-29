@@ -101,6 +101,9 @@ export async function machineCosts(store: ForemanStore) {
 }
 
 const active = new WeakMap<Job['store'], Map<number, { project: Job['project']; kind: Kind; label: string; task: string | null; at: number; usage: () => { cores: number | null; bytes: number | null } }>>();
+export function processUsage(store: Job['store'], pid: number) {
+  return active.get(store)?.get(pid)?.usage();
+}
 export function runningProcesses(store: Job['store']) {
   return [...active.get(store)?.values() ?? []].map(({ usage, ...job }) => ({ ...job, ...usage() }));
 }

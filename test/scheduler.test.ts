@@ -1,11 +1,103 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { scheduleJobs, type SchedulerJob } from '../src/worker/scheduler.ts';
-import { budgetFromReading } from '../src/worker/scheduler-admission.ts';
+import { budgetFromReading, SchedulerAdmission } from '../src/worker/scheduler-admission.ts';
 
 const budget = { cores: 8, memory: 16 };
 const job = (id: string, fields: Partial<SchedulerJob> = {}): SchedulerJob =>
   ({ id, cores: 1, memory: 1, rank: 3, queuedAt: 0, ...fields });
+
+const releaseExclusive = 'release-and-signing:machine';
+const releaseWait = 'Waiting for the release to finish its build';
+
+function releaseAdmission() {
+  let now = 0;
+  const scheduler = new SchedulerAdmission({ now: () => now, budget: async () => ({ cores: 6.9, memory: 8.5 }), notice: () => {} });
+  const release = scheduler.register('release', 'Release', { cores: 8, memory: 10, rank: 0, exclusive: releaseExclusive });
+  const lowUsage = { cores: 0, bytes: 0.19 * 1024 ** 3 };
+  let usage: typeof lowUsage | undefined = lowUsage;
+  release.watch(() => usage);
+  release.start();
+  return {
+    scheduler, release,
+    check: (id = 'foreman-0356', exclusive?: string) => scheduler.register(id, `Check ${id}`, { cores: 4, memory: 2, rank: 2, exclusive }),
+    setUsage: (sample: typeof usage) => { usage = sample; },
+    poll: async (advance = 0) => { now += advance; await release.poll(); },
+  };
+}
+
+test('admission frees capacity after three quiet minutes and restores the release charge when use rises', async () => {
+  const { scheduler, release, check, setUsage, poll } = releaseAdmission();
+  const first = check();
+  await poll();
+  for (let sample = 0; sample < 5; sample++) await poll(30_000);
+  await poll(29_999);
+  assert.equal(first.claim(), false);
+  assert.equal(first.reason(), releaseWait);
+  await poll(1);
+  assert.equal(first.claim(), true);
+
+  const second = check('foreman-0373');
+  assert.equal(second.claim(), false);
+  assert.match(second.reason(), /^needs 4 cores,/);
+  setUsage({ cores: 4, bytes: 0.19 * 1024 ** 3 });
+  await poll(1);
+  assert.deepEqual(scheduler.waitingTasks(), ['foreman-0373']);
+  first.finish();
+  assert.equal(second.claim(), false);
+  assert.equal(second.reason(), releaseWait);
+  release.finish();
+  assert.equal(second.claim(), true);
+});
+
+test('admission returns to the full charge on a missing usage reading', async () => {
+  const { check, setUsage, poll } = releaseAdmission();
+  const waiting = check();
+  await poll();
+  for (let sample = 0; sample < 6; sample++) await poll(30_000);
+  assert.match(waiting.reason(), /fits the available resources/);
+  setUsage(undefined);
+  await poll(1);
+  assert.equal(waiting.claim(), false);
+  assert.equal(waiting.reason(), releaseWait);
+});
+
+test('admission restarts the quiet period after a gap longer than 30 seconds', async () => {
+  const { check, poll } = releaseAdmission();
+  const waiting = check();
+  await poll();
+  await poll(180_000);
+  assert.equal(waiting.claim(), false);
+  await poll(31_000);
+  for (let sample = 0; sample < 5; sample++) await poll(30_000);
+  assert.equal(waiting.claim(), false);
+  await poll(30_000);
+  assert.equal(waiting.claim(), true);
+});
+
+test('admission keeps the release exclusive and charges live usage with a one core and one GB floor', async () => {
+  const { check, setUsage, poll } = releaseAdmission();
+  const shared = check('ibird-0066', releaseExclusive);
+  const waiting = check();
+  await poll();
+  for (let sample = 0; sample < 6; sample++) await poll(30_000);
+  assert.equal(shared.claim(), false);
+  assert.equal(shared.reason(), `${releaseExclusive} is in use by release`);
+  waiting.updateNeeds({ cores: 6 });
+  assert.equal(waiting.claim(), false);
+  assert.equal(waiting.reason(), releaseWait);
+  waiting.updateNeeds({ cores: 4, memory: 8 });
+  assert.equal(waiting.claim(), false);
+  assert.equal(waiting.reason(), releaseWait);
+  setUsage({ cores: 3, bytes: 4.75 * 1024 ** 3 });
+  await poll(1);
+  waiting.updateNeeds({ memory: 2 });
+  assert.equal(waiting.claim(), false);
+  waiting.updateNeeds({ cores: 3, memory: 4 });
+  assert.equal(waiting.claim(), false);
+  waiting.updateNeeds({ memory: 2 });
+  assert.equal(waiting.claim(), true);
+});
 
 test('scheduler orders by front, rank and queue time without mutating inputs', () => {
   const waiting = Object.freeze([

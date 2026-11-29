@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ForemanStore } from '../core/store.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { jobNeeds, type Job } from './job-needs.ts';
+import { jobNeeds, type Job, type processUsage } from './job-needs.ts';
 import { readMachineReading } from './machine-readings.ts';
 import { scheduleJobs, type SchedulerBudget, type SchedulerDecision, type SchedulerJob } from './scheduler.ts';
 import { schedulerWaitMessage, taskFromLabel } from './machine-jobs.ts';
@@ -10,7 +10,10 @@ type Notice = 'scheduler-idle' | 'scheduler-error' | 'machine-reading' | 'machin
 type Entry = {
   label: string; task: string | null; running: boolean; children: number;
   needs: SchedulerJob; reason: string; blocked?: string;
+  live?: () => ReturnType<typeof processUsage>; lowSince?: number; sampledAt?: number;
+  charge?: Pick<SchedulerJob, 'cores' | 'memory'>;
 };
+const lowUsageMs = 180_000, maxSampleGapMs = 30_000;
 type Services = {
   now: () => number;
   budget: () => Promise<SchedulerBudget>;
@@ -79,6 +82,7 @@ export class SchedulerAdmission {
       run: <T>(work: () => T) => this.#parent.run(entry, work),
       error: (error: unknown) => this.#reportError('The new scheduler could not read job costs', error),
       updateNeeds: (values: Partial<SchedulerJob>) => { Object.assign(entry.needs, values); },
+      watch: (live: NonNullable<Entry['live']>) => { entry.live = live; },
       poll: () => this.#poll(),
       wait: (reason: string) => { entry.reason = reason; },
       block: (reason?: string) => { entry.blocked = reason; if (reason) entry.reason = reason; },
@@ -105,12 +109,28 @@ export class SchedulerAdmission {
   }
 
   #decisions() {
-    if (!this.#budget) return [];
+    const budget = this.#budget;
+    if (!budget) return [];
+    const now = this.services.now();
     const jobs = [...this.#jobs.values()];
-    return scheduleJobs(this.#budget, jobs.filter(job => job.running).map(job => job.children ? { ...job.needs, cores: 0, memory: 0 } : job.needs),
-      jobs.filter(job => !job.running && !job.blocked).map(job => ({
-        ...job.needs, front: this.#front === (job.task ?? job.needs.id),
-      })), this.services.now(), undefined, true);
+    const running = jobs.filter(job => job.running).map(job => {
+      if (job.children) return { ...job.needs, cores: 0, memory: 0 };
+      if (job.charge && job.sampledAt !== undefined && now - job.sampledAt <= maxSampleGapMs) return { ...job.needs, ...job.charge };
+      return job.needs;
+    });
+    const waiting = jobs.filter(job => !job.running && !job.blocked).map(job => ({
+      ...job.needs, front: this.#front === (job.task ?? job.needs.id),
+    }));
+    const decisions = scheduleJobs(budget, running, waiting, now, undefined, true);
+    const isRelease = (job: SchedulerJob) => job.exclusive?.startsWith('release-and-signing:');
+    const needsCapacity = (decision: SchedulerDecision) => !decision.start && /^needs \S+ (cores|GB of memory), /.test(decision.reason);
+    if (!decisions.some(needsCapacity) || !running.some(isRelease)) return decisions;
+
+    const withoutReleaseCharge = running.map(job => isRelease(job) ? { ...job, cores: 0, memory: 0 } : job);
+    const wouldStart = new Set(scheduleJobs(budget, withoutReleaseCharge, waiting, now, undefined, true)
+      .filter(result => result.start).map(result => result.id));
+    return decisions.map<SchedulerDecision>(result => needsCapacity(result) && wouldStart.has(result.id)
+      ? { id: result.id, start: false, reason: 'Waiting for the release to finish its build' } : result);
   }
 
   #resetIdle() { this.#idleSince = undefined; this.#warned = false; }
@@ -150,6 +170,21 @@ export class SchedulerAdmission {
         const waiting = [...new Set([...this.#jobs.values()].filter(job => !job.running).map(job => job.label))];
         const jobs = waiting.length ? `Waiting: ${waiting.join(', ')}.` : 'No jobs are waiting.';
         this.services.notice(`Foreman has been unable to measure the Mac’s available resources since ${since}. ${jobs}`, 'machine-reading');
+      }
+    }
+    const sampledAt = this.services.now();
+    for (const job of this.#jobs.values()) {
+      if (!job.running || !job.live) continue;
+      const usage = job.live();
+      const memory = usage?.bytes == null ? undefined : usage.bytes / 1024 ** 3;
+      if (job.sampledAt !== undefined && sampledAt - job.sampledAt > maxSampleGapMs) job.lowSince = undefined;
+      job.sampledAt = sampledAt;
+      if (usage?.cores != null && memory !== undefined && usage.cores < job.needs.cores / 2 && memory < job.needs.memory / 2) {
+        job.lowSince ??= sampledAt;
+        job.charge = sampledAt - job.lowSince >= lowUsageMs ? { cores: Math.max(1, usage.cores), memory: Math.max(1, memory) } : undefined;
+      } else {
+        job.lowSince = undefined;
+        job.charge = undefined;
       }
     }
     if (this.#budget) {

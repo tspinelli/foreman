@@ -9,7 +9,7 @@ import { processGroupAlive, processIdentity } from './runner.ts';
 import { ownsCommand, stopCommand } from './command.ts';
 import { registerJob } from './scheduler-admission.ts';
 import { schedulerWaitMessage } from './machine-jobs.ts';
-import { declaredNeeds, shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
+import { declaredNeeds, processUsage, shadowJobNeeds, type Job as JobNeeds } from './job-needs.ts';
 import type { HeavyKind } from './machine.ts';
 
 type TestSlot = { cores: number; budget: number; scope: string; isolated: boolean };
@@ -355,6 +355,7 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
     await opts.onWait?.(message, holder, waitKind);
   });
   const ready = admission.then(release => {
+    scheduled.watch(() => slotUsage(needs.store, release.token));
     observe('start', 'The scheduler started the job.');
     return Object.assign(async () => {
       await release();
@@ -363,6 +364,11 @@ export function queueBuild(id: string, signal: AbortSignal, recoveringPid: numbe
     }, { token: release.token });
   }, error => { scheduled.finish(); observe('withdraw', 'The wait ended.'); throw error; });
   return { waiting, ready };
+}
+
+export function slotUsage(store: JobNeeds['store'], token: string) {
+  const pid = active.get(token)?.job.build_pid;
+  return pid === undefined ? undefined : processUsage(store, pid);
 }
 
 /** Persist the held command's group before its start gate opens. */

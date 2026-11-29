@@ -1,11 +1,13 @@
 import './process-fixture.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fixture } from './context-fixture.ts';
 import { liveScheduler } from '../src/worker/scheduler-admission.ts';
-import { acquireBuildSlot, checkAdmission, runningChecks, heavyLane, queueBuild, reserveTryStart } from '../src/worker/build-queue.ts';
+import { acquireBuildSlot, checkAdmission, runningChecks, heavyLane, queueBuild, reserveTryStart, markBuildPid, slotUsage } from '../src/worker/build-queue.ts';
+import { processUsage, trackJob } from '../src/worker/job-needs.ts';
 import { observeCheck, overloaded, retryBusyCheck, setMachineReader, type Reading } from '../src/worker/machine.ts';
 
 const idle: Reading = { cores: 4, memory: 16 * 1024 ** 3, load: [0, 0, 0] };
@@ -20,6 +22,26 @@ test('full swap alone does not count as a busy Mac; low free memory under pressu
 test('queueBuild requires a job description', () => {
   // @ts-expect-error Check the runtime contract for callers without a description.
   assert.throws(() => queueBuild('check', new AbortController().signal, undefined, {}), /requires a job description/);
+});
+
+test('a held build slot reads usage from its marked process', async t => {
+  const { store } = await fixture(t);
+  const shadow = { store, project: 'trial', kind: 'test' as const };
+  const slot = await acquireBuildSlot('check', AbortSignal.timeout(5000), undefined, { shadow });
+  t.after(slot);
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10_000)'], { env: {}, stdio: 'ignore' });
+  assert.ok(child.pid);
+  const measured = trackJob(child, shadow);
+  try {
+    assert.equal(slotUsage(store, slot.token), undefined);
+    await markBuildPid(child.pid, undefined, slot);
+    const usage = slotUsage(store, slot.token);
+    assert.ok(usage);
+    assert.deepEqual(usage, processUsage(store, child.pid));
+  } finally {
+    child.kill();
+    await measured;
+  }
 });
 
 test('an owner Try it jumps queued checks, which keep their arrival order', async t => {
