@@ -978,8 +978,10 @@ async function act(taskId, key, note) {
   if (key === "cancel" && !confirm(`Cancel and clean up this task? Foreman stops all its work, then permanently deletes its working folder${t.worktree ? ` (${t.worktree}) and its branch (${t.branch})` : " and its branch"} with any code you haven't accepted. The task's history and usage are kept.`)) return;
   const draft = note === undefined ? store.drafts.get(taskId) : { key, text: note, files: store.drafts.get(taskId)?.key === key ? store.drafts.get(taskId).files : [] };
   const gate = t.decision?.gate || t.gates?.find(g => g.status === "failed")?.key;
+  const acceptFollowUp = a.label === "Accept and put the rest in a follow-up task";
+  const splitReview = a.label === "Split this task";
   let selection;
-  if (["review", "security"].includes(gate) && !t.merge_review && (key === "retry-note" || t.decision?.gate && a.answer)) {
+  if (["review", "security"].includes(gate) && !t.merge_review && (key === "retry-note" || t.decision?.gate && a.answer && (acceptFollowUp || splitReview))) {
     try {
       const detail = current.data?.task?.id === taskId ? current.data : await api("/api/tasks/" + encodeURIComponent(taskId) + "?view=review");
       const round = detail.review_rounds?.[gate]?.at(-1);
@@ -1011,16 +1013,13 @@ async function act(taskId, key, note) {
     }
     for (const f of files) await api(`/api/tasks/${encodeURIComponent(taskId)}/attachments`, { method: "POST", body: { name: f.name, base64: f.base64 } });
     let reviewBody;
-    if (t.decision?.gate && a.answer) {
+    if (t.decision?.gate && a.answer && (acceptFollowUp || splitReview)) {
       if (!selection) throw new Error("Reload the task to see its review findings.");
-      if (key === "choose-0") reviewBody = { note: a.answer, block_only: "P1" };
-      if (key === "choose-1" || key === "choose-2") {
-        const items = key === "choose-1" ? [...selection.round.findings, ...selection.round.notes] : selection.move;
-        if (!items.length) throw new Error("Open the task and untick the findings you want to move.");
-        await reviewFollowUp(t, items);
-        if (key === "choose-1") a.action = "accept-anyway";
-        else reviewBody = { note: a.answer + "\n" + selection.note, waive: items.map(f => f.id) };
-      }
+      const items = acceptFollowUp ? [...selection.round.findings, ...selection.round.notes] : selection.move;
+      if (!items.length) throw new Error("Open the task and untick the findings you want to move.");
+      await reviewFollowUp(t, items);
+      if (acceptFollowUp) a.action = "accept-anyway";
+      else reviewBody = { note: a.answer + "\n" + selection.note, waive: items.map(f => f.id) };
     }
     const { task } = await api(`/api/tasks/${encodeURIComponent(taskId)}/actions/${a.action}`, { method: "POST", body: { land_first: landFirst, ...(reviewBody ?? (a.action === "use-resolution" ? { review: JSON.stringify(t.merge_review) } : a.answer ? { note: a.answer } : a.note ? (draft.text.trim() || lineNotes || seeFiles ? { [a.field || "note"]: [draft.text.trim(), lineNotes, seeFiles].filter(Boolean).join("\n\n") } : {}) : {})) } });
     store.drafts.delete(taskId); knownTasks.set(task.id, task); if (lineNotes) diffModule?.clearComments(taskId);

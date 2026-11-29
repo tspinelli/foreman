@@ -1,5 +1,5 @@
 import { seriousFixFinding } from './review-finish-line.ts';
-import type { TaskEvent } from './types.ts';
+import type { Task, TaskEvent } from './types.ts';
 
 export interface ReviewFinding {
   id: string; priority: 'P1' | 'P2' | 'P3'; text: string; file?: string; previous?: number; preexisting?: boolean;
@@ -106,15 +106,35 @@ export function stalled(rounds: Round[]) {
   const previous = rounds.at(-2), latest = rounds.at(-1);
   return !!previous?.findings.length && latest!.repeated === previous.findings.length;
 }
+export function repeatedThrice(rounds: Round[]) {
+  if (rounds.length < 3) return false;
+  const before = rounds.at(-4), previous = rounds.at(-2)!, latest = rounds.at(-1)!;
+  return latest.repeatedIds.some(id => previous.repeatedIds.includes(id) && !before?.findings.some(f => f.id === id));
+}
 export function suggestSplit(round?: Round) {
   return !!round && round.findings.length >= 5 && new Set(round.findings.map(f => f.file?.split(':')[0]).filter(Boolean)).size >= 3;
 }
 export function formatFindings(items: ReviewFinding[]) {
   return items.map(f => '[' + f.priority + '] ' + (f.file ? f.file + ' — ' : '') + f.text + (f.introduced_by_fix ? ' Why it appeared after the fix: ' + f.introduced_by_fix : '')).join('\n');
 }
-export const reviewChoices = [
-  { label: 'Fix only the P1s', effect: 'Keep only the highest-priority defects blocking.' },
+const reviewChoices: NonNullable<Task['decision']>['choices'] = [
+  { label: 'Fix only the P1s', effect: 'Keep P1 review defects blocking. Test-scan findings still need to be fixed or waived.', block_only: 'P1' },
   { label: 'Accept and put the rest in a follow-up task', effect: 'Save the remaining findings in the backlog and land this work.' },
   { label: 'Split this task', effect: 'Keep the ticked findings here and move the others to a dependent backlog task.' },
   { label: 'Try again with a different approach', effect: 'Send the remaining findings back to the coder.' },
 ];
+export function reviewDecisionChoices(round: Round): NonNullable<Task['decision']>['choices'] {
+  const waivers = round.findings.flatMap(finding => {
+    const scan = /^W-[0-9a-f]{6} [^:]+/.exec(finding.text);
+    if (!scan) return [];
+    const sharedKey = round.findings.some(other => other.id !== finding.id && other.text.startsWith(scan[0] + ':'));
+    return [{
+      label: 'Waive this finding: ' + scan[0],
+      effect: 'The test change stays as it is and no longer blocks this task. No follow-up task is filed.' +
+        (sharedKey ? ' Applies to ' + finding.text.slice(scan[0].length + 2) : ''),
+      waive: [finding.id],
+    }];
+  });
+  const canNarrow = round.findings.some(f => f.priority !== 'P1' && !/^W-[0-9a-f]{6} /.test(f.text));
+  return [...waivers, ...reviewChoices.filter(choice => !choice.block_only || canNarrow)];
+}

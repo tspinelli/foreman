@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { changedLines, classify, formatFindings, normalizeReview, reviewRounds, stalled } from '../src/core/review-rounds.ts';
+import { changedLines, classify, formatFindings, normalizeReview, repeatedThrice, reviewDecisionChoices, reviewRounds, stalled } from '../src/core/review-rounds.ts';
+import { transition } from '../src/core/transitions.ts';
+import type { Task } from '../src/core/types.ts';
+
+const round = (...blocking: (string | { text: string; priority: 'P1' })[]) => ({
+  type: 'gate-finished', t: '', text: '',
+  data: { gate: 'review', findings: normalizeReview({ blocking, notes: [] }).blocking },
+});
+const scan = "W-fb3a5c Test removed: test/worker.test.ts — test('scenario: moving base — ' + mode, fn)";
 
 test('all six historical reviews preserve the complete findings', async () => {
   const lines = await readFile(new URL('./fixtures/foreman-0161-review-events.jsonl', import.meta.url), 'utf8');
@@ -14,14 +22,76 @@ test('all six historical reviews preserve the complete findings', async () => {
 });
 
 test('only repeated real findings count toward a stalled review', () => {
-  const round = (...blocking: string[]) => ({
-    type: 'gate-finished', t: '', text: '',
-    data: { gate: 'review', findings: normalizeReview({ blocking, notes: [] }).blocking },
-  });
   const missing = 'The reviewer must agree with U3: moved test';
   assert.equal(stalled(reviewRounds([round(missing), round(missing)], 'review')), false);
   assert.equal(stalled(reviewRounds([round('First defect'), round('Different defect')], 'review')), false);
   assert.equal(stalled(reviewRounds([round('First defect', missing), round('First defect')], 'review')), true);
+});
+
+test('review decisions offer a waiver per scan finding and omit P1-only when it clears nothing', () => {
+  const second = 'W-123abc Fewer assertions: test/other.test.ts — assert.equal(value, 1)';
+  const urgent = { text: 'Urgent finding', priority: 'P1' } as const;
+  const [scanOnly, mixed, p1AndScan, p1Only] = reviewRounds([
+    round(scan, second), round(scan, 'Ordinary finding'), round(scan, urgent), round(urgent),
+  ], 'review');
+  const choices = reviewDecisionChoices(scanOnly);
+  assert.deepEqual(choices.slice(0, 2).map(c => [c.label, c.waive]), [
+    ['Waive this finding: W-fb3a5c Test removed', [scanOnly.findings[0].id]],
+    ['Waive this finding: W-123abc Fewer assertions', [scanOnly.findings[1].id]],
+  ]);
+  assert.match(choices[0].effect, /no longer blocks this task\. No follow-up task is filed\./);
+  for (const blocked of [scanOnly, p1AndScan, p1Only]) {
+    assert.ok(!reviewDecisionChoices(blocked).some(c => c.label === 'Fix only the P1s'));
+  }
+  const p1 = reviewDecisionChoices(mixed).find(c => c.label === 'Fix only the P1s');
+  assert.ok(p1);
+  assert.equal(p1?.block_only, 'P1');
+  assert.match(p1.effect, /Test-scan findings still need to be fixed or waived/);
+});
+
+test('a finding triggers the repeat stop on its third consecutive round only', () => {
+  for (const finding of [scan, 'Ordinary finding']) {
+    const rounds = reviewRounds([round('Earlier issue'), ...[1, 2, 3, 4].map(i => round(finding, 'Other issue ' + i))], 'review');
+    assert.ok(!stalled(rounds.slice(0, 4)));
+    assert.deepEqual(rounds.map((_, i) => repeatedThrice(rounds.slice(0, i + 1))), [false, false, false, true, false]);
+    assert.ok(repeatedThrice(rounds.slice(1, 4)));
+  }
+});
+
+test('choose applies review choice scope and rejects choices that need a follow-up', () => {
+  const [latest] = reviewRounds([round(scan, 'Ordinary finding')], 'review');
+  const task: Task = {
+    id: 'trial-0001', project: 'trial', title: 'Review decision', state: 'decision', source: 'direct',
+    size: 'small', agent: 'codex', model: '', budget: { tokens: 100, minutes: 10 }, steps: ['code', 'check'],
+    created: '', updated: '', request: '', plan: '', result: '', owner_notes: '', attachments: [],
+    needs_you: true, needs_you_reason: '', decision: { gate: 'review', report: '', choices: reviewDecisionChoices(latest) },
+  };
+  const [waiver, p1, accept, split] = task.decision!.choices;
+  const waived = transition(task, 'choose', waiver.label);
+  assert.ok(waived.ok);
+  assert.deepEqual(waived.task.review_scope, { review: { waived: [latest.findings[0].id] } });
+  assert.equal(waived.task.state, 'queued');
+  assert.equal(waived.task.links, undefined);
+  const legacy = { ...task, decision: { ...task.decision!, choices: [{ label: p1.label, effect: p1.effect }] } };
+  for (const decisionTask of [task, legacy]) {
+    const scoped = transition(decisionTask, 'choose', p1.label + ' — ' + p1.effect);
+    assert.ok(scoped.ok);
+    assert.deepEqual(scoped.task.review_scope, { review: { block_only: 'P1' } });
+  }
+  for (const [choice, message] of [[split, /untick them/], [accept, /file the follow-up and send accept-anyway/]] as const) {
+    const result = transition(task, 'choose', choice.label);
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, 'INVALID_ACTION');
+    assert.match(result.error.message, message);
+  }
+  const [sharedKey] = reviewRounds([round(...['First case', 'Second case'].map(name =>
+    'W-123abc Fewer assertions: test/example.test.ts (' + name + ') — assert.equal(value, 1)'))], 'review');
+  const sharedTask = { ...task, decision: { ...task.decision!, choices: reviewDecisionChoices(sharedKey) } };
+  const second = sharedTask.decision.choices[1];
+  assert.equal(transition(sharedTask, 'choose', second.label).ok, false);
+  const selected = transition(sharedTask, 'choose', second.label + ' — ' + second.effect);
+  assert.ok(selected.ok);
+  assert.deepEqual(selected.task.review_scope, { review: { waived: [sharedKey.findings[1].id] } });
 });
 
 test('fix checks distinguish changed lines, previous findings, priority and owner scope', () => {

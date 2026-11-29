@@ -156,9 +156,19 @@ if (step === 'research') {
     process.exit(0);
   }
   if (request.includes('arbiter-')) {
-    const fixed = readFileSync('answer.js', 'utf8').split('// fix ' + step).length - 1;
-    const count = prompt.includes('set by the arbiter') ? (request.includes('arbiter-fails') ? 1 : 0) : Math.max(3, 5 - fixed);
-    done({ blocking: Array.from({ length: count }, (_, i) => step + ' defect ' + (i + 1)), notes: [] });
+    const lines = readFileSync('answer.js', 'utf8').split('\n');
+    const fixMarker = '// fix ' + step;
+    const fixed = lines.filter(line => line === fixMarker).length;
+    const scoped = prompt.includes('set by the arbiter');
+    // Let ordinary findings change across rounds so the arbiter scenarios reach arbitration.
+    const defects = scoped ? (request.includes('arbiter-fails') ? [1] : []) : [[4, 5, 6, 7, 8], [1, 2, 3, 4], [1, 2, 3]][Math.min(fixed, 2)];
+    // Fix reviews only admit new serious findings on lines changed by that fix.
+    const blocking = defects.map(n => {
+      const text = step + ' defect ' + n;
+      return n > 3 ? text : { text, priority: 'P1', file: 'answer.js:' + (lines.indexOf(fixMarker) + 1),
+        introduced_by_fix: 'The first fix introduced incorrect behaviour on this line.' };
+    });
+    done({ blocking, notes: [] });
     process.exit(0);
   }
   if (request.includes('plan-wrong')) { done({ plan_wrong: { reason: 'The report folder is cleared.', corrected_plan: 'Return the report in the result.' } }); process.exit(0); }

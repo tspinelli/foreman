@@ -64,8 +64,9 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   if (task.state === 'decision' && action === 'choose' && task.screenshots_missing && task.decision?.choices.some(c =>
     ['Use attached screenshots', 'Approve without screenshots'].includes(c.label) && (note === c.label || note === c.label + ' — ' + c.effect))) state = 'ready';
   if (action === 'choose' && !note?.trim() || action === 'decide' && !task.decision) state = undefined;
-  const closeReport = action === 'choose' && state === 'queued' &&
-    task.decision?.choices.find(c => note?.trim() === c.label || note?.trim() === c.label + ' — ' + c.effect)?.action === 'none';
+  const matchingChoices = action === 'choose' ? task.decision?.choices.filter(c => note?.trim() === c.label || note?.trim() === c.label + ' — ' + c.effect) : undefined;
+  const listedChoice = matchingChoices?.[0];
+  const closeReport = state === 'queued' && listedChoice?.action === 'none';
   if (closeReport) state = 'done';
   const checkBeforeStopping = (action === 'stop-here' || closeReport) && state === 'done' && isCodeTask(task) && (task.branch || task.worktree);
   if (checkBeforeStopping) state = 'queued';
@@ -106,8 +107,18 @@ export function transition(task: Task, action: Action, note?: string, input: { w
   const resolution = action === 'resolve-myself' ? `${copy[action]}\n1. Open the working folder shown below using Copy path or Open in Terminal.\n2. Fix the conflicts in: ${task.merge_review!.files.join(', ')}.\n3. Press Mark resolved and try again, or stage them with git add and press Try again.` : '';
   const reason = state === 'decision' ? (task.decision?.headline ? `Needs your decision: ${task.decision.headline}` : copy.decide) : state === 'questions' ? copy.ask : state === 'plan-ready' ? copy['plan-ready'] : state === 'ready' ? (task.feature_work?.action === 'finish' ? featureReviewDefault : task.kind === 'batch' ? 'Review the batch plan.' : task.kind === 'research' ? copy['report-ready'] : copy.ready) : state === 'stuck' ? (resolution || note?.trim() || copy.stuck) : '';
   const reviewGate = action === 'choose' ? task.decision?.gate : undefined;
-  const waive = Array.isArray(input.waive) && input.waive.every(id => typeof id === 'string') ? input.waive : [];
-  const scopedChoice = (reviewGate === 'review' || reviewGate === 'security') && (input.block_only === 'P1' || waive.length > 0);
+  const reviewDecision = reviewGate === 'review' || reviewGate === 'security';
+  const useChoice = reviewDecision && input.waive === undefined && input.block_only === undefined;
+  if (useChoice && (matchingChoices?.length ?? 0) > 1 && listedChoice?.waive)
+    return { ok: false, error: { code: 'INVALID_ACTION', message: 'Several findings have that label. Choose the finding on the task page or send the label and its full effect.' } };
+  const waiveInput = useChoice ? listedChoice?.waive : input.waive;
+  const waive = Array.isArray(waiveInput) && waiveInput.every(id => typeof id === 'string') ? waiveInput : [];
+  const blockOnly = useChoice ? listedChoice?.block_only ?? (listedChoice?.label === 'Fix only the P1s' ? 'P1' : undefined) : input.block_only;
+  if (reviewDecision && listedChoice?.label === 'Split this task' && !waive.length)
+    return { ok: false, error: { code: 'INVALID_ACTION', message: 'Split this task needs the findings to move. Open the task page, untick them and press Split this task there.' } };
+  if (reviewDecision && listedChoice?.label === 'Accept and put the rest in a follow-up task')
+    return { ok: false, error: { code: 'INVALID_ACTION', message: 'Accept and put the rest in a follow-up task files a follow-up and then accepts. Press it on the task page, or file the follow-up and send accept-anyway.' } };
+  const scopedChoice = reviewDecision && (blockOnly === 'P1' || waive.length > 0);
   if (scopedChoice) note = `For the ${reviewGate === 'review' ? 'adversarial' : 'security'} review only: ${note!.trim()}`;
   const ownerNote = note?.trim() && !['stuck', 'start-planning', 'plan-ready', 'queue', 'start', 'check', 'ready', 'landed', 'ask'].includes(action) ? note.trim() : '';
   const retryRange = action === 'retry' && ['absorbed-work', 'fork-point'].includes(stuckReason(task.needs_you_reason).key);
@@ -130,7 +141,7 @@ export function transition(task: Task, action: Action, note?: string, input: { w
     ...(scopedChoice ? {
       review_scope: { ...task.review_scope, [reviewGate]: {
         ...task.review_scope?.[reviewGate],
-        ...(input.block_only === 'P1' ? { block_only: 'P1' as const } : {}),
+        ...(blockOnly === 'P1' ? { block_only: 'P1' as const } : {}),
         ...(waive.length ? { waived: [...new Set([...(task.review_scope?.[reviewGate]?.waived ?? []), ...waive])] } : {}),
       } },
     } : {}),

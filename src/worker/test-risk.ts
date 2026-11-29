@@ -6,7 +6,7 @@ import type { Project, Task } from '../core/types.ts';
 import { diff, forkPoint, git } from './git.ts';
 import { scanModule } from './related-tests.ts';
 import { testTexts } from './test-updates.ts';
-import { blocks, waivedRisk, fixtureFile, scanFinding, testFile, weakenedTests } from './test-weakening.ts';
+import { blocks, waivedRisk, fixedPrefix, fixtureFile, scanFinding, testFile, weakenedTests } from './test-weakening.ts';
 
 function checkTargets(project: Project) {
   const scripts = new Map<string, string[]>(), paths = new Map<string, string>();
@@ -59,19 +59,20 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
   const plan = task.plan.split('\n').filter(line => /\b(?:remove|delete|drop|retire)\b/i.test(line) && !/\b(?:not|never|don['’]t|keep)\b/i.test(line));
   const run = (args: string[]) => git(task.worktree!, args, signal);
   let fork = '', known: Set<string> | undefined;
-  const named = (line: string, target: string) => new RegExp('(?<![\\w/.-])' + RegExp.escape(target) + '(?![\\w/-]|\\.\\w)').test(line);
+  const named = (line: string, target: string, prefix = false) => new RegExp('(?<![\\w/.-])' + RegExp.escape(target) + (prefix ? '(?=\\w)' : '(?![\\w/-]|\\.\\w)')).test(line);
   const lostExports = new Map<string, string[]>();
   for (const file of new Set(removals.map(f => f.file))) {
     const remaining = removals.filter(f => f.file === file);
     const wholeFile = deleted.has(file) || remaining.some(f => f.kind === 'Test file renamed out of test paths');
-    const planned = (name?: string) => plan.some(line => {
+    const planned = (sourceLine: string, name?: string) => plan.some(line => {
       const action = line.slice(line.search(/\b(?:remove|delete|drop|retire)\b/i));
       // A path following "in" or "from" identifies the case's file, not a request to delete every case in it.
       const location = /\b(?:in|from)\s+[`'"]?([^\s`'"]+\.[\w]+)\b/.exec(action);
       if (location && location[1] !== file) return false;
-      return Boolean(name && named(action, name)) || wholeFile && !location && named(action, file);
+      const prefix = name && fixedPrefix(sourceLine, name);
+      return Boolean(name && (named(action, name) || prefix && named(action, prefix, true))) || wholeFile && !location && named(action, file);
     });
-    for (const f of remaining) if (planned(f.test)) f.excused = 'The approved plan names this removal.';
+    for (const f of remaining) if (planned(f.line, f.test)) f.excused = 'The approved plan names this removal.';
     if (remaining.every(f => f.excused) || !readable(file)) continue;
     if (!known) {
       fork = await forkPoint(task.worktree!, 'HEAD', project.base, signal, task.feature);
@@ -83,7 +84,7 @@ export async function testRisks(task: Task, project: Project, signal: AbortSigna
       const cases = [...testTexts(source)].filter(([, body]) => body.split('\n').some(line => line.trim() === f.line));
       if (cases.length === 1) {
         f.test = cases[0][0];
-        if (planned(f.test)) f.excused = 'The approved plan names this removal.';
+        if (planned(f.line, f.test)) f.excused = 'The approved plan names this removal.';
       }
     }
     const bindings = new Map<string, boolean>();

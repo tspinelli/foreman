@@ -20,9 +20,17 @@ export function scanFinding(file: string, kind: string, line: string): Finding {
   const key = 'W-' + createHash('sha1').update(file + kind + line).digest('hex').slice(0, 6);
   return { key, file, kind, line };
 }
-const declaration = (line: string) => line.match(/(?:^|\)\s+)\s*(?:await\s+)?(?:it|test|describe)(?:\.(?:skip|only|todo))?\s*\(\s*(['"`])(.+?)\1/)?.[2]
+const jsDeclaration = /(?:^|\)\s+)\s*(?:await\s+)?(?:it|test|describe)(?:\.(?:skip|only|todo))?\s*\(\s*(['"`])(.+?)\1/;
+const declaration = (line: string) => line.match(jsDeclaration)?.[2]
   ?? line.match(/^\s*@Test\b[\s\S]*?\bfunc\s+(\w+)\s*\(/)?.[1]
   ?? line.match(/\bfunc\s+(test\w*)\s*\(/)?.[1] ?? line.match(/^\s*(@Test\b.*)/)?.[1];
+export function fixedPrefix(line: string, name: string) {
+  const declaration = jsDeclaration.exec(line);
+  if (!declaration || declaration[2] !== name) return '';
+  const template = declaration[1] === '`' && /^((?:\\.|[^\\$]|\$(?!\{))*)\$\{/.exec(name);
+  const prefix = template ? template[1] : /^\s*\+/.test(line.slice(declaration.index + declaration[0].length)) ? name : '';
+  return /[\s\p{P}]$/u.test(prefix) && (prefix.match(/[\p{L}\p{N}]+/gu)?.length ?? 0) >= 3 ? prefix : '';
+}
 const skipMarker = /\.(?:skip|only|todo|disabled)\b(?=\s*(?:\(|\.each\b))|\b(?:xit|xtest|xdescribe|XCTSkip\w*)\s*\(|\{\s*(?:skip|todo)\b/;
 const assertions = /\bassert(?:\.\w+)?\s*\(|\bexpect\s*\(|\bXCTAssert\w*\s*\(|#require\s*\(/g;
 const strong = /\b(?:strictEqual|deepStrictEqual|deepEqual|equal|toBe|toEqual|toStrictEqual|XCTAssertEqual)\s*\(|#expect\(.*==/;

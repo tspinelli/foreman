@@ -86,3 +86,29 @@ test('a removal must match the plan or the deleted code used by that case', asyn
   assert.ok(risks.find(r => r.kind === 'Check script removed' && r.line.includes('verify'))?.blocking);
   assert.ok(risks.find(r => r.kind === 'Check command removed' && r.line.includes('sh scripts/check.sh'))?.blocking);
 });
+
+test('the plan must name a case of the removed templated declaration by its literal prefix', async t => {
+  const f = await fixture(t);
+  const project = { ...await f.store.getProject('trial'), base: 'main' };
+  const file = join(f.repo, 'loop.test.ts');
+  const kept = '// Other tests stay here.\n';
+  await writeFile(file, kept + [
+    "for (const mode of modes) test('scenario: three word prefix — ' + mode, fn);",
+    'for (const mode of modes) test(`scenario: backtick name prefix — ${mode}`, fn);',
+    "for (const mode of modes) test('short ' + mode, fn);",
+    "test('scenario: exact test name — ', fn);",
+  ].join('\n') + '\n');
+  f.git('add', 'loop.test.ts'); f.git('commit', '-qm', 'Tests before removal');
+  f.git('switch', '-qc', 'task-copy');
+  await writeFile(file, kept);
+  const blocking = async (plan: string) => (await testRisks({ ...f.task, worktree: f.repo, plan }, project, new AbortController().signal))
+    .filter(f => f.blocking).map(f => f.test);
+  const names = ['scenario: three word prefix — ', 'scenario: backtick name prefix — ${mode}', 'short ', 'scenario: exact test name — '];
+  assert.deepEqual(await blocking(''), names);
+  assert.deepEqual(await blocking("Remove 'scenario: three word prefix — stable'"), names.slice(1));
+  assert.deepEqual(await blocking("Remove 'scenario: backtick name prefix — stable'"), [names[0], ...names.slice(2)]);
+  assert.deepEqual(await blocking("Remove 'scenario: three word prefix — ' + mode"), names.slice(1));
+  assert.deepEqual(await blocking('Remove `scenario: backtick name prefix — ${mode}`'), [names[0], ...names.slice(2)]);
+  assert.deepEqual(await blocking("Remove 'scenario: three word prefixes — stable', 'short stable' and 'scenario: exact test name — stable'"), names);
+  assert.deepEqual(await blocking("Remove 'scenario: three word prefix — stable' from other.test.ts"), names);
+});

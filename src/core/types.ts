@@ -197,7 +197,7 @@ export interface Task {
   replan?: { outcome?: Task['outcome']; size: Task['size']; files?: string[]; plan: string; same_scope?: boolean };
   after_hint?: string[];
   review_scope?: Partial<Record<'review' | 'security', { waived?: string[]; block_only?: 'P1' }>>;
-  decision?: { gate?: string; headline?: string; report: string; choices: { label: string; effect: string; action?: string }[] };
+  decision?: { gate?: string; headline?: string; report: string; choices: { label: string; effect: string; action?: string; waive?: string[]; block_only?: 'P1' }[] };
   agent_note?: string;
   retry_choice?: string;
   outcome?: 'code' | 'decision' | 'research' | 'staged';

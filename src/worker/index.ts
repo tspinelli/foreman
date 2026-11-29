@@ -60,7 +60,7 @@ import { testRisks } from './test-risk.ts';
 import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, fullSuite, commandDir, gateCommand, gateScope, sensitivePath } from './config.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
-import { reviewRounds, stalled, suggestSplit, reviewChoices, formatFindings } from '../core/review-rounds.ts';
+import { reviewRounds, stalled, repeatedThrice, suggestSplit, reviewDecisionChoices, formatFindings } from '../core/review-rounds.ts';
 import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
 import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, firstLine, gatesForChecking, Interrupted, landBatch, landTask, landingCheckWait, landingKey, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
@@ -2114,6 +2114,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
         else await this.#gateSave(ctx, gate.key, { ...testFields, status, detail, load_related: loadRelated, ...(gate.key === 'build' && !command ? { ms: undefined, built_at: undefined, commit: undefined, log: undefined } : log ? { log } : {}) });
         await this.#event(ctx.id, !model && command ? failure ? 'check-failed' : 'check-passed' : 'gate-finished', `${gate.name} ${status}: ${detail}`, { ...event, status,
           ...(reviewed?.classified ? { findings: reviewed.classified.blocking, notes: reviewed.classified.notes, model: reviewed.model || reviewed.agent + ' default', round: reviewed.round, reused: Boolean(reviewed.reused_from) } : {}) });
+        const rounds = failure && reviewed && !reviewed.reused_from ? reviewRounds(await this.store.readEvents(ctx.id), gate.key) : undefined;
         if (reviewed && (gate.key === 'review' || gate.key === 'security')) {
           const key = gate.key;
           const entry = task.arbitration?.[key];
@@ -2133,17 +2134,16 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
             }
             throw new Interrupted();
           }
-          if (failure && !projectProblem && gate.rounds >= 2 && !entry && !reviewed.findings.some(f => /^W-[0-9a-f]{6} /.test(f.text))) {
+          if (failure && !projectProblem && gate.rounds >= 2 && !entry && !reviewed.findings.some(f => /^W-[0-9a-f]{6} /.test(f.text)) && !(rounds && repeatedThrice(rounds))) {
             await arbitrate(this.#reviewHost(), ctx, project, task, key, cwd, reviewed);
             if ((await this.#task(ctx)).worker!.pending_fix) await this.#fixGate(ctx, project, cwd);
             continue;
           }
         }
         if (!failure) continue;
-        if (reviewed && !reviewed.reused_from) {
-          const rounds = reviewRounds(await this.store.readEvents(ctx.id), gate.key);
+        if (rounds) {
           const latest = rounds.at(-1)!;
-          if (stalled(rounds)) {
+          if (stalled(rounds) || repeatedThrice(rounds)) {
             const headline = gate.name + ' is not converging: ' + latest.findings.length + ' blocking findings after ' + rounds.length + ' rounds';
             const groups = ['P1', 'P2', 'P3'].map(priority => {
               const findings = latest.findings.filter(f => f.priority === priority);
@@ -2154,7 +2154,7 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
               ['| Round | Model | Blocking | Fixed | Repeated | New |', '|---|---|---|---|---|---|',
                 ...rounds.map(r => '| ' + [r.round, r.model, r.findings.length, r.fixed, r.repeated, r.new].join(' | ') + ' |')].join('\n'),
               suggestSplit(rounds[0]) ? 'Consider splitting this work across files.' : '', 'What Try it would show\n' + ownerChecks(task.worker!.result!)].filter(Boolean).join('\n\n');
-            await this.#save(ctx, t => ({ ...t, decision: { gate: gate.key, headline, report, choices: reviewChoices }, result: task.worker!.result!.summary }));
+            await this.#save(ctx, t => ({ ...t, decision: { gate: gate.key, headline, report, choices: reviewDecisionChoices(latest) }, result: task.worker!.result!.summary }));
             await this.#move(ctx, 'decide');
             throw new Interrupted(headline);
           }
