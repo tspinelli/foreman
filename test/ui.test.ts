@@ -132,10 +132,10 @@ test('task durations use minutes, hours and days', () => {
 
 test('the task top card places the feature picker beside the other side actions', () => {
   const empty = () => '';
-  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string }) => {
+  const render = (feature?: string, featureMove?: { id: string; branch: string; name: string }, state = 'plan-ready') => {
     const data = {
       task: {
-        id: 'trial-0001', state: 'plan-ready', current_stage: 'Plan', feature,
+        id: 'trial-0001', state, current_stage: 'Plan', feature,
         stages: [{ name: 'Plan', state: 'waiting on you', label: 'Waiting for plan approval', waiting_ms: 5370 * 60000 }],
       },
       can_move_to_feature: true, task_features: [{ name: 'Offline reading', branch: 'feature/offline', open: true }],
@@ -158,6 +158,8 @@ test('the task top card places the feature picker beside the other side actions'
   assert.match(moved, /trial-0001<\/button>\s*<span>Offline reading<\/span>/);
   assert.match(moved, /role="status">Moved to Offline reading<\/p>/);
   assert.match(moved, /<summary>Move to another feature<\/summary>/);
+  assert.doesNotMatch(html, /class="state good">Finished<\/span>/);
+  assert.match(render(undefined, undefined, 'done'), /<header class="page-head task-heading">[\s\S]*?class="state good">Finished<\/span>[\s\S]*?<\/header>/);
 });
 
 test('task rail shows running checks, owner actions, stuck reasons and skipped quick plans', () => {
@@ -165,7 +167,7 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
     state, current_stage,
     stages: ['Plan', 'Build', 'Verify', 'You', 'Ship'].map(name => ({
       name, holder: 'foreman', state: name === 'Plan' ? 'done' : 'not started',
-      label: name === 'Plan' ? 'Done in 1 min' : 'Not started', working_ms: 0, waiting_ms: 0, ...overrides[name],
+      label: name === 'Plan' ? 'Done, took 1 min' : 'Not started', working_ms: 0, waiting_ms: 0, ...overrides[name],
     })),
   }, selected, { esc: String, ...options });
 
@@ -207,10 +209,12 @@ test('task rail shows running checks, owner actions, stuck reasons and skipped q
   assert.match(quick, /data-task-stage="Build"[^>]*>(?:(?!<\/button>)[\s\S])*?<span class="stage-label">In progress<\/span>/);
 
   const landed = rail('done', 'Ship', null, Object.fromEntries(
-    ['Plan', 'Build', 'Verify', 'You', 'Ship'].map(name => [name, { state: 'done', label: 'Done in 1 min', working_ms: 60000 }]),
+    ['Plan', 'Build', 'Verify', 'You', 'Ship'].map(name => [name, { state: 'done', label: 'Done, took 1 min', working_ms: 60000 }]),
   ));
   assert.equal((landed.match(/data-stage-state="done"/g) || []).length, 5);
   assert.match(landed, /id="task-stage-ship-panel" aria-labelledby="task-stage-ship">[\s\S]*?1 min working/);
+  assert.match(landed, /<span class="stage-label">Done, took 1 min<\/span>/);
+  assert.match(landed, /id="task-stage-ship-panel" aria-labelledby="task-stage-ship">[\s\S]*?<p>Took 1 min\.<\/p>/);
 });
 
 test('knowledge results group tasks first, render safe matches and disclose overflow', () => {

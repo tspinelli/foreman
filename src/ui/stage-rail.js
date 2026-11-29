@@ -23,7 +23,7 @@ export function duration(ms = 0) {
 }
 const measured = ({ working_ms, waiting_ms }) => `${duration(working_ms)} working, ${duration(waiting_ms)} waiting`;
 const stageLabel = stage => stage.waiting_reason ? stage.label
-  : stage.label.replace(/(^Done in |, )(\d+) min( left)?$/, (_, prefix, minutes, suffix = "") =>
+  : stage.label.replace(/(^Done, took |, )(\d+) min( left)?$/, (_, prefix, minutes, suffix = "") =>
     prefix + duration(Number(minutes) * 60000) + suffix);
 const statusWords = {
   passed: "Passed", running: "Running", next: "Next", failed: "Failed",
@@ -60,6 +60,7 @@ function taskHeading(task, breadcrumb, { esc, clock, featureName }) {
     <div class="task-meta soft"><button type="button" class="quiet task-id" data-copy-id="${esc(id)}" aria-label="Copy task number ${esc(id)}" aria-live="polite">${esc(id)}</button>
       ${featureName ? `<span>${esc(featureName)}</span>` : ""}
       <span>${lane === "fast" ? "Quick change" : "Full process"}</span>
+      ${task.state === "done" ? '<span class="state good">Finished</span>' : ""}
       ${started_at ? `<span>Started <time datetime="${esc(started_at)}">${esc(clock(started_at))}</time></span>` : "<span>Work has not started</span>"}
       <span>${measured(stage_time || {})} so far</span>
     </div></header>`;
@@ -123,7 +124,7 @@ export function stageRail(task, selected, { esc, reason, controls = "", side = "
         const holder = stage.holder === "you" ? "you" : stage.holder === "foreman" ? "Foreman"
           : [stage.holder?.agent, stage.holder?.model].filter(Boolean).join(", ") || "Foreman";
         const activeStop = present(stage) && stop;
-        const explanation = activeStop ? stop.reason : present(stage) && reason ? reason : stageLabel(stage);
+        const explanation = activeStop ? stop.reason : present(stage) && reason ? reason : stageLabel(stage).replace(/^Done, took /, "Took ");
         const step = {
           key: "step", name: stage.name === "You" ? "Review the result" : stage.name,
           status: failed(stage) ? "failed" : ({

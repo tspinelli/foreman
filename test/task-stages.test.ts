@@ -70,6 +70,8 @@ test('working time counts the union of processes and leaves gaps as waiting', ()
   assert.deepEqual(result.stage_time, { working_ms: 4 * minute, waiting_ms: 8 * minute });
   assert.deepEqual(result.stages.map(({ working_ms, waiting_ms }) => [working_ms / minute, waiting_ms / minute]),
     [[0, 1], [3, 3], [1, 2], [0, 2], [0, 0]]);
+  assert.equal(result.stages[1].label, 'Done, took 3 min');
+  assert.equal(result.stages[0].label, 'Done');
 });
 
 test('Verify lists configured checks in order and reports test progress and fix rounds', () => {

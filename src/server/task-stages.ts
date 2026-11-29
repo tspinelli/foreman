@@ -324,7 +324,7 @@ function queueReason(task: Readonly<Task>, ahead: number | undefined, live: bool
 }
 
 function stageLabel(name: Stage, state: StageState, reason: string | undefined, quick: boolean, workingMs = 0, activeLabel?: string) {
-  return reason ?? (state === 'done' ? workingMs ? 'Done in ' + minutes(workingMs) + ' min' : 'Done'
+  return reason ?? (state === 'done' ? workingMs ? 'Done, took ' + minutes(workingMs) + ' min' : 'Done'
     : state === 'skipped' ? name === 'Plan' && quick ? 'Skipped, quick change' : 'Skipped'
     : state === 'not started' ? 'Not started' : activeLabel ?? name + ' in progress');
 }
