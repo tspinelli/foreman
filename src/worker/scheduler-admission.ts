@@ -7,6 +7,12 @@ import { scheduleJobs, type SchedulerBudget, type SchedulerDecision, type Schedu
 import { schedulerWaitMessage, taskFromLabel } from './machine-jobs.ts';
 
 type Notice = 'scheduler-idle' | 'scheduler-error' | 'machine-reading' | 'machine-hold';
+type ReleasePhase = 'tests' | 'build' | 'upload';
+const releaseWaitReasons: Record<ReleasePhase, string> = {
+  tests: 'Waiting for the release to finish its tests',
+  build: 'Waiting for the release to finish its build',
+  upload: 'Waiting for the release to finish uploading',
+};
 type Entry = {
   label: string; task: string | null; running: boolean; children: number;
   needs: SchedulerJob; reason: string; blocked?: string;
@@ -33,6 +39,7 @@ export class SchedulerAdmission {
   #reportedErrors = new Map<string, string>();
   #refresh?: Promise<'new'>;
   #budget?: SchedulerBudget;
+  #releasePhase?: ReleasePhase;
 
   private readonly services: Services;
 
@@ -48,6 +55,8 @@ export class SchedulerAdmission {
   }
 
   isFront(id: string, task: string | null) { return this.#front === (task ?? id); }
+
+  setReleasePhase(phase: ReleasePhase | undefined) { this.#releasePhase = phase; }
 
   readingError() { return this.#readingOutage?.error; }
 
@@ -129,8 +138,9 @@ export class SchedulerAdmission {
     const withoutReleaseCharge = running.map(job => isRelease(job) ? { ...job, cores: 0, memory: 0 } : job);
     const wouldStart = new Set(scheduleJobs(budget, withoutReleaseCharge, waiting, now, undefined, true)
       .filter(result => result.start).map(result => result.id));
+    const reason = this.#releasePhase ? releaseWaitReasons[this.#releasePhase] : 'Waiting for the release to free cores';
     return decisions.map<SchedulerDecision>(result => needsCapacity(result) && wouldStart.has(result.id)
-      ? { id: result.id, start: false, reason: 'Waiting for the release to finish its build' } : result);
+      ? { id: result.id, start: false, reason } : result);
   }
 
   #resetIdle() { this.#idleSince = undefined; this.#warned = false; }
@@ -172,20 +182,22 @@ export class SchedulerAdmission {
         this.services.notice(`Foreman has been unable to measure the Mac’s available resources since ${since}. ${jobs}`, 'machine-reading');
       }
     }
-    const sampledAt = this.services.now();
+    const observedAt = this.services.now();
     for (const job of this.#jobs.values()) {
       if (!job.running || !job.live) continue;
       const usage = job.live();
+      const sampledAt = usage?.readAt;
       const memory = usage?.bytes == null ? undefined : usage.bytes / 1024 ** 3;
-      if (job.sampledAt !== undefined && sampledAt - job.sampledAt > maxSampleGapMs) job.lowSince = undefined;
-      job.sampledAt = sampledAt;
-      if (usage?.cores != null && memory !== undefined && usage.cores < job.needs.cores / 2 && memory < job.needs.memory / 2) {
+      if (sampledAt !== undefined && observedAt - sampledAt <= maxSampleGapMs && usage?.cores != null &&
+          memory !== undefined && usage.cores < job.needs.cores / 2 && memory < job.needs.memory / 2) {
+        if (job.sampledAt !== undefined && sampledAt - job.sampledAt > maxSampleGapMs) job.lowSince = undefined;
         job.lowSince ??= sampledAt;
         job.charge = sampledAt - job.lowSince >= lowUsageMs ? { cores: Math.max(1, usage.cores), memory: Math.max(1, memory) } : undefined;
       } else {
         job.lowSince = undefined;
         job.charge = undefined;
       }
+      job.sampledAt = sampledAt;
     }
     if (this.#budget) {
       this.readingRecovered();
@@ -281,6 +293,10 @@ export function liveScheduler(store: ForemanStore, budget = () => reader(store))
     schedulers.set(store, scheduler);
   }
   return scheduler;
+}
+
+export function setReleasePhase(store: ForemanStore, phase: ReleasePhase | undefined) {
+  liveScheduler(store).setReleasePhase(phase);
 }
 
 export function registerJob(store: ForemanStore, id: string, label: string, job: Job, needs: Omit<SchedulerJob, 'id' | 'queuedAt'>) {

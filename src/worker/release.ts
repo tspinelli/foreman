@@ -2,6 +2,7 @@ import { appStoreRelease, releasedBuilds, releaseOutputStage, releaseProgress } 
 import { checkSuite, reportSuiteFailure } from './suite-check.ts';
 import { featuresFor, featureFinish, waitingForBase } from '../core/features.ts';
 import { withHeavy } from './machine.ts';
+import { setReleasePhase } from './scheduler-admission.ts';
 import { markBuildPid, type BuildRelease } from './build-queue.ts';
 import { keepLocalBase } from './local-base.ts';
 import { folderBytes, registerReleaseCleanup, releaseLeftovers, removeCopy, sweep } from './cleanup.ts';
@@ -247,6 +248,7 @@ export class ReleaseManager {
     await this.#record(id, state); // reserve durably before running the command
     (feature ? this.#feature : this.#state).set(id, state);
     this.#track(withHeavy(this.store, 'release', 'a release for ' + id, this.#controller.signal, slot => this.#run(id, state, notes, slot, previous), async reason => { state.output = reason; await this.#record(id, state); }).catch(error => { state.running = false; state.ok = false; state.result = (error as Error).message; }).finally(async () => {
+      setReleasePhase(this.store, undefined);
       state.finished = new Date().toISOString();
       this.#pid = undefined;
       if (state.ok) state.history = [...history, { build: state.build, at: state.finished }].slice(-50);
@@ -270,7 +272,8 @@ export class ReleaseManager {
     if (!resuming) await git(copy, ['reset', '--hard', source], this.#signal());
     const checkSignal = this.#controller.signal;
     const checkedCommit = await git(copy, ['rev-parse', 'HEAD'], this.#signal());
-    const failure = await checkSuite(this.store, project, checkedCommit, slot, checkSignal);
+    setReleasePhase(this.store, 'tests');
+    const failure = await checkSuite(this.store, project, checkedCommit, slot, checkSignal).finally(() => setReleasePhase(this.store, undefined));
     if (failure) {
       await reportSuiteFailure(this.store, project, checkedCommit, failure, 'Pre-release', checkSignal);
       throw new Error('The full test suite failed before release. ' + failure);
@@ -295,7 +298,10 @@ export class ReleaseManager {
     let buffer = '';
     const output = (chunk: string) => {
       const stage = releaseOutputStage(stripVTControlCharacters(buffer.slice(-512) + chunk));
-      if (stage > (state.output_stage ?? 0)) state.output_stage = stage;
+      if (stage > (state.output_stage ?? 0)) {
+        state.output_stage = stage;
+        setReleasePhase(this.store, stage === 1 ? 'build' : 'upload');
+      }
       buffer = (buffer + chunk).slice(-262144);
       state.output = stripVTControlCharacters(buffer).replace(/\r\n?/g, '\n').split('\n').slice(-300).join('\n');
     };
@@ -305,6 +311,7 @@ export class ReleaseManager {
     try { if (child.pid) await markBuildPid(child.pid, child.identity, slot); state.command_started = new Date().toISOString(); await this.#record(id, state); this.#checkStopped(); child.stdin.end('start\n'); }
     catch (error) { child.stdin.destroy(); if (child.pid) await stopCommand(child.pid); await closed; throw error; }
     const code = await closed;
+    setReleasePhase(this.store, undefined);
     state.command_finished = new Date().toISOString();
     this.#pid = undefined;
     if (code !== 0 || this.#stopped) { state.running = false; state.ok = false; state.result = this.#stopped ? 'You stopped this release.' : state.output.split('\n').filter(Boolean).at(-1) ?? 'The release command failed.'; return; }

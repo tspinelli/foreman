@@ -8,15 +8,15 @@ const job = (id: string, fields: Partial<SchedulerJob> = {}): SchedulerJob =>
   ({ id, cores: 1, memory: 1, rank: 3, queuedAt: 0, ...fields });
 
 const releaseExclusive = 'release-and-signing:machine';
-const releaseWait = 'Waiting for the release to finish its build';
+const releaseWait = 'Waiting for the release to free cores';
 
 function releaseAdmission() {
   let now = 0;
   const scheduler = new SchedulerAdmission({ now: () => now, budget: async () => ({ cores: 6.9, memory: 8.5 }), notice: () => {} });
   const release = scheduler.register('release', 'Release', { cores: 8, memory: 10, rank: 0, exclusive: releaseExclusive });
   const lowUsage = { cores: 0, bytes: 0.19 * 1024 ** 3 };
-  let usage: typeof lowUsage | undefined = lowUsage;
-  release.watch(() => usage);
+  let usage: (typeof lowUsage & { readAt?: number }) | undefined = lowUsage;
+  release.watch(() => usage && { readAt: now, ...usage });
   release.start();
   return {
     scheduler, release,
@@ -60,6 +60,42 @@ test('admission returns to the full charge on a missing usage reading', async ()
   await poll(1);
   assert.equal(waiting.claim(), false);
   assert.equal(waiting.reason(), releaseWait);
+});
+
+test('admission returns to the full charge after a cached usage reading is more than 30 seconds old', async () => {
+  const { check, setUsage, poll } = releaseAdmission();
+  const waiting = check();
+  await poll();
+  for (let sample = 0; sample < 6; sample++) await poll(30_000);
+  setUsage({ cores: 0, bytes: 0.19 * 1024 ** 3, readAt: 180_000 });
+  await poll(30_000);
+  assert.match(waiting.reason(), /fits the available resources/);
+  await poll(1);
+  assert.equal(waiting.claim(), false);
+  assert.equal(waiting.reason(), releaseWait);
+  setUsage({ cores: 0, bytes: 0.19 * 1024 ** 3 });
+  await poll(1);
+  assert.equal(waiting.claim(), false);
+});
+
+test('admission names the known phase when a release is holding capacity', async () => {
+  const { scheduler, check, poll } = releaseAdmission();
+  const waiting = check();
+  for (const [phase, reason] of [
+    ['tests', 'Waiting for the release to finish its tests'],
+    ['build', 'Waiting for the release to finish its build'],
+    ['upload', 'Waiting for the release to finish uploading'],
+    [undefined, releaseWait],
+  ] as const) {
+    scheduler.setReleasePhase(phase);
+    await poll();
+    assert.equal(waiting.reason(), reason);
+  }
+
+  check('foreman-0373').start();
+  scheduler.setReleasePhase('upload');
+  await poll();
+  assert.match(waiting.reason(), /^needs 4 cores,/);
 });
 
 test('admission restarts the quiet period after a gap longer than 30 seconds', async () => {

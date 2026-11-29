@@ -186,7 +186,7 @@ export function watchProcessTree(root: number) {
   const start = performance.now();
   const cpu = new Map<number, number>();
   let peakMemoryBytes = 0;
-  let live: { cores: number | null; bytes: number | null } = { cores: null, bytes: null };
+  let live: { cores: number | null; bytes: number | null; readAt?: number } = { cores: null, bytes: null };
   let previous: { at: number; cpuSeconds: number } | undefined;
   const accept = (rows: ProcessSample[]) => {
     const children = new Map<number, ProcessSample[]>();
@@ -212,6 +212,7 @@ export function watchProcessTree(root: number) {
       live = { cores: previous ? (cpuSeconds - previous.cpuSeconds) * 1000 / (at - previous.at) : null, bytes };
       previous = { at, cpuSeconds };
     } else live.bytes = bytes;
+    live.readAt = Date.now();
   };
   trees.add(accept);
   treeTimer ??= setInterval(pollTrees, 250).unref();
