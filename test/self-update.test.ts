@@ -420,14 +420,30 @@ test('a rejected landing preserves the previous update and its pending restart',
   assert.equal(f.exits(), 1);
 });
 
-test('smoke checks the board with temporary data and reports a startup crash', async t => {
+test('smoke gives the candidate a fresh startup window and reports a startup crash', async t => {
   const f = await fixture(t);
   await writeFile(join(f.store.root, 'models.json'), JSON.stringify({ checked: new Date().toISOString(), agents: {}, previous: {}, unseen: [] }));
   const settings = await f.store.readSettings();
   await f.store.writeSettings({ ...settings, worker: { ...settings.worker, worktree_root: join(f.source, '..', 'worktrees') } });
   const task = await f.store.createTask('ibird-react', { title: 'Sample', request: 'Smoke check' });
   const options = { data: f.store.root, project: task.project, task: task.id };
-  await smokeTest({ ...options, code: process.cwd() });
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  let preparation: AbortController | undefined;
+  const mockedTimeout = t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    const signal = timeout(ms);
+    if (ms === 45000 && !preparation) {
+      preparation = new AbortController();
+      return AbortSignal.any([signal, preparation.signal]);
+    }
+    if (ms === 20000) {
+      // Time runs out on the old preparation budget as the startup check begins.
+      preparation?.abort();
+      preparation = undefined;
+    }
+    return signal;
+  });
+  try { await smokeTest({ ...options, code: process.cwd() }); }
+  finally { mockedTimeout.mock.restore(); }
   await mkdir(join(f.source, 'src/server'), { recursive: true });
   await writeFile(join(f.source, 'src/server/index.ts'), 'throw new Error("candidate crashed")');
   await assert.rejects(smokeTest({ ...options, code: f.source }), /candidate crashed/);

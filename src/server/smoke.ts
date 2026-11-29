@@ -23,15 +23,16 @@ export async function smokeTest(options: Options) {
   }
 }
 async function smokeAttempt({ code, data, project, task, signal }: Options) {
-  const deadline = AbortSignal.timeout(45000);
-  const limit = signal ? AbortSignal.any([deadline, signal]) : deadline;
+  const cancellation = signal ? [signal] : [];
+  let deadline = AbortSignal.timeout(45000);
+  const preparing = AbortSignal.any([deadline, ...cancellation]);
   const copy = await mkdtemp(join(tmpdir(), 'foreman-smoke-data-'));
   const excluded = new Set(['secrets.json', 'logs', '.git', 'telegram-state.json', 'cache', 'self-update-npm-cache', 'transcript.jsonl']);
   let child: ReturnType<typeof spawn> | undefined, closed: Promise<void> | undefined;
   let stderr = '';
   try {
     await cp(data, copy, { recursive: true, filter: async path => {
-      limit.throwIfAborted();
+      preparing.throwIfAborted();
       const name = basename(path);
       return !excluded.has(name) && !/\.(log|tmp|lock)$/.test(name) && !(await lstat(path)).isSymbolicLink();
     } });
@@ -46,13 +47,16 @@ async function smokeAttempt({ code, data, project, task, signal }: Options) {
     } finally { store.close(); }
     const port = await tryPort();
     if (port === 4317) throw new Error('Could not reserve a spare port.');
+    preparing.throwIfAborted();
+    // Copying and opening the data must leave the candidate its full startup window.
+    deadline = AbortSignal.timeout(45000);
     const env = { ...subscriptionEnvironment(), FOREMAN_SELF_UPDATE: 'off', FOREMAN_PORT: String(port), FOREMAN_WORKER: 'off', FOREMAN_DATA: copy };
     child = spawn(process.execPath, ['src/server/index.ts'], { cwd: code, env, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
     child.stderr!.on('data', chunk => { stderr = (stderr + chunk).slice(-3000); });
     const stopped = new AbortController();
     child.once('error', error => { stderr += error.message; });
     closed = new Promise(done => child!.once('close', () => { stopped.abort(); done(); }));
-    const running = AbortSignal.any([limit, stopped.signal]);
+    const running = AbortSignal.any([deadline, stopped.signal, ...cancellation]);
     const get = async (path: string, signal = running) => {
       const response = await fetch('http://127.0.0.1:' + port + path, { signal, redirect: 'error' });
       if (response.status !== 200) throw new Error(path + ' returned ' + response.status);
@@ -87,7 +91,7 @@ async function smokeAttempt({ code, data, project, task, signal }: Options) {
     running.throwIfAborted();
   } catch (error) {
     if (deadline.aborted && (error === deadline.reason || error instanceof Error && error.cause === deadline.reason)) {
-      throw new SmokeTimeout('The Foreman smoke check exceeded 45 seconds.');
+      throw new SmokeTimeout(child ? 'The Foreman smoke check exceeded 45 seconds.' : 'Preparing the Foreman smoke check copy exceeded 45 seconds.');
     }
     throw error;
   } finally {
