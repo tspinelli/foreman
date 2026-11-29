@@ -1,6 +1,6 @@
 import { readFile, mkdir, writeFile, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { createHash, randomUUID, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, randomInt } from 'node:crypto';
 import type { ForemanStore } from './store.ts';
 import type { Settings } from './types.ts';
 import { withLock, missing, textFile, atomicWrite } from './files.ts';
@@ -8,7 +8,7 @@ import { ForemanError, mapStaleDefaults } from './types.ts';
 import { ceilings } from '../worker/allowance.ts';
 import { defaultCeiling, escalationLadder, modelRule, retryModels } from '../worker/config.ts';
 import { modelCatalog } from './models.ts';
-import { object, terminalApps, testFileConcurrency, mergeCategoryRules, mergeModelRules, httpsOrigin } from './validation.ts';
+import { object, terminalApps, testFileConcurrency, mergeCategoryRules, mergeModelRules, httpsOrigin, proxyAddress } from './validation.ts';
 export interface JiraConnection { site: string; email: string; token: string }
 export interface TelegramBot { token: string; bot_username?: string; offset?: number }
 export interface TelegramConnection {
@@ -17,6 +17,7 @@ export interface TelegramConnection {
 export interface Secrets {
   bots?: Record<string, TelegramBot>;
   projects?: Record<string, { jira?: JiraConnection; telegram?: TelegramConnection }>;
+  proxy_secret?: string;
 }
 export const secretTemporaryPath = (path: string) => join(dirname(path), '.' + randomUUID() + '.tmp');
 export async function readSecrets(store: ForemanStore): Promise<Secrets> {
@@ -36,6 +37,15 @@ export async function updateSecrets(store: ForemanStore, update: (secrets: Secre
     finally { await rm(temp, { force: true }); }
     return secrets;
   });
+}
+export async function readProxySecret(store: ForemanStore): Promise<string | undefined> {
+  const secret = (await readSecrets(store))?.proxy_secret;
+  if (typeof secret === 'string' && /^[A-Za-z0-9_-]{43}$/.test(secret)) return secret;
+}
+export async function createProxySecret(store: ForemanStore): Promise<string> {
+  const secret = randomBytes(32).toString('base64url');
+  await updateSecrets(store, saved => { saved.proxy_secret = secret; });
+  return secret;
 }
 /** Called by store initialization, before integrations or API handlers can read secrets. */
 export async function migrateSecrets(store: ForemanStore) {
@@ -105,6 +115,8 @@ export async function publicSettings(store: ForemanStore) {
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
     terminal_app: settings.terminal_app ?? 'Terminal', terminal_apps: terminalApps,
     board_address: settings.board_address ?? '', other_address: settings.other_address ?? '', tailscale_login: settings.tailscale_login ?? '',
+    proxy_address: settings.proxy_address ?? '', allowed_sign_in: settings.allowed_sign_in ?? '',
+    proxy_secret_set: Boolean(await readProxySecret(store).catch(() => undefined)),
     map_stale_commits: settings.map_stale_commits ?? mapStaleDefaults.map_stale_commits, map_stale_days: settings.map_stale_days ?? mapStaleDefaults.map_stale_days,
     ceilings: ceilings(settings), self_update_auto: settings.self_update_auto ?? true, concurrency: settings.concurrency, heavy_at_once: settings.heavy_at_once, landing_batch_size: settings.landing_batch_size ?? 5, test_files_at_once: settings.test_files_at_once, morning_summary: settings.morning_summary ?? '08:00',
     model_rules_by_category: settings.model_rules_by_category ?? {},
@@ -132,6 +144,15 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
     if (input.tailscale_login !== undefined) {
       if (typeof input.tailscale_login !== 'string') throw new ForemanError('Enter your Tailscale login as text, or leave it blank.');
       settings.tailscale_login = input.tailscale_login.trim();
+    }
+    if (input.proxy_address !== undefined) {
+      const address = typeof input.proxy_address === 'string' ? input.proxy_address.trim() : input.proxy_address;
+      if (!proxyAddress(address)) throw new ForemanError('Enter the proxy’s LAN IPv4 address, or leave it blank.');
+      settings.proxy_address = address;
+    }
+    if (input.allowed_sign_in !== undefined) {
+      if (typeof input.allowed_sign_in !== 'string') throw new ForemanError('Enter your Google sign-in email as text, or leave it blank.');
+      settings.allowed_sign_in = input.allowed_sign_in.trim();
     }
     if (input.self_update_auto !== undefined) {
       if (typeof input.self_update_auto !== 'boolean') throw new ForemanError('Choose whether Foreman updates automatically.');

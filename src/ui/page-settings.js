@@ -19,6 +19,32 @@ const remoteInput = (id, mode, value) => `<input id="${id}" aria-describedby="${
 const limit = (id, name, help, choices, value, suggested) => settingRow(id, name, help,
   select(id, numberOptions(choices, value, suggested)));
 
+const proxyStatus = status => status?.listening ? `Listening for ${status.proxy_address}` : `Off. ${status?.reason || "Enter the proxy’s LAN address."}`;
+const proxySecretLabel = settings => settings.proxy_secret_set ? "Regenerate secret" : "Create secret";
+function traefikBlock(settings, secret = "PASTE-THE-SECRET-HERE") {
+  const host = settings.board_address ? new URL(settings.board_address).hostname : "YOUR-BOARD-HOST";
+  const { lan_address = "MAC-LAN-IP", port = "FOREMAN-PORT" } = settings.proxy_status || {};
+  return `http:
+  routers:
+    foreman:
+      rule: ${JSON.stringify(`Host(${JSON.stringify(host)})`)}
+      middlewares:
+        - YOUR-GOOGLE-SIGN-IN-MIDDLEWARE
+        - foreman-secret
+      service: foreman
+  middlewares:
+    foreman-secret:
+      headers:
+        customRequestHeaders:
+          X-Foreman-Proxy-Secret: ${secret}
+  services:
+    foreman:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://${lan_address}:${port}"`;
+}
+
 function machineReading(report) {
   const r = report?.reading;
   if (!r) return '<p class="empty">Mac readings are unavailable. Refresh the readings to try again.</p>';
@@ -156,6 +182,21 @@ export const settings = {
             <p class="hint">Run <code>tailscale serve status</code> to find the HTTPS address, then enter it in one of the address fields above.</p>
             <p class="hint">Foreman never starts or changes Tailscale.</p>
           </details>
+          <h3>Traefik</h3>
+          <p class="hint">This route is reachable from the internet behind your Google sign-in.</p>
+          ${settingRow("proxy-address", "Proxy address", "Enter the NAS’s LAN IPv4 address. Clear it to turn off this route.", remoteInput("proxy-address", "decimal", d.proxy_address))}
+          ${settingRow("allowed-sign-in", "Allowed sign-in", "Enter the Google email address allowed to open the board through Traefik. Leave it blank to refuse all Traefik sign-ins.", remoteInput("allowed-sign-in", "email", d.allowed_sign_in))}
+          ${settingRow("proxy-secret", "Proxy secret", "Traefik sends this secret to Foreman. Regenerating it requires updating Traefik with the new value.", `<button class="quiet" type="button" id="proxy-secret" aria-labelledby="proxy-secret-label" aria-describedby="proxy-secret-help"><span id="proxy-secret-label">${proxySecretLabel(d)}</span></button>`)}
+          <p class="hint" id="proxy-secret-error" role="status"></p>
+          <div id="proxy-secret-once" hidden></div>
+          <p class="hint" id="proxy-status" role="status">${esc(proxyStatus(d.proxy_status))}</p>
+          <details class="adv"><summary>Traefik setup block</summary>
+            <p class="hint">Set Board address to the Traefik HTTPS address. Reserve a fixed address for this Mac on your router.</p>
+            <p class="hint">Paste this block into Traefik’s file provider. Replace the Google sign-in middleware placeholder with your existing middleware, including its provider suffix if needed. Under its <code>forwardAuth</code>, list <code>X-Forwarded-User</code> in <code>authResponseHeaders</code> so Traefik replaces the header clients send with the signed-in email.</p>
+            <p class="hint">Replace any address, port or secret placeholders before using the block. If macOS asks once to accept incoming connections for Node, only you can answer.</p>
+            <pre class="setup-value" id="traefik-block">${esc(traefikBlock(d))}</pre>
+            <button class="quiet" type="button" id="traefik-copy" data-copy="${esc(traefikBlock(d))}">Copy Traefik block</button>
+          </details>
         </div>`)}
         ${panel("updates", `<div class="card form"><h3>Foreman updates</h3>
           ${settingRow("self-update-auto", "Update Foreman automatically", "Update after this project’s tasks land.", toggle("self-update-auto", d.self_update_auto !== false))}
@@ -211,9 +252,37 @@ export const settings = {
     field("settings-theme", "appearance", setTheme);
     field("settings-replies", "appearance", setReplyAlerts);
     value("morning-time", "appearance", "morning_summary");
-    value("board-address", "remote", "board_address");
-    value("other-address", "remote", "other_address");
-    value("tailscale-login", "remote", "tailscale_login");
+    let newProxySecret, remoteUpdates = Promise.resolve();
+    const updateRemote = write => {
+      const update = remoteUpdates.then(write);
+      remoteUpdates = update.catch(() => {});
+      return update;
+    };
+    const refreshProxy = () => {
+      el("proxy-status").textContent = proxyStatus(this.data.proxy_status);
+      el("proxy-secret-label").textContent = proxySecretLabel(this.data);
+      const block = traefikBlock(this.data, newProxySecret);
+      el("traefik-block").textContent = block;
+      if (el("traefik-copy").dataset.copy !== block) el("traefik-copy").textContent = "Copy Traefik block";
+      el("traefik-copy").dataset.copy = block;
+    };
+    for (const id of ["board-address", "other-address", "tailscale-login", "proxy-address", "allowed-sign-in"]) {
+      field(id, "remote", next => updateRemote(async () => {
+        await put({ [id.replaceAll("-", "_")]: next });
+        refreshProxy();
+      }));
+    }
+    action("proxy-secret", () => updateRemote(async () => {
+      el("proxy-secret-error").textContent = "";
+      const { proxy_secret, ...saved } = await api("/api/settings/proxy-secret", { method: "POST" });
+      Object.assign(this.data, saved);
+      newProxySecret = proxy_secret;
+      el("proxy-secret-once").innerHTML = `<div class="form"><p class="hint">Copy it now. Foreman will not show it again.</p>
+        <pre class="setup-value">${esc(proxy_secret)}</pre>
+        <button class="quiet" type="button" data-copy="${esc(proxy_secret)}">Copy secret</button></div>`;
+      el("proxy-secret-once").hidden = false;
+      refreshProxy();
+    }), el("proxy-secret-error"));
     action("morning-send", async () => {
       el("morning-status").textContent = "Sending…";
       const { sent, failed } = await api("/api/summary/send", { method: "POST" });

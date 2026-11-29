@@ -60,7 +60,7 @@ import { ReleaseManager } from '../worker/release.ts';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck, pickFolder, repoInit, findFolder } from '../core/repositories.ts';
-import { publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
+import { createProxySecret, publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
 import { Models } from '../core/models.ts';
 import type { ModelOptions } from '../core/models.ts';
 import { createServer as httpServer } from 'node:http';
@@ -78,7 +78,8 @@ import { approveTopicProposal, taskNote, topicProposal } from '../core/topic-not
 import { changeRetiredNote, noteSettings, noteUsage, retirementDate, retiredNote } from '../core/note-usage.ts';
 import { searchKnowledge } from '../core/knowledge.ts';
 import { send, body, staticFile, contentType } from './http.ts';
-import { remoteGuard } from './remote-access.ts';
+import { ProxyListener, remoteGuard } from './remote-access.ts';
+import type { ProxyOptions } from './remote-access.ts';
 import { LiveStream } from './stream.ts';
 import { mergeReviewDiff, taskDiff } from './diff.ts';
 import { ceilings, currentReading } from '../worker/allowance.ts';
@@ -123,7 +124,7 @@ function uiSnapshot(dir: string) {
   return { version: hash.digest('hex').slice(0, 12), files };
 }
 
-export function createServer(store: ForemanStore, options: { intake?: typeof inferIntake; uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; workerEnabled?: boolean; loginItem?: LoginItemOptions; models?: ModelOptions; selfUpdate?: SelfUpdate } = {}): Server {
+export function createServer(store: ForemanStore, options: ProxyOptions & { intake?: typeof inferIntake; uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; workerEnabled?: boolean; loginItem?: LoginItemOptions; models?: ModelOptions; selfUpdate?: SelfUpdate } = {}): Server {
   const intake = options.intake ?? inferIntake;
   const jira = options.jira ?? new Jira(store);
   const telegram = options.telegram ?? new Telegram(store, jira);
@@ -345,7 +346,7 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
     if (path === '/api/machine' && method === 'GET') return send(res, await machineReport(store));
     if (path === '/api/settings' && method === 'GET') {
       const settings = await publicSettings(store);
-      return send(res, { ...settings, health: await health.view(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
+      return send(res, { ...settings, proxy_status: await proxy.status(), health: await health.view(), cli_updates: cliUpdates.view(), self_update: selfUpdate.view(), model_warnings: await models.warnings(settings.model_rules), login_item: (await loginItem.inspect()).login_item });
     }
     if (path === '/api/settings/login-item' && method === 'POST') {
       const { enabled } = await body(req);
@@ -382,7 +383,14 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       if (action === 'dismiss') return send(res, await selfUpdate.dismiss());
       if (action === 'go-back') return send(res, await selfUpdate.goBack());
     }
-    if (path === '/api/settings' && method === 'PUT') return send(res, await updatePublicSettings(store, await body(req)));
+    if (path === '/api/settings' && method === 'PUT') {
+      const settings = await updatePublicSettings(store, await body(req));
+      return send(res, { ...settings, proxy_status: await proxy.refresh(res) });
+    }
+    if (path === '/api/settings/proxy-secret' && method === 'POST') {
+      const proxy_secret = await createProxySecret(store);
+      return send(res, { proxy_secret, proxy_secret_set: true, proxy_status: await proxy.refresh(res) });
+    }
     if (path === '/api/insights') {
       if (method !== 'GET') throw new ForemanError('Use GET to read insights.', 405);
       const dashboard = url.searchParams.has('dashboard') ? {
@@ -1109,6 +1117,9 @@ export function createServer(store: ForemanStore, options: { intake?: typeof inf
       send(res, { error: expected ? error.message : 'Foreman could not complete that request.' }, expected ? error.status : 500);
     });
   });
+  const proxy = new ProxyListener(store, server, options);
+  server.on('listening', () => { void proxy.refresh(); });
+  server.on('close', () => proxy.close());
   server.on('listening', () => { store.changes.on('scheduler-notice', onSchedulerNotice); if (selfUpdate.enabled) checkAdmission.set(store.root, holdsChecks); if (cliUpdates.options.enabled) cliAdmission.check = admit; stages.start(); health.start(); if (!process.env.NODE_TEST_CONTEXT) cacheHealth.start(); cliUpdates.start(); tuning.start(); morning.start(); if (options.workerEnabled === true) { cleanup.start(); operator.start(); } });
   server.on('close', () => { store.changes.off('scheduler-notice', onSchedulerNotice); if (checkAdmission.get(store.root) === holdsChecks && !holdsChecks()) checkAdmission.delete(store.root); stages.stop(); health.stop(); cacheHealth.stop(); cliUpdates.stop(); if (cliAdmission.check === admit) delete cliAdmission.check; store.changes.off('change', onStoreChange); selfUpdate.stop(); cleanup.stop(); operator.stop(); tuning.stop(); morning.stop(); stream.close(); void trying.close(); void releases.close(); });
   return server;

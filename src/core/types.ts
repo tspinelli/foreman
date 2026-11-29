@@ -45,6 +45,8 @@ export interface Settings {
   board_address?: string;
   other_address?: string;
   tailscale_login?: string;
+  proxy_address?: string;
+  allowed_sign_in?: string;
   morning_summary?: string;
   self_update_auto?: boolean;
   project_order?: string[]; // the owner's order of projects on the board
