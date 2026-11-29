@@ -9,7 +9,7 @@ const byteLimits: Record<string, number> = {
   'src/ui/app.js': 141291, // 139791 bytes plus 1500 for the layout-only reformat.
   'src/ui/graph.js': 62535,
   'src/ui/styles.css': 85298,
-  'src/worker/index.ts': 176325, // 173914 bytes plus 2411 for the layout-only reformat.
+  'src/worker/index.ts': 167722, // 165311 bytes plus 2411 for the layout-only reformat.
 };
 
 // Ratchet these ceilings down as files shrink. Remove an exception once its lines fit.

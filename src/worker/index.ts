@@ -2,6 +2,7 @@ import { ownerChecks, ownerCheckSteps, ownerWatchFor } from '../core/owner-check
 import { Paused, verifyJobs } from './verify-jobs.ts';
 import { buildCommand, shell, runCheck, confirmProblems, baselineProblems } from './check-runner.ts';
 import { landingChecks } from './landing-checks.ts';
+import { refreshScreenshotEvidence, stopScreenshots, updateScreenshots } from './screenshot-update.ts';
 import { evaluateGate } from './verify-gate.ts';
 import { providerQueued } from './provider-levels.ts';
 import { saveTopicLearnings } from '../core/topic-notes.ts';
@@ -35,15 +36,14 @@ import { taskShadow, pruneShadowTasks, taskStartOrder, admitTaskStarts, runTaskS
 import { MachineStillBusy, sample } from './machine.ts';
 import { recoverCheckActivity } from './build-queue.ts';
 import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { copyFile, chmod, mkdtemp, rm, stat, lstat, readFile, readdir, realpath, mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve, relative, basename, isAbsolute } from 'node:path';
-import { aborted, promisify } from 'node:util';
+import { chmod, mkdtemp, rm, stat, lstat, readFile, readdir, realpath, mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve, relative, basename } from 'node:path';
+import { aborted } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { ForemanStore, ForemanError } from '../core/index.ts';
 import type { Action, Agent, ReviewGate, CodeResult, Project, RunReceipt, TaskEvent, Task, Change, Gate, ReviewRecord, ChatMessage, ChatSession, Settings } from '../core/index.ts';
-import { blockedGitRead, runAgent, runProcess, subscriptionEnvironment, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
+import { blockedGitRead, runAgent, runProcess, processIdentity, processGroupAlive, EventParser, type Pause } from './runner.ts';
 import { pollProjectMaps, stopProjectMaps } from './map-refresh.ts';
 import { freshStart, landedDependencies, latestTaskBase, verifyCurrentBase } from './check-base.ts';
 import { busyStop, restartStop, waitingForLandingNetwork } from '../core/task-stop.ts';
@@ -53,10 +53,10 @@ import { modelCatalog } from '../core/models.ts';
 import { type TestRun } from './related-tests.ts';
 import { cannotRun, problemLines, sortedFix } from './checks.ts';
 export { cannotRun, problemLines };
-import { sortFailures, updateCommands, expectedByPlan } from './snapshots.ts';
+import { sortFailures } from './snapshots.ts';
 import { recordTestUpdates } from './test-updates.ts';
 import { testRisks } from './test-risk.ts';
-import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, commandDir, sensitivePath } from './config.ts';
+import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, fastLaneExit, requiredGates, sensitivePath } from './config.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
 import { reviewRounds, stalled, repeatedThrice, suggestSplit, reviewDecisionChoices, formatFindings } from '../core/review-rounds.ts';
@@ -1948,143 +1948,10 @@ Keep BOTH changes' behaviour. Resolve every conflict marker. Change nothing else
       }
     }
   }
-  async #refreshScreenshotEvidence(ctx: Context, task: Task): Promise<Task> {
-    const update = task.snapshot_update;
-    if (!update?.commit || !update.files?.length) return task;
-    const root = await realpath(task.worktree!), signal = ctx.controller.signal;
-    const head = await git(root, ['rev-parse', 'HEAD'], signal);
-    const previous = update.compared_at ?? update.commit;
-    if (head === previous) return task;
-    const changed = new Set((await git(root, ['--literal-pathspecs', 'diff', '--name-only', '--no-renames', '-z', previous, head, '--', ...update.files.map(f => f.path)], signal)).split('\0'));
-    const runs = join(dirname(await this.store.taskFile(ctx.id)), 'runs');
-    for (const file of update.files.filter(f => changed.has(f.path))) {
-      const path = join(root, file.path);
-      file.current = null;
-      if (await realpath(path).catch(() => '') === path && (await lstat(path)).isFile()) {
-        file.current = dirname(file.after) + '/' + file.key + '-' + head + '.png';
-        await copyFile(path, await safePath(runs, file.current));
-      }
-    }
-    return this.#save(ctx, current => ({ ...current, snapshot_update: { ...update, compared_at: head } }));
-  }
-  async #stopScreenshots(ctx: Context, gate: string, reason: string, log?: string, inspect = false): Promise<never> {
-    const detail = 'Screenshot update stopped: ' + reason;
-    await this.#save(ctx, task => {
-      task.snapshot_update!.state = 'stopped';
-      if (inspect) task.snapshot_update!.inspect = true;
-      Object.assign(task.gates!.find(g => g.key === gate)!, { status: 'failed', detail, ...(log ? { log } : {}) });
-      return task;
-    });
-    await this.#move(ctx, 'stuck', detail);
-    throw new Interrupted(detail);
-  }
-  async #updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, failures: ReturnType<typeof sortFailures>, tests?: TestRun) {
-    const signal = ctx.controller.signal;
-    const root = await realpath(task.worktree!);
-    const gitRun = (...args: string[]) => git(root, ['--literal-pathspecs', ...args], signal);
-    const status = async () => (await gitRun('status', '--porcelain', '--no-renames', '--untracked-files=all', '-z')).split('\0').filter(Boolean);
-    const runs = join(dirname(await this.store.taskFile(ctx.id)), 'runs');
-    const stepLog = (step: string) => log.replace(/\.log$/, '-' + step + '.log');
-    let activeLog = log;
-    const run = async (step: string, cmd: string, message: string) => {
-      activeLog = stepLog(step);
-      const result = await this.#shell(ctx, cmd, cwd, join(runs, activeLog), 'task-check', undefined, false, tests, false, gate.key === 'tests');
-      if (result.exit || /^\s*No tests found\b/im.test(result.output)) throw new Error(message + ': ' + firstLine(problemLines(result.output, [root, cwd]).join('\n') || result.output));
-      return result.output;
-    };
-    const attempt = { gate: gate.key, state: 'started' as const, at: new Date().toISOString(), head: await gitRun('rev-parse', 'HEAD') };
-    await this.#save(ctx, current => ({ ...current, snapshot_update: attempt }));
-    let restore = false;
-    try {
-      // Reporter paths can be relative to Playwright's testDir. Resolve them to one tracked test before running a filter.
-      const folder = await workdir(cwd, commandDir(command) ?? '.');
-      const tracked = (await git(folder, ['ls-files', '-z'], signal)).split('\0').filter(Boolean);
-      const targets = failures.snapshots.map(test => {
-        const matches = tracked.filter(file => file === test.file || file.endsWith('/' + test.file));
-        if (matches.length !== 1) throw new Error('could not identify the test file ' + test.file);
-        return { ...test, reportedFile: test.file, file: matches[0] };
-      });
-      const commands = updateCommands(command, { ...failures, snapshots: targets }, cwd);
-      if (!commands) throw new Error('could not target just the failing tests');
-      if ((await status()).length) throw new Error('the task copy already has unsaved changes');
-      restore = true;
-      await run('update', commands.update, 'the update command failed');
-      if (await gitRun('rev-parse', 'HEAD') !== attempt.head) throw new Error('the update command changed the task branch directly. Inspect its changes.');
-      const changes = await status();
-      if (!changes.length) throw new Error('the update changed nothing');
-      const files: NonNullable<NonNullable<Task['snapshot_update']>['files']> = [];
-      const artifactDir = dirname(log) + '/snapshots';
-      await mkdir(await safePath(runs, artifactDir), { recursive: true });
-      for (const entry of changes) {
-        const file = entry.slice(3);
-        const candidates = targets.filter(t => file.startsWith(relative(root, join(folder, t.file)) + '-snapshots/'));
-        const filename = basename(file, '.png');
-        const matching = candidates.filter(t => t.images?.some(image => {
-          if (isAbsolute(image)) return resolve(image) === join(root, file);
-          const stem = basename(image, '.png');
-          return file.endsWith('/' + image) || filename === stem ||
-            [t.project, process.platform, [t.project, process.platform].filter(Boolean).join('-')].some(suffix => suffix && filename === stem + '-' + suffix);
-        }));
-        // A failed assertion can hide a later screenshot in the same targeted test.
-        const target = matching[0] ?? candidates.find(t => !t.project || filename.endsWith('-' + t.project) ||
-          filename.endsWith('-' + t.project + '-' + process.platform));
-        if (!target || !file.endsWith('.png') || ![' M', 'M ', 'A ', '??'].includes(entry.slice(0, 2)) ||
-            !(await lstat(join(root, file))).isFile() || await realpath(join(root, file)) !== join(root, file)) {
-          throw new Error('the update changed files other than screenshots: ' + file);
-        }
-        const index = files.length + 1;
-        const after = artifactDir + '/' + index + '-after.png';
-        const before = artifactDir + '/' + index + '-before.png';
-        const newFile = ['??', 'A '].includes(entry.slice(0, 2));
-        if (!newFile) {
-          const blob = await promisify(execFile)('git', ['cat-file', 'blob', 'HEAD:' + file], { cwd: root, signal, env: subscriptionEnvironment(), encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 });
-          await writeFile(await safePath(runs, before), blob.stdout);
-        }
-        const png = await readFile(join(root, file));
-        if (!png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw new Error('the update did not produce a PNG screenshot: ' + file);
-        await writeFile(await safePath(runs, after), png);
-        const title = matching.length === 1 ? matching[0].title : '';
-        files.push({ key: 'S' + index, path: file, test: title || target.file,
-          before: newFile ? undefined : before, after, expected: expectedByPlan(task.plan, title, file) });
-      }
-      const paths = files.map(f => f.path);
-      // Persist the evidence first so a restart immediately after git commits cannot hide the update.
-      await this.#save(ctx, current => ({ ...current, snapshot_update: { ...attempt, files } }));
-      try {
-        await gitRun('add', '--', ...paths);
-        await gitRun('commit', '--only', '-m', 'Update screenshots for the intended change', '--', ...paths);
-      } catch (error) {
-        await this.#save(ctx, current => ({ ...current, snapshot_update: attempt }));
-        throw new Error('the commit failed: ' + firstLine(error));
-      }
-      const commit = await gitRun('rev-parse', 'HEAD');
-      await this.#save(ctx, current => ({ ...current, snapshot_update: { ...attempt, commit, files } }));
-      await run('confirm', commands.confirm, 'these tests still fail after the update');
-      if ((await status()).length) throw new Error('the confirmation changed files in the task copy');
-      const output = await run('full', command, 'the full check still fails after the update');
-      if ((await status()).length) throw new Error('the full check changed files in the task copy');
-      restore = false;
-      const detail = `Foreman updated ${files.length} screenshot${files.length === 1 ? '' : 's'} to match this change (${files.filter(f => !f.expected).length} not mentioned in the plan). Check them on Changes before Accept.`;
-      await this.#save(ctx, current => ({ ...current, snapshot_update: { ...attempt, state: 'done', commit, files } }));
-      await this.#event(ctx.id, 'screenshots-updated', detail, { gate: gate.key, commit });
-      return { detail, output };
-    } catch (error) {
-      signal.throwIfAborted();
-      let reason = firstLine(error);
-      let inspect = false;
-      if (restore) try {
-        // The copy was clean at entry. Restore tracked paths and remove newly generated files only.
-        for (const entry of await status()) {
-          const file = entry.slice(3);
-          if (entry.startsWith('?? ')) await rm(join(root, file), { force: true });
-          else {
-            await gitRun('restore', '--source=HEAD', '--staged', '--worktree', '--', file);
-          }
-        }
-      } catch (cleanup) { inspect = true; reason += '. Could not restore the task copy: ' + firstLine(cleanup); }
-      return this.#stopScreenshots(ctx, gate.key, reason, activeLog, inspect);
-    }
-  }
+  #screenshotHost() { return { store: this.store, save: this.#save.bind(this), move: this.#move.bind(this), event: this.#event.bind(this), shell: this.#shell.bind(this) }; }
+  async #refreshScreenshotEvidence(ctx: Context, task: Task): Promise<Task> { return refreshScreenshotEvidence(this.#screenshotHost(), ctx, task); }
+  async #stopScreenshots(ctx: Context, gate: string, reason: string, log?: string, inspect = false): Promise<never> { return stopScreenshots(this.#screenshotHost(), ctx, gate, reason, log, inspect); }
+  async #updateScreenshots(ctx: Context, task: Task, gate: Gate, cwd: string, command: string, log: string, failures: ReturnType<typeof sortFailures>, tests?: TestRun) { return updateScreenshots(this.#screenshotHost(), ctx, task, gate, cwd, command, log, failures, tests); }
   async #baselineProblems(ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string }> { return baselineProblems(this.#checkHost(), ctx, project, task, gate, files, log, origin, at, tests, failed, exactCommand); }
 }
 
