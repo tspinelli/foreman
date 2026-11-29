@@ -128,7 +128,6 @@ export function projectFile(value: any, catalog?: ModelCatalog): asserts value i
   if (value.model_rules !== undefined) validFile(modelRules(value.model_rules, catalog), 'project');
   if (value.model_rules_small !== undefined) validFile(modelRules(value.model_rules_small, catalog), 'project');
   validFile(value.keep_local_base === undefined || typeof value.keep_local_base === 'boolean', 'project');
-  validFile(value.overlap_hold === undefined || ['strict', 'balanced', 'off'].includes(value.overlap_hold), 'project');
   validFile(value.checks_one_at_a_time === undefined || typeof value.checks_one_at_a_time === 'boolean', 'project');
   const trial = value.effort_trial;
   validFile(trial === undefined || object(trial) && ['plan', 'code', 'review'].includes(trial.step) && date(trial.started) && (trial.category === undefined || isCategory(trial.category)) &&

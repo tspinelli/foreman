@@ -363,7 +363,7 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'overlap_hold', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'share_agents', 'try', 'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days', 'fast_lane']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'share_agents', 'try', 'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days', 'fast_lane']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
       if (input.auto_tune !== undefined) {
@@ -378,7 +378,6 @@ export class ForemanStore {
       if (candidate.release_checks !== undefined && (!Array.isArray(candidate.release_checks) || candidate.release_checks.some((cmd: unknown) => typeof cmd !== 'string'))) throw new ForemanError('Extra release checks must be a list of commands.');
       if (candidate.project_map !== undefined && typeof candidate.project_map !== 'boolean') throw new ForemanError('Choose whether to keep a project map.');
       if (candidate.keep_local_base !== undefined && typeof candidate.keep_local_base !== 'boolean') throw new ForemanError('Choose whether to keep your local branch up to date.');
-      if (candidate.overlap_hold !== undefined && !['strict', 'balanced', 'off'].includes(candidate.overlap_hold)) throw new ForemanError('Choose when tasks should wait for shared files.');
       if (candidate.checks_one_at_a_time !== undefined && typeof candidate.checks_one_at_a_time !== 'boolean') throw new ForemanError('Choose whether to run checks one at a time.');
       if (candidate.gates !== undefined && !gatePolicy(candidate.gates)) throw new ForemanError('Enter gate commands as text and test files as project-relative paths.');
       if (candidate.share_agents !== undefined && !validFileAccess(candidate.share_agents)) throw new ForemanError('Choose an access setting for each project file.');

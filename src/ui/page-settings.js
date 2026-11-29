@@ -150,7 +150,7 @@ export const settings = {
         </div>`)}
         ${panel("mac", `<div class="card form"><div id="machine-reading">${machineReading(this.machine)}</div>
           <div class="actions"><button type="button" class="quiet" id="machine-refresh">Refresh readings</button><button type="button" class="quiet" id="machine-apply" ${suggestion ? "" : "hidden"}>Apply both suggested limits</button></div>
-          ${settingRow("scheduler", "Scheduler", "The old scheduler uses the limits below. The new scheduler uses available cores and memory. Switch after one clean day of shadow comparison. A change applies to the next job.", select("scheduler", `<option value="old" ${d.scheduler !== "new" ? "selected" : ""}>Old scheduler</option><option value="new" ${d.scheduler === "new" ? "selected" : ""}>New scheduler</option>`))}
+          ${settingRow("scheduler", "Scheduler", "The old scheduler uses the limits below. The new scheduler uses available cores and memory. A change applies to the next job.", select("scheduler", `<option value="old" ${d.scheduler !== "new" ? "selected" : ""}>Old scheduler</option><option value="new" ${d.scheduler === "new" ? "selected" : ""}>New scheduler</option>`))}
           <div id="machine-limits" class="form">
             ${limit("conc", "Tasks at once", "Choose how many tasks run together. Chat can still reply while tasks wait.", [1, 2, 3, 4, 5, 6], d.concurrency ?? 3, suggestion?.concurrency)}
             ${limit("heavy-jobs", "Heavy jobs at once", "Builds, installs and checks share these slots. A release uses them exclusively.", [1, 2, 3], d.heavy_at_once ?? 1, suggestion?.heavy_at_once)}

@@ -53,7 +53,7 @@ import { providerState, usableRule, recordProviderProbe, providerName, routingSt
 import { modelCatalog } from '../core/models.ts';
 import { planTests, baselineCommand, cleanTree, passedTree, parallelFiles, testDetails, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
 import { cannotRun, fullSuitePassed, problemLines, retryLegacyCheck, sortedFix, testFailure, unknownBaseline } from './checks.ts';
-export { cannotRun, expectedMinutes, overlapHold, problemLines };
+export { cannotRun, problemLines };
 import { sortFailures, updateCommands, expectedByPlan } from './snapshots.ts';
 import { recordTestUpdates } from './test-updates.ts';
 import { testRisks } from './test-risk.ts';
@@ -65,7 +65,6 @@ import { acceptRuling, applyRulings, arbitrate, arbiterScope, authorRun, digest,
 import { runPageCheck, savePageCheck, type WithDemo } from './screenshot.ts';
 import { baseCheckLandingQueue, firstLine, gatesForChecking, Interrupted, landBatch, landTask, landingCheckWait, landingKey, landingQueuedAt, revertLandingProblem, compatibleLandingTargets, type Check } from './landing.ts';
 import { FeatureUpdates, taskBase, taskForkPoint, waitingForFeatureUpdate } from './feature-updates.ts';
-import { expectedMinutes, overlapHold, overlapShared } from './overlap.ts';
 import { baseHead, ensureWorktree, copyBranch, git, hasChanges, taskHasChanges, changedFilesFrom, checkAbsorbedWork, TaskRangeError, unlandedFiles, diff, diffBetween, reviewFingerprint, workdir, snapshot, changedFiles, diffStats } from './git.ts';
 import { planFindings, plannedAreas, fileList, npmSpec, podfileLockPaths, object, batchPlan, researchReport } from '../core/validation.ts';
 import { renderResearch } from '../core/research.ts';
@@ -443,23 +442,6 @@ export class Worker {
           }
           continue;
         }
-        const project = task.state === 'queued' && task.files?.length ? await this.store.getProject(task.project) : undefined;
-        const hold = modern ? undefined : overlapHold(task, scheduled, project);
-        if (hold) { shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', `Waiting for shared files with ${hold.task}.`);
-          if (task.overlap?.task !== hold.task || task.overlap.why !== hold.why || JSON.stringify(task.overlap.files) !== JSON.stringify(hold.files)) {
-            const blocker = scheduled.find(other => other.id === hold.task)!;
-            const recent = tasks.filter(other => other.project === task.project && other.state === 'done')
-              .sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 20);
-            const [current, ...history] = await Promise.all([blocker, ...recent].map(async other => ({
-              runs: await this.store.readRuns(other.id), events: await this.store.readEvents(other.id),
-            })));
-            hold.expected_minutes = expectedMinutes(blocker, current, history);
-            hold.since = new Date().toISOString();
-            const saved = await this.store.updateTask(task.id, current => current.overlap_ok || current.backlog || current.state !== 'queued' ? current : { ...current, overlap: hold });
-            if (saved.overlap?.since === hold.since) await this.#event(task.id, 'overlap-wait', `Waiting for ${hold.task}: ${hold.why}. About ${hold.expected_minutes} more minutes.`);
-          }
-          continue;
-        }
         if (task.overlap) {
           await this.store.updateTask(task.id, current => ({ ...current, overlap: undefined }));
           await this.#event(task.id, 'overlap-clear', 'The shared files no longer require a wait.');
@@ -501,7 +483,7 @@ export class Worker {
         this.#taskWaits.delete(task.id);
         if (held) await this.store.activity(task.id, 'Starting this task.', true);
         if ((await this.store.readSettings()).scheduler === 'new') { this.#pass.request(); break; }
-        await this.#launch(task, busy ? 0 : undefined, overlapShared(task, scheduled));
+        await this.#launch(task, busy ? 0 : undefined);
         if (task.state === 'queued' && this.#active.has(task.id)) scheduled.unshift({ ...task, state: 'running' });
         this.#nextStart = Date.now() + (settings.worker?.stagger_ms ?? 2500);
       }
