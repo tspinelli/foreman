@@ -346,7 +346,7 @@ label.attach { cursor: pointer; color: var(--accent); }
 .chip { display: inline-flex; align-items: center; gap: 0.15rem; padding: 0 0.15rem 0 0.55rem; border: 1px solid var(--code-line); border-radius: 999px; background: var(--code-bg); }
 .chip button.quiet { padding: 0 0.35rem; min-height: 0; line-height: 1.4; }
 .files .chip button.quiet { flex: none; min-width: var(--s5); min-height: var(--s5); }
-.prose pre.log { max-height: 24rem; overflow: auto; }
+pre.log { max-height: 24rem; max-width: 100%; overflow: auto; }
 /* Context files stay readable without making the whole page a transcript. */
 #context-body { overflow-wrap: anywhere; }
 #context-notice:empty { margin: 0; }
