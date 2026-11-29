@@ -184,7 +184,10 @@ async function machineBudget(store: ForemanStore): Promise<SchedulerBudget> {
   };
 }
 
-export function liveScheduler(store: ForemanStore, budget = () => machineBudget(store)) {
+let reader = machineBudget;
+export function setSchedulerMachineReader(fn = machineBudget) { reader = fn; }
+
+export function liveScheduler(store: ForemanStore, budget = () => reader(store)) {
   let scheduler = schedulers.get(store);
   if (!scheduler) {
     let expiry: ReturnType<typeof setTimeout> | undefined;

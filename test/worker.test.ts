@@ -10,11 +10,12 @@ import { SelfUpdate } from '../src/server/self-update.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
 import { unlandedFiles } from '../src/worker/git.ts';
-import { liveScheduler, SchedulerAdmission } from '../src/worker/scheduler-admission.ts';
+import { liveScheduler, SchedulerAdmission, setSchedulerMachineReader } from '../src/worker/scheduler-admission.ts';
 import { flushShadow } from '../src/worker/scheduler-shadow.ts';
 import { acquireBuildSlot, checkAdmission, reserveTryStart } from '../src/worker/build-queue.ts';
 import { machineJobs } from '../src/worker/machine-jobs.ts';
 import { fixture, until, ownerCount } from './worker-fixture.ts';
+import { idleSchedulerReading } from './process-fixture.ts';
 
 test('research saves its confidence, method and files alongside its sources', async t => {
   const f = await fixture(t);
@@ -736,6 +737,39 @@ test('scenario: large release and Build gate jobs start on a smaller Mac, with o
   pressure = 'normal';
   releaseStart();
   await (await check)();
+});
+
+test('scenario: a busy Mac reading holds a new-scheduler check and says why', async t => {
+  const { store } = await fixture(t);
+  const controller = new AbortController();
+  t.after(() => { controller.abort(); setSchedulerMachineReader(idleSchedulerReading); });
+  setSchedulerMachineReader(async () => ({ cores: 0, memory: 16, hold: 'The Mac is busy (warn memory pressure).' }));
+  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
+  const waiting = Promise.withResolvers<string>();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+  const check = acquireBuildSlot('check for trial-0001', signal, undefined, {
+    kind: 'task-check', shadow: { store, project: 'trial', kind: 'test' }, onWait: waiting.resolve,
+  });
+  assert.match(await Promise.race([waiting.promise, check.then(async release => {
+    await release();
+    throw new Error('The check started while the Mac was busy.');
+  })]), /busy/);
+  setSchedulerMachineReader(idleSchedulerReading);
+  const release = await check;
+  try { assert.equal(release.modern, true); }
+  finally { await release(); }
+});
+
+test('scenario: an idle Mac reading starts a new-scheduler check at once', async t => {
+  const { store } = await fixture(t);
+  t.after(() => setSchedulerMachineReader(idleSchedulerReading));
+  await store.writeSettings({ ...await store.readSettings(), scheduler: 'new' });
+  const release = await acquireBuildSlot('check for trial-0001', AbortSignal.timeout(5000), undefined, {
+    kind: 'task-check', shadow: { store, project: 'trial', kind: 'test' },
+    onWait: reason => assert.fail('The idle Mac reported a wait: ' + reason),
+  });
+  try { assert.equal(release.modern, true); }
+  finally { await release(); }
 });
 
 test('scenario: changing resource readings produce one plain wait message per reason', async t => {
