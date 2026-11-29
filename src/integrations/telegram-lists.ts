@@ -4,8 +4,6 @@ import { overlapHold, type Worker } from '../worker/index.ts';
 import { modelRule } from '../worker/config.ts';
 
 export type Live = ReturnType<Worker['live']>;
-export const kinds = ['running', 'needs', 'backlog', 'next', 'status'] as const;
-export type Kind = typeof kinds[number];
 export function parseRequest(input: string): { kind: 'status' | 'card'; arg: string } | undefined {
   const command = /^\/(status|task)(?:@\w+)?(?:\s+([\s\S]+))?$/.exec(input.trim());
   if (command) return { kind: command[1] === 'task' ? 'card' : 'status', arg: command[2]?.trim().toLowerCase() || '' };
@@ -24,7 +22,6 @@ export function scope(projects: Project[], filter: string, topic?: string) {
   }
   return [];
 }
-const rank = (a: Task, b: Task) => (a.rank ?? Infinity) - (b.rank ?? Infinity);
 export const inBacklog = (t: Task) => !!t.backlog && ['inbox', 'queued'].includes(t.state);
 const workingState = (t: Task) => ['inbox', 'planning', 'queued', 'running', 'checking', 'landing'].includes(t.state);
 export async function collect(store: ForemanStore, projects: Project[], live?: Live, visible = projects) {
@@ -67,51 +64,32 @@ export async function collect(store: ForemanStore, projects: Project[], live?: L
   const working = tasks.filter(t => active.has(t.id) && workingState(t));
   const since = new Map(await Promise.all(working.map(async t => [t.id, Date.parse((await store.readEvents(t.id)).findLast(e => e.data.to === t.state)?.t ?? t.created)] as const)));
   working.sort((a, b) => since.get(a.id)! - since.get(b.id)!);
-  const waiting = [...tasks].reverse().sort(rank).filter(t => workingState(t) && !active.has(t.id) && !inBacklog(t));
-  const backlog = tasks.filter(inBacklog).sort((a,b) => rank(a,b) || a.created.localeCompare(b.created));
   const priority = ['stuck', 'questions', 'decision', 'plan-ready', 'ready'];
   const needs = tasks.filter(t => t.needs_you || t.state === 'stuck').sort((a,b) => priority.indexOf(a.state) - priority.indexOf(b.state) || a.updated.localeCompare(b.updated));
-  return { dependencyFor, reason, working, waiting, backlog, needs, since, free, capacity, off: !live || live.closed };
+  return { reason, working, needs, since, off: !live || live.closed };
 }
 
 type Board = Awaited<ReturnType<typeof collect>>;
 type Section = [string, Task[], (t: Task) => string];
-export function render(kind: Kind, board: Board, projects: Project[], requested: number, escape: (s: string) => string) {
-  const { working, waiting, needs, backlog, reason } = board;
+export function render(board: Board, projects: Project[]) {
+  const { working, needs } = board;
   const running: Section = ['Working now', working, t => (t.state === 'inbox' ? 'planning' : t.state === 'queued' ? 'running' : t.state) + ', ' + Math.max(0, Math.floor((Date.now() - board.since.get(t.id)!) / 60000)) + ' min'];
-  const queue: Section = ['Waiting to start', waiting, t => reason(t) || 'about to start'];
   const owner: Section = ['Needs you', needs, t => t.title + ' — ' + (t.needs_you_reason || t.state)];
-  const saved: Section = ['Backlog', backlog, t => t.size + ' · ' + t.title + ' — ' + (reason(t) || 'ready to start')];
-  const next: Section = ['Next', waiting.filter(t => !reason(t)), t => 'starts next · ' + t.title];
-  const canStart: Section = ['Could start now from the backlog', backlog.filter(t => !reason(t)), saved[2]];
-  const held: Section = ['Waiting to start', waiting.filter(t => reason(t)), queue[2]];
-  const sections = { running: [running, queue], needs: [owner], backlog: [saved], next: [next, held, canStart], status: [running, owner] }[kind];
-  const total = sections.reduce((n,s) => n + s[1].length, 0);
-  const pages = kind === 'status' ? 1 : Math.max(1, Math.ceil(total / 10));
-  const page = Math.max(0, Math.min(requested, pages - 1));
-  const lines: string[] = [], items: Task[] = [];
+  const lines: string[] = [];
   if (board.off) lines.push("Foreman isn't running tasks right now. Its worker is off on the Mac.");
-  else if (kind === 'next') lines.push(board.free ? board.free + ' task slots free.' : 'All ' + board.capacity + ' slots busy. The next task starts when one finishes.');
-  let offset = 0;
-  for (const [heading, tasks, detail] of sections) {
-    const rows = kind === 'status' ? tasks.slice(0, 3) : tasks.filter((_,i) => Math.floor((i + offset) / 10) === page);
-    offset += tasks.length;
-    if (!rows.length && tasks.length) continue;
-    lines.push((kind === 'status' ? heading : '<b>' + heading + '</b>') + ' (' + tasks.length + ')');
+  for (const [heading, tasks, detail] of [running, owner]) {
+    const rows = tasks.slice(0, 3);
+    lines.push(heading + ' (' + tasks.length + ')');
     if (!tasks.length) lines.push('None.');
     const groups = Map.groupBy(rows, t => t.project);
     for (const [id, group] of groups) {
       if (projects.length > 1) {
-        const name = escape(projects.find(p => p.id === id)!.name.slice(0, 80));
-        lines.push(kind === 'status' ? name : '<b>' + name + '</b>');
+        lines.push(projects.find(p => p.id === id)!.name.slice(0, 80));
       }
       for (const t of group) {
-        lines.push(escape(t.id + ' ' + detail(t).replace(/\s+/g,' ').slice(0, kind === 'status' ? 130 : 220)));
-        items.push(t);
+        lines.push(t.id + ' ' + detail(t).replace(/\s+/g,' ').slice(0, 130));
       }
     }
   }
-  if (pages > 1) lines.push('Page ' + (page + 1) + ' of ' + pages + (total > (page+1)*10 ? ' · and ' + (total-(page+1)*10) + ' more' : ''));
-  if (kind !== 'status') lines.push('<i>Updated ' + new Date().toLocaleTimeString() + '</i>');
-  return { text: lines.join('\n'), items, pages, page };
+  return lines.join('\n');
 }

@@ -126,7 +126,7 @@ function uiSnapshot(dir: string) {
 export function createServer(store: ForemanStore, options: { intake?: typeof inferIntake; uiDir?: string; jira?: Jira; telegram?: Telegram; trying?: TryManager; releases?: ReleaseManager; worker?: Worker; workerEnabled?: boolean; loginItem?: LoginItemOptions; models?: ModelOptions; selfUpdate?: SelfUpdate } = {}): Server {
   const intake = options.intake ?? inferIntake;
   const jira = options.jira ?? new Jira(store);
-  const telegram = options.telegram ?? new Telegram(store, jira, { intake });
+  const telegram = options.telegram ?? new Telegram(store, jira);
   const releases = options.releases ?? new ReleaseManager(store, jira);
   if (options.worker) options.worker.releasing = () => releases.alive;
   const taskStepRunning = (id: string) => {
