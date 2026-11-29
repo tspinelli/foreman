@@ -1,0 +1,239 @@
+import { syncBuildCopy, verifyBuildTree, buildSpeed, saveBuild, buildGatePatterns, nativeFingerprint } from './build-copy.ts';
+import { removeCopy, temporaryCopy } from './cleanup.ts';
+import { requireTestsTime, releaseTaskSlotWait, timeProcess } from './task-budget.ts';
+import { shareFiles } from '../core/shared.ts';
+import { prepareCopy, buildDirectory } from './preparation.ts';
+import { MachineStillBusy, observeCheck, retryBusyCheck } from './machine.ts';
+import { acquireBuildSlot, type BuildRelease } from './build-queue.ts';
+import { findBuilds, stopCommand } from './command.ts';
+import { rm, open, stat, readFile, readdir, symlink, realpath, mkdir } from 'node:fs/promises';
+import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import type { ForemanStore, Project, Task, Gate } from '../core/index.ts';
+import { subscriptionEnvironment, processIdentity } from './runner.ts';
+import { confirmNodeFailures, failedRetry, refreshQueuedTests, busyTestDetail, type Confirmation } from './test-isolation.ts';
+import { stageCommand, checkJob } from './stage-command.ts';
+import { baselineCommand, failedTestFiles, testSlot, serialTestOutput, type TestRun } from './related-tests.ts';
+import { cannotRun, problemLines, retryLegacyCheck } from './checks.ts';
+import { commandDir, gateCommand, gateScope } from './config.ts';
+import { firstLine, Interrupted, landingCheckWait } from './landing.ts';
+import { git, workdir } from './git.ts';
+import type { Context, CheckOrigin } from './index.ts';
+
+interface CheckHost {
+  store: ForemanStore;
+  task(ctx: Context): Promise<Task>;
+  save(ctx: Context, update: (task: Task) => Task): Promise<Task>;
+  event(id: string, type: string, text: string, data?: Record<string, unknown>): Promise<void>;
+  closed(): boolean;
+}
+
+export const buildCommand = (command: string, project?: Project) => (Boolean(command) && project?.build_gate?.command.trim() === command) || project?.try?.some(target => target.full === command) || /\b(?:xcodebuild|gradlew?|pod)\b|\b(?:expo|react-native)\s+(?:run:|run-)|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:build[\w:-]*|ios|android|sim[-\w]*)\b|\bjust\s+(?:sim[-\w]*|ios|android|build[-\w]*)/.test(command);
+
+export async function shell(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, clearBy?: number, gateBuild = false, tests?: TestRun, isolate = false, testsGate = false) {
+  let result: { exit: number; output: string; busy: boolean; at?: string; ms?: number; commit?: string } | undefined;
+  const task = await host.task(ctx), project = await host.store.getProject(task.project);
+  if (testsGate) requireTestsTime(ctx, task);
+  const node = tests?.node, native = gateBuild || !node && buildCommand(command, project);
+  const testSlotInfo = !isolate && !native ? testSlot(tests, command, project) : undefined;
+  const refreshTests = !isolate && !native ? refreshQueuedTests(tests, command, project) : undefined;
+  const taskRoot = native && task.worktree ? await realpath(task.worktree) : undefined;
+  const taskRelative = taskRoot ? relative(taskRoot, await realpath(cwd)) : undefined;
+  const useBuildCopy = taskRelative !== undefined && taskRelative !== '..' && !taskRelative.startsWith('..' + sep) && !isAbsolute(taskRelative);
+  // Playwright can write a missing baseline while reporting a failure. An ordinary retry must see the same inputs.
+  const watchMissing = !native && /\b(?:playwright test|(?:npm|pnpm|yarn) run)\b/.test(command) && !command.includes('--update-snapshots');
+  const untrackedSnapshots = async () => (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', ':(glob)**/*-snapshots/**/*'], signal)).split('\0').filter(Boolean);
+  let copyRoot: string | undefined, processPid: number | undefined, commit: string | undefined;
+  let release: BuildRelease | undefined;
+  let clean = false, buildStarted = 0, attemptStarted = 0;
+  let fingerprint: Awaited<ReturnType<typeof nativeFingerprint>> | undefined;
+  const releaseAbort = new AbortController();
+  const signal = gateBuild ? AbortSignal.any([ctx.controller.signal, releaseAbort.signal]) : ctx.controller.signal;
+  const buildDir = await buildDirectory(host.store, project);
+  if (log) await mkdir(dirname(log), { recursive: true });
+  const beforeSnapshots = watchMissing ? new Set(await untrackedSnapshots()) : undefined;
+  const file = log ? await open(log, 'w') : undefined;
+  let writes = Promise.resolve();
+  const output = (chunk: string) => { if (file) writes = writes.then(async () => { await file.write(chunk); }); };
+  try {
+    ctx.building ??= Date.now();
+    release = await acquireBuildSlot(ctx.id, ctx.controller.signal, undefined, {
+      shadow: { store: host.store, project: project.id, kind: native ? 'build' : command === project.gates?.types ? 'typecheck' : 'test', rank: origin === 'task-check' ? 2 : 1 }, kind: origin, checkScope: host.store.root, recovery: ctx.epoch, preserveOnAbort: () => host.closed(), label: (native ? 'a build for ' : 'a check for ') + ctx.id,
+      project: native ? undefined : project.id,
+      tests: testSlotInfo, refreshTests, resource: native || project.checks_one_at_a_time ? buildDir : undefined,
+      onWait: (reason, _holder, kind) => host.store.activity(ctx.id, (kind === 'queue' ? landingCheckWait(origin, task.landing?.checks_pending) : undefined) ?? reason, true, kind),
+    });
+    if (refreshTests) command = tests!.command;
+    releaseTaskSlotWait(ctx);
+    if (gateBuild) {
+      signal.throwIfAborted();
+      attemptStarted = Date.now();
+      if (!useBuildCopy) throw new Error("Foreman needs a task copy before it can run the Build gate.");
+    }
+    await host.store.activity(ctx.id, 'Running ' + (native ? 'the build.' : 'the check.'), true);
+    if (native) {
+      const markers = (await host.store.listTasks()).filter(other => other.project === project.id && other.id !== task.id).map(other => other.trying ?? {});
+      const leftovers = await findBuilds(buildDir, markers);
+      for (const leftover of leftovers.filter(build => build.owned)) await stopCommand(leftover.pid);
+      if (leftovers.some(build => !build.owned)) throw new Error(`A leftover build is holding this project's build folder: ${leftovers.filter(build => !build.owned).map(build => `${build.pid}: ${build.command}`).join('\n')}`);
+      if (useBuildCopy) {
+        clean = (await buildSpeed(host.store, project)).next.clean;
+        const snapshot = await syncBuildCopy(host.store, project, task, signal), { copy } = snapshot;
+        await prepareCopy(host.store, project, copy, { slotHeld: true, slot: release, signal, taskId: gateBuild ? undefined : ctx.id, log: async text => { output(text + '\n'); } });
+        await verifyBuildTree(copy, snapshot, signal);
+        if (gateBuild) {
+          const tree = await git(copy, ['rev-parse', 'HEAD^{tree}'], signal);
+          commit = snapshot.commit + (tree === snapshot.tree ? '' : '-dirty');
+          fingerprint = await nativeFingerprint(project, { name: 'build gate', full: command, native: buildGatePatterns }, copy, signal);
+        }
+        copyRoot = await realpath(copy);
+        cwd = join(copyRoot, taskRelative!);
+        buildStarted = Date.now();
+      }
+      if (!command.includes('-derivedDataPath')) command = command.replace(/(^|[;&|]\s*)(\s*(?:xcrun\s+)?(?:[^\s;&|]*\/)?xcodebuild)\b/, '$1$2 -derivedDataPath "$FOREMAN_BUILD_DIR"');
+    }
+    const testOutput = serialTestOutput(release, output, Boolean(!isolate && !native && (testSlot(tests, command, project)?.cores ?? 0) > 1));
+    result = await observeCheck(() => stageCommand(host.store, ctx.id, command, {
+      cwd, signal, slot: release, job: checkJob(host.store, project.id, command, { native, typecheck: command === project.gates?.types, landing: origin !== 'task-check', parallelFiles: isolate ? 1 : testSlotInfo?.cores }), stdout: testOutput.write, stderr: output, onRunning: timeProcess(ctx, task, () => host.closed() && ctx.controller.signal.aborted, testsGate),
+      env: { ...subscriptionEnvironment(), FOREMAN_BUILD_DIR: buildDir, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false', CI: '1' },
+      onSpawn: async pid => {
+        processPid = pid;
+        const process = { pid, identity: await processIdentity(pid) };
+        await host.save(ctx, task => {
+          if (ctx.parallelParent) (task.worker!.verify_processes ??= []).push(process);
+          else task.worker!.process = process;
+          return task;
+        });
+      },
+    }, origin, tests?.command === command && !isolate ? tests : undefined), Boolean(node));
+    await testOutput.settled();
+    signal.throwIfAborted();
+    if (!gateBuild && buildStarted && result.exit === 0) await saveBuild(host.store, project, 'configured check', Date.now() - buildStarted, clean);
+  } catch (error) {
+    if (ctx.controller.signal.aborted) throw ctx.controller.signal.reason;
+    if (releaseAbort.signal.aborted) return { exit: 1, output: '', busy: false, releaseInterrupted: true as const };
+    if (error instanceof MachineStillBusy) throw error;
+    const outputText = error instanceof Error ? error.message : String(error); output(outputText + '\n');
+    result = { exit: 1, output: outputText, busy: false };
+  } finally {
+    try {
+      if (gateBuild && attemptStarted && result && !signal.aborted) {
+        const at = new Date().toISOString(), ms = Date.now() - (buildStarted || attemptStarted), ok = result.exit === 0;
+        await host.save(ctx, current => ({ ...current, build_runs: [...(current.build_runs ?? []), { at, ms, ok }] }));
+        if (ok) await saveBuild(host.store, project, 'build gate', ms, clean, fingerprint);
+        Object.assign(result, { at, ms, commit });
+      }
+    } finally {
+      try { await release?.(); }
+      finally {
+        releaseTaskSlotWait(ctx);
+        await writes.finally(() => file?.close());
+        await host.save(ctx, task => {
+          if (ctx.parallelParent) task.worker!.verify_processes = task.worker!.verify_processes?.filter(process => process.pid !== processPid);
+          else delete task.worker!.process;
+          return task;
+        }).catch(() => {});
+      }
+    }
+  }
+  await host.task(ctx);
+  const text = log ? await readFile(log, 'utf8') : result!.output;
+  if (beforeSnapshots && result!.exit && text.includes("A snapshot doesn't exist at ")) {
+    const missing = new Set([...stripVTControlCharacters(text).matchAll(/^[ \t]*Error: A snapshot doesn't exist at (.+?)(?:, writing actual\.|\.)[ \t]*\r?$/gm)].map(m => resolve(cwd, commandDir(command) ?? '.', m[1])));
+    for (const file of await untrackedSnapshots()) {
+      const path = resolve(cwd, file);
+      if (!beforeSnapshots.has(file) && missing.has(path) && await realpath(path) === path) await rm(path);
+    }
+  }
+  // Callers normalize diagnostics against the task roots; keep subdirectory paths intact.
+  return { ...result!, releaseInterrupted: false as const, output: copyRoot ? text.replaceAll(copyRoot + '/', taskRoot + '/') : text };
+}
+
+export async function runCheck(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, origin: CheckOrigin, subject = 'The check', tests?: TestRun, confirmFiles = true, onFailure?: () => Promise<void>, testsGate = false) {
+  try {
+    const result = await retryBusyCheck(async (retry, clearBy) => {
+      const output = await shell(host, ctx, retry && tests?.refreshIsolation ? tests.command : command, cwd, retry ? log.replace(/\.log$/, '-rerun.log') : log, origin, clearBy, false, retry && tests ? { ...tests, refreshIsolation: undefined } : tests, false, testsGate);
+      if (output.exit && onFailure) { await onFailure(); ctx.controller.signal.throwIfAborted(); }
+      return output;
+    },
+      ctx.controller.signal, async reason => { ctx.building ??= Date.now(); await host.store.activity(ctx.id, reason, true, 'machine'); }, output => !tests || Boolean(tests.node && (!confirmFiles || !failedTestFiles(tests, output, cwd).length)), async () => true);
+    if (result.load_related) {
+      const retry = result.load_related;
+      if (!retry.retried && origin === 'task-check') throw new MachineStillBusy();
+      const text = retry.retried ? subject + ' failed while the Mac was busy. It ' + (retry.passed ? 'passed' : 'failed again') + ' on one retry.' : subject + ' failed and the Mac was still busy after 10 minutes. Foreman skipped the retry.';
+      await host.event(ctx.id, 'load-related-check', text, { load_related: retry });
+      return { ...result, detail: text + (tests?.node && retry.retried && retry.passed ? busyTestDetail : '') };
+    }
+    return { ...result, detail: '' };
+  } finally { releaseTaskSlotWait(ctx); }
+}
+
+export async function confirmProblems(host: CheckHost, ctx: Context, command: string, cwd: string, log: string, output: string, roots: string[], added: string[], baseline: string[], project: Project, origin: CheckOrigin, retried?: { exit: number; output: string }, tests?: TestRun, busy = false, testsGate = false): Promise<Confirmation> {
+  if (tests?.node && !retried) {
+    const result = await confirmNodeFailures(host.store, project.id, ctx.id, tests, output, cwd, roots, added, baseline, busy,
+      (retry, index) => shell(host, ctx, retry, cwd, log.replace('.log', '-rerun-' + index + '.log'), origin, undefined, false, tests, true, testsGate));
+    if (result.learned?.length) await host.event(ctx.id, 'tests-alone', 'Passed alone after failing in parallel on two calm runs: ' + result.learned.join(', '), { files: result.learned });
+    return result;
+  }
+  if (retried) return failedRetry(retried, tests?.node && busy ? problemLines(retried.output, roots) : added);
+  if (buildCommand(command, project)) return { confirmed: added.length ? added : problemLines(output, roots), flaky: [] };
+  const rerunCommand = tests ? baselineCommand(tests, failedTestFiles(tests, output, cwd), project.gates!.tests!) : retryLegacyCheck(command, output);
+  if (!rerunCommand) return { confirmed: added.length ? added : [firstLine(output) || 'The test command failed without identifying a test file.'], flaky: [] };
+  const rerun = await shell(host, ctx, rerunCommand, cwd, log.replace('.log', '-rerun.log'), origin, undefined, false, tests, false, testsGate);
+  if (rerun.exit && cannotRun(rerun.output)) return { confirmed: [firstLine(rerun.output)], flaky: [], cannotRun: true };
+  const problems = rerun.exit ? problemLines(rerun.output, roots) : [];
+  // Keep every re-run finding that is not on the baseline, including changed diagnostics.
+  const confirmed = problems.filter(line => !baseline.includes(line));
+  if (rerun.exit && !problems.length) confirmed.push('Command exited with status ' + rerun.exit + '.');
+  return { output: rerun.output, confirmed, flaky: added.filter(line => !problems.includes(line)) };
+}
+
+export async function baselineProblems(host: CheckHost, ctx: Context, project: Project, task: Task, gate: Gate, files: string[], log: string, origin: CheckOrigin, at: string, tests?: TestRun, failed?: string[], exactCommand?: string): Promise<{ problems: string[]; unusable?: string }> {
+  if (tests && !failed?.length) return { problems: [] };
+  const configured = exactCommand ?? tests?.command ?? gateCommand(project, gate, files).command ?? '';
+  if (!tests?.node && buildCommand(configured, project)) return { problems: [] };
+  const path = await temporaryCopy(host.store, project, 'baseline');
+  try {
+    await git(project.repo, ['worktree', 'add', '--detach', path, at], ctx.controller.signal);
+    const baseCwd = await workdir(path, project.subdir);
+    await shareFiles(project, path, text => host.event(ctx.id, 'share', text));
+    const taskCwd = await workdir(task.worktree!, project.subdir);
+    const taskRoot = await realpath(task.worktree!);
+    // Reuse setup's installed state, including workspace-root dependencies in monorepos.
+    const scope = gateScope(project.gates?.[gate.key] ?? '');
+    const dir = scope?.dir ?? commandDir(configured);
+    if (dir && !await stat(resolve(baseCwd, dir)).catch(() => undefined)) return { problems: [], unusable: 'The original revision has no ' + dir + ' directory.' };
+    if (dir) await workdir(baseCwd, dir);
+    for (let folder = dir ? await workdir(taskCwd, dir) : taskCwd; ; folder = dirname(folder)) {
+      const ignored = (await git(folder, ['status', '--porcelain', '--ignored', '--untracked-files=normal', '-z', '--', '.'], ctx.controller.signal))
+        .split('\0').filter(entry => entry.startsWith('!! ')).map(entry => entry.slice(3).replace(/\/$/, ''));
+      for (const name of await readdir(folder)) {
+        const source = join(folder, name);
+        if (name !== 'node_modules' && !ignored.includes(relative(taskRoot, source))) continue;
+        const target = join(path, relative(taskRoot, source));
+        try { await symlink(source, target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      }
+      if (folder === taskRoot) break;
+    }
+    const baseFiles: string[] = [];
+    for (const file of tests ? failed! : files) { try { await stat(join(baseCwd, file)); baseFiles.push(file); } catch {} }
+    const command = exactCommand ?? (tests ? baselineCommand(tests, baseFiles, project.gates!.tests!) : gateCommand(project, gate, baseFiles).command);
+    if (!command) return { problems: [] }; // Missing new files are not evidence of an existing failure.
+    const result = await runCheck(host, ctx, command, baseCwd, join(dirname(await host.store.taskFile(ctx.id)), 'runs', log.replace('.log', '-base.log')), origin, 'The check on the original revision', tests && { ...tests, refreshIsolation: undefined }, false, undefined, origin === 'task-check' && gate.key === 'tests');
+    // An unusable baseline can never prove the task's problems predate the change.
+    if (result.load_related?.retried === false) return { problems: [], unusable: result.detail };
+    const startupError = (line: string) => cannotRun(line)
+      || /(?:npm (?:err!|error) )?missing script:|(?:sh|bash|zsh): .*no such file or directory/i.test(line)
+      || /^\s*Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package) ['"](?:@playwright\/test|playwright(?:-core)?)(?:\/[^'"]*)?['"]/im.test(line);
+    if (result.exit && ([126, 127].includes(result.exit) || startupError(result.output))) {
+      return { problems: [], unusable: firstLine(result.output.split('\n').find(startupError) ?? result.output) };
+    }
+    return { problems: result.exit && !(tests?.node && result.busy) ? problemLines(result.output, [baseCwd, path, await realpath(path)]) : [] };
+  } catch (error) {
+    ctx.controller.signal.throwIfAborted();
+    if (error instanceof Interrupted) throw error;
+    return { problems: [], unusable: firstLine(error) };
+  } finally {
+    await removeCopy(host.store, project, { worktree: path, force: true });
+  }
+}
