@@ -29,6 +29,7 @@ test('report Git reads shared committed history without private file contents or
   stage('nested/config[local].txt', secret + '\n');
   stage('nested/colon:.env', secret + '\n');
   stage('nested/backslash\\.env', secret + '\n');
+  stage('nested/readme.txt', 'public nested file\n');
   stage('src.txt', 'public base\n');
   commit('first release');
   git(['-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'tag', '-a', '-m', 'release note', 'v1']);
@@ -48,7 +49,7 @@ test('report Git reads shared committed history without private file contents or
   git(['worktree', 'add', '--quiet', '--detach', '--no-checkout', worktree, head]);
   await writeFile(join(worktree, '.gitattributes'), 'src.txt filter=canary diff=canary\n');
   await writeFile(join(worktree, 'src.txt'), 'uncommitted edit\n');
-  const read = (...args: string[]) => researchGit(worktree, args, ['config[local].txt']);
+  const read = (...args: string[]) => researchGit(worktree, args, ['nested/config[local].txt']);
 
   const pathLog = await read('log', '--oneline', '-2', '--', 'src.txt');
   assert.match(pathLog, /first release/);
@@ -79,6 +80,16 @@ test('report Git reads shared committed history without private file contents or
   assert.match(await read('grep', '-n', '-e', 'public', 'v1'), /src\.txt:1:public base/);
   assert.equal(await read('grep', 'synthetic-history'), '');
   assert.match(await read('ls-tree', 'v1', '--', 'src.txt'), /blob .*src\.txt/);
+  for (const args of [
+    ['ls-tree', 'v1'], ['ls-tree', '-r', 'v1'], ['ls-tree', '-r', '--name-only', 'v1'],
+    ['show', 'v1:.'], ['show', 'v1:nested'], ['cat-file', '-p', 'v1:nested'],
+  ]) {
+    const output = await read(...args);
+    assert.doesNotMatch(output, /\.env|config\[local\]\.txt|colon:|backslash/i);
+    assert.match(output, args.at(-1) === 'v1:nested' ? /readme\.txt/ : /src\.txt/);
+    if (args[0] === 'show') assert.match(output, /^tree [^\n]+\n\n/);
+  }
+  await assert.rejects(read('show', 'v1', 'v1:nested'), /one folder at a time/);
   assert.equal(await read('cat-file', '-p', 'v1:src.txt'), 'public base\n');
   assert.equal(await read('describe', '--tags', 'v1'), 'v1\n');
   assert.equal(await read('merge-base', 'origin/main', 'HEAD'), head + '\n');

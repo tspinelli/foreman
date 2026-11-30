@@ -58,12 +58,19 @@ export async function researchGit(cwd: string, args: string[], withheld: string[
   if (!Object.hasOwn(options, name)) throw new Error(name ? `Git ${name} is not allowed. Report agents can only read history.` : 'Supply a read-only Git subcommand.');
   const command = name as Command;
   const privatePaths = withheld.map(path => posix.normalize(path).replace(/\/$/, '').toLowerCase());
+  const isPrivate = (value: string) => {
+    const path = posix.normalize(value.replaceAll('\\', '/')).toLowerCase();
+    return blocked(path) || privatePaths.some(name => (`/${path}/`).includes(`/${name}/`));
+  };
   const check = (value: string) => {
     for (const part of value.split(/[:=]/)) {
-      const path = posix.normalize(part.replaceAll('\\', '/')).toLowerCase();
-      if (blocked(path) || privatePaths.some(name => (`/${path}/`).includes(`/${name}/`))) throw new Error('That path is private and is not available to research.');
+      if (isPrivate(part)) throw new Error('That path is private and is not available to research.');
     }
   };
+  const filterTree = (output: string, prefix: string) => output.split('\n').filter(line => {
+    const name = line.slice(line.lastIndexOf('\t') + 1).replace(/\/$/, '');
+    return !name || (!name.startsWith('"') && !/[:=\\]/.test(name) && !isPrivate(posix.join(prefix, name)));
+  }).join('\n');
   const pathArgument = (path: string) => {
     check(path);
     const normal = posix.normalize(path);
@@ -109,7 +116,17 @@ export async function researchGit(cwd: string, args: string[], withheld: string[
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_PAGER: 'cat',
   };
-  const run = async (argv: string[]) => (await exec('git', [...gitOptions, ...argv], { cwd, env, signal, maxBuffer: 1_000_000 })).stdout;
+  const run = async (argv: string[], treeListing = false) => (await exec('git', [
+    ...gitOptions, ...(treeListing ? ['-c', 'core.quotePath=false'] : []), ...argv,
+  ], { cwd, env, signal, maxBuffer: 1_000_000 })).stdout;
+  const treePath = async (ref: string) => {
+    const colon = ref.indexOf(':');
+    if (colon === -1) return;
+    const type = await run(['cat-file', '-t', ref]).catch(() => {
+      throw new Error('Git could not read that history. Check the arguments and try again.');
+    });
+    if (type === 'tree\n') return ref.slice(colon + 1);
+  };
   const revision = async (ref: string, peel = '^{commit}') => {
     if (!ref || ref.includes(':') || ref.includes('@{')) throw new Error('Choose a committed revision, such as HEAD or a release tag.');
     const hash = await run(['rev-parse', '--verify', '--end-of-options', ref + peel]).catch(() => '');
@@ -124,7 +141,8 @@ export async function researchGit(cwd: string, args: string[], withheld: string[
       return hash; // Preserve annotated tags for show and cat-file.
     }
     const ref = await revision(operand.slice(0, colon));
-    return ref + ':' + pathArgument(operand.slice(colon + 1));
+    const path = pathArgument(operand.slice(colon + 1));
+    return ref + ':' + (path === '.' ? '' : path);
   };
   const range = async (operand: string, negation: boolean) => {
     if (operand.startsWith('^') && negation) return '^' + await revision(operand.slice(1));
@@ -146,6 +164,7 @@ export async function researchGit(cwd: string, args: string[], withheld: string[
   const pathsWithExclusions = () => ['--', ...paths, ...guarded];
   let argv: string[];
   let gitCommand: Command = command;
+  let treePrefix: string | undefined;
   switch (command) {
     case 'diff': {
       if (operands.length !== 2 && (operands.length !== 1 || !operands[0].includes('..'))) {
@@ -167,6 +186,11 @@ export async function researchGit(cwd: string, args: string[], withheld: string[
       if (selectsRefs) gitCommand = 'log';
       const refs = await resolveAll(operands, ref => selectsRefs || ref.includes('..') && !ref.includes(':') ? range(ref, false) : object(ref));
       if (!refs.length && !selectsRefs) refs.push(await revision('HEAD'));
+      for (const ref of refs) {
+        treePrefix = await treePath(ref);
+        if (treePrefix === undefined) continue;
+        if (refs.length !== 1) throw new Error('Show one folder at a time.');
+      }
       argv = [...historySafety, ...historyWalk, ...(selectsRefs ? ['--no-walk=unsorted', '--patch'] : []), ...flags, ...refs, ...pathsWithExclusions()];
       break;
     }
@@ -189,10 +213,12 @@ export async function researchGit(cwd: string, args: string[], withheld: string[
     case 'cat-file':
       if (flags.length !== 1 || operands.length !== 1 || delimiter !== -1) throw new Error('Supply one of -t, -s, -e or -p and one committed object.');
       argv = [...flags, await object(operands[0])];
+      if (flags[0] === '-p') treePrefix = await treePath(argv[1]);
       break;
     case 'ls-tree':
       if (operands.length > 1) throw new Error('Supply one committed revision, then optional paths after --.');
       argv = [...flags, await revision(operands[0] ?? 'HEAD'), '--', ...paths];
+      treePrefix = '';
       break;
     case 'tag':
     case 'branch':
@@ -209,7 +235,12 @@ export async function researchGit(cwd: string, args: string[], withheld: string[
     }
   }
   try {
-    const output = await run([gitCommand, ...argv]);
+    const output = await run([gitCommand, ...argv], treePrefix !== undefined);
+    if (treePrefix !== undefined) {
+      const headerEnd = command === 'show' && output.startsWith('tree ') ? output.indexOf('\n\n') : -1;
+      const entryStart = headerEnd === -1 ? 0 : headerEnd + 2;
+      return output.slice(0, entryStart) + filterTree(output.slice(entryStart), treePrefix);
+    }
     return command === 'merge-base' && flags.includes('--is-ancestor') ? 'The first revision is an ancestor.' : output;
   } catch (error) {
     if ((error as { code?: unknown }).code === 1) {
