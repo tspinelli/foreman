@@ -130,6 +130,13 @@ export const settings = {
         ${panel("agents", `<section class="card form" id="providers"><h3>AI providers</h3><div id="provider-rows" class="form">${providerRows(this.providers, d.ceilings)}</div>
           <div class="actions"><button type="button" class="quiet" id="models-refresh">Check for new models</button><span class="hint" id="model-list-status" role="status"></span></div></section>
           <section class="card form" id="global-model-table"></section>
+          <section class="card form"><h3>Deep review limits</h3>
+            <p class="hint">These limits apply to research tasks started with Deep review in every project.</p>
+            ${settingRow("deep-review-minutes", "Time limit (minutes)", "Enter the maximum time for one review.",
+              `<input id="deep-review-minutes" type="number" required min="1" step="1" value="${esc(d.deep_review_budget.minutes)}" aria-describedby="deep-review-minutes-help">`)}
+            ${settingRow("deep-review-tokens", "Token limit", "Enter the maximum number of tokens one review can use.",
+              `<input id="deep-review-tokens" type="number" required min="1" step="1" value="${esc(d.deep_review_budget.tokens)}" aria-describedby="deep-review-tokens-help">`)}
+          </section>
           <section class="card form" id="work"><div id="global-routing">${routingRows(this.providers)}</div>
             <details class="adv"><summary>When a task keeps failing</summary><div class="form">
               ${settingRow("retry-on", "Raise coding effort or switch models", "Move up one setting when a fix fails again or a task gets stuck twice for the same reason.", toggle("retry-on", !d.escalation?.off))}
@@ -273,6 +280,9 @@ export const settings = {
     this.unmount = () => clearInterval(timer);
     value("landing-batch-size", "mac", "landing_batch_size", number);
     value("test-files-at-once", "mac", "test_files_at_once", number);
+    for (const key of ["minutes", "tokens"]) {
+      field("deep-review-" + key, "agents", next => put({ deep_review_budget: { ...this.data.deep_review_budget, [key]: next } }), number);
+    }
     value("terminal-app", "mac", "terminal_app");
     value("map-stale-commits", "data", "map_stale_commits", number);
     value("map-stale-days", "data", "map_stale_days", number);

@@ -58,7 +58,7 @@ import { ReleaseManager } from '../worker/release.ts';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck, pickFolder, repoInit, findFolder } from '../core/repositories.ts';
-import { createProxySecret, publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
+import { createProxySecret, deepReviewBudget, publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
 import { Models } from '../core/models.ts';
 import type { ModelOptions } from '../core/models.ts';
 import { createServer as httpServer } from 'node:http';
@@ -655,8 +655,9 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       };
       if (view === 'branches') return send(res, { branches: await branchesFor() });
       if (view === 'project') {
-        const [rows, local_base, features] = await Promise.all([projectRows(), localBaseNotice(store, project).catch(() => null), listFeatures(store, project)]);
-        return send(res, { project: { name: project.name, base: project.base, release: Boolean(project.release), fast_lane: project.fast_lane, checks: project.checks, gates: project.gates, jira: project.jira }, ...rows, local_base, features });
+        const [rows, local_base, features, settings] = await Promise.all([projectRows(), localBaseNotice(store, project).catch(() => null), listFeatures(store, project), store.readSettings()]);
+        return send(res, { project: { name: project.name, base: project.base, release: Boolean(project.release), fast_lane: project.fast_lane, checks: project.checks, gates: project.gates, jira: project.jira },
+          ...rows, local_base, features, deep_review_budget: deepReviewBudget(settings) });
       }
       const [branches, share_access, local_base, build_speed, shared, taskRows, next_build, features] = await Promise.all([
         view === 'settings' ? undefined : branchesFor().catch(() => []),

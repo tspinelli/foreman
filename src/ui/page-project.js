@@ -1,7 +1,7 @@
 import { view, pdot, projectName, featuresModule, go, current, rememberDependencies, tnum, patch, remember, store, waitingRow, unreadFor, steady, row, recentRows, finishedRow } from "./app.js";
 import { compactStageRail } from "./stage-rail.js";
 import { imagePreview } from "./ui-helpers.js";
-import { esc, api, section, deepReviewLabel } from "./view-helpers.js";
+import { esc, api, section, deepReviewLabel, tokens } from "./view-helpers.js";
 
 function projectComposer(branchOptions) {
   return `<form class="composer" id="composer" autocomplete="off">
@@ -14,7 +14,7 @@ function projectComposer(branchOptions) {
       <fieldset class="task-kind"><legend>I'd like to</legend><div class="task-kind-options"><label><input type="radio" name="c-kind" value="change" checked> Change something</label><label><input type="radio" name="c-kind" value="research"> Research a question</label></div></fieldset>
       <p class="hint" id="c-kind-hint">Describe what should change and how you will check it.</p>
       <div id="c-deep-field" hidden><label class="pick"><input type="checkbox" id="c-deep-review" aria-describedby="c-deep-hint"> Deep review</label>
-        <p class="hint" id="c-deep-hint">Uses the strongest available model and a larger time and token limit (4 hours and 10 million tokens unless changed in settings). Use it for thorough reviews.</p></div>
+        <p class="hint" id="c-deep-hint">Use the strongest available model for a thorough review.</p></div>
       <div id="c-lane-field"><label for="c-lane">How to run it</label><select id="c-lane" aria-describedby="c-lane-hint"><option value="">Automatic</option><option value="fast">Quick change</option><option value="full">Full process</option></select><p id="c-lane-hint" class="hint">Automatic follows the project setting. Quick change starts coding immediately and adds full checks if the finished change exceeds the limits. Full process starts with a plan.</p></div>
       <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
         <div><label for="c-feature">Add to a feature</label>
@@ -255,6 +255,11 @@ export const project = {
       if (this.error) return patch(body, `<p class="inline-error" role="alert">${esc(this.error)}</p>`);
       if (!this.data) return;
       const { project, tasks, features = [] } = this.data; remember(tasks);
+      if (this.data.deep_review_budget) {
+        const { minutes, tokens: limit } = this.data.deep_review_budget;
+        const time = minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;
+        document.getElementById("c-deep-hint").textContent = `Use the strongest available model for a thorough review, up to ${time} and ${tokens(limit)} tokens. Change these limits in Settings under Agents and models.`;
+      }
       featuresModule.showFeatures(features, tasks, esc, patch, featureProgress, this.data.earlier_feature_stories, this.p);
       const feature = document.getElementById("c-feature");
       const laneSelect = document.getElementById("c-lane");

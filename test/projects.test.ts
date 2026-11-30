@@ -65,10 +65,26 @@ test('repo inspection, unique projects, partial updates and redacted settings', 
   assert.equal(settings.data.connections, undefined);
   assert.equal((await json('/api/projects/my-app/connections')).data.jira.configured, true);
   assert.ok(!JSON.stringify(settings.data).includes('fixture-secret'));
-  assert.ok(!JSON.stringify((await json('/api/settings')).data).includes('token'));
+  const { deep_review_budget, ...publicSettings } = (await json('/api/settings')).data;
+  assert.deepEqual(deep_review_budget, { minutes: 240, tokens: 10_000_000 });
+  assert.ok(!JSON.stringify(publicSettings).includes('token'));
   assert.equal((await store.readSettings()).landing_batch_size, 2);
   assert.equal((await store.readSettings()).limits, undefined);
   assert.equal((await json('/api/settings', 'PUT', { landing_batch_size: 0 })).status, 400);
+});
+
+test('Deep review settings save both limits and the project view shows the effective budget', async t => {
+  const { json } = await fixture(t);
+  const project = '/api/projects/ibird-react?view=project';
+  assert.deepEqual((await json(project)).data.deep_review_budget, { minutes: 240, tokens: 10_000_000 });
+  const budget = { minutes: 120, tokens: 5_000_000 };
+  const saved = await json('/api/settings', 'PUT', { deep_review_budget: budget });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data.deep_review_budget, budget);
+  const invalid = await json('/api/settings', 'PUT', { deep_review_budget: { ...budget, minutes: 0 } });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.data.error, 'Enter a whole number of minutes and tokens above zero for Deep review.');
+  assert.deepEqual((await json(project)).data.deep_review_budget, budget);
 });
 
 test('repo suggestions and project settings carry ignored app inputs and named simulator targets', async t => {

@@ -107,11 +107,15 @@ export async function projectConnections(store: ForemanStore, projectId: string)
 export function boardOrigin(settings: Settings): string {
   return httpsOrigin(settings.board_address) || `http://127.0.0.1:${process.env.FOREMAN_PORT || '4317'}`;
 }
+export function deepReviewBudget(settings: Settings) {
+  return settings.deep_review_budget ?? { minutes: 240, tokens: 10_000_000 };
+}
 export async function publicSettings(store: ForemanStore) {
   const settings = await store.readSettings();
   const catalog = await modelCatalog(store, false, true);
   return { providers: settings.providers ?? {}, retry_models: { codex: retryModels(catalog, 'codex'), claude: retryModels(catalog, 'claude') }, escalation: settings.escalation ?? {}, default_escalation_ceiling: defaultCeiling(catalog),
     coding_ladder: escalationLadder(settings, {} as any, 'medium', catalog),
+    deep_review_budget: deepReviewBudget(settings),
     terminal_app: settings.terminal_app ?? 'Terminal', terminal_apps: terminalApps,
     board_address: settings.board_address ?? '', other_address: settings.other_address ?? '', tailscale_login: settings.tailscale_login ?? '',
     proxy_address: settings.proxy_address ?? '', allowed_sign_in: settings.allowed_sign_in ?? '',
@@ -126,6 +130,13 @@ export async function updatePublicSettings(store: ForemanStore, input: any) {
   if (!object(input)) throw new ForemanError('Send settings as an object.');
   return withLock(store.root + '/public-settings', async () => {
     const settings = await store.readSettings();
+    if (input.deep_review_budget !== undefined) {
+      const budget = input.deep_review_budget;
+      if (!object(budget) || !Number.isSafeInteger(budget.minutes) || budget.minutes < 1 || !Number.isSafeInteger(budget.tokens) || budget.tokens < 1) {
+        throw new ForemanError('Enter a whole number of minutes and tokens above zero for Deep review.');
+      }
+      settings.deep_review_budget = { minutes: budget.minutes, tokens: budget.tokens };
+    }
     if (input.providers !== undefined) {
       if (!object(input.providers)) throw new ForemanError('Choose which AI providers you have.');
       settings.providers = { ...settings.providers, ...input.providers };
