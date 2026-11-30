@@ -37,7 +37,7 @@ export async function fixture(t: any, request = 'Fix answer.js', queued = false,
   if (queued) task = await store.updateTask(task.id, task => ({ ...task, state: 'queued', plan_version: PLAN_VERSION, size: 'small', plan: 'Fix the answer.\n\n## Done when\nThe test passes.' }));
   const workers: Worker[] = [];
   const start = async (paused = false, options?: ConstructorParameters<typeof Worker>[1]) => { const worker = new Worker(store, options); workers.push(worker); if (paused) await worker.pauseWhenIdle(); await worker.start(); return worker; };
-  t.after(async () => { for (const worker of workers) await worker.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { for (const worker of workers) await worker.stop(); store.close(); await rm(root, { recursive: true, force: true }).catch(error => { if (error.code !== 'EPERM' && error.code !== 'ENOTEMPTY') throw error; }); });
   const state = (wanted: string, timeout?: number) => until(async () => {
     const current = await store.getTask(task.id);
     if (current.state === 'stuck' && wanted !== 'stuck') throw new Error('Worker task became stuck');

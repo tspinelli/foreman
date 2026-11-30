@@ -135,13 +135,13 @@ test('test update flags exclude unchanged moves and pre-fix edits but include in
 });
 
 for (const regression of [false, true]) test(`command gates compare findings with installed baseline dependencies (${regression ? 'new error' : 'same errors'})`, async t => {
-  const f = await fixture(t, 'Fix answer.js', true, 'test -f .env || exit 1; mkdir -p node_modules .fake-cache; echo installed > node_modules/marker; echo prepared > .fake-cache/marker');
-  await writeFile(join(f.repo, '.gitignore'), 'node_modules/\n.fake-*\n.env\n');
-  await writeFile(join(f.repo, '.env'), 'owner input');
+  const f = await fixture(t, 'Fix answer.js', true, 'test -f .fake-shared-input || exit 1; mkdir -p node_modules .fake-cache; echo installed > node_modules/marker; echo prepared > .fake-cache/marker');
+  await writeFile(join(f.repo, '.gitignore'), 'node_modules/\n.fake-*\n');
+  await writeFile(join(f.repo, '.fake-shared-input'), 'owner input');
   await writeFile(join(f.repo, 'check.js'), `
 import { readFileSync } from 'node:fs';
 import { answer } from './answer.js';
-if (readFileSync('.env', 'utf8') !== 'owner input') throw Error('Shared input missing');
+if (readFileSync('.fake-shared-input', 'utf8') !== 'owner input') throw Error('Shared input missing');
 if (readFileSync('node_modules/marker', 'utf8').trim() !== 'installed' || readFileSync('.fake-cache/marker', 'utf8').trim() !== 'prepared') throw Error('Dependencies missing');
 const line = answer ? 99 : 12;
 for (const code of [1001, 1002, ...(${regression} && answer ? [1003] : [])]) console.log('\\x1b[31m' + process.cwd() + '/answer.js(' + line + ',2): error TS' + code + ': Problem ' + code + '\\x1b[0m');
@@ -151,7 +151,7 @@ process.exit(1);
 `);
   f.git('add', '.'); f.git('commit', '-qm', 'Checks fixture');
   const command = `${process.execPath} check.js`;
-  await f.store.writeProject({ ...await f.store.getProject('trial'), share: ['.env'], checks: [command], gates: { types: command } });
+  await f.store.writeProject({ ...await f.store.getProject('trial'), share: ['.fake-shared-input'], checks: [command], gates: { types: command } });
   await f.start(); const task = await f.state(regression ? 'stuck' : 'ready');
   // Verify runs both gates (same command) side by side; whichever fails first stops the other, and each gate has its own two fix rounds.
   const gate = task.gates!.find(g => regression ? g.status === 'failed' : g.key === 'types')!;

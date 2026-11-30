@@ -25,7 +25,7 @@
 - Put non-TypeScript test assets in test/fixtures/.
 - Install with `npm ci --ignore-scripts`; do not run install scripts.
 - Run TypeScript directly with `node`; do not add a build or transpile step.
-- Run `node --test --test-concurrency=2 test/*.test.ts` (the tests gate) before finishing any change, and add or update a matching `test/<area>.test.ts` for behavior changes, reusing the existing `*-fixture.ts` helpers.
+- A coding or fix agent may run one focused test file that covers its change in its own task copy (`node --test <file>`), and must not run the whole suite. Foreman runs the related tests and the full suite (`node --test --test-concurrency=2 test/*.test.ts`, the tests gate). Add or update a matching `test/<area>.test.ts` for behaviour changes, reusing the existing `*-fixture.ts` helpers.
 - Do not change sensitive areas (`data/`, `package.json`, `package-lock.json`, worker command/config/git/release, server self-update/login-item, login-item scripts, jira/telegram integrations, `test/secrets.test.ts`, anything involving secrets or tokens) unless the task explicitly calls for it.
 - To check UI changes by hand, start the board with `FOREMAN_WORKER=off` and a temp `FOREMAN_DATA` seeded by `scripts/demo-data.ts`; never point it at real data.
 - No release process is defined; do not publish or release.

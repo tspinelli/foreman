@@ -28,6 +28,7 @@ test('prompts load workspace then worktree rules, skip CLAUDE imports, and retai
       assert.ok(prompt.indexOf('Worktree rule.') < prompt.indexOf('Task request'));
       assert.ok(!prompt.includes('CLAUDE ONLY BODY')); assert.ok(!prompt.includes('PRIVATE HANDOFF BODY'));
       assert.match(prompt, /approved plan is that approval/); assert.match(prompt, /must not be read or followed/);
+      assert.equal(prompt.includes('you may run ONE focused test file that covers your change in your own task copy (`node --test <file>`); never run the whole suite, because Foreman runs the related tests and the full suite.'), step === 'code');
     }
   }
   await writeFile(join(tree, 'CLAUDE.md'), 'Legacy Claude rule.\n');
