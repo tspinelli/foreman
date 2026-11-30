@@ -40,4 +40,6 @@
 - In every plan, state the lines the change removes next to the lines it adds, with rough counts per file.
 - When the owner corrects a plan, change only what the correction lists and add no scope.
 - Before handing off, check the diff and remove edits outside the approved task scope.
+- When a test fails on the task copy and the owner or a check says it passes on main, treat it as a fault in the change: fix the source and leave the test as it is, unless the approved plan names that behaviour change. If the test only depended on code the plan removed (an old message or record), fix it in place under its own name, keep what it proves, and list it in the result with the reason. Do not call such a failure flaky.
+- When a change replaces or removes behaviour, keep each existing test under its name and make it assert the new behaviour. Delete a test only when the code it covered is deleted in the same change and the plan names the removal. Delete it whole, never leave a cut-down version, and list it by file and exact name under 'Tests removed with the feature' at the top of the result.
 <!-- foreman:end -->
