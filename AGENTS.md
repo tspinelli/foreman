@@ -39,4 +39,5 @@
 - When planning work that has several pieces, plan only the first piece that can land and be tested on its own. List later pieces under Left out, not as committed work.
 - In every plan, state the lines the change removes next to the lines it adds, with rough counts per file.
 - When the owner corrects a plan, change only what the correction lists and add no scope.
+- Before handing off, check the diff and remove edits outside the approved task scope.
 <!-- foreman:end -->
