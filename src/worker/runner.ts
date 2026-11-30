@@ -351,7 +351,7 @@ async function executeAgent(options: {
   const claudeTools = options.readonly ? (research && options.web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash';
   const mcpConfig = JSON.stringify({ mcpServers: reportGit ? { foreman_git: reportGit } : {} });
   const allowedTools = reportGit ? claudeTools + ',mcp__foreman_git__git' : claudeTools;
-  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcpConfig, '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: options.readDirectories ?? [], deny }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { denyRead, allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', claudeTools, '--allowedTools', allowedTools] :
+  const args = options.agent === 'claude' ? ['-p', '--output-format', 'stream-json', '--verbose', ...(reportGit ? [] : ['--safe-mode']), '--restricted', '--disable-slash-commands', '--permission-mode', options.readonly ? 'plan' : 'dontAsk', '--permission-prompts', 'none', '--setting-sources', '', '--strict-mcp-config', '--mcp-config', mcpConfig, '--settings', JSON.stringify({ forceLoginMethod: 'claudeai', permissions: { additionalDirectories: options.readDirectories ?? [], deny }, sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { denyRead, allowWrite: options.gitDir ? [options.gitDir] : [] } } }), '--tools', claudeTools, '--allowedTools', allowedTools] :
     ['-a', 'never', 'exec', ...(options.sessionId ? ['resume', options.sessionId] : []), ...(research && options.readonly && options.web ? ['-c', 'web_search="live"'] : []), '--json', '--ephemeral', '--ignore-user-config', '--disable', 'plugins', ...(options.readonly ? ['-c', 'sandbox_mode="read-only"'] : []), '-c', 'approval_policy="never"', '-c', 'forced_login_method="chatgpt"'];
   if (research && options.agent === 'codex') args.push('--disable', 'shell_tool', '--disable', 'unified_exec',
     '-c', 'mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}',
@@ -397,8 +397,16 @@ async function executeAgent(options: {
   };
   options.interrupt?.addEventListener('abort', requestInterrupt, { once: true });
   if (options.interrupt?.aborted) requestInterrupt();
-  let pending = ''; let stderr = '';
-  const line = (text: string) => { try { const event = JSON.parse(text); const activity = parser.push(event); options.onEvent(parser, activity);
+  let pending = ''; let stderr = ''; let reportGitMissing = false;
+  const line = (text: string) => { if (reportGitMissing) return; try { const event = JSON.parse(text); const activity = parser.push(event); options.onEvent(parser, activity);
+    if (reportGit && options.agent === 'claude' && event.type === 'system' && event.subtype === 'init' &&
+        (!Array.isArray(event.tools) || !event.tools.includes('mcp__foreman_git__git'))) {
+      reportGitMissing = true;
+      parser.error = 'The git history tool did not start. Foreman could not start it.';
+      parser.pause = undefined;
+      interrupted.abort();
+      return;
+    }
     if (event.type === 'item.started' && !['agent_message', 'reasoning'].includes(event.item?.type)) toolsInFlight.add(event.item?.id ?? event.item?.type);
     if (event.type === 'item.completed') toolsInFlight.delete(event.item?.id ?? event.item?.type);
     for (const block of event.message?.content ?? []) {
@@ -416,6 +424,7 @@ async function executeAgent(options: {
     });
     if (pending.trim()) { writer.write(pending + '\n'); line(pending); }
   } finally { clearTimeout(interruptTimer); options.interrupt?.removeEventListener('abort', requestInterrupt); writer.end(); await writerDone; }
+  if (reportGitMissing) return { parser, exit: result.exit || 1 };
   if (result.exit !== 0) { parser.pause ??= classifyFailure(stderr); parser.error ||= oneLine(stderr) || 'The agent exited before finishing.'; }
   if (options.sessionId && !options.signal.aborted && !options.interrupt?.aborted && !parser.pause && result.exit && /no (?:session|thread|conversation) found|(?:session|thread|conversation).*(?:not found|does not exist|unknown|cannot (?:find|resume))|unknown (?:subcommand|argument).*resume|unexpected argument.*resume/i.test(parser.error + stderr)) {
     return executeAgent({ ...options, sessionId: undefined, prompt: options.historyPrompt ?? options.prompt });

@@ -174,6 +174,7 @@ test('research CLI tool arguments are read-only and web access stays out of codi
     assert.equal(args.includes(effortFlag), !research);
     if (!research && agent === 'claude') assert.equal(args[args.indexOf(effortFlag) + 1], 'low');
     if (agent === 'claude') {
+      assert.equal(args.includes('--safe-mode'), !report);
       const tools = args[args.indexOf('--tools') + 1];
       assert.equal(tools, research ? (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash');
       assert.equal(args[args.indexOf('--allowedTools') + 1], report ? tools + ',mcp__foreman_git__git' : tools);
@@ -209,6 +210,38 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       assert.equal(args.includes('--strict-config'), !research);
       assert.ok(args.includes('approval_policy="never"'));
       if (research) { assert.ok(args.includes('shell_tool')); assert.ok(args.includes('sandbox_mode="read-only"')); }
+    }
+  }
+});
+
+test('Claude report runs stop at init when the git history tool is missing', async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { runAgent } = await import('../src/worker/runner.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'report-git-init-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cli = join(dir, 'cli.mjs');
+  await writeFile(cli, `
+    const event = JSON.parse(process.argv[2]);
+    if (!event.tools?.includes('mcp__foreman_git__git')) {
+      process.stderr.write('Usage limit reached\\n');
+      setInterval(() => {}, 1000);
+    }
+    console.log(JSON.stringify(event));
+  `);
+  for (const tools of [['Read', 'Glob', 'Grep'], undefined, ['Read', 'mcp__foreman_git__git']]) {
+    const signal = AbortSignal.timeout(5000);
+    const init = JSON.stringify({ type: 'system', subtype: 'init', tools });
+    const { parser, exit } = await runAgent({ agent: 'claude', model: '', readonly: true, research: true, worktree: dir, executable: { command: process.execPath, args: [cli, init] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal, onEvent() {} });
+    assert.equal(signal.aborted, false);
+    assert.equal(parser.pause, undefined);
+    if (tools?.includes('mcp__foreman_git__git')) {
+      assert.equal(exit, 0);
+      assert.equal(parser.error, '');
+    } else {
+      assert.notEqual(exit, 0);
+      assert.match(parser.error, /^The git history tool did not start\. Foreman/);
     }
   }
 });
