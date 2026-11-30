@@ -19,6 +19,7 @@ export function researchPage(page, {
       <span>Research</span><span class="state ${stateClass(t)}">${esc(stateWord(t))}</span>${t.jira_key ? `<span>${esc(t.jira_key)}</span>` : ""}
       ${t.deep_review ? `<span>${esc(deepReviewLabel(t))}</span>` : ""}
     </div></header>
+    ${report?.verdicts ? verdictCard(report.verdicts, esc) : ""}
     ${report ? reportAnswer(report, esc) : ""}
     ${progress || `<div class="card stack"><p>${esc(statusSentence(t))}</p>${agentNote(t)}${actionsHtml(t)}${backlogControls(t)}</div>`}
     ${report ? reportDetails(t, report, { esc, md }) : ""}
@@ -28,6 +29,16 @@ export function researchPage(page, {
           ${taskLinks(t)}${taskEditor(t)}
           ${t.attachments?.length ? `<div class="attachments">${t.attachments.map((a) => /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i.test(a.name) ? imagePreview(a.url, a.name) : `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.name)}</a>`).join("")}</div>` : ""}</details>
     ${(t.research?.created || []).length ? `<section class="card"><h2>Tasks from this research</h2><ul>${t.research.created.map(id => { const child = page.children?.find(c => c.id === id); return `<li><a href="/t/${esc(id)}">${tnum(id)}${esc(child?.title || "Task")}</a> — ${esc(child ? stateWord(child) : "Loading")}</li>`; }).join("")}</ul></section>` : ""}`;
+}
+
+function verdictCard(verdicts, esc) {
+  return `<section class="card stack"><h2>Second opinion verdicts</h2>
+    ${verdicts.length ? `<ul class="rows research-findings">${verdicts.map(v => `<li><div class="prose">
+      <strong>Item</strong> ${esc(v.item)}<br>
+      <strong>Verdict</strong> ${esc(v.verdict)}<br>
+      <strong>Why</strong> ${esc(v.reason)}
+    </div></li>`).join("")}</ul>` : '<p class="empty">The first report had no findings or proposals to check.</p>'}
+  </section>`;
 }
 
 function reportAnswer(report, esc) {

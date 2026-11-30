@@ -131,6 +131,7 @@ export interface ResearchReport {
   findings: { title: string; detail: string; sources: { title: string; url?: string; path?: string; accessed?: string }[] }[];
   options: { name: string; tradeoffs: string }[];
   recommendation: string; uncertain: string[];
+  verdicts?: { item: string; verdict: 'Confirmed' | 'Wrong' | 'Unproven'; reason: string }[];
   proposals: { title: string; request: string; size: Task['size']; finding: number; alternative?: boolean; order_reason?: string }[]; flags: string[];
   feature_name?: string; suggestion_note?: string;
 }
@@ -175,6 +176,7 @@ export interface Task {
   approved_in_batch?: string;
   from_research?: string;
   deep_review?: ModelRule;
+  second_opinion?: ModelRule;
   suggested_from?: { source: string; index: number; selection: string; released?: boolean; position?: number; total?: number };
   suggestion_links?: string[];
   mismatch?: { project: string; reason: string; handoff?: string };
@@ -237,7 +239,7 @@ export interface Task {
 }
 export interface TaskInput {
   title: string; request: string; lane?: Task['lane']; feature?: string; from_branch?: string;
-  category?: Task['category']; kind?: Task['kind']; deep_review?: boolean; backlog?: boolean;
+  category?: Task['category']; kind?: Task['kind']; deep_review?: boolean; second_opinion?: boolean; backlog?: boolean;
   after?: string[]; links?: string[]; attachments?: AttachmentInput[]; jira_key?: string; source?: 'direct' | 'jira';
   proposal_id?: string; proposal_ids?: string[]; reverts?: Task['reverts'];
 }

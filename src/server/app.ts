@@ -15,7 +15,7 @@ import { TASK_CATEGORIES, taskCategory, plannedCategory } from '../core/task-kin
 import { fileAccess } from '../core/shared.ts';
 import { undoPreview } from '../worker/undo.ts';
 import { fallbackTitle, inferIntake, retitleLater } from '../worker/intake.ts';
-import { checkProvider, providerLines, providerNotices, providerView } from './providers.ts';
+import { checkProvider, providerLines, providerNotices, providerView, researchOptions } from './providers.ts';
 import { providerState } from '../worker/providers.ts';
 import { useLearnedRules } from '../worker/learned-rules.ts';
 import { mapReviewState } from '../core/map-usage.ts';
@@ -58,7 +58,7 @@ import { ReleaseManager } from '../worker/release.ts';
 import { Telegram } from '../integrations/telegram.ts';
 import { Jira } from '../integrations/jira.ts';
 import { repoCheck, pickFolder, repoInit, findFolder } from '../core/repositories.ts';
-import { createProxySecret, deepReviewBudget, publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
+import { createProxySecret, publicSettings, updatePublicSettings, projectConnections } from '../core/settings.ts';
 import { Models } from '../core/models.ts';
 import type { ModelOptions } from '../core/models.ts';
 import { createServer as httpServer } from 'node:http';
@@ -655,9 +655,11 @@ export function createServer(store: ForemanStore, options: ProxyOptions & { inta
       };
       if (view === 'branches') return send(res, { branches: await branchesFor() });
       if (view === 'project') {
-        const [rows, local_base, features, settings] = await Promise.all([projectRows(), localBaseNotice(store, project).catch(() => null), listFeatures(store, project), store.readSettings()]);
+        const [rows, local_base, features, research] = await Promise.all([
+          projectRows(), localBaseNotice(store, project).catch(() => null), listFeatures(store, project), researchOptions(store),
+        ]);
         return send(res, { project: { name: project.name, base: project.base, release: Boolean(project.release), fast_lane: project.fast_lane, checks: project.checks, gates: project.gates, jira: project.jira },
-          ...rows, local_base, features, deep_review_budget: deepReviewBudget(settings) });
+          ...rows, local_base, features, ...research });
       }
       const [branches, share_access, local_base, build_speed, shared, taskRows, next_build, features] = await Promise.all([
         view === 'settings' ? undefined : branchesFor().catch(() => []),

@@ -30,6 +30,22 @@ test('deep review uses the larger default budget and honors the global override'
   assert.deepEqual((await create()).budget, override);
 });
 
+test('second opinion stores the strongest model from the other enabled provider', async t => {
+  const { store } = await fixture(t);
+  await writeFile(await store.path('models.json'), JSON.stringify({
+    agents: { claude: [{ id: 'fable' }], codex: [{ id: 'gpt-6.1-sol' }, { id: 'gpt-6-astra' }] },
+  }));
+  const create = (deep_review = true) => store.createTask('trial', {
+    title: 'Compare options', request: '', kind: 'research', deep_review, second_opinion: true,
+  });
+  const task = await create();
+  assert.deepEqual(task.deep_review, { agent: 'claude', model: 'fable' });
+  assert.deepEqual((await store.getTask(task.id)).second_opinion, { agent: 'codex', model: 'gpt-6-astra' });
+  await assert.rejects(create(false), /Turn on Deep review to use Second opinion/);
+  await store.writeSettings({ ...await store.readSettings(), providers: { codex: { off: true } } });
+  await assert.rejects(create(), /Second opinion needs a second AI provider switched on with models available/);
+});
+
 test('ordinary research uses the project budget without a deep-review model', async t => {
   const { store } = await fixture(t);
   const budget = { minutes: 35, tokens: 1_500_000 };

@@ -85,9 +85,9 @@ export function retryModels(catalog: ModelCatalog, agent: ModelRule['agent']) {
     .sort((a, b) => compareModels(agent, a, b));
 }
 
-export function deepReviewRule(settings: Settings, catalog: ModelCatalog): ModelRule | undefined {
+export function deepReviewRule(settings: Settings, catalog: ModelCatalog, skip?: Agent): ModelRule | undefined {
   const candidates = (['claude', 'codex'] as const).flatMap(agent => {
-    if (settings.providers?.[agent]?.off) return [];
+    if (agent === skip || settings.providers?.[agent]?.off) return [];
     const model = retryModels(catalog, agent).at(-1);
     return model ? [{ agent, model }] : [];
   });
@@ -96,10 +96,24 @@ export function deepReviewRule(settings: Settings, catalog: ModelCatalog): Model
   return candidates.sort((a, b) => rank(b) - rank(a))[0];
 }
 
-export async function deepReviewConfig(store: ForemanStore, settings: Settings) {
-  const rule = deepReviewRule(settings, await modelCatalog(store, false, true));
+export async function secondOpinionAvailable(store: ForemanStore, settings?: Settings) {
+  settings ??= await store.readSettings();
+  const catalog = await modelCatalog(store, false, true);
+  const first = deepReviewRule(settings, catalog);
+  return Boolean(first && deepReviewRule(settings, catalog, first.agent));
+}
+
+export function deepReviewBudget(settings: Settings) {
+  return { ...(settings.deep_review_budget ?? { minutes: 240, tokens: 10_000_000 }) };
+}
+
+export async function deepReviewConfig(store: ForemanStore, settings: Settings, secondOpinion = false) {
+  const catalog = await modelCatalog(store, false, true);
+  const rule = deepReviewRule(settings, catalog);
+  const second = secondOpinion && rule ? deepReviewRule(settings, catalog, rule.agent) : undefined;
+  if (secondOpinion && !second) throw new ForemanError('Second opinion needs a second AI provider switched on with models available.', 409);
   if (!rule) throw new ForemanError('Foreman has not found which models are available yet. Try again in a minute.', 409);
-  return { deep_review: rule, budget: { ...(settings.deep_review_budget ?? { minutes: 240, tokens: 10_000_000 }) } };
+  return { deep_review: rule, budget: deepReviewBudget(settings), ...(second && { second_opinion: second }) };
 }
 
 export function defaultCeiling(catalog: ModelCatalog) {

@@ -5,7 +5,7 @@ import { featureMoveProblem } from '../core/features.ts';
 export function taskSummary(t: Readonly<Task>) {
   const { id, project, title, state, kind, needs_you, declined, created, updated, unlanded } = t;
   const row = { id, project, feature: t.feature, feature_work: t.feature_work?.action, title, state, kind, needs_you, declined, created, updated, unlanded,
-    ...(t.deep_review && { deep_review: t.deep_review, budget: t.budget }) };
+    ...(t.deep_review && { deep_review: t.deep_review, budget: t.budget }), ...(t.second_opinion && { second_opinion: t.second_opinion }) };
   if (!needs_you && (state === 'done' || state === 'cancelled')) {
     return { ...row, build: t.build, undone: Boolean(t.undone), reverts: Boolean(t.reverts) };
   }

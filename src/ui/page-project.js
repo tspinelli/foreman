@@ -15,6 +15,8 @@ function projectComposer(branchOptions) {
       <p class="hint" id="c-kind-hint">Describe what should change and how you will check it.</p>
       <div id="c-deep-field" hidden><label class="pick"><input type="checkbox" id="c-deep-review" aria-describedby="c-deep-hint"> Deep review</label>
         <p class="hint" id="c-deep-hint">Use the strongest available model for a thorough review.</p></div>
+      <div id="c-second-field" hidden><label class="pick"><input type="checkbox" id="c-second-opinion" aria-describedby="c-second-hint"> Second opinion</label>
+        <p class="hint" id="c-second-hint">A model from another provider checks the first report against the code. This gets one extra Deep review allowance.</p></div>
       <div id="c-lane-field"><label for="c-lane">How to run it</label><select id="c-lane" aria-describedby="c-lane-hint"><option value="">Automatic</option><option value="fast">Quick change</option><option value="full">Full process</option></select><p id="c-lane-hint" class="hint">Automatic follows the project setting. Quick change starts coding immediately and adds full checks if the finished change exceeds the limits. Full process starts with a plan.</p></div>
       <div><label for="c-req">Details</label><textarea id="c-req" rows="3" placeholder="What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here."></textarea></div>
         <div><label for="c-feature">Add to a feature</label>
@@ -138,10 +140,18 @@ export const project = {
       });
       const researchSelected = () => form.querySelector('input[name="c-kind"]:checked').value === "research";
       const deepReview = document.getElementById("c-deep-review");
+      const secondOpinion = document.getElementById("c-second-opinion");
+      const secondField = document.getElementById("c-second-field");
+      const updateSecondOpinion = this.updateSecondOpinion = () => {
+        secondField.hidden = !(researchSelected() && deepReview.checked && this.data?.second_opinion_available);
+        if (secondField.hidden) secondOpinion.checked = false;
+      };
+      deepReview.addEventListener("change", updateSecondOpinion);
       const updateKind = () => {
         const research = researchSelected();
         document.getElementById("c-lane-field").hidden = research;
         document.getElementById("c-deep-field").hidden = !research;
+        updateSecondOpinion();
         form.querySelector('label[for="c-title"]').textContent = research ? "Question" : "New task";
         document.getElementById("c-title").placeholder = research ? "What would you like to find out?" : "What needs doing?";
         document.getElementById("c-req").placeholder = research ? "Add context or anything you'd like investigated. Paste or drop screenshots here." : "What's wrong or wanted, and how you'll know it's right. Paste or drop screenshots here.";
@@ -201,7 +211,8 @@ export const project = {
           const research = researchSelected();
           await api(`/api/projects/${encodeURIComponent(this.p)}/tasks`, { method: "POST", body: {
             ...featuresModule.taskBranchFields(feature), title: title.value.trim(), request: req.value,
-            ...(research ? { kind: "research", ...(deepReview.checked ? { deep_review: true } : {}) } : { lane: form.querySelector("#c-lane").value || undefined }),
+            ...(research ? { kind: "research", deep_review: deepReview.checked, second_opinion: !secondField.hidden && secondOpinion.checked }
+              : { lane: form.querySelector("#c-lane").value || undefined }),
             attachments: this.files.map(({ name, base64 }) => ({ name, base64 })), backlog: e.submitter?.id === "c-backlog",
             after: selectedAfter().map(input => input.value), links: document.getElementById("c-links").value.split("\n"),
           } });
@@ -209,6 +220,7 @@ export const project = {
           updateAfter(); after.open = false;
           featuresModule.resetTaskBranches(feature); title.value = ""; req.value = ""; document.getElementById("c-links").value = ""; this.files = []; showFiles();
           deepReview.checked = false;
+          updateSecondOpinion();
           options.open = false;
           expand(false);
           btn.disabled = false;
@@ -234,6 +246,7 @@ export const project = {
         else this.error = e.message;
       }
       if (this.projectRequest !== request || current !== this) return;
+      if (!partial && !this.error) this.updateSecondOpinion();
       this.paint();
       if (!partial && this.data?.project.release && !this.error) void this.refreshRelease(releaseRequest);
     },

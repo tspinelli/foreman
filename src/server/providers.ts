@@ -1,8 +1,9 @@
 import type { Agent, ForemanStore, ModelRule, Project } from '../core/index.ts';
 import { atomicWrite, textFile, withLock } from '../core/files.ts';
 import { modelCatalog, type Models } from '../core/models.ts';
+import { deepReviewBudget } from '../core/settings.ts';
 import { currentReading } from '../worker/allowance.ts';
-import { criticRule, modelRule, reviewRule } from '../worker/config.ts';
+import { criticRule, modelRule, reviewRule, secondOpinionAvailable } from '../worker/config.ts';
 import { providerName, providerState, recordProviderProbe, usableRule } from '../worker/providers.ts';
 import { testProvider } from './health.ts';
 
@@ -34,6 +35,11 @@ export async function checkProvider(store: ForemanStore, agent: Agent, idle: () 
     store.changes.emit('change', { path });
     return result;
   }
+}
+
+export async function researchOptions(store: ForemanStore) {
+  const settings = await store.readSettings();
+  return { deep_review_budget: deepReviewBudget(settings), second_opinion_available: await secondOpinionAvailable(store, settings) };
 }
 
 export async function providerView(store: ForemanStore, projectId?: string | null) {

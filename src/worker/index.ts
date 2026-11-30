@@ -53,7 +53,8 @@ import { type TestRun } from './related-tests.ts';
 import { cannotRun, problemLines } from './checks.ts';
 export { cannotRun, problemLines };
 import { sortFailures } from './snapshots.ts';
-import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule } from './config.ts';
+import { assignTrialArm, allowedRetry, escalationTrigger, escalationLadder, arbiterRule, criticRule, fallbackRule, resolveEffort, reviewRule, modelRule, deepReviewBudget } from './config.ts';
+import { pairedResearch, pairedResearchChoice, researchFollowUpBase, researchPatch, researchRule, SECOND_OPINION_QUESTION } from './second-opinion.ts';
 import { chatStatus, copyWait, pumpChats, readsCurrentCheckout } from './chat-queue.ts';
 import { chatSources, taskButtons, chatSuggestionInstruction } from './chat-context.ts';
 import { arbiterScope, authorRun, independenceText, Recheck, resumeArbitrationChoice, reviewMaterial, reviewText, reviewUpdates, runReview, taskPodReport } from './reviews.ts';
@@ -446,7 +447,8 @@ export class Worker {
           const preferred = { ...rule, agent: pause.agent };
           if (availability.codex.problem === 'ceiling' && !availability.codex.until)
             availability = await routingState(this.store, settings, preferred, true, availability);
-          const choice = usableRule(settings, project, step, task.size, preferred, availability, Date.now(), this.#authGraceMs);
+          const choice = step === 'research' && pairedResearch(task) ? pairedResearchChoice(preferred, availability[pause.agent])
+            : usableRule(settings, project, step, task.size, preferred, availability, Date.now(), this.#authGraceMs);
           if (!('use' in choice) || pause.reason?.includes('retry model limit') && availability[pause.agent].problem) { if (availability[pause.agent].problem === 'limit') providerQueued(this.store, pause.agent, availability[pause.agent].until); shadowEligible.add(task.id); taskShadow(this.store, task, 'wait', 'Waiting for the agent provider.'); continue; }
         }
         if (this.#closed || this.#paused) break;
@@ -1139,7 +1141,8 @@ export class Worker {
       let existing;
       try { existing = await this.store.readNote(project.id, name); } catch (error) { if (!(error instanceof ForemanError) || error.code !== 'NOT_FOUND') throw error; }
       if (existing && frontMatter(existing.content).header.task !== task.id) name = `${base}-${task.id}.md`;
-      const content = existing && task.research?.follow_up ? existing.content + `\n## Follow-up: ${task.research.follow_up} (${date})\n` + rendered.replace(/^---\n[\s\S]*?\n---\n/, '') : rendered;
+      const previous = researchFollowUpBase(task, existing?.content);
+      const content = previous && task.research?.follow_up ? previous + `\n## Follow-up: ${task.research.follow_up.trimEnd()} (${date})\n` + rendered.replace(/^---\n[\s\S]*?\n---\n/, '') : rendered;
       return this.store.writeNote(project.id, name, content);
     });
   }
@@ -1181,13 +1184,18 @@ export class Worker {
       await this.#move(ctx, 'report-ready');
       return;
     }
-    const report = researchReport(await this.#agent(ctx, project, 'research', await workdir(task.worktree!, project.subdir)));
-    const date = new Date().toISOString().slice(0, 10);
-    const runs = await this.store.readRuns(task.id);
-    const rendered = renderResearch(report, { date, model: runs.at(-1)?.model || `${runs.at(-1)?.agent ?? 'agent'} default`, task: task.id });
-    const { file: name, content } = await this.#saveReport(project, task, report.question, date, rendered);
-    await this.store.writeAttachment(task.id, { name: 'research-report.md', base64: Buffer.from(content).toString('base64') });
-    await this.#save(ctx, t => ({ ...t, result: content, research: { ...t.research, report, note: name, follow_up: undefined, seen: false } }));
+    while (!task.second_opinion || !task.research?.report || task.research.follow_up) {
+      const report = researchReport(await this.#agent(ctx, project, 'research', await workdir(task.worktree!, project.subdir)));
+      if (task.research?.follow_up === SECOND_OPINION_QUESTION && !report.verdicts) throw new ForemanError('The second opinion did not include verdicts.');
+      const date = new Date().toISOString().slice(0, 10);
+      const runs = await this.store.readRuns(task.id);
+      const rendered = renderResearch(report, { date, model: runs.at(-1)?.model || `${runs.at(-1)?.agent ?? 'agent'} default`, task: task.id });
+      const { file: name, content } = await this.#saveReport(project, task, report.question, date, rendered);
+      await this.store.writeAttachment(task.id, { name: 'research-report.md', base64: Buffer.from(content).toString('base64') });
+      const allowance = task.second_opinion && !task.research?.report ? deepReviewBudget(await this.store.readSettings()) : undefined;
+      task = await this.#save(ctx, t => researchPatch(t, report, name, content, allowance));
+      if (task.research?.follow_up !== SECOND_OPINION_QUESTION) break;
+    }
     await this.#move(ctx, 'report-ready');
   }
   async #agent(ctx: Context, project: Project, step: 'research' | 'arbiter' | 'critic' | 'plan' | 'code' | 'fix' | 'review' | 'security', cwd: string, extra = '', instructionsOnly = false): Promise<any> {
@@ -1212,7 +1220,8 @@ export class Worker {
     const category = taskCategory(task).category;
     const trialRule = !judging && task.trial_arm?.step === trialStep ? task.trial_arm.rule : undefined;
     const receipts = await this.store.readRuns(ctx.id);
-    let rule = (step === 'research' ? task.deep_review : undefined) ?? trialRule ?? modelRule(settings, project, configuredStep, task.size, category);
+    let rule = (step === 'research' ? researchRule(task) : undefined) ?? trialRule ?? modelRule(settings, project, configuredStep, task.size, category);
+    const paired = step === 'research' && pairedResearch(task);
     const categoryRules = [project.model_rules_by_category?.[category], settings.model_rules_by_category?.[category]];
     let categoryRule = categoryRules.some(rules => rules && Object.values(rules).includes(rule));
     const originalExtra = extra;
@@ -1273,8 +1282,9 @@ export class Worker {
         }
       }
     }
-    const choice = usableRule(settings, project, configuredStep, task.size, rule, availability, Date.now(), optional && retried ? 0 : this.#authGraceMs);
     const block = availability[rule.agent];
+    const choice: ReturnType<typeof usableRule> = paired ? pairedResearchChoice(rule, block)
+      : usableRule(settings, project, configuredStep, task.size, rule, availability, Date.now(), optional && retried ? 0 : this.#authGraceMs);
     if (!('use' in choice)) return this.#waitForProvider(ctx, rule.agent, availability, choice, optional);
     let fallback: RunReceipt['fallback'];
     const selected = choice.why ? fallbackRule(settings, project, configuredStep, task.size, rule, category) : choice.use;
@@ -1465,7 +1475,8 @@ export class Worker {
     if (!outcome || failure) {
       const current = await this.store.readSettings();
       const state = await routingState(this.store, current, rule, reviewing);
-      const retry = usableRule(current, project, configuredStep, task.size, rule, state, Date.now(), optional ? 0 : this.#authGraceMs);
+      const retry: ReturnType<typeof usableRule> = paired ? pairedResearchChoice(rule, state[rule.agent])
+        : usableRule(current, project, configuredStep, task.size, rule, state, Date.now(), optional ? 0 : this.#authGraceMs);
       if (!('use' in retry)) return this.#waitForProvider(ctx, rule.agent, state, retry, optional);
       if (failure?.kind === 'limit' && !state[rule.agent].problem && !retry.why)
         return this.#pause(ctx, rule.agent, { kind: 'limit', until: Date.now() + 1000 }, 'Waiting for another provider turn.');

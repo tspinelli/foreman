@@ -92,12 +92,18 @@ if (step === 'code' && request.includes('verify-branch') &&
 if (step === 'research') {
   if (prompt.includes('inspect-landed-file') && readFileSync('landed.txt', 'utf8') !== 'landed') throw new Error('Missing landed code');
   const web = !prompt.includes('You have no web access');
-  if (prompt.includes('Follow-up question:')) {
+  const secondOpinion = prompt.includes('Add a verdicts array');
+  if (secondOpinion && (args.includes('--resume') || args.includes('resume') || !/^Previous report: .*"short_answer":"It returns zero\."/m.test(prompt))) throw new Error('Second opinion needs the previous report in a separate session');
+  if (!secondOpinion && prompt.includes('Follow-up question:')) {
     if (claude && !args.includes('--resume')) throw new Error('Follow-up did not resume the Claude research session');
     if (!claude && !/^Previous report: .*"short_answer":"It returns zero\."/m.test(prompt)) throw new Error('Follow-up did not include the previous research report');
   }
   if (claude && args[args.indexOf('--tools') + 1] !== (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep')) throw new Error('Wrong research tools');
-  done({ question: 'How does answer.js work?', short_answer: 'It returns zero.', confidence: { level: 'High', basis: 'The export is explicit.' }, method: 'Read the answer module.', looked_at: ['answer.js, line 1'], findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: prompt.includes('missing-sources') ? [] : [{ title: 'Answer source', path: 'answer.js' }] }], options: [{ name: 'Change it', tradeoffs: 'Would satisfy the test.' }], recommendation: 'Return 42.', uncertain: web ? [] : ['Web access is disabled.'], proposals: [{ title: 'Fix answer', request: 'Return 42 from answer.js.', size: 'small', finding: 1 }], flags: [] });
+  const verdicts = secondOpinion ? [
+    { item: 'Current answer | answer.js', verdict: 'Confirmed', reason: 'The export is zero.' },
+    { item: 'Fix answer', verdict: 'Unproven', reason: 'The expected value needs checking.' },
+  ] : undefined;
+  done({ question: 'How does answer.js work?', short_answer: 'It returns zero.', confidence: { level: 'High', basis: 'The export is explicit.' }, method: 'Read the answer module.', looked_at: ['answer.js, line 1'], findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: prompt.includes('missing-sources') ? [] : [{ title: 'Answer source', path: 'answer.js' }] }], options: [{ name: 'Change it', tradeoffs: 'Would satisfy the test.' }], recommendation: 'Return 42.', uncertain: web ? [] : ['Web access is disabled.'], proposals: [{ title: 'Fix answer', request: 'Return 42 from answer.js.', size: 'small', finding: 1 }], flags: [], verdicts });
 } else if (step === 'map') {
   const folders = JSON.parse(prompt.match(/Describe only these folders: (\[[^\n]*\])\. Return an areas object/)?.[1] ?? '[]');
   done({ summary: 'Fixture map description.', proposals: [], areas: Object.fromEntries(folders.map(folder => [folder, 'Fixture area description for ' + folder + '.'])) });

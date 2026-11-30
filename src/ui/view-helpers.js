@@ -41,7 +41,9 @@ function deepReviewLabel(t) {
   if (!t.deep_review) return "";
   const { agent, model } = t.deep_review, { minutes, tokens: limit } = t.budget;
   const time = minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;
-  return `Deep review with ${agent} ${model}, up to ${time} and ${tokens(limit)} tokens`;
+  const second = t.second_opinion;
+  const models = `${agent} ${model}${second ? `, then a second opinion from ${second.agent} ${second.model}` : ""}`;
+  return `Deep review with ${models}, up to ${time} and ${tokens(limit)} tokens`;
 }
 // List prices per million tokens: input, five-minute cache write, cache hit.
 const PRICES = { "opus-5-5": [4, 5, 0.20], "opus 5.5": [4, 5, 0.20], "fable-5-2": [8, 10, 0.20] };
@@ -72,7 +74,7 @@ function md(src) {
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)<>"\x27]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   const out = [];
   const lines = src.replace(/\r/g, "").split("\n");
-  const cells = line => line.trim().replace(/^\||\|$/g, "").split("|").map(cell => cell.trim());
+  const cells = line => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map(cell => cell.trim().replaceAll("\\|", "|"));
   const item = line => /^(\s*)(?:[-*]|(\d+)[.)])\s+(.*)$/.exec(line ?? "");
   function list(first) {
     const tag = first[2] ? "ol" : "ul";

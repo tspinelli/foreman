@@ -13,13 +13,15 @@ export function string(value: unknown, label: string): asserts value is string {
   if (typeof value !== 'string') throw new ForemanError(`The ${label} must be text.`);
 }
 export function taskCreationInput(input: Record<string, any>, title: string): TaskInput {
-  const { request, attachments, lane, jira_key, kind, deep_review, backlog, links, after, from_branch, feature } = input;
+  const { request, attachments, lane, jira_key, kind, deep_review, second_opinion, backlog, links, after, from_branch, feature } = input;
   if (deep_review !== undefined && typeof deep_review !== 'boolean') throw new ForemanError('Choose whether to use Deep review.');
-  return { title, request: request ?? '', attachments, lane, jira_key, kind, deep_review: deep_review === true, backlog: backlog === true, links, after, from_branch, feature };
+  return { title, request: request ?? '', attachments, lane, jira_key, kind, deep_review: deep_review === true, second_opinion, backlog: backlog === true, links, after, from_branch, feature };
 }
 export function taskCreationKind(input: TaskInput, prepared: boolean): void {
   if (input.kind !== undefined && input.kind !== 'research' && !(input.kind === 'batch' && prepared)) throw new ForemanError('Choose a task kind.');
   if (input.deep_review && input.kind !== 'research') throw new ForemanError('Deep review is only for research tasks.');
+  if (input.second_opinion !== undefined && typeof input.second_opinion !== 'boolean') throw new ForemanError('Choose whether to use Second opinion.');
+  if (input.second_opinion && !input.deep_review) throw new ForemanError('Turn on Deep review to use Second opinion.');
 }
 function validFile(valid: boolean, name: string): void {
   if (!valid) throw new ForemanError(`The ${name} file has missing or invalid fields.`, 500, 'INVALID_FILE');
@@ -246,6 +248,7 @@ export function taskFile(value: any): asserts value is Task {
   validFile(value.kind === undefined || value.kind === 'research' || value.kind === 'batch' && object(value.batch) && strings(value.batch.items), 'task kind');
   validFile(value.from_research === undefined || typeof value.from_research === 'string', 'task research link');
   validFile(value.deep_review === undefined || value.kind === 'research' && modelRule(value.deep_review), 'task deep review');
+  validFile(value.second_opinion === undefined || value.deep_review && modelRule(value.second_opinion) && value.second_opinion.agent !== value.deep_review.agent, 'task second opinion');
   validFile(value.mismatch === undefined || object(value.mismatch) && ['project', 'reason'].every(key => typeof value.mismatch[key] === 'string' && value.mismatch[key].trim()) && (value.mismatch.handoff === undefined || typeof value.mismatch.handoff === 'string'), 'task mismatch');
   validFile(value.research === undefined || object(value.research) && ['note', 'follow_up'].every(key => value.research[key] === undefined || typeof value.research[key] === 'string') && (value.research.seen === undefined || typeof value.research.seen === 'boolean') && (value.research.created === undefined || strings(value.research.created)), 'task research');
   if (value.research?.report !== undefined) researchReport(value.research.report);
@@ -312,6 +315,7 @@ export function researchReport(value: any): import('./types.ts').ResearchReport 
       value.confidence !== undefined && (!object(value.confidence) || !['High', 'Medium', 'Low'].includes(value.confidence.level) || !text(value.confidence.basis)) ||
       value.method !== undefined && !text(value.method) ||
       value.looked_at !== undefined && !list(value.looked_at, text) ||
+      value.verdicts !== undefined && !list(value.verdicts, v => object(v) && text(v.item) && ['Confirmed', 'Wrong', 'Unproven'].includes(v.verdict) && text(v.reason)) ||
       !list(value.findings, f => object(f) && text(f.title) && text(f.detail) && list(f.sources, s => object(s) && text(s.title) && (text(s.path) || text(s.url) && /^https?:\/\//.test(s.url) && text(s.accessed) && Number.isFinite(Date.parse(s.accessed))))) ||
       !list(value.options, o => object(o) && text(o.name) && text(o.tradeoffs)) || !strings(value.uncertain) || !strings(value.flags) ||
       value.feature_name !== undefined && (!text(value.feature_name) || value.feature_name.length > 100) ||

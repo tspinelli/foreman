@@ -3,6 +3,7 @@ import { approvedDecisionReply } from './approved-decision.ts';
 import { dirname, join } from 'node:path';
 import { repositoryRules, repositoryRulesPrompt } from '../core/rules.ts';
 import { contextIndex, contextSizes, taskNoteIndex, selectNotes } from '../core/context.ts';
+import { secondOpinionPrompt } from './second-opinion.ts';
 import type { ForemanStore, Independence, Project, Task } from '../core/index.ts';
 
 export const ownerCheckInstructions = 'Give at most three checks specific to this task. Each check is one action and what the owner should see. Start a test-copy check with “On a test copy (Try it)” and leave setup directions to Foreman. Start a check that needs the owner’s screen or a real device with “On your screen:” and list it only once. When both apply, put the screen label first. If there is nothing to look at, say so in one line and name the test that proves the change. Give at most two nearby behaviours to watch for.';
@@ -119,7 +120,7 @@ Owner notes: ${task.owner_notes}
 Attachments (including linked ticket text when supplied):
 ${attachments.join('\n\n')}
 ${links}
-${task.research?.follow_up ? `Previous report: ${JSON.stringify(task.research.report)}\nFollow-up question: ${task.research.follow_up}\nReturn a complete report for this follow-up.` : ''}
+${task.research?.follow_up ? `Previous report: ${JSON.stringify(task.research.report)}\nFollow-up question: ${task.research.follow_up.trimEnd()}\nReturn a complete report for this follow-up.${secondOpinionPrompt(task)}` : ''}
 ${extra}
 
 ${boundaries}\n${agentBuildBoundary}`;

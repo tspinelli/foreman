@@ -815,8 +815,9 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   const composerEvents = new Map<string, () => void>();
   let expanded = '';
   let focused = '';
-  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options', 'c-from', 'c-from-empty', 'c-feature', 'c-extra', 'c-close', 'c-attach', 'c-deep-field', 'c-deep-review'].map(id => [id, {
-    value: '', textContent: '', placeholder: '', hidden: id === 'c-extra' || id === 'c-deep-field',
+  const fields = Object.fromEntries(['c-err', 'c-files', 'c-title', 'c-req', 'c-kind-hint', 'c-lane-field', 'c-go', 'c-file', 'c-after', 'c-after-list', 'c-options',
+    'c-from', 'c-from-empty', 'c-feature', 'c-extra', 'c-close', 'c-attach', 'c-deep-field', 'c-deep-review', 'c-second-field', 'c-second-opinion'].map(id => [id, {
+    value: '', textContent: '', placeholder: '', checked: false, hidden: ['c-extra', 'c-deep-field', 'c-second-field'].includes(id),
     addEventListener(event: string, callback: () => void) { composerEvents.set(id + '-' + event, callback); },
     setAttribute(_name: string, value: string) { expanded = value; },
     focus() { focused = id; },
@@ -847,7 +848,8 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   assert.equal(focused, 'c-go');
   assert.equal(fields['c-title'].value, 'Keep this draft');
   draft = JSON.stringify({ title: 'From chat', request: 'Investigate this', kind: 'research' });
-  wire.call({ files: [] });
+  const page = { files: [], data: { second_opinion_available: false } };
+  wire.call(page);
   assert.equal(fields['c-extra'].hidden, false);
   assert.equal(fields['c-title'].value, 'From chat');
   assert.equal(fields['c-req'].value, 'Investigate this');
@@ -859,11 +861,27 @@ test('the new task composer starts closed, opens on focus, and preserves the dra
   assert.equal(fields['c-lane-field'].hidden, true);
   assert.equal(fields['c-deep-field'].hidden, false);
   assert.match(fields['c-kind-hint'].textContent, /never changes code/);
+  const deepReview = fields['c-deep-review'], secondField = fields['c-second-field'], secondOpinion = fields['c-second-opinion'];
+  const changeDeepReview = composerEvents.get('c-deep-review-change')!;
+  deepReview.checked = true;
+  changeDeepReview();
+  assert.equal(secondField.hidden, true);
+  page.data.second_opinion_available = true;
+  deepReview.checked = false;
+  changeDeepReview();
+  assert.equal(secondField.hidden, true);
+  deepReview.checked = true;
+  changeDeepReview();
+  assert.equal(secondField.hidden, false);
+  assert.equal(secondOpinion.checked, false);
+  secondOpinion.checked = true;
   kind = 'change'; listeners.get(kind)!();
   assert.equal(titleLabel.textContent, 'New task');
   assert.equal(fields['c-go'].textContent, 'Add task');
   assert.equal(fields['c-lane-field'].hidden, false);
   assert.equal(fields['c-deep-field'].hidden, true);
+  assert.equal(secondField.hidden, true);
+  assert.equal(secondOpinion.checked, false);
   assert.equal(fields['c-title'].value, 'Which library version should we use?');
 });
 

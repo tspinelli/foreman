@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { writeFile, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { Gate } from '../src/core/types.ts';
+import type { Gate, ResearchReport } from '../src/core/types.ts';
+import { renderResearch } from '../src/core/research.ts';
 import { existsSync } from 'node:fs';
 import { createServer } from '../src/server/app.ts';
 import { SelfUpdate } from '../src/server/self-update.ts';
 import { transition } from '../src/core/transitions.ts';
 import { PLAN_VERSION } from '../src/worker/managed-paths.ts';
+import { SECOND_OPINION_QUESTION } from '../src/worker/second-opinion.ts';
 import { unlandedFiles } from '../src/worker/git.ts';
 import { budgetFromReading, liveScheduler, SchedulerAdmission, setSchedulerMachineReader } from '../src/worker/scheduler-admission.ts';
 import { acquireBuildSlot, checkAdmission, reserveTryStart } from '../src/worker/build-queue.ts';
@@ -42,6 +44,50 @@ test('a deep review uses its stored model and skips the project model trial', as
   const run = (await f.store.readRuns(f.task.id)).find(run => run.step === 'research');
   assert.equal(run?.agent, deepReview.agent);
   assert.equal(run?.model, deepReview.model);
+});
+
+test('scenario: a deep review runs one second opinion, including when the first report is already saved', async t => {
+  for (const resumed of [false, true]) await t.test(resumed ? 'resumed' : 'fresh', async t => {
+    const f = await fixture(t);
+    const deepReview = { agent: 'claude', model: 'fable' } as const;
+    const secondOpinion = { agent: 'codex', model: 'gpt-6-astra' } as const;
+    const allowance = { minutes: 50, tokens: 100_000 };
+    const combined = { minutes: 100, tokens: 200_000 };
+    await f.store.writeSettings({ ...await f.store.readSettings(), deep_review_budget: allowance });
+    await f.store.updateTask(f.task.id, task => ({
+      ...task, kind: 'research', steps: ['research'], deep_review: deepReview, second_opinion: secondOpinion, budget: allowance,
+    }));
+    if (resumed) {
+      const report: ResearchReport = {
+        question: 'How does answer.js work?', short_answer: 'It returns zero.', recommendation: 'Return 42.',
+        findings: [{ title: 'Current answer', detail: 'The code exports zero.', sources: [{ title: 'Code', path: 'answer.js' }] }],
+        proposals: [{ title: 'Fix answer', request: 'Return 42.', size: 'small', finding: 1 }], options: [], uncertain: [], flags: [],
+      };
+      const date = '2026-11-30';
+      const result = renderResearch(report, { date, model: deepReview.model, task: f.task.id });
+      const note = 'research/first-review.md';
+      await f.store.writeNote(f.task.project, note, result + `\n## Follow-up: ${SECOND_OPINION_QUESTION.trim()} (${date})\nUncheckpointed append\n`);
+      await f.store.updateTask(f.task.id, task => ({
+        ...task, state: 'running', budget: combined, result, research: { report, note, follow_up: SECOND_OPINION_QUESTION },
+      }));
+    }
+    await f.start();
+    const ready = await f.state('ready');
+    const runs = (await f.store.readRuns(ready.id)).filter(run => run.step === 'research');
+    assert.deepEqual(runs.map(({ agent, model }) => ({ agent, model })), resumed ? [secondOpinion] : [deepReview, secondOpinion]);
+    assert.equal(ready.research.follow_up, undefined);
+    assert.deepEqual(ready.budget, combined);
+    assert.deepEqual(ready.research.report.verdicts.map(v => v.verdict), ['Confirmed', 'Unproven']);
+    assert.match(ready.result, /It returns zero\.[\s\S]+## Follow-up:[\s\S]+## Second opinion verdicts/);
+    assert.match(ready.result, /Current answer \\\| answer\.js/);
+    assert.doesNotMatch(ready.result, /Uncheckpointed append/);
+    assert.equal(ready.result.match(/^## Follow-up:/gm)?.length, 1);
+    assert.equal((await f.store.readNote(ready.project, ready.research.note)).content, ready.result);
+    assert.equal((await f.store.readAttachment(ready.id, 'research-report.md')).toString(), ready.result);
+    const readyEvents = () => f.store.readEvents(ready.id).then(events => events.filter(event => event.type === 'report-ready').length);
+    await until(readyEvents);
+    assert.equal(await readyEvents(), 1);
+  });
 });
 
 test('scenario: an idle worker skips task scans and remembers settled proposals', async t => {

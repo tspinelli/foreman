@@ -3,6 +3,7 @@ import { markdown } from './files.ts';
 
 export function renderResearch(report: ResearchReport, meta: { date: string; model: string; task: string }): string {
   const sources = report.findings.flatMap(f => f.sources);
+  const cell = (text: string) => text.replaceAll('|', '\\|').replace(/\s+/g, ' ').trim();
   return markdown({ description: report.question.replace(/\s+/g, ' '), ...meta }, `
 # ${report.question}
 
@@ -11,6 +12,12 @@ ${report.question}
 
 ## The short answer
 ${report.short_answer}
+${report.verdicts ? `
+## Second opinion verdicts
+| Item | Verdict | Why |
+| --- | --- | --- |
+${report.verdicts.map(v => `| ${cell(v.item)} | ${v.verdict} | ${cell(v.reason)} |`).join('\n')}
+` : ""}
 ${report.confidence ? `
 **Confidence:** ${report.confidence.level}. ${report.confidence.basis}
 ` : ""}
