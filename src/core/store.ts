@@ -14,7 +14,7 @@ import { detectSkillsUsed } from './skill-usage.ts';
 import { isRepeatedCleanupEvent } from './cleanup-events.ts';
 import { openCache } from './cache-storage.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { sharedEntries } from './shared.ts';
+import { sharedEntries, taskIdForNumber } from './shared.ts';
 import { relatedTestCommands, validateRepo } from './repositories.ts';
 import { object, safeBranch, mergeCategoryRules, mergeModelRules, validFileAccess } from './validation.ts';
 import { modelCatalog, type ModelCatalog } from './models.ts';
@@ -32,7 +32,7 @@ import { transition, transitionStamp } from './transitions.ts';
 import { landingNetworkRecovered, taskStop } from './task-stop.ts';
 import { PROJECT_COLORS, ForemanError, states } from './types.ts';
 import type { Allowance, Agent, Settings, Project, Task, TaskEvent, ReviewRecord, RunReceipt, RunFiles, Usage, Note, AttachmentInput, Change, ActivityLine, Action, TransitionResult, Overview, ChatMessage, ChatSession } from './types.ts';
-import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, fastLanePolicy, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
+import { settingsFile, projectFile, taskFile as validateTask, receiptFile, eventFile, validateProjectInput, gatePolicy, tryTargets, preparationPolicy, buildGatePolicy, fileList, required, string } from './validation.ts';
 
 const run = promisify(execFile);
 const defaultSettings: Settings = { projects: ['ibird-react'], model_rules: { plan: { agent: 'claude', model: 'opus' }, execute: { agent: 'codex', model: 'gpt-6.1-sol' }, review: { agent: 'claude', model: 'opus' } }, budget: { minutes: 45, tokens: 2000000 } };
@@ -355,18 +355,14 @@ export class ForemanStore {
     return withLock(join(this.root, 'project-input'), async () => {
       const previous = id ? await this.getProject(id) : { subdir: '', setup: '', checks: [], agent: 'codex', rules: '' };
       const candidate: any = { ...previous };
-      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'share_agents', 'try', 'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days', 'fast_lane']) if (input[key] !== undefined) candidate[key] = input[key];
+      for (const key of ['name', 'repo', 'subdir', 'base', 'setup', 'checks', 'checks_one_at_a_time', 'keep_local_base', 'agent', 'rules', 'shared_rules', 'jira', 'gates', 'share', 'share_agents', 'try', 'prepare', 'build_gate', 'release', 'release_checks', 'release_style', 'exports', 'color', 'project_map', 'plan_critic', 'research_web', 'research_budget', 'keep_release_cache', 'keep_finished_days', 'fast_lane', 'task_prefix']) if (input[key] !== undefined) candidate[key] = input[key];
       for (const key of ['model_rules', 'model_rules_small']) if (input[key] !== undefined) candidate[key] = mergeModelRules(candidate[key], input[key], await modelCatalog(this));
       if (input.model_rules_by_category !== undefined) candidate.model_rules_by_category = mergeCategoryRules(candidate.model_rules_by_category, input.model_rules_by_category, await modelCatalog(this, false, true));
       if (input.auto_tune !== undefined) {
         if (typeof input.auto_tune !== 'boolean') throw new ForemanError('Choose whether to apply recommendations automatically.');
         candidate.auto_tune = input.auto_tune;
       }
-      if (candidate.fast_lane !== undefined && !fastLanePolicy(candidate.fast_lane)) throw new ForemanError('Choose positive whole numbers for the quick change limits.');
-      if (candidate.keep_finished_days !== undefined && (!Number.isInteger(candidate.keep_finished_days) || candidate.keep_finished_days < 0 || candidate.keep_finished_days > 30)) throw new ForemanError('Keep finished copies must be a whole number from 0 to 30 days.');
-      required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
-      for (const key of ['subdir', 'setup', 'rules']) string(candidate[key], key);
-      if (!Array.isArray(candidate.checks) || candidate.checks.some((x: any) => typeof x !== 'string')) throw new ForemanError('Checks must be a list of commands.');
+      validateProjectInput(candidate);
       if (candidate.release_checks !== undefined && (!Array.isArray(candidate.release_checks) || candidate.release_checks.some((cmd: unknown) => typeof cmd !== 'string'))) throw new ForemanError('Extra release checks must be a list of commands.');
       if (candidate.project_map !== undefined && typeof candidate.project_map !== 'boolean') throw new ForemanError('Choose whether to keep a project map.');
       if (candidate.keep_local_base !== undefined && typeof candidate.keep_local_base !== 'boolean') throw new ForemanError('Choose whether to keep your local branch up to date.');
@@ -394,15 +390,19 @@ export class ForemanStore {
         await sharedRules(candidate);
       }
       await sharedEntries(candidate);
+      const projects = await this.listProjects();
       if (!id) {
         if (candidate.gates?.tests && !candidate.gates.tests_full && !candidate.gates.tests.includes('{files}')) {
           const commands = await relatedTestCommands(resolve(candidate.repo, candidate.subdir), candidate.gates.tests);
           if (commands) Object.assign(candidate.gates, commands);
         }
-        const ids = new Set((await this.listProjects()).map(p => p.id));
+        const ids = new Set(projects.map(p => p.id));
         const initial = slug(candidate.name); id = initial; let suffix = 2;
         while (ids.has(id)) id = `${initial}-${suffix++}`;
       }
+      const prefix = candidate.task_prefix ?? id.split('-')[0];
+      const clash = projects.find(p => p.id !== id && (candidate.task_prefix || p.task_prefix) && (p.task_prefix ?? p.id.split('-')[0]) === prefix);
+      if (clash) throw new ForemanError(`${clash.name} already uses the task prefix "${prefix}". Choose a different one.`);
       candidate.id = id; return this.writeProject(candidate);
     });
   }
@@ -506,9 +506,9 @@ export class ForemanStore {
     const attachments = this.#attachments(input.attachments ?? []);
     const create = () => withLock(join(this.root, 'task-ids'), async () => {
       const p = await this.getProject(project); const settings = await this.readSettings();
-      const short = project.split('-')[0];
+      const short = p.task_prefix || project.split('-')[0];
       const all = await this.listTasks();
-      const counter = Math.max(0, ...all.filter(task => task.id.startsWith(short + '-')).map(task => Number(task.id.split('-').at(-1)))) + 1;
+      const counter = Math.max(0, ...all.filter(task => task.project === project || task.id.startsWith(short + '-')).map(task => Number(task.id.split('-').at(-1)))) + 1;
       if (counter > 9999) throw new ForemanError('This project has used all four-digit task numbers.', 409, 'COUNTER_FULL');
       const id = `${short}-${String(counter).padStart(4, '0')}`; const now = new Date().toISOString();
       let task: Task = { id, project, title: input.title.trim(), state: 'inbox', needs_you: false, needs_you_reason: '',
@@ -569,7 +569,7 @@ export class ForemanStore {
     if (!Array.isArray(input) || input.length > 10 || input.some(id => typeof id !== 'string')) throw new ForemanError('Enter up to ten task numbers to wait for.');
     return [...new Set(input.map(entry => {
       const number = entry.trim();
-      const id = /^\d{1,4}$/.test(number) ? project.split('-')[0] + '-' + number.padStart(4, '0') : number;
+      const id = /^\d{1,4}$/.test(number) ? taskIdForNumber(number, project, all) : number;
       if (id === self) throw new ForemanError('A task cannot wait for itself.');
       if (!/^[a-z0-9]+-\d{4}$/.test(id) || !all.some(task => task.id === id)) throw new ForemanError('Unknown task number: ' + number);
       const dependency = all.find(task => task.id === id)!;

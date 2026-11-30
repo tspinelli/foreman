@@ -106,7 +106,20 @@ export const buildGatePolicy = (build: any) => object(build) && typeof build.ena
 export const fastLanePolicy = (v: unknown) => object(v) && Object.keys(v).every(key => ['off', 'lines', 'files'].includes(key)) && (v.off === undefined || typeof v.off === 'boolean')
   && ['lines', 'files'].every(key => v[key] === undefined || Number.isSafeInteger(v[key]) && v[key] > 0);
 
+const taskPrefix = (value: unknown) => typeof value === 'string' && /^[a-z0-9]+$/.test(value);
+
+export function validateProjectInput(candidate: Project) {
+  if (candidate.fast_lane !== undefined && !fastLanePolicy(candidate.fast_lane)) throw new ForemanError('Choose positive whole numbers for the quick change limits.');
+  if (candidate.keep_finished_days !== undefined && (!Number.isInteger(candidate.keep_finished_days) || candidate.keep_finished_days < 0 || candidate.keep_finished_days > 30)) throw new ForemanError('Keep finished copies must be a whole number from 0 to 30 days.');
+  required(candidate.name, 'a project name'); required(candidate.repo, 'a repository path');
+  for (const key of ['subdir', 'setup', 'rules'] as const) string(candidate[key], key);
+  if (!strings(candidate.checks)) throw new ForemanError('Checks must be a list of commands.');
+  if (candidate.task_prefix === '') delete candidate.task_prefix;
+  if (candidate.task_prefix !== undefined && !taskPrefix(candidate.task_prefix)) throw new ForemanError('Use lowercase letters and digits only for the task prefix.');
+}
+
 export function projectFile(value: any, catalog?: ModelCatalog): asserts value is Project {
+  validFile(value.task_prefix === undefined || taskPrefix(value.task_prefix), 'project task prefix');
   validFile(value.fast_lane === undefined || fastLanePolicy(value.fast_lane), 'quick change settings');
   validFile(value.keep_release_cache === undefined || typeof value.keep_release_cache === 'boolean', 'release cache retention');
   validFile(value.keep_finished_days === undefined || Number.isInteger(value.keep_finished_days) && value.keep_finished_days >= 0 && value.keep_finished_days <= 30, 'finished copy retention');

@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { git, ignored } from './repositories.ts';
 import { ForemanError } from './types.ts';
-import type { Project } from './types.ts';
+import type { Project, Task } from './types.ts';
 import { agentsMayRead, looksSecret, secretPatterns, withheldPaths } from './secrets.ts';
 const run = promisify(execFile);
 const absent = (error: any) => error.code === 'ENOENT';
@@ -96,10 +96,15 @@ export async function shareFiles(project: Project, destination: string, event: (
   }
 }
 
-export function mentionedWaits(text: string, project: string): string[] {
+export function taskIdForNumber(number: string, project: string, tasks: readonly Pick<Task, 'id' | 'project'>[]): string {
+  const suffix = '-' + number.padStart(4, '0');
+  return tasks.find(task => task.project === project && task.id.endsWith(suffix))?.id ?? project.split('-')[0] + suffix;
+}
+
+export function mentionedWaits(text: string, project: string, tasks: readonly Pick<Task, 'id' | 'project'>[] = []): string[] {
   const phrases = /\b(?:after|once|when)\s+(?:task\s+)?#?((?:[a-z0-9]+-\d{4}|\d{1,4}))\s+(?:lands|has landed|is merged|is done)\b|\bdepends on\s+(?:task\s+)?#?([a-z0-9]+-\d{4}|\d{1,4})\b/gi;
   return [...new Set(Array.from(text.matchAll(phrases), match => {
     const id = (match[1] || match[2]).toLowerCase();
-    return id.includes('-') ? id : project.split('-')[0] + '-' + id.padStart(4, '0');
+    return id.includes('-') ? id : taskIdForNumber(id, project, tasks);
   }))];
 }

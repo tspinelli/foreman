@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import syncFs from 'node:fs';
 import fs, { mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises';
@@ -9,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { ForemanStore, transition, states, atomicWrite, withLock } from '../src/core/index.ts';
 import type { Task, Action } from '../src/core/index.ts';
+import { mentionedWaits } from '../src/core/shared.ts';
 
 // Catches missing/extra edges, retry gating, and incorrect owner attention flags.
 test('state table permits exactly the contracted actions and always permits retry from stuck', async () => {
@@ -212,6 +214,53 @@ test('atomic writes and task locks preserve concurrent file updates', async t =>
   writing = false; await reads;
   assert.equal(JSON.parse(await readFile(target, 'utf8')).value, 19);
   assert.ok(!(await readdir(dir)).some(name => name.endsWith('.tmp')));
+});
+
+async function taskPrefixFixture(t: test.TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), 'foreman-prefix-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo');
+  await mkdir(repo);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Initial'], { cwd: repo });
+  const store = await ForemanStore.open(join(dir, 'data'), { watch: false, cache: join(dir, 'cache') });
+  t.after(() => store.close());
+  await store.saveProject({ repo, base: 'main' }, 'ibird-react');
+  await store.saveProject({ name: 'iBird', repo, base: 'main' });
+  return store;
+}
+
+test('an explicit task prefix continues the project counter and can be cleared', async t => {
+  const store = await taskPrefixFixture(t);
+  const input = { title: 'Task', request: '' };
+  assert.equal((await store.createTask('ibird', input)).id, 'ibird-0001');
+  assert.equal((await store.createTask('ibird-react', input)).id, 'ibird-0002');
+  await store.saveProject({ task_prefix: 'react' }, 'ibird-react');
+  assert.equal((await store.createTask('ibird-react', input)).id, 'react-0003');
+  assert.equal((await store.createTask('ibird', input)).id, 'ibird-0003');
+  await store.saveProject({ task_prefix: '' }, 'ibird-react');
+  assert.equal((await store.createTask('ibird-react', input)).id, 'ibird-0004');
+});
+
+test('bare task numbers resolve to the project’s old and new IDs in dependencies and request mentions', async t => {
+  const store = await taskPrefixFixture(t);
+  const input = { title: 'Task', request: '' };
+  const old = await store.createTask('ibird-react', input);
+  await store.saveProject({ task_prefix: 'react' }, 'ibird-react');
+  const latest = await store.createTask('ibird-react', input);
+  assert.equal((await store.createTask('ibird', input)).id, 'ibird-0002');
+  const dependent = await store.createTask('ibird-react', { ...input, after: ['1', '2'] });
+  assert.deepEqual(dependent.after, [old.id, latest.id]);
+  assert.equal((await store.getTask(old.id)).project, 'ibird-react');
+  assert.deepEqual(mentionedWaits('after 1 lands and after 2 lands', 'ibird-react', await store.listTasks()), dependent.after);
+});
+
+test('saving a project rejects invalid task prefixes and clashes involving an explicit prefix', async t => {
+  const store = await taskPrefixFixture(t);
+  await assert.rejects(store.saveProject({ task_prefix: 'React-2' }, 'ibird-react'), /Use lowercase letters and digits only for the task prefix\./);
+  await assert.rejects(store.saveProject({ task_prefix: 'ibird' }, 'ibird-react'), /iBird already uses the task prefix "ibird"\. Choose a different one\./);
+  await store.saveProject({ task_prefix: 'react' }, 'ibird-react');
+  await assert.rejects(store.saveProject({ task_prefix: 'react' }, 'ibird'), /iBird React already uses the task prefix "react"\. Choose a different one\./);
 });
 
 test('backlog tasks persist links, support edits and priority, and allow only renaming after planning starts', async t => {
