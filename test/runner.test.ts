@@ -175,7 +175,9 @@ test('research CLI tool arguments are read-only and web access stays out of codi
     if (!research && agent === 'claude') assert.equal(args[args.indexOf(effortFlag) + 1], 'low');
     if (agent === 'claude') {
       assert.equal(args.includes('--safe-mode'), !report);
+      assert.equal(args[args.indexOf('--permission-mode') + 1], research && !report ? 'plan' : 'dontAsk');
       const tools = args[args.indexOf('--tools') + 1];
+      if (report) assert.doesNotMatch(tools, /\b(?:Edit|Write|Bash)\b/);
       assert.equal(tools, research ? (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash');
       assert.equal(args[args.indexOf('--allowedTools') + 1], report ? tools + ',mcp__foreman_git__git' : tools);
       const { mcpServers } = JSON.parse(args[args.indexOf('--mcp-config') + 1]);
