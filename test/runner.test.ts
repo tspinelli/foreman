@@ -165,9 +165,10 @@ test('research CLI tool arguments are read-only and web access stays out of codi
   t.after(() => rm(dir, { recursive: true, force: true }));
   const cli = join(dir, 'cli.mjs');
   await writeFile(cli, `process.stdout.write(JSON.stringify({type:process.argv.includes('-p')?'result':'item.completed',result:JSON.stringify(process.argv.slice(2)),item:{type:'agent_message',text:JSON.stringify(process.argv.slice(2))}})+'\\n');`);
-  for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
-    const research = mode !== 'code', web = mode === 'web';
-    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, web, research: mode === 'web', readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
+  for (const agent of ['claude', 'codex'] as const) for (const mode of ['web', 'offline', 'plan', 'auxiliary', 'code']) for (const sessionId of agent === 'codex' ? [undefined, '00000000-0000-0000-0000-000000000000'] : [undefined]) {
+    const research = mode !== 'code', web = mode === 'web', report = web || mode === 'offline';
+    const worktree = mode === 'auxiliary' ? undefined : dir;
+    const outcome = await runAgent({ agent, model: '', requestedEffort: research ? undefined : 'low', readonly: research, web, research: report || mode === 'auxiliary', worktree, readDirectories: [join(dir, 'notes')], sessionId, executable: { command: process.execPath, args: [cli] }, cwd: dir, prompt: '', transcript: join(dir, 'transcript'), signal: AbortSignal.timeout(5000), onEvent() {} });
     const args = JSON.parse(outcome.parser.final);
     const effortFlag = agent === 'claude' ? '--effort' : 'model_reasoning_effort="low"';
     assert.equal(args.includes(effortFlag), !research);
@@ -175,8 +176,10 @@ test('research CLI tool arguments are read-only and web access stays out of codi
     if (agent === 'claude') {
       const tools = args[args.indexOf('--tools') + 1];
       assert.equal(tools, research ? (web ? 'Read,Glob,Grep,WebSearch,WebFetch' : 'Read,Glob,Grep') : 'Read,Glob,Grep,Edit,Write,Bash');
-      assert.equal(args[args.indexOf('--allowedTools') + 1], tools);
-      assert.deepEqual(JSON.parse(args[args.indexOf('--mcp-config') + 1]), { mcpServers: {} });
+      assert.equal(args[args.indexOf('--allowedTools') + 1], report ? tools + ',mcp__foreman_git__git' : tools);
+      const { mcpServers } = JSON.parse(args[args.indexOf('--mcp-config') + 1]);
+      assert.deepEqual(Object.keys(mcpServers), report ? ['foreman_git'] : []);
+      if (report) assert.equal(mcpServers.foreman_git.args[2], worktree);
       const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
       assert.deepEqual(settings.permissions.additionalDirectories, [join(dir, 'notes')]);
       const deny = ['Read(//**/secrets*.json)', 'Glob(//**/secrets*.json)', 'Grep(//**/secrets*.json)'];
@@ -202,6 +205,7 @@ test('research CLI tool arguments are read-only and web access stays out of codi
       }
       assert.equal(args.some(a => a.includes('mcp_servers.research_files.command')), research);
       assert.equal(args.includes('mcp_servers.research_files.tools={read_file={approval_mode="approve"},list_files={approval_mode="approve"},search_files={approval_mode="approve"}}'), research);
+      assert.equal(args.filter(a => a.startsWith('mcp_servers.foreman_git.')).length, report ? 3 : 0);
       assert.equal(args.includes('--strict-config'), !research);
       assert.ok(args.includes('approval_policy="never"'));
       if (research) { assert.ok(args.includes('shell_tool')); assert.ok(args.includes('sandbox_mode="read-only"')); }

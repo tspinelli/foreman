@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { looksSecret } from '../core/secrets.ts';
 
-const blocked = (path: string) => looksSecret(path) || path.split(/[\\/]/).some(p => /^(?:\.git|\.ssh|\.aws|node_modules|\.env.*|\.xcode\.env.*|\.netrc|\.npmrc|\.pypirc|.*\.(?:pem|key|p8|p12|pfx|mobileprovision|keystore)|.*credentials.*|id_rsa.*|api_key.*\.json|google-services.*\.json|GoogleService-Info.*\.plist|auth\.json|hosts\.yml|\.docker|tokens?\.json)$/i.test(p)) || /(?:^|\/)docs\/agent-handoff\.md$/.test(path);
+export const blocked = (path: string) => looksSecret(path) || path.split(/[\\/]/).some(p => /^(?:\.git|\.ssh|\.aws|node_modules|\.env.*|\.xcode\.env.*|\.netrc|\.npmrc|\.pypirc|.*\.(?:pem|key|p8|p12|pfx|mobileprovision|keystore)|.*credentials.*|id_rsa.*|api_key.*\.json|google-services.*\.json|GoogleService-Info.*\.plist|auth\.json|hosts\.yml|\.docker|tokens?\.json)$/i.test(p)) || /(?:^|\/)docs\/agent-handoff\.md$/.test(path);
 const inside = (root: string, path: string) => { const rel = relative(root, path); return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel); };
 
 /** The research CLI can inspect only these roots, without a shell, writes, symlinks or network. */
